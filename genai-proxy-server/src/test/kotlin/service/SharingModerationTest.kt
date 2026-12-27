@@ -50,7 +50,7 @@ class SharingModerationTest {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns title
-        coEvery { conversationRepo.forEachText(conv, any()) } answers { texts.forEach(secondArg<(String) -> Unit>()) }
+        coEvery { conversationRepo.forEachText(conv, owner, any()) } answers { texts.forEach(thirdArg<(String) -> Unit>()) }
         coEvery { shareRepo.getConversationShare(conv, any()) } returns null
         coEvery { shareRepo.getConversationShareRow(conv, any()) } returns null
     }

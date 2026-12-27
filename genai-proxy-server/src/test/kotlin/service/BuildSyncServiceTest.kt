@@ -216,7 +216,7 @@ class BuildSyncServiceTest {
     private fun agent(id: String, updatedAt: String, spec: String = codingSpec()) = """{"id":"$id","updatedAt":"$updatedAt","spec":$spec}"""
 
     private suspend fun row(id: String, owner: String = cid) = conversations.getConversationRow(owner, id)
-    private suspend fun sequences(conversationId: String) = conversations.getMessagesForConversation(conversationId).associate { it.messageId to it.sequence }
+    private suspend fun sequences(conversationId: String) = conversations.storedMessages(conversationId).associate { it.messageId to it.sequence }
     private fun JsonObject.ids(table: String) = this[table]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
     private fun JsonObject.rows(table: String) = this[table]!!.jsonArray.map { it.jsonObject }
     private fun JsonObject.field(name: String) = this[name]?.jsonPrimitive?.content
@@ -665,7 +665,7 @@ class BuildSyncServiceTest {
         val stored = assertNotNull(row(c1))
         assertNotNull(stored[ARCHIVED_AT_KEY])
         assertNull(stored["title"])
-        assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
+        assertEquals(emptyList(), conversations.storedMessages(c1))
         assertNull(projects.getProject(cid, p1))
 
         service.push(cid, body("conversations" to listOf(conversation(c1, "Back?", at(60)))))
@@ -993,7 +993,7 @@ class BuildSyncServiceTest {
         assertEquals("build", row(c2)!![SPACE_KEY]?.s())
 
         // The messages read as the engine's: sequenced after their parent, the Mac's createdAt kept, the write stamped.
-        val stored = conversations.getMessagesForConversation(c1).sortedBy { it.sequence }
+        val stored = conversations.storedMessages(c1).sortedBy { it.sequence }
         assertEquals(listOf(m1 to 1, m2 to 2), stored.map { it.messageId to it.sequence })
         assertEquals(listOf("", m1), stored.map { it.previousMessageId })
         assertEquals(listOf("user", "assistant"), stored.map { it.role })
@@ -1071,7 +1071,7 @@ class BuildSyncServiceTest {
         assertEquals(setOf(c1, c2, c3.conversationId), pages.flatMap { it.ids("conversations") }.toSet())
         assertEquals("Two, renamed", pages.flatMap { it.rows("conversations") }.first { it.field("id") == c2 }.field("title"))
         assertEquals(setOf(prompt.messageId, reply.messageId, "Hello"), pages.flatMap { it.rows("messages") }.map { it.field("id") ?: "" }.toSet().let { ids ->
-            ids.map { id -> if (id == conversations.getMessagesForConversation(c3.conversationId).single().messageId) "Hello" else id }.toSet()
+            ids.map { id -> if (id == conversations.storedMessages(c3.conversationId).single().messageId) "Hello" else id }.toSet()
         })
 
         // Within the lag the rows come again; once the watermark has passed them, they don't.
@@ -1097,7 +1097,7 @@ class BuildSyncServiceTest {
         val result = service.push(cid, body("tombstones" to listOf(tombstone("conversations", c2, space = "chat")), "messages" to listOf(message(m3, c2, m2))))
         assertEquals(listOf(BuildSyncService.Rejected("messages", m3, SyncMessage.SYNC_UNKNOWN_CONVERSATION)), result.rejected)
         assertNotNull(row(c2)!![ARCHIVED_AT_KEY])
-        assertEquals(emptyList(), conversations.getMessagesForConversation(c2))
+        assertEquals(emptyList(), conversations.storedMessages(c2))
         assertNull(projects.getProject(cid, p1))
 
         val page = pullAll(cursor, 50)
@@ -1115,7 +1115,7 @@ class BuildSyncServiceTest {
         val reply = engineMessage(c1, "assistant", m1, sequence = 2)
         engineTurn(c1, reply)
         service.push(cid, body("messages" to listOf(message(m2, c1, m1, role = "assistant", text = "The Mac's answer"), message(m3, c1, m2))))
-        val stored = conversations.getMessagesForConversation(c1).sortedBy { it.sequence }
+        val stored = conversations.storedMessages(c1).sortedBy { it.sequence }
         assertEquals(listOf(m1, reply.messageId, m2, m3), stored.map { it.messageId })
         assertEquals(listOf(1, 2, 3, 4), stored.map { it.sequence })
         assertEquals(m1, stored[2].previousMessageId)
@@ -1188,7 +1188,7 @@ class BuildSyncServiceTest {
         // The account purge takes the row, its messages and the project partition; the audit purge every job.
         purge.deleteConversation(cid, c1)
         assertNull(row(c1))
-        assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
+        assertEquals(emptyList(), conversations.storedMessages(c1))
         purge.deleteCustomerPartition(cid, CUSTOMER_PROJECTS_TABLE, PROJECT_ID_KEY)
         assertEquals(emptyList(), projects.projectRows(cid, Space.BUILD).toList())
         assertEquals(1, audit.deleteAll(cid))

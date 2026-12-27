@@ -90,6 +90,10 @@ class AgentSpecService(
     suspend fun export(customerId: String, graphId: String): JsonObject =
         exportOf(customerId, graphService.getAgent(customerId, graphId)).spec
 
+    /** [export] for an answer that carries more than this agent: its [gathering] counts the texts. */
+    suspend fun export(customerId: String, graphId: String, gathering: ConversationReads.Gathering): JsonObject =
+        exportOf(customerId, graphService.getAgent(customerId, graphId), gathering).spec
+
     /** The saved agent as a spec, with the node each step id stands for. */
     suspend fun exportWithIds(customerId: String, graphId: String): ExportedSpec =
         exportOf(customerId, graphService.getAgent(customerId, graphId))

@@ -10,10 +10,16 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -116,24 +122,24 @@ class ConversationReadsTest {
     private val mib = 1024L * 1024
     private fun tooLarge() = ListRefusedException(InstructionMessage.INSTRUCTIONS_TOO_LARGE)
 
-    /** Reads [items] of [bytes] each into one answer of at most [most], noting what is held as each run starts. */
+    /** Reads [items] of [bytes] each into one answer of at most [most], noting what is held after each. */
     private suspend fun ConversationReads.collect(items: Int, bytes: Long, held: MutableList<Long> = mutableListOf(), most: Long = limits.readHeapBytes) =
-        gather("a", most, ::tooLarge) { gathering -> held += inUse; repeat(items) { gathering.take(bytes) }; items }
+        gather("a", most, ::tooLarge) { gathering -> repeat(items) { gathering.take(bytes); held += inUse }; items }
 
     @Test
-    fun `an answer takes what it needs in steps, holds what it gathered while it is written, and nothing after`() = runBlocking<Unit> {
+    fun `an answer takes what it needs in steps as it grows, holds what it gathered while it is written, and nothing after`() = runBlocking<Unit> {
         val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 200 * mib, clientBudgetBytes = 100 * mib))
         val held = mutableListOf<Long>()
         reads.leased("a") {
             assertEquals(2, reads.collect(2, mib, held))
-            assertEquals(listOf(page), held, "a small answer holds its page alone")
+            assertEquals(listOf(page, page), held, "a small answer holds its page alone")
             assertEquals(2 * mib, reads.inUse)
             held.clear()
             assertEquals(2, reads.collect(2, 5 * mib, held))
             assertEquals(3, reads.collect(3, 8 * mib, held))
             // 38 MiB are left of 40 for the first, 28 for the second.
             assertEquals(
-                listOf(0L, 38 * mib / 8, 38 * mib * 3 / 8).map { it + page + 2 * mib } + listOf(0L, 28 * mib / 8, 28 * mib * 3 / 8, 28 * mib).map { it + page + 12 * mib },
+                listOf(38 * mib * 3 / 8, 38 * mib * 3 / 8).map { it + page + 2 * mib } + listOf(28 * mib * 3 / 8, 28 * mib, 28 * mib).map { it + page + 12 * mib },
                 held,
             )
             assertEquals(36 * mib, reads.inUse, "every answer is part of the one response")
@@ -162,7 +168,103 @@ class ConversationReadsTest {
         val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 200 * mib, clientBudgetBytes = 100 * mib))
         var runs = 0
         val taken = reads.gather("a", tooLarge = ::tooLarge) { gathering -> runs++; generateSequence { 9 * mib }.takeWhile { gathering.takeIfRoom(it) }.count() }
-        assertEquals(4 to 4, taken to runs)
+        assertEquals(4 to 1, taken to runs)
+    }
+
+    @Test
+    fun `an answer that can't grow at once gives everything back, waits for the whole next step and starts again`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 60 * mib, clientBudgetBytes = 60 * mib, wait = 5.seconds))
+        val free = CompletableDeferred<Unit>()
+        val other = launch { reads.leased("b") { reads.current()!!.hold(40 * mib); free.await() } }
+        while (reads.inUse == 0L) delay(5)
+        var runs = 0
+        val answer = async { reads.gather("a", tooLarge = ::tooLarge) { gathering -> runs++; repeat(2) { delay(1); gathering.take(6 * mib) }; "read" } }
+        while (runs == 0 || reads.inUse > 40 * mib) delay(1)
+        delay(50)
+        assertEquals(40 * mib to 1, reads.inUse to runs, "it waits with nothing in hand")
+        free.complete(Unit)
+        assertEquals("read" to 2, answer.await() to runs)
+        other.join()
+    }
+
+    @Test
+    fun `reads of one customer that don't fit together all end, one after the other`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(wait = 200.milliseconds))
+        val most = java.util.concurrent.atomic.AtomicLong()
+        val read = List(6) {
+            async(Dispatchers.Default) {
+                reads.gather("a", most = reads.largestThread, tooLarge = ::tooLarge) { gathering ->
+                    repeat(20) { delay(2); gathering.take(mib); most.accumulateAndGet(reads.inUse, ::maxOf) }
+                    "read"
+                }
+            }
+        }.awaitAll()
+        assertEquals(List(6) { "read" }, read)
+        assertTrue(most.get() <= reads.limits.clientBudgetBytes, "$most")
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `behind their own requests a customer waits longer than behind others', and a public reader doesn't`() = runBlocking<Unit> {
+        val reads = reads(wait = 200)
+        suspend fun CoroutineScope.behind(holder: String, reader: String): String {
+            val held = CompletableDeferred<Unit>()
+            val first = launch { reads.leased(holder) { reads.current()!!.hold(2 * page); held.complete(Unit); delay(500) } }
+            held.await()
+            val outcome = try { reads.leased(reader) { reads.current()!!.hold(page) }; "read" } catch (e: ConversationRefusedException) { e.serverMessage.name }
+            first.join()
+            return outcome
+        }
+        assertEquals("read", behind("a", "a"))
+        assertEquals("SERVER_BUSY", behind(ConversationReads.PUBLIC_CLIENT, ConversationReads.PUBLIC_CLIENT))
+        val full = launch { reads.leased("b") { reads.current()!!.hold(2 * page); delay(700) } }
+        delay(50)
+        assertEquals("SERVER_BUSY", behind("a", "c"), "the whole budget is others'")
+        full.join()
+    }
+
+    @Test
+    fun `a thread that is cancelled on its way to its turn leaves nothing held`() = runBlocking<Unit> {
+        val reads = ConversationReads()
+        val turn = launch {
+            val self = coroutineContext.job
+            reads.readThread("a", { self.cancel(); mib }) { "thread" }
+            throw AssertionError("it was cancelled")
+        }
+        turn.join()
+        assertTrue(turn.isCancelled)
+        assertEquals(0L to 0L, reads.threadsInUse to reads.inUse)
+
+        val (thread, hold) = reads.readThread("a", { mib }) { reads.current()!!.hold(page); "thread" }
+        assertEquals("thread" to mib, thread to reads.threadsInUse)
+        assertEquals(0L, reads.inUse, "what the read held is counted as the thread now")
+        hold.close()
+        assertEquals(0L, reads.threadsInUse)
+    }
+
+    @Test
+    fun `a thread waiting for its place keeps what its read held`() = runBlocking<Unit> {
+        val reads = ConversationReads()
+        val running = List(2) { reads.holdThread("CU-$it", 18 * mib) }
+        val waiting = async { reads.readThread("a", { 4 * mib }) { reads.current()!!.hold(4 * mib); "thread" } }
+        delay(100)
+        assertEquals(4 * mib to 36 * mib, reads.inUse to reads.threadsInUse)
+        running.first().close()
+        waiting.await().second.close()
+        running.last().close()
+        assertEquals(0L to 0L, reads.inUse to reads.threadsInUse)
+    }
+
+    @Test
+    fun `two customers' long threads leave room for everyone's small ones`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(wait = 50.milliseconds))
+        val holds = listOf(reads.holdThread("a", 24 * mib), reads.holdThread("b", 12 * mib))
+        assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { reads.holdThread("b", 2 * mib) }.serverMessage)
+        val small = List(12) { reads.holdThread("CU-$it", mib) }
+        assertEquals(48 * mib, reads.threadsInUse)
+        assertFailsWith<ConversationRefusedException> { reads.holdThread("CU-13", mib) }
+        (holds + small).forEach { it.close() }
+        assertEquals(0L, reads.threadsInUse)
     }
 
     @Test

@@ -89,12 +89,12 @@ class MessageSourcesRoundTripTest {
         )
         coEvery { conversationRepo.getConversationById("conv-1") } returns
             Conversation(conversationId = "conv-1", customerId = "cust-1", client = "REACT_APP")
-        coEvery { conversationRepo.getMessagesForConversation("conv-1") } returns listOf(user, assistant())
+        conversationRepo.opens("conv-1", listOf(user, assistant()))
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
         coEvery { profileRepo.getCustomerProfileByCustomerId(any()) } returns null
 
         val reply = service.getConversationHistory("conv-1", "cust-1").promptAndResponseList[0].responses!![0]
 
-        assertEquals(expected, reply.webSources)
+        assertEquals(expected, reply.webSources.asRead())
     }
 }

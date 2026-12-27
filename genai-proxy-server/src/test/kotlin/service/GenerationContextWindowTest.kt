@@ -104,7 +104,7 @@ class GenerationContextWindowTest {
         coEvery { catalog.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns ModelCatalogEntry("gpt-5.4-nano", 32_000, 40_000)
         coEvery { catalog.resolveMaxTokens(any(), any(), any(), any()) } returns 4_000
         coEvery { snapshots.settingsOf(cust) } returns ContextSettings(turnsPerSnapshot = 3)
-        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), capture(budget)) } answers {
+        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), capture(budget), any()) } answers {
             val current = thirdArg<Message>()
             ContextWindow(
                 messages = listOf(message("u7", "user", "a6"), message("a7", "assistant", "u7"), message("u8", "user", "a7"),
@@ -208,7 +208,7 @@ class GenerationContextWindowTest {
     @Test
     fun `without a catalog window nothing is refused and nothing is pinned`() = runTest {
         coEvery { catalog.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns null
-        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), null) } answers {
+        coEvery { snapshots.buildWindow("conv-1", "a9", any(), any(), null, any()) } answers {
             ContextWindow(messages = listOf(message("u9", "user", null), message("a9", "assistant", "u9"), thirdArg()))
         }
         val result = orchestrator.processTextGenerateStreamRequest(
@@ -216,7 +216,7 @@ class GenerationContextWindowTest {
         )
         result.flow.toList()
 
-        coVerify { snapshots.buildWindow("conv-1", "a9", any(), any(), null) }
+        coVerify { snapshots.buildWindow("conv-1", "a9", any(), any(), null, any()) }
         assertEquals("text of u9", history.captured.first().content)
         assertEquals(listOf("a9"), context.captured.exclude_message_ids)
         assertNull(context.captured.pinned_turn)

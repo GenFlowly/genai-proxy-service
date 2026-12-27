@@ -64,6 +64,12 @@ class ClientRateLimiter(
         }
     }
 
+    /** Returns [tokens] a [tryAcquire] took for something that then wasn't done; the bucket never holds more than a full one. */
+    fun giveBack(client: String, tokens: Double) {
+        val bucket = buckets[client] ?: return
+        synchronized(bucket) { bucket.tokens = min(burst, bucket.tokens + min(tokens, burst)) }
+    }
+
     private fun prune(now: Long) {
         if (!pruning.compareAndSet(false, true)) return
         try {

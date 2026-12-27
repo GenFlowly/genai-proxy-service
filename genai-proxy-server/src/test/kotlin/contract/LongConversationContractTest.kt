@@ -1,5 +1,6 @@
 package com.genflowly.contract
 
+import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.models.Conversation
@@ -63,7 +64,7 @@ class LongConversationContractTest {
 
     @Test
     fun `every message comes back, in order`() = runTest {
-        val messages = conversations.getMessagesForConversation(conv)
+        val messages = conversations.messagesToOpen(conv).toList()
 
         assertEquals((0 until MESSAGES).map { id(it) to it }, messages.map { it.messageId to it.sequence })
         assertEquals((0 until MESSAGES).map(::textOf), messages.map { it.text })

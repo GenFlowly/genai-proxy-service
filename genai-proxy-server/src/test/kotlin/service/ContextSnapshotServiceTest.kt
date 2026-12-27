@@ -7,6 +7,7 @@ import com.genflowly.models.ContextSettings
 import com.genflowly.models.Message
 import com.genflowly.models.RequestType
 import com.genflowly.models.ResolvedAgent
+import com.genflowly.models.retrieval.forThread
 import com.genflowly.repository.ContextSnapshot
 import com.genflowly.repository.ContextSnapshotRepository
 import com.genflowly.repository.ConversationRepository
@@ -57,7 +58,7 @@ class ContextSnapshotServiceTest {
 
     init {
         coEvery { profiles.getContextSettings(cust) } answers { settings }
-        coEvery { conversations.getMessage(conv, any()) } answers { messages[secondArg()] }
+        coEvery { conversations.getThreadMessage(conv, any()) } answers { messages[secondArg()]?.forThread() }
         coEvery { conversations.markContextSnapshot(conv, any()) } returns true
         coEvery { snapshots.get(conv, any()) } answers { stored[secondArg()] }
         coEvery { snapshots.put(capture(written)) } answers { stored[written.captured.replyId] = written.captured }
@@ -156,7 +157,7 @@ class ContextSnapshotServiceTest {
         assertEquals(3, snapshot.rebuiltAtTurn)
         assertEquals(4, snapshot.foldsFromTurn)
         assertEquals((1..6).toSet(), snapshot.turns.keys)
-        coVerify(exactly = 0) { conversations.getMessage(conv, "u3") }
+        coVerify(exactly = 0) { conversations.getThreadMessage(conv, "u3") }
     }
 
     @Test

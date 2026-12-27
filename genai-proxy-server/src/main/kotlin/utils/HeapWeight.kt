@@ -14,8 +14,9 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
  * The heap a stored row takes while it is read, turned into an answer and written, estimated from its
- * content. Length alone is no measure: a character is one byte or two, and a dense JSON log parses
- * into objects many times its size (`[0,0,0]` costs some 40 bytes a character).
+ * content. Length alone is no measure: a character is one byte or two, and written as one to six.
+ * Nothing that is kept may hold a stored log as objects: a dense one parses into many times its size
+ * (`[0,0,0]` costs some 40 bytes a character), a real one into 12 to 16 times ([StoredJson]).
  */
 object HeapWeight {
     /** What an item list keeps of one item before it reads its text (`repository/ItemHead`). */
@@ -33,15 +34,27 @@ object HeapWeight {
     private const val JSON_OBJECT_BYTES = 230L
     private const val JSON_ARRAY_BYTES = 90L
     private const val JSON_MEMBER_BYTES = 95L
-    private const val JSON_SUFFIX = "Json"
 
-    fun ofRow(row: Map<String, AttributeValue>): Long =
-        ROW_BYTES + row.entries.sumOf { (name, value) -> ofValue(value, parsed = name.endsWith(JSON_SUFFIX)) }
+    /**
+     * The most [ofOpened] is for a message, over the bytes DynamoDB counts for it: a character held as two
+     * bytes and written as six, one byte stored. The ids and names every row stores are more than an
+     * eighth of [ROW_BYTES].
+     */
+    const val OPENED_PER_STORED_BYTE = 8L
 
-    /** A thread a generation keeps while it runs: its texts and tool exchanges, and once the request they are sent in. */
+    fun ofRow(row: Map<String, AttributeValue>): Long = ROW_BYTES + row.values.sumOf { ofValue(it) }
+
+    /** A message as opening its conversation holds and writes it: its logs as text. */
+    fun ofOpened(message: Message): Long = ROW_BYTES + ofText(message.text, parsed = false) +
+        listOfNotNull(message.activityJson, message.webSourcesJson, message.learnedFactsJson, message.errorJson).sumOf { ofText(it, parsed = false) } +
+        message.attachments.sumOf { file ->
+            BLOCK_BYTES + listOfNotNull(file.attachmentId, file.s3Key, file.mediaType, file.filename).sumOf { ofText(it, parsed = false) }
+        } + message.usageByModel.size * 2 * BLOCK_BYTES
+
+    /** A thread a generation keeps while it runs: its texts, tool exchanges and what is left of its logs, and once the request they are sent in. */
     fun ofThread(messages: List<Message>): Long = messages.sumOf { message ->
         THREAD_MESSAGE_BYTES + ofText(message.text, parsed = false) +
-            listOfNotNull(message.toolCallsJson, message.toolResultsJson).sumOf { ofText(it, parsed = true) }
+            listOfNotNull(message.toolCallsJson, message.toolResultsJson, message.activityJson, message.webSourcesJson).sumOf { ofText(it, parsed = true) }
     }
 
     /**
@@ -85,10 +98,10 @@ object HeapWeight {
     /** An instruction's short texts; its maker decides how long they are. */
     private fun labels(row: Instruction): List<String> = listOfNotNull(row.name, row.icon, row.color, row.category) + row.tags.orEmpty()
 
-    private fun ofValue(value: AttributeValue, parsed: Boolean): Long = VALUE_BYTES + when {
-        value.s() != null -> ofText(value.s(), parsed)
-        value.hasM() -> value.m().values.sumOf { ofValue(it, parsed = false) }
-        value.hasL() -> value.l().sumOf { ofValue(it, parsed = false) }
+    private fun ofValue(value: AttributeValue): Long = VALUE_BYTES + when {
+        value.s() != null -> ofText(value.s(), parsed = false)
+        value.hasM() -> value.m().values.sumOf { ofValue(it) }
+        value.hasL() -> value.l().sumOf { ofValue(it) }
         value.hasSs() -> value.ss().sumOf { ofText(it, parsed = false) }
         else -> 0L
     }

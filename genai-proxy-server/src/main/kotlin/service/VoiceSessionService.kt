@@ -257,9 +257,12 @@ class VoiceSessionService(
         // --- Load prior messages as context for the voice model ---
         val lastMessageId: String? = conversationService.getLatestMessageId(conversationId)
         val (thread, threadHold) = try {
-            reads.leased(customerId) {
-                val messages = lastMessageId?.let { conversationService.getMessageThread(conversationId, it) } ?: emptyList()
-                messages to reads.holdThread(customerId, HeapWeight.ofThread(messages))
+            reads.readThread(customerId, HeapWeight::ofThread) {
+                reads.gather(customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
+                    lastMessageId?.let { id ->
+                        conversationService.getMessageThread(conversationId, id) { gathering.take(HeapWeight.ofThread(listOf(it))) }
+                    }.orEmpty()
+                }
             }
         } catch (e: ConversationRefusedException) {
             return SessionInitResult.Rejected(e.serverMessage, e.params)

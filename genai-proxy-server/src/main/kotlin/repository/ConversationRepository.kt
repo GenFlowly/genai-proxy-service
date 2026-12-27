@@ -1,7 +1,6 @@
 package com.genflowly.repository
 
 import com.genflowly.config.ConversationReads
-import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.utils.HeapWeight
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
@@ -33,6 +32,8 @@ import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -40,6 +41,7 @@ import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.ModelCostShare
 import com.genflowly.models.Space
+import com.genflowly.models.retrieval.forThread
 import com.genflowly.models.toCostShare
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -1152,26 +1154,25 @@ class ConversationRepository(
         Unit
     }
 
-    /** One whole message; inside [ConversationReads.leased] it counts towards the lease, so a thread read message by message is bounded too. */
-    suspend fun getMessage(
-        conversationId: String,
-        messageId: String
-    ): Message? = withContext(Dispatchers.IO) {
+    /** One whole message. */
+    suspend fun getMessage(conversationId: String, messageId: String): Message? = readMessage(conversationId, messageId, attributes = null)
 
-        val key = mapOf(
-            "conversationId" to AttributeValue.builder().s(conversationId).build(),
-            "messageId" to AttributeValue.builder().s(messageId).build()
+    /**
+     * One message as a thread sends and folds it ([forThread]): without its system prompt, memories and usage, and
+     * with no more of its logs than the replay names. A thread reads one after the other and counts what it keeps.
+     */
+    suspend fun getThreadMessage(conversationId: String, messageId: String): Message? =
+        readMessage(conversationId, messageId, THREAD_ATTRIBUTES)?.forThread()
+
+    private suspend fun readMessage(conversationId: String, messageId: String, attributes: List<String>?): Message? = withContext(Dispatchers.IO) {
+        val response = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(MESSAGE_TABLE)
+                .key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(messageId)))
+                .apply { attributes?.let { names -> projectionExpression(names.joinToString { "#$it" }); expressionAttributeNames(names.associateBy { "#$it" }) } }
+                .build()
         )
-
-        val request = GetItemRequest.builder()
-            .tableName(MESSAGE_TABLE)
-            .key(key)
-            .build()
-
-        val response = dynamoDbClient.getItem(request)
-        val item = response.item() ?: return@withContext null
-        reads.current()?.add(HeapWeight.ofRow(item))
-        return@withContext itemToMessage(item)
+        response.item()?.takeIf { it.isNotEmpty() }?.let { itemToMessage(if (attributes == null) it else it + NO_SYSTEM_PROMPT) }
     }
 
     /** Messages by (conversationId, messageId); missing ones are simply absent. */
@@ -1189,75 +1190,19 @@ class ConversationRepository(
     }
 
     /**
-     * Every message of the conversation, whole, in messageId order: a Query on the table key (PK
-     * conversationId), refused with CONVERSATION_TOO_LARGE as soon as the pages read take more heap
-     * than one conversation may ([ConversationReads]). Read it inside [ConversationReads.leased] and
-     * use the messages there: the lease is what counts them.
+     * Every message of the conversation as opening it shows them, in messageId order: a Query on the table
+     * key (PK conversationId), about 1 MB at a time, without the system prompts, the tool exchanges and what only the
+     * sync reads. The caller counts what it keeps ([ConversationReads.gather]).
      */
-    suspend fun getMessagesForConversation(
-        conversationId: String
-    ): List<Message> = readWhole(
-        conversationId,
+    fun messagesToOpen(conversationId: String): Flow<Message> = dynamoDbClient.queryPages(
         QueryRequest.builder()
             .tableName(MESSAGE_TABLE)
-            .keyConditionExpression("conversationId = :cid")
-            .expressionAttributeValues(mapOf(
-                ":cid" to AttributeValue.builder().s(conversationId).build()
-            ))
+            .keyConditionExpression("#conversationId = :cid")
+            .projectionExpression(OPENED_ATTRIBUTES.joinToString { "#$it" })
+            .expressionAttributeNames(OPENED_ATTRIBUTES.associateBy { "#$it" })
+            .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
             .build()
-    )
-
-    /**
-     * The whole messages [request] matches. The lease holds one page's worth while the first page is
-     * read; when there are more it holds a quarter of what one conversation may take before going on,
-     * and past that it starts over with all of it. Each step is taken at once and with nothing kept
-     * from before, so two reads never each hold a part and wait for the other's.
-     */
-    private suspend fun readWhole(conversationId: String, request: QueryRequest): List<Message> = reads.leased("conversation:$conversationId") {
-        if (reads.knownTooLarge.get(conversationId) != null) throw ConversationRefusedException.tooLarge()
-        val most = reads.limits.readHeapBytes
-        readWithin(request, most / 4) ?: readWithin(request, most) ?: run {
-            reads.knownTooLarge.put(conversationId, true)
-            throw ConversationRefusedException.tooLarge()
-        }
-    }
-
-    /** [request]'s messages, which the lease then holds; null, holding nothing of them, once they take more than [most]. */
-    private suspend fun readWithin(request: QueryRequest, most: Long): List<Message>? {
-        val lease = reads.current()!!
-        val before = lease.held
-        var weight = 0L
-        var whole = false
-        try {
-            lease.hold(before + ConversationReads.PAGE_HEAP_BYTES)
-            val messages = mutableListOf<Message>()
-            withContext(Dispatchers.IO) {
-                var page = request
-                while (true) {
-                    val response = dynamoDbClient.query(page)
-                    for (row in response.items()) {
-                        weight += HeapWeight.ofRow(row)
-                        if (weight > most) return@withContext
-                        itemToMessage(row)?.let { messages += it }
-                    }
-                    val next = response.nextKey()
-                    if (next == null) {
-                        whole = true
-                        return@withContext
-                    }
-                    page = request.toBuilder().exclusiveStartKey(next).build()
-                    lease.hold(before + most + ConversationReads.PAGE_HEAP_BYTES)
-                }
-            }
-            if (whole) lease.hold(before + weight)
-            return messages.takeIf { whole }
-        } catch (e: Throwable) {
-            whole = false
-            throw e
-        } finally {
-            if (!whole) lease.settle(before)
-        }
-    }
+    ).transform { page -> page.items().forEach { row -> itemToMessage(row + NO_SYSTEM_PROMPT)?.let { emit(it) } } }
 
     /** What a message is called and where it stands, without its content. */
     data class MessageRef(
@@ -1265,7 +1210,7 @@ class ConversationRepository(
         val sequence: Int,
         val previousMessageId: String?,
         val createdAt: String?,
-        /** The bytes the message takes in the table; 0 unless the index was read [getMessageIndex] sized. */
+        /** The bytes the message takes in the table; 0 unless [getMessageIndex] read the index sized. */
         val storedBytes: Long = 0,
     )
 
@@ -1291,66 +1236,66 @@ class ConversationRepository(
     }
 
     /**
-     * [MessageIndex] from a projected Query on the table key (PK conversationId). [sized] reads the
-     * whole rows, a page at a time, to say how much each takes.
+     * [MessageIndex] from a projected Query on the table key (PK conversationId). [sizedFor] reads the
+     * whole rows, a page at a time, to say how much each takes, on that customer's share of the reads.
      */
-    suspend fun getMessageIndex(conversationId: String, sized: Boolean = false): MessageIndex {
+    suspend fun getMessageIndex(conversationId: String, sizedFor: String? = null): MessageIndex {
         val refs = mutableListOf<MessageRef>()
-        val attributes = if (sized) null else listOf("messageId", "sequence", "previousMessageId", "createdAt")
-        val bytes = forEachRow(conversationId, attributes, content = sized) { row ->
+        val attributes = if (sizedFor != null) null else listOf("messageId", "sequence", "previousMessageId", "createdAt")
+        val bytes = forEachRow(conversationId, attributes, contentFor = sizedFor) { row ->
             refs += MessageRef(
                 messageId = row["messageId"]?.s() ?: return@forEachRow,
                 sequence = row["sequence"]?.n()?.toIntOrNull() ?: return@forEachRow,
                 previousMessageId = row["previousMessageId"]?.s(),
                 createdAt = row["createdAt"]?.s(),
-                storedBytes = if (sized) row.storedBytes() else 0,
+                storedBytes = if (sizedFor != null) row.storedBytes() else 0,
             )
         }
         return MessageIndex(refs, bytes)
     }
 
-    /** The assistant messages that answer [turnMessageId], without their logs, tools and system prompt. */
-    suspend fun getTurnResponses(conversationId: String, turnMessageId: String): List<Message> {
+    /** The assistant messages that answer [turnMessageId], without their logs, tools and system prompt; read on [customerId]'s share. */
+    suspend fun getTurnResponses(conversationId: String, turnMessageId: String, customerId: String): List<Message> {
         val responses = mutableListOf<Message>()
         forEachRow(
             conversationId,
             listOf("messageId", "conversationId", "sequence", "client", "role", "customerId", "text", "aiConfig", "previousMessageId", "learnedFactsJson", "createdAt"),
             filter = "#previousMessageId = :turn AND #role = :assistant",
             values = mapOf(":turn" to s(turnMessageId), ":assistant" to s("assistant")),
-            content = true,
-        ) { row -> itemToMessage(row + ("systemPrompt" to s("")))?.let { responses += it } }
+            contentFor = customerId,
+        ) { row -> itemToMessage(row + NO_SYSTEM_PROMPT)?.let { responses += it } }
         return responses
     }
 
-    /** Each message whose learned-facts list names [memoryId], with that list. */
-    suspend fun getLearnedFactsNaming(conversationId: String, memoryId: String): Map<String, String> {
+    /** Each message whose learned-facts list names [memoryId], with that list; read on [customerId]'s share. */
+    suspend fun getLearnedFactsNaming(conversationId: String, memoryId: String, customerId: String): Map<String, String> {
         val found = mutableMapOf<String, String>()
         forEachRow(
             conversationId, listOf("messageId", "learnedFactsJson"),
             filter = "contains(#learnedFactsJson, :memory)", values = mapOf(":memory" to s(memoryId)),
-            content = true,
+            contentFor = customerId,
         ) { row -> found[row["messageId"]?.s() ?: return@forEachRow] = row["learnedFactsJson"]?.s() ?: return@forEachRow }
         return found
     }
 
-    /** Hands [each] every message's text, a page at a time; none is kept. */
-    suspend fun forEachText(conversationId: String, each: (String) -> Unit) {
-        forEachRow(conversationId, listOf("text"), content = true) { row -> row["text"]?.s()?.let(each) }
+    /** Hands [each] every message's text, a page at a time, on [customerId]'s share; none is kept. */
+    suspend fun forEachText(conversationId: String, customerId: String, each: (String) -> Unit) {
+        forEachRow(conversationId, listOf("text"), contentFor = customerId) { row -> row["text"]?.s()?.let(each) }
     }
 
     /**
      * Hands [each] the [attributes] (null: all) of every message of the conversation, a page at a time: a Query
      * on the table key (PK conversationId). Answers the bytes the whole rows take in the table,
-     * which a Query is charged for whatever it projects. [content] says the attributes carry text,
-     * so a page can be DynamoDB's whole 1 MB and is counted ([ConversationReads]) while it is read;
-     * a page of ids and numbers is kept small by its row count instead.
+     * which a Query is charged for whatever it projects. [contentFor] is whom a read of attributes
+     * that carry text is for: a page can be DynamoDB's whole 1 MB, so it counts towards their share
+     * ([ConversationReads]) while it is read; a page of ids and numbers is kept small by its row count instead.
      */
     private suspend fun forEachRow(
         conversationId: String,
         attributes: List<String>?,
         filter: String? = null,
         values: Map<String, AttributeValue> = emptyMap(),
-        content: Boolean = false,
+        contentFor: String? = null,
         each: (Map<String, AttributeValue>) -> Unit,
     ): Long {
         val request = QueryRequest.builder()
@@ -1362,7 +1307,7 @@ class ConversationRepository(
             .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
             .apply {
                 filter?.let { filterExpression(it) }
-                if (!content) limit(INDEX_PAGE_ROWS)
+                if (contentFor == null) limit(INDEX_PAGE_ROWS)
             }
             .build()
         var units = 0.0
@@ -1375,8 +1320,8 @@ class ConversationRepository(
                 page = request.toBuilder().exclusiveStartKey(response.nextKey() ?: break).build()
             }
         }
-        if (!content) read()
-        else reads.leased("conversation:$conversationId") {
+        if (contentFor == null) read()
+        else reads.leased(contentFor) {
             val lease = reads.current()!!
             val before = lease.held
             try {
@@ -1390,22 +1335,22 @@ class ConversationRepository(
     }
 
     /** Some of a conversation's messages, and where to read on: after [next], or nowhere when null. */
-    class MessagesPage(val messages: List<Message>, val heapBytes: Long, val readBytes: Long, val next: String?)
+    class MessagesPage<T>(val messages: List<T>, val heapBytes: Long, val readBytes: Long, val next: String?)
 
     /**
-     * The conversation's messages after [after] (from the first when null) that [carries] takes, in
+     * What [pick] makes of the conversation's messages after [after] (from the first when null), none of one it answers null for, in
      * messageId order, until they take [heapBytes] or [readBytes] were read; the first one always
      * comes, so a caller that reads on from [MessagesPage.next] gets through a conversation of any
-     * size. Counted by the lease it runs in, which must hold [heapBytes] and a page already.
+     * size. [take] counts each before it is kept.
      */
-    suspend fun getMessagesPage(
-        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, carries: (Message) -> Boolean,
-    ): MessagesPage = withContext(Dispatchers.IO) { readMessagesPage(conversationId, after, heapBytes, readBytes, carries) }
+    suspend fun <T : Any> getMessagesPage(
+        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, take: (Long) -> Unit, pick: (Message) -> T?,
+    ): MessagesPage<T> = withContext(Dispatchers.IO) { readMessagesPage(conversationId, after, heapBytes, readBytes, take, pick) }
 
-    private suspend fun readMessagesPage(
-        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, carries: (Message) -> Boolean,
-    ): MessagesPage {
-        val messages = mutableListOf<Message>()
+    private fun <T : Any> readMessagesPage(
+        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, take: (Long) -> Unit, pick: (Message) -> T?,
+    ): MessagesPage<T> {
+        val messages = mutableListOf<T>()
         var heap = 0L
         var read = 0L
         var last = after
@@ -1420,11 +1365,11 @@ class ConversationRepository(
                     .build()
             )
             for (row in response.items()) {
-                val message = itemToMessage(row)?.takeIf(carries)
+                val message = itemToMessage(row)?.let(pick)
                 if (message != null) {
                     val weight = HeapWeight.ofRow(row)
                     if (messages.isNotEmpty() && heap + weight > heapBytes) return MessagesPage(messages, heap, read, last)
-                    if (weight > heapBytes) reads.current()?.add(weight - heapBytes)
+                    take(weight)
                     messages += message
                     heap += weight
                 }
@@ -2121,6 +2066,20 @@ class ConversationRepository(
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024
         /** A condition's clause for a row of the chat space: no space, or not the build one. */
         const val CHAT_ROW = "(attribute_not_exists(#sp) OR #sp <> :build)"
+
+        val MESSAGE_ATTRIBUTES = listOf(
+            "messageId", "conversationId", "sequence", "client", "role", "customerId", "text", "aiConfig", "previousMessageId", "attachments",
+            "createdAt", "activityJson", "webSourcesJson",
+        )
+        /** What a thread replays and folds; `itemToMessage` needs the rest of [MESSAGE_ATTRIBUTES]. */
+        val THREAD_ATTRIBUTES = MESSAGE_ATTRIBUTES + listOf("toolCallsJson", "toolResultsJson", CONTEXT_SNAPSHOT_FLAG, FORKED_FROM_MESSAGE_ID)
+        /** What `ConversationService.getConversationHistory` answers. */
+        val OPENED_ATTRIBUTES = MESSAGE_ATTRIBUTES + listOf(
+            "instructionId", "instructionVersion", "learnedFactsJson", "errorJson", "stopReason", "inputTokens", "outputTokens", "totalTokens",
+            "tokensReadFromCache", "reasoningTokens", "costUsd", "reasoningCostUsd", "usageByModelJson",
+        )
+        /** For a read that leaves the system prompt out, which a message can't be without. */
+        val NO_SYSTEM_PROMPT = "systemPrompt" to AttributeValue.fromS("")
     }
 
     /** What DynamoDB counts a row as: its attributes' names and values, strings in UTF-8. */

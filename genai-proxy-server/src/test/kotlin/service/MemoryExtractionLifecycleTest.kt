@@ -499,7 +499,7 @@ class MemoryExtractionLifecycleTest {
             turnMessage("A2", "assistant", "Noted.", "U1", AIVendor.OPENAI),
             turnMessage("U5", "user", "We're a TypingMind alternative.", "A2"),
         ))
-        coEvery { conversationService.getTurnResponses("CONV1", "U5") } returns responses
+        coEvery { conversationService.getTurnResponses("CONV1", "U5", any()) } returns responses
     }
 
     @Test

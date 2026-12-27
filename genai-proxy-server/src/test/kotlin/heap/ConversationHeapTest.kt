@@ -24,22 +24,40 @@ class ConversationHeapTest {
         Content.TEXT.store("ordinary", 300_000)
 
         HeapServer(*(System.getProperty("heapServerOptions")?.split(' ')?.toTypedArray() ?: emptyArray())).use { server ->
-            assertEquals(mapOf(200 to 1), server.readAtOnce("large", 1), "one alone is answered")
-            for (id in listOf("large", "logs")) {
+            for (id in listOf("large", "logs", "dense")) {
+                assertEquals(mapOf(200 to 1), server.readAtOnce(id, 1), "$id alone is answered")
                 val statuses = server.readAtOnce(id, 24, holdMs = 1500)
                 println("HEAP $id x24: $statuses")
                 assertNull(server.exitCode(), "out of memory reading $id: $statuses")
                 assertEquals(setOf(200, 503), statuses.keys, "$id: $statuses")
             }
-            for (id in listOf("dense", "too-large")) {
-                assertEquals(mapOf(413 to 1), server.readAtOnce(id, 1), id)
-                val statuses = server.readAtOnce(id, 24)
-                assertNull(server.exitCode(), "out of memory reading $id: $statuses")
-                assertTrue(setOf(413, 503).containsAll(statuses.keys), "$id: $statuses")
-            }
+            assertEquals(mapOf(413 to 1), server.readAtOnce("too-large", 1))
+            val refused = server.readAtOnce("too-large", 24)
+            assertNull(server.exitCode(), "out of memory reading too-large: $refused")
+            assertTrue(setOf(413, 503).containsAll(refused.keys), "$refused")
             assertEquals(mapOf(200 to 40), server.readAtOnce("ordinary", 40), "ordinary chats all open")
             assertEquals(0L, server.number("/held"))
             assertTrue(server.readAtOnce("large", 1).keys == setOf(200))
+        }
+    }
+
+    /** Every turn's thread is counted from the moment it is read, while it waits for its place among the running ones too. */
+    @Test
+    fun `many turns at once in a long chat end in 503, not in an out-of-memory error`() {
+        HeapServer.recreateTables()
+        HeapServer.storeThread("thread", messages = 29, editors = 12)
+
+        HeapServer().use { server ->
+            val last = "m00028"
+            assertEquals(200, server.turn("thread", last, "CU-1"), "one alone is answered")
+            for (turns in listOf(24, 70)) {
+                val statuses = server.atOnce(turns) { server.turn("thread", last, "CU-${it % 12}") }
+                println("HEAP turns x$turns: $statuses")
+                assertNull(server.exitCode(), "out of memory: $statuses")
+                assertEquals(setOf(200, 503), statuses.keys, "$statuses")
+            }
+            assertEquals(0L to 0L, server.number("/held") to server.number("/held-threads"))
+            assertEquals(200, server.turn("thread", last, "CU-1"))
         }
     }
 }

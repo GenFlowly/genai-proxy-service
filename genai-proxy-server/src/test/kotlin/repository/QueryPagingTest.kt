@@ -69,10 +69,10 @@ class QueryPagingTest {
     )
 
     @Test
-    fun `getMessagesForConversation reads every page`() = runTest {
+    fun `opening a conversation reads every page`() = runTest {
         twoPages(messageRow("m1", 0), messageRow("m2", 1))
 
-        val messages = ConversationRepository(client, logger, mockk()).getMessagesForConversation("conv-1")
+        val messages = ConversationRepository(client, logger, mockk()).messagesToOpen("conv-1").toList()
 
         assertEquals(listOf("m1" to 0, "m2" to 1), messages.map { it.messageId to it.sequence })
     }

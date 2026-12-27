@@ -7,6 +7,8 @@ import com.genflowly.config.ConversationLimits
 import com.genflowly.config.ConversationReads
 import com.genflowly.config.ItemLimits
 import com.genflowly.config.configureRequestErrors
+import com.genflowly.models.AIConfig
+import com.genflowly.models.AIVendor
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
@@ -17,10 +19,13 @@ import com.genflowly.repository.UsageRollupRepository
 import com.genflowly.service.ContentFilter
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ItemLists
+import com.genflowly.service.orchestratorOver
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.install
 import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.bearer
+import io.ktor.server.auth.principal
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
@@ -38,7 +43,7 @@ import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 
 /**
- * GET /chat, and the lists of instructions and parts, over the real services and repositories, as [HeapServer] starts it in a JVM of its own
+ * GET /chat, the lists of instructions and parts, and a turn at an engine that takes 1.5 s, over the real services and repositories, as [HeapServer] starts it in a JVM of its own
  * with production's flags. Argument: DynamoDB Local's endpoint. `-Dunlimited` lifts the limits, to
  * measure what a read takes; `/peak` answers the most heap (KB) that survived a collection since it
  * was last asked, and starts the sampling; `/held` what the reads' budget holds.
@@ -59,6 +64,7 @@ fun main(args: Array<String>) {
     )
     val items = ItemLimits()
     val lists = ItemLists(ddb, reads, if (System.getProperty("unlimited") == null) items else items.copy(publicHeapBytes = 1L shl 40))
+    val turns = orchestratorOver(service, conversations, reads, runMs = 1_500)
     val heap = Sampler().apply { isDaemon = true; start() }
     val server = embeddedServer(Netty, port = 0) {
         configureRequestErrors()
@@ -73,6 +79,15 @@ fun main(args: Array<String>) {
             registerPartRoutes(lists.parts, mockk(), lists.instructions, mockk(relaxed = true), reads)
             get("/peak") { call.respondText(heap.peakKb().toString()) }
             get("/held") { call.respondText(reads.inUse.toString()) }
+            get("/held-threads") { call.respondText(reads.threadsInUse.toString()) }
+            authenticate("auth0") {
+                get("/api/v1/turn") {
+                    val customer = call.principal<ApiKeyPrincipal>()!!.customerId
+                    val (chat, after) = listOf("conversationId", "after").map { call.request.queryParameters[it]!! }
+                    turns.processTextGenerateStreamRequest(listOf(AIConfig(AIVendor.OPENAI, "model")), "", "", "And then?", chat, after, "REACT_APP", customer).flow.collect {}
+                    call.respondText("answered")
+                }
+            }
         }
     }.start(wait = false)
     println("PORT " + runBlocking { server.engine.resolvedConnectors().first().port })

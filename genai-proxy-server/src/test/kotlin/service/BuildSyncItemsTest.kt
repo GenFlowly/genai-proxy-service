@@ -324,7 +324,7 @@ class BuildSyncItemsTest {
         )
         val instructionId = first.instructionIds.getValue(macInstruction)
 
-        val stored = runBlocking { conversations.getMessagesForConversation(macConversation) }.single()
+        val stored = runBlocking { conversations.storedMessages(macConversation) }.single()
         assertEquals(instructionId to "1", stored.instructionId to stored.instructionVersion)
         coVerify { instructionRepo.markInstructionUsageSeenIfNew(cid, macConversation, instructionId) }
         assertEquals(instructionId, runBlocking { audit.getLocalJob(cid, "job_sync_1") }!!.fields["instructionId"]?.s())

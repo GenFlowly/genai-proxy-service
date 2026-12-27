@@ -493,11 +493,11 @@ class MemoryServiceTest {
             MemoryChange(changeId = "c3", type = MemoryChangeType.EDITED_BY_YOU, createdAt = "t"),
         )
         coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
-        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1") } returns 2
+        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") } returns 2
 
         assertTrue(service.deleteMemory("CU1", "MEM#1"))
 
-        coVerify(timeout = 2000, exactly = 1) { conversations.removeLearnedFact("CONV1", "MEM#1") }
+        coVerify(timeout = 2000, exactly = 1) { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") }
     }
 
     @Test
@@ -507,7 +507,7 @@ class MemoryServiceTest {
             MemoryChange(changeId = "c1", type = MemoryChangeType.LEARNED, createdAt = "t", conversationId = "CONV1", runId = "RUN1"),
         )
         coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
-        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1") } returns 1
+        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") } returns 1
         coEvery { memoryRepo.getRun("CU1", "RUN1") } returns inferenceRun().copy(
             operations = listOf(
                 com.genflowly.models.api.MemoryRunOperation("ADD", "MEM#1", "Prefers short answers.", "Says so", 2, "applied"),

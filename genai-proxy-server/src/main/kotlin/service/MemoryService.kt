@@ -427,7 +427,7 @@ class MemoryService(
         appScope.launch {
             conversationIds.forEach { conversationId ->
                 try {
-                    conversationService.removeLearnedFact(conversationId, memoryId)
+                    conversationService.removeLearnedFact(conversationId, memoryId, customerId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

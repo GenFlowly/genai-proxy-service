@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import io.mockk.verify
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ProjectMessage
@@ -127,7 +128,7 @@ class ConversationSpaceTest {
 
     private fun withMessages(id: String) {
         coEvery { conversationRepo.getConversationTitle(id, cust) } returns "Fix the build"
-        coEvery { conversationRepo.getMessagesForConversation(id) } returns listOf(
+        conversationRepo.opens(id, listOf(
             Message(
                 messageId = "u1", conversationId = id, text = "secret plan", client = client, role = "user",
                 customerId = cust, sequence = 0, systemPrompt = "", aiConfig = emptyList(), previousMessageId = null
@@ -138,7 +139,7 @@ class ConversationSpaceTest {
                 aiConfig = listOf(AIConfig(aiVendor = AIVendor.OPENAI, model = "gpt-5.4-nano")),
                 activityJson = """[{"type":"step.start"}]"""
             )
-        )
+        ))
     }
 
     @Test
@@ -154,7 +155,7 @@ class ConversationSpaceTest {
         assertEquals(ShareRole.OWNER, response.role)
         assertEquals(emptyList(), response.promptAndResponseList)
         assertEquals(emptyList(), response.vendorTotals)
-        coVerify(exactly = 0) { conversationRepo.getMessagesForConversation(any()) }
+        verify(exactly = 0) { conversationRepo.messagesToOpen(any()) }
     }
 
     @Test

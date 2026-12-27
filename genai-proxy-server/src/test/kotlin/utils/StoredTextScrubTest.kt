@@ -64,11 +64,11 @@ class StoredTextScrubTest {
 
     @Test
     fun `a stored document is scrubbed as text, and text that isn't JSON is masked`() {
-        val scrubbed = StoredTextScrub.json("""{"error":"bad $key","code":"TURN_AUTH","detail":"x"}""", ::parse, StoredTextScrub::error)
+        val scrubbed = StoredTextScrub.json("""{"error":"bad $key","code":"TURN_AUTH","detail":"x"}""", StoredTextScrub::error)
         val read = parse(scrubbed) as JsonObject
         assertNull(read["detail"])
         assertFalse(key in scrubbed)
-        assertFalse(key in StoredTextScrub.json("not json $key", ::parse, StoredTextScrub::activity))
-        assertEquals("""{"error":"fine","code":"X"}""", StoredTextScrub.json("""{"error":"fine","code":"X"}""", ::parse, StoredTextScrub::error))
+        assertFalse(key in StoredTextScrub.json("not json $key", StoredTextScrub::activity))
+        assertEquals("""{"error":"fine","code":"X"}""", StoredTextScrub.json("""{"error":"fine","code":"X"}""", StoredTextScrub::error))
     }
 }

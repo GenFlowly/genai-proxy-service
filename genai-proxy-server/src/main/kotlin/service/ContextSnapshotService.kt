@@ -80,15 +80,16 @@ class ContextSnapshotService(
         ContextSettings()
     }
 
-    /** The thread one turn of [conversationId] sends, within budget B (see [ContextWindowBuilder]). */
+    /** The thread one turn of [conversationId] sends, within budget B (see [ContextWindowBuilder]); [keep] hears of each message as it is read. */
     suspend fun buildWindow(
         conversationId: String,
         previousMessageId: String?,
         current: Message,
         settings: ContextSettings,
         budget: Int?,
+        keep: (Message) -> Unit = {},
     ): ContextWindow = ContextWindowBuilder(
-        loadMessage = { id -> conversations.getMessage(conversationId, id) },
+        loadMessage = { id -> conversations.getThreadMessage(conversationId, id)?.also(keep) },
         loadSnapshot = { replyId -> snapshots.get(conversationId, replyId) },
     ).build(previousMessageId, current, settings, budget)
 
@@ -190,7 +191,7 @@ class ContextSnapshotService(
             conversations.markContextSnapshot(conversationId, replyId)
             return FoldStatus.EXISTS
         }
-        suspend fun load(id: String) = read[id] ?: conversations.getMessage(conversationId, id)
+        suspend fun load(id: String) = read[id] ?: conversations.getThreadMessage(conversationId, id)
 
         val reply = load(replyId) ?: return FoldStatus.GONE
         if (reply.role != "assistant") return FoldStatus.NOT_A_REPLY

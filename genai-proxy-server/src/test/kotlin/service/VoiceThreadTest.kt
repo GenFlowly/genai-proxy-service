@@ -1,0 +1,75 @@
+package com.genflowly.service
+
+import com.genflowly.config.ConversationLimits
+import com.genflowly.config.ConversationReads
+import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.models.Message
+import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.repository.ConversationRepository
+import com.genflowly.service.VoiceSessionService.SessionInitResult
+import com.genflowly.utils.HeapWeight
+import io.mockk.clearMocks
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+
+/** A voice session keeps its thread counted among the running ones for as long as it lasts (UA-799). */
+class VoiceThreadTest {
+    private val customer = "CU-1"
+    private val messages = List(6) { i ->
+        Message(
+            messageId = "m$i", conversationId = "conv", text = "Said $i ".repeat(100), client = "voice", role = if (i % 2 == 0) "user" else "assistant", customerId = customer,
+            sequence = i, systemPrompt = "", aiConfig = emptyList(), previousMessageId = "m${i - 1}".takeIf { i > 0 },
+        )
+    }
+    private val weight = HeapWeight.ofThread(messages)
+
+    private val repository = mockk<ConversationRepository>(relaxed = true).also { it.stores("conv", messages) }
+
+    private fun service(reads: ConversationReads): VoiceSessionService {
+        val conversations = mockk<ConversationService> {
+            val real = ConversationService(repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
+            coEvery { resolveWritableConversationId(customer, any(), "conv", any(), any(), any()) } returns "conv"
+            coEvery { getLatestMessageId("conv") } returns "m5"
+            coEvery { getMessageThread(any(), any(), any()) } coAnswers { real.getMessageThread(firstArg(), secondArg(), thirdArg()) }
+        }
+        val keys = mockk<CustomerCredentialsService> { coEvery { hasCustomerApiKey(any(), any()) } returns true }
+        return VoiceSessionService(conversations, mockk(), keys, mockk<RetrievalServerClient>(), mockk(), Json, mockk(relaxed = true), reads = reads)
+    }
+
+    private suspend fun VoiceSessionService.start() =
+        initSession(customer, """{"type":"session.init","aiConfig":{"aiVendor":"OPENAI","model":"gpt-realtime"},"conversationId":"conv"}""")
+
+    @Test
+    fun `the thread is held until the session ends`() = runBlocking<Unit> {
+        val reads = ConversationReads()
+        val session = assertIs<SessionInitResult.Ready>(service(reads).start()).session
+        assertEquals(6, session.upstreamInit.getValue("conversation_history").jsonArray.size)
+        assertEquals(weight to 0L, reads.threadsInUse to reads.inUse)
+        session.threadHold.close()
+        assertEquals(0L, reads.threadsInUse)
+    }
+
+    @Test
+    fun `without room for it the session is told to try again, and one that never fits that the chat is full`() = runBlocking<Unit> {
+        val busy = ConversationReads(ConversationLimits(threadBudgetBytes = 3 * weight, wait = 20.milliseconds))
+        val others = busy.holdThread(customer, weight)
+        assertEquals(GeneralMessage.SERVER_BUSY, assertIs<SessionInitResult.Rejected>(service(busy).start()).message)
+        others.close()
+        assertIs<SessionInitResult.Ready>(service(busy).start())
+
+        clearMocks(repository, answers = false)
+        val small = ConversationReads(ConversationLimits(threadBudgetBytes = weight))
+        assertEquals(ConversationMessage.CONVERSATION_FULL, assertIs<SessionInitResult.Rejected>(service(small).start()).message)
+        coVerify(atMost = 4) { repository.getThreadMessage("conv", any()) }
+        assertEquals(0L to 0L, small.threadsInUse to small.inUse)
+    }
+}

@@ -120,6 +120,9 @@ class HeapServer(vararg options: String) : AutoCloseable {
         0
     }
 
+    /** A turn of [customerId] in [conversationId] after [after]: its status once it ran. */
+    fun turn(conversationId: String, after: String, customerId: String): Int = get("turn?conversationId=$conversationId&after=$after", 0, customerId)
+
     /** How many of [readers] customers' reads at once ended in each status. */
     fun readAtOnce(conversationId: String, readers: Int, holdMs: Long = 0): Map<Int, Int> = atOnce(readers) { read(conversationId, holdMs, "CU-$it") }
 
@@ -138,6 +141,24 @@ class HeapServer(vararg options: String) : AutoCloseable {
     }
 
     companion object {
+        /** A chat of [messages] of 200 KB in one line, that CU-0 up to CU-[editors] may write in. */
+        fun storeThread(id: String, messages: Int, editors: Int) = runBlocking {
+            val logger = KotlinLogging.logger("HeapServer")
+            val conversations = ConversationRepository(DynamoDbLocal.client, logger, mockk(relaxed = true))
+            conversations.createConversation(Conversation(conversationId = id, customerId = "CU-ada", client = "REACT_APP"))
+            repeat(editors) { ShareRepository(DynamoDbLocal.client, logger).shareConversationWithCustomer(id, "CU-$it", "CU-ada", ShareRole.EDIT) }
+            repeat(messages) { i ->
+                conversations.createMessage(
+                    Message(
+                        messageId = "m%05d".format(i), conversationId = id, text = Content.LATIN.make(200_000), client = "REACT_APP", role = if (i % 2 == 0) "user" else "assistant",
+                        customerId = "CU-ada", sequence = i, systemPrompt = "", aiConfig = emptyList(), previousMessageId = if (i == 0) null else "m%05d".format(i - 1),
+                        createdAt = Instant.now().toString(),
+                    ),
+                    preserveCreatedAt = true,
+                )
+            }
+        }
+
         fun recreateTables() =
             DynamoDbLocal.recreate(CONVERSATION_TABLE, MESSAGE_TABLE, SHARED_CONVERSATIONS_TABLE, CUSTOMER_PROFILE_TABLE, CUSTOMER_BLOCKS_TABLE)
     }

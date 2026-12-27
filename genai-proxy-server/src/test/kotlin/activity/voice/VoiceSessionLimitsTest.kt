@@ -16,11 +16,15 @@ import io.ktor.server.testing.testApplication
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
+import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** The voice relay's WebSocket takes frames up to the configured size, and session.init up to its own cap. */
@@ -59,5 +63,23 @@ class VoiceSessionLimitsTest {
         }
         assertTrue("\"code\":\"REQUEST_TOO_LARGE\"" in reply.orEmpty(), reply)
         coVerify(exactly = 0) { voice.initSession(any(), any()) }
+    }
+
+    @Test
+    fun `a session gives its thread's room back however it ends`() {
+        val session = mockk<VoiceSessionService.VoiceSession>(relaxed = true)
+        for (relay in listOf<suspend () -> Unit>({}, { error("the engine is gone") })) {
+            val released = CompletableDeferred<Unit>()
+            every { session.threadHold } returns AutoCloseable { released.complete(Unit) }
+            coEvery { voice.initSession("CU-1", any()) } returns VoiceSessionService.SessionInitResult.Ready(session)
+            coEvery { voice.connectUpstream("CU-1", any()) } coAnswers { assertFalse(released.isCompleted, "held while it runs"); relay() }
+            testApplication {
+                app(maxFrameBytes = 256 * 1024)
+                createClient { install(ClientWebSockets) }.webSocket(Routes.VOICE_SESSION, request = { headers.append("Authorization", "Bearer gfy_test") }) {
+                    send(Frame.Text("""{"type":"session.init"}"""))
+                    withTimeout(10_000) { released.await() }
+                }
+            }
+        }
     }
 }

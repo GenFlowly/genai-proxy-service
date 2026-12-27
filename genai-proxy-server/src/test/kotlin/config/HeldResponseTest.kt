@@ -95,6 +95,7 @@ class HeldResponseTest {
 
     @Test
     fun `a client that takes nothing for too long loses its share while still connected`() = runBlocking<Unit> {
-        stalled("/impatient").use { awaitReleased() }
+        // Sooner than the 10 s after which the server drops a connection that takes nothing.
+        stalled("/impatient").use { withTimeout(5.seconds) { awaitReleased() } }
     }
 }

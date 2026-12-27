@@ -1,5 +1,6 @@
 package com.genflowly.activity
 
+import com.genflowly.service.opens
 import com.genflowly.activity.conversation.registerGetConversationRoutes
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
@@ -52,7 +53,7 @@ class PublicConversationRoutesTest {
     private fun stubPublic(conv: String) {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { shareRepo.getConversationShare(conv, "PUBLIC") } returns ShareRole.VIEW
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns listOf(
+        conversationRepo.opens(conv, listOf(
             Message(
                 messageId = "u1", conversationId = conv, text = "my results", client = "REACT_APP", role = "user", customerId = owner,
                 sequence = 1, systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, instructionId = "INS-PRIVATE",
@@ -63,7 +64,7 @@ class PublicConversationRoutesTest {
                 sequence = 2, systemPrompt = "", aiConfig = listOf(AIConfig(AIVendor.OPENAI, "gpt-4o")), previousMessageId = "u1",
                 inputTokens = 12, costUsd = 0.4,
             ),
-        )
+        ))
     }
 
     @Test

@@ -8,6 +8,7 @@ import com.genflowly.models.isImageAttachmentMediaType
 import com.genflowly.models.isPdfAttachmentMediaType
 import com.genflowly.models.normalizeAttachmentMediaType
 import com.genflowly.utils.SourceRedaction
+import com.genflowly.utils.StoredJson
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -163,6 +164,28 @@ fun historyToolCalls(json: String?): List<HistoryToolCall> {
             }
     }.getOrElse { emptyList() }
 }
+
+/**
+ * The message as a thread keeps it: its activity log cut to the tool calls [historyToolCalls] reads, its
+ * sources to the fields [historySources] and a snapshot's fold name. The logs of a research chat are most
+ * of what it stores and a small part of what it sends.
+ */
+fun Message.forThread(): Message = copy(
+    activityJson = activityJson?.let { log -> StoredJson.rewritten(log) { events -> JsonArray((events as? JsonArray).orEmpty().mapNotNull(::toolCallsOf)) } },
+    webSourcesJson = webSourcesJson?.let { list -> StoredJson.rewritten(list) { sources -> JsonArray((sources as? JsonArray).orEmpty().mapNotNull(::namesOf)) } },
+)
+
+private fun toolCallsOf(event: JsonElement): JsonObject? {
+    val step = (event as? JsonObject)?.takeIf { it.text("type") == "step.end" && it.text("kind") == "tools" } ?: return null
+    val calls = (step["calls"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map { call ->
+        val query = (call["args"] as? JsonObject)?.get("query") as? JsonPrimitive
+        JsonObject(call.filterKeys { it == "name" || it == "mode" } + query?.let { mapOf("args" to JsonObject(mapOf("query" to it))) }.orEmpty())
+    }
+    return JsonObject(step.filterKeys { it == "type" || it == "kind" } + ("calls" to JsonArray(calls)))
+}
+
+private fun namesOf(source: JsonElement): JsonObject? =
+    (source as? JsonObject)?.let { JsonObject(it.filterKeys { key -> key in setOf("index", "title", "url", "origin") }) }
 
 /** Activity call modes of a call that never ran (activity/schema.py CALL_MODES). */
 private val NOT_RUN_CALL_MODES = setOf("skip", "exhausted")

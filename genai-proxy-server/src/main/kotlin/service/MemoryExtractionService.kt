@@ -176,7 +176,7 @@ class MemoryExtractionService(
         expectedResponses: Int?,
     ) {
         val settled = try {
-            conversationService.getTurnResponses(conversationId, turnMessageId)
+            conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
                 .firstOrNull { it.messageId != responseMessageId && it.learnedFactsJson != null }
         } catch (e: Exception) {
             null
@@ -303,7 +303,7 @@ class MemoryExtractionService(
     ) {
         // Nothing learned: every response of the turn gets the marker, except
         // ones a sibling already settled with real facts
-        suspend fun markNothingLearned() = settleTurn(conversationId, turnMessageId, responseMessageId, factsJson = null)
+        suspend fun markNothingLearned() = settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson = null)
         // Terminal skip: the outcome is settled — stop client polling and
         // drain the pending row so the reconciler never retries it.
         suspend fun terminalSkip(reason: String, detail: String = "") {
@@ -329,7 +329,7 @@ class MemoryExtractionService(
             // threshold. Per response (older callers): the chain from the
             // latest message, as before.
             val turnResponses = if (turnMessageId != null) {
-                conversationService.getTurnResponses(conversationId, turnMessageId)
+                conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
             } else emptyList()
             val threadHead = turnMessageId ?: conversationService.getLatestMessageId(conversationId)
             if (threadHead == null) { terminalSkip("empty"); return }
@@ -420,7 +420,7 @@ class MemoryExtractionService(
                     val factsJson = json.encodeToString(outcome.added.map {
                         LearnedFactView(it.memoryId, it.text, kind = it.kind.name, runId = outcome.runId)
                     })
-                    settleTurn(conversationId, turnMessageId, responseMessageId, factsJson)
+                    settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson)
                 }
                 memoryRepository.finalizeConversationExtraction(customerId, conversationId, messageCount)
                 deletePending(customerId, conversationId)
@@ -477,7 +477,7 @@ class MemoryExtractionService(
         responseMessageId: String?,
         turnMessageId: String? = null,
     ) {
-        settleTurn(conversationId, turnMessageId, responseMessageId, factsJson = null)
+        settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson = null)
         deletePending(customerId, conversationId)
     }
 
@@ -489,6 +489,7 @@ class MemoryExtractionService(
      * response that finished after the run shows the same list.
      */
     private suspend fun settleTurn(
+        customerId: String,
         conversationId: String,
         turnMessageId: String?,
         responseMessageId: String?,
@@ -496,7 +497,7 @@ class MemoryExtractionService(
     ) {
         val responses = if (turnMessageId != null) {
             try {
-                conversationService.getTurnResponses(conversationId, turnMessageId)
+                conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
             } catch (e: Exception) {
                 logger.warn("Could not list the responses of turn $turnMessageId: ${e.message}")
                 emptyList()
@@ -533,7 +534,7 @@ class MemoryExtractionService(
             if (!inFlight) return@repeat
             delay(OWNER_WAIT_INTERVAL_MS)
         }
-        settleTurn(conversationId, turnMessageId, responseMessageId, factsJson = null)
+        settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson = null)
     }
 
     private suspend fun writeLearnedFacts(conversationId: String, messageId: String, factsJson: String) {

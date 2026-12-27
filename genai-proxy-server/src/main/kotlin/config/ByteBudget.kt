@@ -15,8 +15,11 @@ open class ByteBudget(private val capacity: Long, private val perClient: Long) {
 
     fun inUseBy(client: String): Long = byClient[client] ?: 0L
 
-    /** Takes [bytes] for [client] when they fit both its share and the whole; false otherwise. */
-    fun tryReserve(client: String, bytes: Long): Boolean {
+    /** Whether [client]'s own share has no room for [bytes] more, whatever the others hold. */
+    fun isOwnShareFull(client: String, bytes: Long): Boolean = inUseBy(client) + bytes > perClient
+
+    /** Takes [bytes] for [client] when they fit both its share and the first [most] of the whole; false otherwise. */
+    fun tryReserve(client: String, bytes: Long, most: Long = capacity): Boolean {
         var taken = false
         byClient.compute(client) { _, current ->
             val mine = current ?: 0L
@@ -28,7 +31,7 @@ open class ByteBudget(private val capacity: Long, private val perClient: Long) {
         if (!taken) return false
         while (true) {
             val total = used.get()
-            if (total + bytes > capacity) {
+            if (total + bytes > minOf(most, capacity)) {
                 releaseClient(client, bytes)
                 return false
             }

@@ -2,7 +2,7 @@ package com.genflowly.utils
 
 import com.genflowly.config.ConversationLimits
 import com.genflowly.config.ConversationReads
-import com.genflowly.heap.Content
+import com.genflowly.models.Message
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -24,29 +24,39 @@ class HeapWeightTest {
     }
 
     @Test
-    fun `a JSON log costs the objects it parses into, and only a log does`() {
+    fun `text that is parsed costs its objects too, but for the punctuation inside its strings`() {
         val dense = "[" + "0,".repeat(50_000) + "0]"
         // Measured: 2.73 MB of this took 102 MiB, 39 bytes a character.
-        assertTrue(weight("activityJson", dense) in 39.0..60.0, "${weight("activityJson", dense)}")
-        assertTrue(weight("text", dense) < 3.0)
-        val objects = "[" + "{},".repeat(50_000) + "{}]"
-        assertTrue(weight("activityJson", objects) > 80.0)
+        assertTrue(HeapWeight.ofText(dense, parsed = true).toDouble() / dense.length in 39.0..60.0)
+        assertTrue(HeapWeight.ofText("[" + "{},".repeat(50_000) + "{}]", parsed = true) > 80 * 150_000)
+        val prose = "[\"" + "a, b: {c} [d] \\\" e, ".repeat(5_000) + "\"]"
+        assertTrue(HeapWeight.ofText(prose, parsed = true).toDouble() / prose.length < 4.0)
     }
 
-    @Test
-    fun `punctuation inside a log's strings is text`() {
-        val prose = "a, b: {c} [d] \\\" e, ".repeat(5_000)
-        assertTrue(weight("activityJson", "[\"$prose\"]") < 4.0, "${weight("activityJson", "[\"$prose\"]")}")
-    }
+    private fun message(text: String = "", activityJson: String? = null) = Message(
+        messageId = "m", conversationId = "c", text = text, client = "REACT_APP", role = "assistant", customerId = "CU-1", systemPrompt = "",
+        aiConfig = emptyList(), previousMessageId = null, activityJson = activityJson,
+    )
 
     @Test
-    fun `a conversation that still takes turns can always be opened`() {
-        val limits = ConversationLimits()
-        for ((attribute, content) in listOf("text" to Content.TEXT, "text" to Content.LATIN, "activityJson" to Content.LOG)) {
-            val value = content.make(200_000)
-            val weight = HeapWeight.ofRow(row(attribute, value)).toDouble() / value.toByteArray().size * limits.storedBytes
-            assertTrue(weight < limits.readHeapBytes, "$content: ${weight / 1024 / 1024} MiB")
+    fun `a stored log costs its text, since nothing that is kept holds its objects`() {
+        val dense = "[" + "0,".repeat(50_000) + "0]"
+        assertTrue(weight("activityJson", dense) < 3.0)
+        assertTrue(HeapWeight.ofOpened(message(activityJson = dense)) < 3 * dense.length)
+        for (fixture in ActivityFixtures.all) {
+            val rewritten = StoredJson.rewritten(fixture.activityJson, StoredTextScrub::activity)!!
+            val opened = HeapWeight.ofOpened(message(activityJson = rewritten)) - HeapWeight.ofOpened(message())
+            assertTrue(opened < 4 * fixture.activityJson.length, "${fixture.name}: $opened of ${fixture.activityJson.length}")
         }
+    }
+
+    @Test
+    fun `a conversation that takes a turn weighs at most three quarters of what may be opened`() {
+        for (limits in listOf(ConversationLimits(), ConversationLimits(readHeapBytes = 1 shl 20), ConversationLimits(storedBytes = 1L shl 40)))
+            assertTrue(limits.turnBytes * HeapWeight.OPENED_PER_STORED_BYTE <= limits.readHeapBytes * 3 / 4, "$limits")
+        val limits = ConversationLimits()
+        assertEquals(limits.storedBytes, limits.turnBytes, "the default isn't lowered by the rule")
+        assertEquals(1000L, ConversationLimits(storedBytes = 1000).turnBytes)
         assertTrue(limits.readHeapBytes + ConversationReads.PAGE_HEAP_BYTES <= limits.clientBudgetBytes, "one client's share fits the largest")
         assertTrue(2 * limits.clientBudgetBytes <= limits.budgetBytes, "and the whole fits two, so public links leave room for a customer")
     }

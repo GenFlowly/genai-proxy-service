@@ -36,6 +36,7 @@ class CreateGenerationAgentTest {
     fun `creates a 1-node GENERATION graph owned by the caller`() = runTest {
         coEvery { instructionRepo.getLatestInstructionVersion("INS1") } returns 2
         coEvery { instructionRepo.getInstruction("INS1", 2) } returns instruction
+        coEvery { instructionRepo.nameOf("INS1", any()) } returns "Prompt"
 
         val response = service.createGenerationAgent(
             "CU1",

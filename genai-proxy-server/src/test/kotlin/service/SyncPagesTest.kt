@@ -17,6 +17,8 @@ import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.config.ConversationLimits
 import com.genflowly.config.ConversationReads
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.Conversation
@@ -41,6 +43,7 @@ import com.genflowly.repository.MemoryOpLog
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SyncChangeRepository
+import com.genflowly.utils.HeapWeight
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
@@ -51,10 +54,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -321,9 +327,10 @@ class SyncPagesTest {
         repeat(5) { agent("GRP-$it", size = 10, instruction = "INS-1") }
 
         reads.leased("mac") {
-            assertEquals(5, sync.pull(ada, null, 200).rows("agents").size)
-            val beside = reads.inUse - limits.pullPageHeapBytes - ConversationReads.PAGE_HEAP_BYTES
-            assertTrue(beside < 10_000, "$beside bytes held beside the page")
+            val page = sync.pull(ada, null, 200)
+            assertEquals(5, page.rows("agents").size)
+            val beside = reads.inUse - HeapWeight.ofJson(page)
+            assertTrue(beside < 20_000, "$beside bytes held beside the page")
         }
     }
 
@@ -386,7 +393,7 @@ class SyncPagesTest {
         graphs.createCustomerGraphNode(ada, "NOD-c", "CODING_AGENT", "C", """{"instruction_id":"INS-huge-2"}""")
         graphs.createCustomerGraph(ada, "GRP-huge", "Huge", isDefault = false, nodeIds = listOf("NOD-a", "NOD-b", "NOD-c"), edges = """{"edges":[]}""", entryPoint = "NOD-a", category = "CODE")
         agent("GRP-ok", size = 10)
-        val tight = ConversationReads(limits.copy(readHeapBytes = 9 * mib + 2 * mib))
+        val tight = ConversationReads(limits.copy(readHeapBytes = 4 * mib))
         val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, tight)
         val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, tight), projects, mockk(), mockk(), graphs, agents, specs, sequence)
 
@@ -394,6 +401,45 @@ class SyncPagesTest {
 
         assertEquals(listOf("GRP-ok"), page.rows("agents").map { it.field("id") })
         assertEquals(0L, tight.inUse)
+    }
+
+    @Test
+    fun `an agent has the same room on a page that has grown large`() = runBlocking<Unit> {
+        val roomy = ConversationReads(limits.copy(pullPageHeapBytes = 14 * mib))
+        val ids = List(14) { i -> "GRP-%02d".format(i).also { instruction("INS-$i", size = 390_000); agent(it, size = 10, instruction = "INS-$i") } }
+        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, roomy)
+        val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, roomy), projects, mockk(), mockk(), graphs, agents, specs, sequence)
+
+        val page = roomy.leased("mac") { sync.pull(ada, null, 200).also { assertTrue(roomy.inUse > roomy.limits.readHeapBytes / 2, "${roomy.inUse}") } }
+
+        assertEquals(ids, page.rows("agents").map { it.field("id") })
+        assertEquals(0L, roomy.inUse)
+    }
+
+    @Test
+    fun `a pull waits for its account's share like any other read`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val busy = ConversationReads(limits.copy(wait = 20.milliseconds))
+        val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, busy), projects, mockk(), mockk(), graphs, agents, specs, sequence)
+        val held = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val another = launch { busy.leased(ada) { busy.current()!!.hold(limits.clientBudgetBytes); held.complete(Unit); done.await() } }
+        held.await()
+        assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { sync.pull(ada, null, 200) }.serverMessage)
+        assertEquals(emptyList(), sync.pull(bob, null, 200).rows("messages"))
+        done.complete(Unit)
+        another.join()
+        assertEquals(1, sync.pull(ada, null, 200).rows("messages").size)
+    }
+
+    @Test
+    fun `a pull with nothing new holds one page of the reads' budget`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (_, cursor) = pullAll()
+        reads.leased("mac") {
+            assertEquals(emptyList(), sync.pull(ada, cursor, 200).rows("conversations"))
+            assertTrue(reads.inUse <= ConversationReads.PAGE_HEAP_BYTES, "${reads.inUse}")
+        }
     }
 
     @Test

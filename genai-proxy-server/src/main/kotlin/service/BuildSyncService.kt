@@ -26,6 +26,7 @@ import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.ServerMessage
@@ -883,8 +884,8 @@ class BuildSyncService(
                     context.reject(MESSAGES, id, SyncMessage.SYNC_UNKNOWN_CONVERSATION); iterator.remove(); progress = true; continue
                 }
                 if (id in thread.sequences) { iterator.remove(); progress = true; continue }
-                val bytes = row.toString().length
-                if (thread.full || thread.storedBytes + bytes > reads.limits.storedBytes) {
+                val bytes = row.toString().toByteArray().size
+                if (thread.full || thread.storedBytes + bytes > reads.limits.turnBytes) {
                     thread.full = true
                     context.reject(MESSAGES, id, SyncMessage.SYNC_CONVERSATION_FULL); iterator.remove(); progress = true; continue
                 }
@@ -1030,8 +1031,21 @@ class BuildSyncService(
 
     // ─── Pull ─────────────────────────────────────────────────────────────────
 
-    /** Inside a conversation too large for one page: its messages up to [message] were answered. */
-    private data class Position(val conversation: String, val message: String)
+    /**
+     * Inside a conversation too large for one page: its messages up to [message] were answered, read since its row was at
+     * [version] ([Versions]). One added since can sort before [message], so the conversation is read again once its row has another.
+     */
+    private data class Position(val conversation: String, val message: String, val version: String?)
+
+    /** How a feed tells that a conversation changed: what [of] its row grows with every message, and which messages are [after] one. */
+    private class Versions(val of: (Map<String, AttributeValue>) -> String?, val after: (Message, String) -> Boolean)
+
+    private val numbered = Versions({ it.seq()?.toString() }) { message, version -> (message.syncSeq ?: -1) > version.toLong() }
+    private val timed = Versions({ it["updatedAt"]?.s() }) { message, version ->
+        message.time()?.isAfter(Instant.parse(version).minus(CHAT_MESSAGE_GRACE)) == true
+    }
+    /** For a history: whatever changes while it is read comes again as a change. */
+    private val unversioned = Versions({ null }) { _, _ -> true }
 
     /**
      * Where the numbered Build feed stands: read up to [seq] and, on the way through a page's worth
@@ -1073,10 +1087,12 @@ class BuildSyncService(
         ) : Cursor()
         /**
          * Every later pull: the Build rows numbered after [feed] and, with a watermark, the Chat rows
-         * changed after [since]; [key] and [at] continue a Chat page, [items] the Chat projects after the last one.
+         * changed after [since]; [key] and [at] continue a Chat page, [items] the Chat projects after the last one,
+         * which began to be read at [projectsAt].
          */
         data class Changes(
             val feed: Feed, val since: Instant?, val key: Map<String, String>? = null, val at: Position? = null, val items: ItemsAt? = null,
+            val projectsAt: Instant? = null,
             override val memories: Memories = Memories(),
         ) : Cursor()
 
@@ -1088,13 +1104,13 @@ class BuildSyncService(
     }
 
     private fun encode(cursor: Cursor): String {
-        fun MutableMap<String, String>.position(at: Position?, conversation: String, message: String) {
-            if (at != null) { put(conversation, at.conversation); put(message, at.message) }
+        fun MutableMap<String, String>.position(at: Position?, conversation: String, message: String, version: String) {
+            if (at != null) { put(conversation, at.conversation); put(message, at.message); at.version?.let { put(version, it) } }
         }
         fun MutableMap<String, String>.feed(feed: Feed) {
             put(SEQ, feed.seq.toString())
             feed.floor?.let { put(FLOOR, it.toString()) }
-            position(feed.at, FEED_AT_CONVERSATION, FEED_AT_MESSAGE)
+            position(feed.at, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, FEED_AT_VERSION)
         }
         // A history with neither a key nor a position hasn't begun its conversations, so its items' end is spelled out.
         fun MutableMap<String, String>.items(items: ItemsAt?, begun: Boolean) {
@@ -1104,16 +1120,17 @@ class BuildSyncService(
             when (cursor) {
                 is Cursor.History -> {
                     put(PHASE, HISTORY); put(SEQ, cursor.seq.toString()); items(cursor.items, cursor.key != null || cursor.at != null)
-                    position(cursor.at, AT_CONVERSATION, AT_MESSAGE); putAll(cursor.key.orEmpty())
+                    position(cursor.at, AT_CONVERSATION, AT_MESSAGE, AT_VERSION); putAll(cursor.key.orEmpty())
                 }
                 is Cursor.ChatHistory -> {
                     put(PHASE, CHAT); feed(cursor.feed); cursor.since?.let { put(CHAT_SINCE, it.toString()) }
                     items(cursor.items, cursor.key != null || cursor.at != null)
-                    position(cursor.at, AT_CONVERSATION, AT_MESSAGE); putAll(cursor.key.orEmpty())
+                    position(cursor.at, AT_CONVERSATION, AT_MESSAGE, AT_VERSION); putAll(cursor.key.orEmpty())
                 }
                 is Cursor.Changes -> {
                     put(PHASE, CHANGES); feed(cursor.feed); cursor.since?.let { put(CHAT_SINCE, it.toString()) }; items(cursor.items, begun = true)
-                    position(cursor.at, AT_CONVERSATION, AT_MESSAGE); putAll(cursor.key.orEmpty())
+                    cursor.projectsAt?.let { put(CHAT_PROJECTS_AT, it.toString()) }
+                    position(cursor.at, AT_CONVERSATION, AT_MESSAGE, AT_VERSION); putAll(cursor.key.orEmpty())
                 }
             }
             if (cursor.memories.sent) put(MEMORIES, "1")
@@ -1135,17 +1152,18 @@ class BuildSyncService(
             invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         }
         val seq = values[SEQ]?.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
-        val watermark = values[CHAT_SINCE]?.let { runCatching { Instant.parse(it) }.getOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
+        fun instant(field: String): Instant? = values[field]?.let { runCatching { Instant.parse(it) }.getOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
+        val watermark = instant(CHAT_SINCE)
         val memories = Memories(
             sent = values[MEMORIES] == "1",
             at = values[MEMORIES_AT]?.also { if (!it.startsWith(MEMORY_ITEM_PREFIX) || it.length > MAX_ID_CHARS) invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
         )
-        fun position(conversation: String, message: String): Position? =
-            values[conversation]?.let { c -> values[message]?.let { m -> Position(c, m) } ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
-        val at = position(AT_CONVERSATION, AT_MESSAGE)
+        fun position(conversation: String, message: String, version: String?): Position? =
+            values[conversation]?.let { c -> values[message]?.let { m -> Position(c, m, version) } ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
+        val at = position(AT_CONVERSATION, AT_MESSAGE, instant(AT_VERSION)?.let { values[AT_VERSION] })
         val feed = Feed(
             seq, values[FLOOR]?.let { it.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
-            position(FEED_AT_CONVERSATION, FEED_AT_MESSAGE),
+            position(FEED_AT_CONVERSATION, FEED_AT_MESSAGE, values[FEED_AT_VERSION]?.let { it.toLongOrNull()?.toString() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }),
         )
         val key = (values - CURSOR_FIELDS).takeIf { it.isNotEmpty() }
         // A history's cursor from before items were paged has a key or a position, and its first page carried them all.
@@ -1163,7 +1181,7 @@ class BuildSyncService(
             }
             CHAT -> Cursor.ChatHistory(feed, key, watermark, at, items, memories)
             CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(feed, memories = memories)
-                else Cursor.Changes(feed, watermark, key, at, items.takeIf { ITEMS in values }, memories)
+                else Cursor.Changes(feed, watermark, key, at, items.takeIf { ITEMS in values }, instant(CHAT_PROJECTS_AT), memories)
             else -> invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         }
     }
@@ -1173,7 +1191,8 @@ class BuildSyncService(
      * them as one page holds ([com.genflowly.config.ConversationLimits]) and at most [limit]
      * conversations a space, with the cursor to continue from. A conversation too large for a page
      * comes over several, its messages in id order: a Mac inserts each message once, whatever the
-     * page it came in. Run it inside [ConversationReads.leased] and answer there. Build alone is the
+     * page it came in. The page counts what it gathers ([ConversationReads.gather]); run it inside
+     * [ConversationReads.leased] and answer there. Build alone is the
      * 0.4.x pull, rows as before; Chat rows come only when asked for, and the memory operations
      * ([kinds]) likewise: the whole state as CREATEs the first time, then the operations numbered
      * after the cursor.
@@ -1186,13 +1205,12 @@ class BuildSyncService(
         settingsHash: String? = null,
         spaces: Set<Space> = setOf(Space.BUILD),
         kinds: Set<SyncKind> = emptySet(),
-    ): JsonObject {
+    ): JsonObject = reads.gather(customerId, tooLarge = { ConversationRefusedException.tooLarge() }) { gathering ->
         val chat = Space.CHAT in spaces
         val start = decode(customerId, since, chat) ?: Cursor.History(sequence.current(customerId))
-        val out = PullPage(customerId)
+        val out = PullPage(customerId, gathering)
         val ops = SyncKind.MEMORY_OPS in kinds && memorySync != null
         out.includeMemoryOps = ops
-        reads.current()?.add(reads.limits.pullPageHeapBytes + ConversationReads.PAGE_HEAP_BYTES)
         val memoryHistory = ops && !start.memories.sent
         // Read before the memories: one that changes after them has a later number, and comes with the next pull.
         val upper = if (start is Cursor.History) start.seq else sequence.current(customerId)
@@ -1206,7 +1224,7 @@ class BuildSyncService(
             page(customerId, start, upper, limit, chat, ops && !memoryHistory, out)
         }
         settings(customerId)?.takeIf { it["hash"]?.let { h -> (h as JsonPrimitive).content } != settingsHash }?.let { out.settings(it) }
-        return out.toJson(encode(next.with(memories)))
+        out.toJson(encode(next.with(memories)))
     }
 
     private suspend fun page(customerId: String, cursor: Cursor, upper: Long, limit: Int, chat: Boolean, memoryOps: Boolean, out: PullPage): Cursor = when (cursor) {
@@ -1217,7 +1235,7 @@ class BuildSyncService(
                 cursor.copy(items = items)
             } else {
                 val page = conversations.listBuildRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit)
-                val stop = out.fill(page.rows, Space.BUILD, cursor.at) { true }
+                val stop = out.fill(page.rows, Space.BUILD, cursor.at, unversioned) { true }
                 val nextKey = page.keyAt(stop, cursor.key)
                 val chatHistory = Cursor.ChatHistory(Feed(cursor.seq))
                 when {
@@ -1270,7 +1288,7 @@ class BuildSyncService(
         }
         val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end, limit)
         val stop = out.fill(
-            page.rows, Space.BUILD, feed.at,
+            page.rows, Space.BUILD, feed.at, numbered,
             before = { row -> itemsTo((row.seq() ?: feed.seq) - 1) }, after = { row -> sent = maxOf(sent, row.seq() ?: sent) },
         ) { (it.syncSeq ?: -1) > feed.messagesAfter }
         val last = if (page.nextKey != null) page.rows.lastOrNull()?.seq() ?: feed.seq else items.end
@@ -1310,7 +1328,7 @@ class BuildSyncService(
             return cursor.copy(since = since, items = items)
         }
         val page = conversations.listChatRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit, since = null)
-        val stop = out.fill(page.rows, Space.CHAT, cursor.at) { true }
+        val stop = out.fill(page.rows, Space.CHAT, cursor.at, unversioned) { true }
         val nextKey = page.keyAt(stop, cursor.key)
         out.hasMore = stop != null || nextKey != null
         return if (out.hasMore) Cursor.ChatHistory(cursor.feed, nextKey, since, stop?.at, items = null) else Cursor.Changes(cursor.feed, since)
@@ -1319,15 +1337,15 @@ class BuildSyncService(
     /**
      * One page of the Chat rows changed after [since], oldest first from the cursor's key: each conversation
      * (a tombstone once archived) with its messages written after the watermark less
-     * [CHAT_MESSAGE_GRACE], and after the last of them the projects. The watermark moves to the pull's
-     * time less [CHAT_WATERMARK_LAG] once all of them went, never back: the projects are read on the
-     * pull that moves it, or one renamed on the way through several pages would be passed over.
+     * [CHAT_MESSAGE_GRACE], and after the last of them the projects. The watermark moves to the time
+     * the projects began to be read less [CHAT_WATERMARK_LAG] once all of them went, never back: one
+     * renamed on the way through several pages of them comes with the next pull.
      */
     private suspend fun chatChanges(customerId: String, cursor: Cursor.Changes, since: Instant, limit: Int, out: PullPage): Cursor {
-        val now = clock()
+        val projectsAt = cursor.projectsAt ?: clock()
         val page = conversations.listChatRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit, since = indexBound(since))
         val messagesAfter = since.minus(CHAT_MESSAGE_GRACE)
-        val stop = out.fill(page.rows, Space.CHAT, cursor.at, changed = { it.time("updatedAt")?.isAfter(since) == true }) {
+        val stop = out.fill(page.rows, Space.CHAT, cursor.at, timed, changed = { it.time("updatedAt")?.isAfter(since) == true }) {
             it.time()?.isAfter(messagesAfter) == true
         }
         val nextKey = page.keyAt(stop, cursor.key)
@@ -1336,9 +1354,9 @@ class BuildSyncService(
             return cursor.copy(key = nextKey, at = stop?.at)
         }
         val items = out.projects(Space.CHAT, cursor.items?.id.orEmpty()) { it.time("updatedAt")?.isAfter(since) == true }
-            ?: return cursor.copy(since = maxOf(since, now.minus(CHAT_WATERMARK_LAG)), key = null, at = null, items = null)
+            ?: return cursor.copy(since = maxOf(since, projectsAt.minus(CHAT_WATERMARK_LAG)), key = null, at = null, items = null, projectsAt = null)
         out.hasMore = true
-        return cursor.copy(key = page.keys.lastOrNull()?.encoded() ?: cursor.key, at = null, items = items)
+        return cursor.copy(key = page.keys.lastOrNull()?.encoded() ?: cursor.key, at = null, items = items, projectsAt = projectsAt)
     }
 
     /**
@@ -1404,34 +1422,35 @@ class BuildSyncService(
     }
 
     /**
-     * The agent as the account's Mac keeps it; null, and the Mac goes without it, when it can't be
-     * exported. The page counts it, so the lease is left as it was.
+     * The agent as the account's Mac keeps it; null, and the Mac goes without it, when it can't be exported or
+     * its texts take more than half of what one answer may: whatever page it comes to has room for the
+     * other half, so one agent never keeps a pull from ending.
      */
-    private suspend fun specOf(customerId: String, graphId: String): JsonObject? {
-        val lease = reads.current()
-        val before = lease?.held ?: 0
-        return try {
-            agentSpecs.export(customerId, graphId)
+    private suspend fun specOf(customerId: String, graphId: String, gathering: ConversationReads.Gathering): JsonObject? {
+        val spec = try {
+            gathering.aside(reads.limits.readHeapBytes / 2) { agentSpecs.export(customerId, graphId, gathering) }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: ConversationReads.OutOfRoom) {
             throw e
         } catch (e: Exception) {
             if (e.refusal()?.retryAfterSeconds != null) throw e
             logger.warn { "Build sync: agent $graphId goes to no Mac, its export failed: ${e.javaClass.simpleName}" }
-            null
-        } finally {
-            lease?.settle(before)
+            return null
         }
+        if (spec == null) logger.warn { "Build sync: agent $graphId goes to no Mac, it is too large" }
+        return spec
     }
 
     /** Where a full page stopped in the rows it was given: before row [index], or inside its messages at [at]. */
     private class Stop(val index: Int, val at: Position?)
 
     /**
-     * One pull's answer for [customerId]'s Mac as it is gathered. The lease holds one page's room from
-     * the start; one item more than fills it (an agent with the texts of its instructions, an
-     * instruction with the parts it places) is held on top.
+     * One pull's answer for [customerId]'s Mac as [gathering] counts it. It ends once it takes
+     * `pullPageHeapBytes`; one item more than fills it (an agent with the texts of its instructions, an
+     * instruction with the parts it places) goes on top.
      */
-    private inner class PullPage(val customerId: String) {
+    private inner class PullPage(val customerId: String, private val gathering: ConversationReads.Gathering) {
         private var heapLeft = reads.limits.pullPageHeapBytes
         private var readLeft = reads.limits.pullPageReadBytes
         /** Nothing more goes in. Never true of an empty page, so a pull always gets further. */
@@ -1452,16 +1471,16 @@ class BuildSyncService(
         private val names = mutableMapOf<String, String?>()
         var hasMore = false
 
-        private suspend fun count(row: JsonObject): Long {
+        private fun count(row: JsonObject): Long {
             val bytes = HeapWeight.ofJson(row)
+            gathering.take(bytes)
             heapLeft -= bytes
-            if (heapLeft < 0) reads.current()?.let { it.hold(maxOf(it.held, reads.limits.pullPageHeapBytes - heapLeft + ConversationReads.PAGE_HEAP_BYTES)) }
             return bytes
         }
 
-        private suspend fun MutableList<JsonObject>.put(row: JsonObject) {
-            this += row
+        private fun MutableList<JsonObject>.put(row: JsonObject) {
             count(row)
+            this += row
         }
 
         /** Adds each of [items], which are in id order after [after], until the page is full: the id of the last one, null when all went. */
@@ -1599,25 +1618,31 @@ class BuildSyncService(
          * Finishes the conversation the last page stopped in ([at]), then adds the [changed] ones of
          * [rows] with their messages until the page is full; null when all went. The conversation is
          * read by its id: written to since, it has left its place in the listing. [before] adds what
-         * comes ahead of a row, false when that filled the page, and [after] hears that a row went.
+         * comes ahead of a row, false when that filled the page, and [after] hears that a row went. Listed again
+         * with another version ([versions]) than when its reading began, the conversation of [at] comes
+         * again, with the messages after that version.
          */
         suspend fun fill(
-            rows: List<Map<String, AttributeValue>>, space: Space, at: Position?,
+            rows: List<Map<String, AttributeValue>>, space: Space, at: Position?, versions: Versions,
             changed: (Map<String, AttributeValue>) -> Boolean = { true },
             before: suspend (Map<String, AttributeValue>) -> Boolean = { true }, after: (Map<String, AttributeValue>) -> Unit = {},
             carries: (Message) -> Boolean,
         ): Stop? {
             if (at != null) {
                 val row = this@BuildSyncService.conversations.getConversationRow(customerId, at.conversation)
-                if (row != null) conversation(at.conversation, row, space, at.message, carries)?.let { return Stop(0, Position(at.conversation, it)) }
+                if (row != null) conversation(at.conversation, row, space, at.message, carries)?.let { return Stop(0, at.copy(message = it)) }
             }
             rows.forEachIndexed { index, row ->
                 val id = row[CONVERSATION_ID_KEY]?.s() ?: return@forEachIndexed
                 if (!changed(row)) return@forEachIndexed
                 if (!before(row)) return Stop(index, null)
-                if (index != 0 || id != at?.conversation) {
+                val version = versions.of(row)
+                val finished = at?.takeIf { it.conversation == id }
+                if (finished == null || finished.version != version) {
                     if (isFull) return Stop(index, null)
-                    conversation(id, row, space, null, carries)?.let { return Stop(index, Position(id, it)) }
+                    val since = finished?.version
+                    conversation(id, row, space, null) { carries(it) && (since == null || versions.after(it, since)) }
+                        ?.let { return Stop(index, Position(id, it, version)) }
                 }
                 after(row)
             }
@@ -1651,10 +1676,14 @@ class BuildSyncService(
                 put("pinnedAt", row[PINNED_AT_KEY]?.s())
                 put("updatedAt", row[PIN_UPDATED_AT_KEY]?.s() ?: row[PINNED_AT_KEY]?.s() ?: row["createdAt"]?.s())
             }
-            val page = this@BuildSyncService.conversations.getMessagesPage(id, after, heapLeft, readLeft, carries)
-            heapLeft -= page.heapBytes + HeapWeight.ofRow(row)
+            val rowBytes = HeapWeight.ofRow(row)
+            gathering.take(rowBytes)
+            val page = this@BuildSyncService.conversations.getMessagesPage(id, after, heapLeft, readLeft, gathering::take) { message ->
+                if (carries(message)) (message.sequence ?: 0) to messageJson(message, space, customerId) else null
+            }
+            heapLeft -= page.heapBytes + rowBytes
             readLeft -= page.readBytes
-            page.messages.sortedBy { it.sequence ?: 0 }.forEach { messages += messageJson(it, space, customerId) }
+            page.messages.sortedBy { (sequence, _) -> sequence }.forEach { (_, json) -> messages += json }
             return page.next
         }
 
@@ -1674,7 +1703,7 @@ class BuildSyncService(
         /** The live Code agent of [row], with its spec. */
         suspend fun agent(row: Map<String, AttributeValue>) {
             val id = row[GRAPH_ID_KEY]?.s() ?: return
-            val spec = specOf(customerId, id) ?: return
+            val spec = specOf(customerId, id, gathering) ?: return
             agents.put(buildJsonObject {
                 put("id", id)
                 put("clientId", row[GRAPH_SYNC_CLIENT_ID_KEY]?.s())
@@ -1739,11 +1768,11 @@ class BuildSyncService(
             }
         })
         message.activityJson?.let { raw ->
-            val activity = if (own) StoredTextScrub.json(raw, Json::parseToJsonElement, StoredTextScrub::activity) else SharedMessageView.activityJson(raw)
+            val activity = if (own) StoredTextScrub.json(raw, StoredTextScrub::activity) else SharedMessageView.activityJson(raw)
             activity?.let { put("activityJson", it) }
         }
         message.stopReason?.let { put("stopReason", it) }
-        message.errorJson?.let { put("errorJson", StoredTextScrub.json(it, Json::parseToJsonElement, StoredTextScrub::error)) }
+        message.errorJson?.let { put("errorJson", StoredTextScrub.json(it, StoredTextScrub::error)) }
         message.forkedFromMessageId?.let { put("forkedFromMessageId", it) }
         if (own) {
             message.toolCallsJson?.let { put("toolCallsJson", it) }
@@ -1817,15 +1846,19 @@ class BuildSyncService(
         private const val FLOOR = "floor"
         private const val FEED_AT_CONVERSATION = "feedAtConversation"
         private const val FEED_AT_MESSAGE = "feedAtMessage"
+        private const val FEED_AT_VERSION = "feedAtVersion"
         private const val CHAT_SINCE = "chatSince"
         private const val AT_CONVERSATION = "atConversation"
         private const val AT_MESSAGE = "atMessage"
+        private const val AT_VERSION = "atVersion"
+        private const val CHAT_PROJECTS_AT = "chatProjectsAt"
         private const val MEMORIES = "mem"
         private const val MEMORIES_AT = "memAt"
         private const val ITEMS = "items"
         private const val ITEMS_DONE = "DONE"
         private val CURSOR_FIELDS = setOf(
             PHASE, SEQ, FLOOR, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, CHAT_SINCE, AT_CONVERSATION, AT_MESSAGE, MEMORIES, MEMORIES_AT, ITEMS,
+            FEED_AT_VERSION, AT_VERSION, CHAT_PROJECTS_AT,
         )
         /** Longer than any id made here; a cursor comes back from a client. */
         private const val MAX_ID_CHARS = 128
