@@ -12,7 +12,6 @@ import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
 import { HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
-import { CloudCopies } from '../connectors/cloudCopies';
 import { thisDevice } from '../connectors/device';
 import { HeldConnectors } from '../connectors/held';
 import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
@@ -75,7 +74,7 @@ import { ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from 
 import { AgentDataFeed } from '../agent-data/searchFeed';
 import { ATTACH_NOTE_FILE, AttachNotes, type LocalAttach } from '../sync/attach';
 import { SyncClient } from '../sync/syncClient';
-import { KeyUploader } from '../sync/keyUpload';
+import { afterEachRun, KeyUploader } from '../sync/keyUpload';
 import { AttachOffer, connectorKeysToAttach, SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
@@ -594,16 +593,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   const readOldKeys = (): void => void Promise.all(oldKeysList.partitions().map(keysReady)).catch(() => undefined);
   const heldConnectors = new HeldConnectors(items, keys);
-  let keySent = (_partition: string, _credentialRef: string): boolean => false;
-  const cloudCopies = new CloudCopies({
-    keys,
-    account: () => {
-      const who = identityService.state;
-      return !identityService.detached && (who.mode === 'signedIn' || who.mode === 'cached') ? who.user.id : null;
-    },
-    connectors: (partition) => items.connectors(partition),
-    sent: (partition, credentialRef) => keySent(partition, credentialRef),
-  });
+  // The connector keys' way to the cloud, of the sync that runs, the sidecar's or the app's own.
+  let keyUploader = (): KeyUploader | null => null;
   const device = thisDevice(runnerId, os.hostname());
   devices = new DeviceRegistrar({
     apiOrigin: config.apiOrigin,
@@ -666,7 +657,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     approvals: addressApprovals,
     keys,
     ask: (request, signal, shown) => dialogs.approveConnectorAddress(request, signal, shown),
-    goesUp: (partition, credentialRef, origin) => cloudCopies.followsLeave(partition, credentialRef, origin),
+    goesUp: (partition, credentialRef, origin) => keyUploader()?.followsLeave(partition, credentialRef, origin) ?? false,
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
     ...(dialogMs && { askMs: dialogMs }),
@@ -859,8 +850,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     signOut: () => identityService.signOut(),
     // The keys this Mac holds for This Mac's connectors, named in the offer: the sidecar's rows, the vault's names.
     attachKeys: async (account) => {
-      await engine.items.load(LOCAL_PARTITION);
-      return connectorKeysToAttach(keys, engine.items.connectors(LOCAL_PARTITION), LOCAL_PARTITION, account);
+      await Promise.all([engine.items.load(LOCAL_PARTITION), engine.items.load(account)]);
+      return connectorKeysToAttach(keys, engine.items.connectors(LOCAL_PARTITION), LOCAL_PARTITION, account, (ref) => keyUploader()?.cloudHasOne(account, ref) ?? false);
     },
     attachConnectors: attachConnectors(keys, addressGate),
     vendorKeys: attachableVendorKeys(vault),
@@ -869,6 +860,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   engineSync = sidecarSync;
   const syncBridge: SyncBridge = sidecarSync ?? sync;
   localAttach = () => (sidecarSync ?? sync).attach;
+  keyUploader = () => sync.keyUploader;
   if (engine && sidecarSync) {
     items.use(engine.items);
     sync.useEngine(engine.partitions);
@@ -877,14 +869,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     const uploader = new KeyUploader({
       client: syncClient,
       keys,
-      connectors: async (partition) => {
-        await engine.items.load(partition);
-        return engine.items.connectors(partition).map((c) => ({ ...keyUser(c), due: !c.inCloud }));
+      account: () => {
+        const who = identityService.state;
+        return !identityService.detached && (who.mode === 'signedIn' || who.mode === 'cached') ? who.user.id : null;
       },
+      load: (partition) => engine.items.load(partition),
+      connectors: (partition) => engine.items.connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: c.inCloud })),
       tokenRejected: () => identityService.tokenRejected(identityService.token()),
       log: (event, fields) => log.write(event, fields),
     });
-    keySent = (partition, credentialRef) => uploader.took(partition, credentialRef);
+    keyUploader = () => uploader;
     const uploadKeys = (partition: string) => uploader.upload(partition).catch((error: Error) => log.write('connector keys not uploaded', { message: error.message.slice(0, 200) }));
     sidecarSync.onKeys((posted) => {
       void afterSidecarSync(posted, kept, engine.items, (account) => {
@@ -892,6 +886,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         return uploadKeys(account);
       }).catch((error: Error) => log.write('sync cleanup failed', { message: error.message.slice(0, 200) }));
     });
+    sidecarSync.onStatus(afterEachRun((account) => void uploadKeys(account)));
     keys.onChange(({ partition }) => {
       const identity = identityService.state;
       if (identity.mode === 'signedIn' && identity.user.id === partition) void uploadKeys(partition);
@@ -902,7 +897,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     oldKeys: oldKeysList,
     connectorKeysInCloud: async (partition) => {
       await items.load(partition);
-      return engine && !engine.items.loaded(partition) ? null : (credentialRef) => cloudCopies.has(partition, credentialRef);
+      return engine && !engine.items.loaded(partition) ? null : (credentialRef) => keyUploader()?.cloudHasThis(partition, credentialRef) ?? false;
     },
     vendorKeysInCloud: async (partition) => engine?.vendorKeysInCloud(partition) ?? null,
   }, account);

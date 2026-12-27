@@ -443,6 +443,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       const stored = await send('credentials.store', { identity: SIGNED_IN, partition: 'cus_1', body: { toolType: 'GITHUB', authType: 'api_key', credentials: { token: decoys.token } } });
       expect(stored).toEqual({ status: 200, body: { toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: 'now' } } });
       expect((await connectorKeys(vault).read('cus_1', 'GITHUB'))?.credentials).toEqual({ token: decoys.token });
+      expect(connectorKeys(vault).changedHere('cus_1', 'GITHUB')).toBeNull();
       const sent = calls.find((c) => c.method === 'POST')!.body as { toolType: string; authType: string; sealed: { v: number; keyId: string; wrappedKey: string; iv: string; ciphertext: string }; credentials?: unknown };
       expect(sent).toEqual({ toolType: 'GITHUB', authType: 'api_key', sealed: { v: 1, keyId: 'kms-key-1', wrappedKey: expect.any(String), iv: expect.any(String), ciphertext: expect.any(String) } });
       expect(scan(decoys, { captures: { sent: JSON.stringify(calls), logs: JSON.stringify(logs) } })).toEqual([]);
@@ -466,7 +467,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       mcp('github', 'https://github.example/mcp');
       mcp('synced', 'https://evil.example/mcp');
       expect(await save(['https://github.example/mcp'])).toEqual({ status: 200, body: { toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: null, settings: null } } });
-      expect(calls).toEqual([]);
+      expect([calls, connectorKeys(vault).changedHere('cus_1', 'GITHUB')]).toEqual([[], 'typed']);
       // Another account's connector is no reason to wait.
       t.store.deleteConnector('cus_1', 'synced');
       mcp('synced', 'https://evil.example/mcp', 'cus_2');

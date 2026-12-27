@@ -108,6 +108,26 @@ describe("a connector's key on this Mac (UA-663)", () => {
     expect(keys.addressesOf(ME, 'KEY')).toEqual([NAS]);
   });
 
+  it('keeps over a restart that a key changed here, from before the change on; another file version knows of none', async () => {
+    await keys.set(ME, 'KEY', { token: 'x' }, [API]);
+    expect([open().changedHere(ME, 'KEY'), open().changedHere(OTHER, 'KEY')]).toEqual(['typed', null]);
+    const held = (await keys.read(ME, 'KEY'))!;
+    keys.uploaded(ME, 'KEY', held);
+    expect([open().changedHere(ME, 'KEY'), keys.addressesOf(ME, 'KEY')]).toEqual([null, [API]]);
+    const { set } = vault;
+    vault.set = async (...args) => {
+      expect(open().changedHere(ME, 'KEY')).toBe('typed');
+      return set.apply(vault, args);
+    };
+    await keys.set(ME, 'KEY', { token: 'y' }, [API]);
+    vault.set = set;
+    // The cloud took the one before it: this one is still only here.
+    keys.uploaded(ME, 'KEY', held);
+    expect(keys.changedHere(ME, 'KEY')).toBe('typed');
+    fs.writeFileSync(path.join(dir, 'addresses.json'), JSON.stringify({ version: 1, partitions: { [ME]: { KEY: [API] } }, changed: { [ME]: { KEY: 'odd' }, [OTHER]: null } }));
+    expect([keys.changedHere(ME, 'KEY'), keys.addressesOf(ME, 'KEY')]).toEqual([null, [API]]);
+  });
+
   it('a damaged addresses file is no address for any key', async () => {
     await keys.set(ME, 'KEY', { token: 'x' }, [API]);
     const file = path.join(dir, 'addresses.json');

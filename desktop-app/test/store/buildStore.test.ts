@@ -618,9 +618,10 @@ describe('the Build store', () => {
       expect(store.preference(other, 'chat', 'c1')).toMatchObject({ level: 'read', mcpServers: [{ kind: 'connector', id: 'website' }], updatedAt: later });
       expect(store.preference(other, 'agent', 'bundled:codex')).not.toBeNull();
       expect(store.pendingChanges(other).build_connectors).toEqual([{ id: 'pending' }, { id: 'removed' }]);
-      expect(store.connectorsWithoutCloudKey(other).map((c) => c.id)).toEqual(['spec-1a2b3c4d']);
+      expect(store.syncedConnectors(other)).toEqual(['deepwiki', 'spec-1a2b3c4d', 'website']);
+      expect(store.connector(other, 'spec-1a2b3c4d')?.inCloud).toBe(false);
       store.markKeyInCloud(other, 'API');
-      expect(store.connectorsWithoutCloudKey(other)).toEqual([]);
+      expect(store.connector(other, 'spec-1a2b3c4d')?.inCloud).toBe(true);
       expect(store.credentialRefInUse(other, 'API')).toBe(true);
       expect(store.credentialRefInUse(other, 'GONE')).toBe(false);
       // Another account's connector is no use of this one's key.

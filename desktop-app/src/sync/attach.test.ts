@@ -203,6 +203,21 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of This Mac', [MINE]], [undefined, []]]);
     });
 
+    it("the offer flags one the cloud already has for the account, though this Mac has no copy of it: confirmed, this Mac's goes up in its place", async () => {
+      h = await withKey();
+      h.store.putConnector(P, { id: 'wiki_2', kind: 'mcp', label: 'Wiki', ref: `${MINE}/mcp`, credentialRef: 'WIKI', tools: [{ name: 'search', description: '' }] });
+      h.store.markKeyInCloud(P, 'WIKI');
+      h.server.storeKey('WIKI');
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect(await kept(P)).toEqual(['of This Mac', [MINE]]);
+      expect([h.server.openKey(P, 'WIKI'), connectorKeys(h.vault).changedHere(P, 'WIKI')]).toEqual([{ token: 'of This Mac' }, null]);
+    });
+
     it('one the account got after the offer was raised is not replaced, nor does it get an address of the other', async () => {
       h = await withKey();
       h.engine.start();

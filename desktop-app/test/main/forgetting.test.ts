@@ -184,5 +184,9 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toContain('finishAttach: () => (sidecarSync ?? sync).finishAttach(),');
     expect(main).toContain('detached: () => identityService.detached,');
     expect(main).toContain("if (identity.mode === 'signedIn' && identity.user.id === partition) void uploadKeys(partition);");
+    // The offer, the approval dialog, the sign-out question and the upload go by one rule about the cloud's copy.
+    expect(main).toContain('LOCAL_PARTITION, account, (ref) => keyUploader()?.cloudHasOne(account, ref) ?? false);');
+    expect(main).toContain('goesUp: (partition, credentialRef, origin) => keyUploader()?.followsLeave(partition, credentialRef, origin) ?? false,');
+    expect(main).toMatch(/keyUploader = \(\) => sync\.keyUploader;[\s\S]*keyUploader = \(\) => uploader;/);
   });
 });

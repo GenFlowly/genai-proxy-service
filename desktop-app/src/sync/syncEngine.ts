@@ -49,12 +49,17 @@ export interface AttachOffer {
   keys: AttachKey[];
 }
 
-/** The keys of `from`'s connectors as the offer names them, one per key, each by the first connector that uses it. */
-export function connectorKeysToAttach(keys: Pick<ConnectorKeys, 'has'>, connectors: readonly Pick<StoredConnector, 'label' | 'credentialRef'>[], from: Partition, to: Partition): AttachKey[] {
+/**
+ * The keys of `from`'s connectors as the offer names them, one per key, each by the first connector
+ * that uses it. One replaces the account's where this Mac has that one, or `inCloud` says the cloud has.
+ */
+export function connectorKeysToAttach(
+  keys: Pick<ConnectorKeys, 'has'>, connectors: readonly Pick<StoredConnector, 'label' | 'credentialRef'>[], from: Partition, to: Partition, inCloud: (credentialRef: string) => boolean,
+): AttachKey[] {
   const named = new Map<string, AttachKey>();
   for (const { label, credentialRef } of connectors) {
     if (!credentialRef || BUILT_IN_TOOL_TYPES.has(credentialRef) || named.has(credentialRef) || !keys.has(from, credentialRef)) continue;
-    named.set(credentialRef, { name: label || credentialRef, replaces: keys.has(to, credentialRef), connectorKey: credentialRef });
+    named.set(credentialRef, { name: label || credentialRef, replaces: keys.has(to, credentialRef) || inCloud(credentialRef), connectorKey: credentialRef });
   }
   return [...named.values()];
 }
@@ -108,7 +113,7 @@ export interface ThisMac {
   forgetSecrets(serverId: string, names: string[]): Promise<void>;
   /** The partition's connectors were written by a pull: what the person allowed for one that is gone or leads elsewhere now is forgotten (UA-801). */
   connectorsPulled?(partition: Partition): void;
-  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'delete'>;
+  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'changedHere' | 'uploaded' | 'delete'>;
   /** Moves one partition's connector keys to another, with what they and their connectors were allowed (main/forgetting.ts). */
   attachConnectors?: AttachableConnectors;
   /** The vault's vendor keys, named in the attach offer and moved to the account with Sync (UA-666); without it none moves. */
@@ -258,7 +263,7 @@ export class SyncEngine {
   /** Per partition, the macKeys the server last took from this Mac in this session. */
   private readonly macKeysSaid = new Map<Partition, string>();
   /** The connector keys' way to the cloud, over the store's connectors; null without a Mac to hold keys. */
-  private readonly keyUploader: KeyUploader | null;
+  readonly keyUploader: KeyUploader | null;
   /** "Sync this Mac". */
   readonly attach: LocalAttach;
   private readonly statusListeners: ((status: SyncStatus) => void)[] = [];
@@ -281,9 +286,10 @@ export class SyncEngine {
     this.keyUploader = keys ? new KeyUploader({
       client: deps.client,
       keys,
-      connectors: async (partition) => {
-        const due = new Set(deps.store.connectorsWithoutCloudKey(partition).map((c) => c.id));
-        return deps.store.connectors(partition).map((c) => ({ ...keyUser(c), due: due.has(c.id) }));
+      account: () => (deps.identity.detached() ? null : this.accountPartition()),
+      connectors: (partition) => {
+        const synced = new Set(deps.store.syncedConnectors(partition));
+        return deps.store.connectors(partition).map((c) => ({ ...keyUser(c), synced: synced.has(c.id), inCloud: c.inCloud }));
       },
       uploaded: (partition, ref) => deps.store.markKeyInCloud(partition, ref),
       tokenRejected: () => deps.identity.tokenRejected(),
@@ -490,7 +496,7 @@ export class SyncEngine {
   private keysToAttach(user: HostUser): AttachKey[] {
     const keys = this.deps.mac?.keys;
     if (!keys) return [];
-    return [...connectorKeysToAttach(keys, this.deps.store.connectors(LOCAL_PARTITION), LOCAL_PARTITION, user.id), ...vendorKeysToAttach(this.deps.mac?.vendorKeys, LOCAL_PARTITION, user.id)];
+    return [...connectorKeysToAttach(keys, this.deps.store.connectors(LOCAL_PARTITION), LOCAL_PARTITION, user.id, (ref) => this.keyUploader?.cloudHasOne(user.id, ref) ?? false), ...vendorKeysToAttach(this.deps.mac?.vendorKeys, LOCAL_PARTITION, user.id)];
   }
 
   /** A Mac-run server's secret was kept or removed here: which servers this Mac holds every secret of may have changed. */

@@ -172,6 +172,7 @@ describe('every sign-out the person starts (UA-663)', () => {
       'signedOut: () => void identityService.signOut(),',
     ]);
     expect(main).toMatch(/const accountKeysLeaving = \(account: string\) => keysLeaving\(\{\s+keys: accountKeys\(\),\s+oldKeys: oldKeysList,/);
+    expect(main).toContain('(credentialRef) => keyUploader()?.cloudHasThis(partition, credentialRef) ?? false;');
     expect(main).toMatch(/const signOut = new AskedSignOut\(\{[^}]*confirm: \(request\) => dialogs\.confirm\(request\),\s+signOut: \(\) => identityService\.signOut\(\),/);
   });
 });

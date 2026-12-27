@@ -199,7 +199,7 @@ export interface AddressGateOptions extends QuestionsOptions {
   approvals: ConnectorAddressApprovals;
   keys: Pick<ConnectorKeys, 'goesTo' | 'addressesOf' | 'allow' | 'takeBack'>;
   ask: Ask<AddressApprovalRequest>;
-  /** Whether the partition's key goes up to the account once it is always allowed to go to `origin` too (CloudCopies.followsLeave). */
+  /** Whether the partition's key goes up to the account once it is always allowed to go to `origin` too (KeyUploader.followsLeave). */
   goesUp(partition: Partition, credentialRef: string, origin: string): boolean;
   log(event: string, fields?: LogFields): void;
 }
