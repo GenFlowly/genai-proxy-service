@@ -31,6 +31,10 @@ VOYAGE_BATCH_TABLE = os.environ.get("VOYAGE_BATCH_TABLE", "VoyageBatchJobs")
 STATUS_INDEX = os.environ.get("VOYAGE_BATCH_STATUS_INDEX", "status-index")
 CUSTOMER_NOTES_TABLE = os.environ.get("CUSTOMER_NOTES_TABLE", "CustomerNotes")
 
+# What Voyage asks for tokens embedded in a batch job, of its normal price: "33% discount"
+# (docs.voyageai.com/docs/batch-inference).
+BATCH_PRICE = 0.67
+
 TERMINAL_FAILED = {"failed", "cancelled", "expired"}
 
 s3 = None
@@ -192,9 +196,7 @@ def _record_usage(
         if not tokens:
             continue
         try:
-            # Voyage Batch API runs at ~50% of the realtime per-token
-            # rate — see project notes on the accumulator/poller pair.
-            cost_usd = (tokens / 1_000_000) * realtime_rate * 0.5 if realtime_rate is not None else None
+            cost_usd = (tokens / 1_000_000) * realtime_rate * BATCH_PRICE if realtime_rate is not None else None
             record_embedding_usage(
                 customer_id, "VOYAGE", model_name, tokens, cost_usd,
                 request_count=requests, platform_key_id=platform_key_id,

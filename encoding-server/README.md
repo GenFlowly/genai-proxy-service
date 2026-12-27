@@ -115,7 +115,7 @@ every 10 min: poll_voyage_batches_lambda
 
 Why it's cheaper: a note save costs one DynamoDB update; the background sweep
 cost is flat regardless of volume (50 notes or 2,000 notes = one Voyage job),
-and the Voyage Batch API prices tokens at ~50% of the synchronous rate. The
+and the Voyage Batch API prices tokens at 67% of the synchronous rate. The
 trade-off is latency — a note becomes searchable minutes-to-hours after
 saving (sweep interval + Voyage batch turnaround + poll interval).
 
