@@ -419,8 +419,11 @@ describe('ConnectorsSettings', () => {
             toolType: 'EXAMPLE',
             authType: 'api_key',
             credentials: { api_key: SECRET },
+            // Those of the chosen operations, for the Mac app
+            addresses: mockImport.mock.calls[0][1].operations.map((operation: any) => operation.request.url),
         }, 'cust-123')
         const importPayload = mockImport.mock.calls[0][1]
+        expect(importPayload.operations[0].request.url).toMatch(/^https:/)
         expect(importPayload.specUrl).toBe(SPEC_URL)
         expect(importPayload.credentialRef).toBe('EXAMPLE')
         expect(importPayload.operations).toHaveLength(1)
@@ -498,6 +501,7 @@ describe('ConnectorsSettings', () => {
             toolType: 'NOTION',
             authType: 'api_key',
             credentials: { token: SECRET },
+            addresses: [SERVER_URL],
         }, 'cust-123')
         expect(mockDiscover).toHaveBeenCalledWith('test-token', {
             serverUrl: SERVER_URL,
@@ -762,6 +766,7 @@ describe('ConnectorsSettings', () => {
                 toolType: 'NOTION',
                 authType: 'api_key',
                 credentials: { token: NEW_KEY },
+                connectorId: 'notion',
             }, 'cust-123'))
             expect(mockShowToast).toHaveBeenCalledWith('Key saved.')
             await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -795,6 +800,7 @@ describe('ConnectorsSettings', () => {
                 toolType: 'EXAMPLE',
                 authType: 'api_key',
                 credentials: { api_key: NEW_KEY, org_token: NEW_KEY },
+                connectorId: EXAMPLE_CONNECTOR.id,
             }, 'cust-123'))
         })
 
@@ -1344,6 +1350,48 @@ describe('ConnectorsSettings', () => {
                 await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
                 await waitFor(() => expect(bridge.agentDenials).toHaveBeenCalledTimes(2))
                 expect(screen.getByTestId('connector-denied-lms_github')).toBeInTheDocument()
+            })
+        })
+
+        describe('keys an earlier Mac app kept that no connector uses (UA-663)', () => {
+            test('one line names them, and Remove hands exactly those to the Mac app, which asks', async () => {
+                const bridge = installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    oldConnectorKeys: jest.fn().mockResolvedValue(['LINEAR', 'STRIPE']),
+                    removeOldConnectorKeys: jest.fn().mockResolvedValue(2),
+                    device: device(),
+                })
+                await renderLocal()
+
+                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('No connector on this Mac uses these older keys: LINEAR, STRIPE')
+                ;(bridge.oldConnectorKeys as jest.Mock).mockResolvedValue([])
+                await userEvent.click(screen.getByTestId('remove-old-keys'))
+
+                expect(bridge.removeOldConnectorKeys).toHaveBeenCalledWith(['LINEAR', 'STRIPE'])
+                await waitFor(() => expect(screen.queryByTestId('old-connector-keys')).not.toBeInTheDocument())
+            })
+
+            test('it shows with no connector left, and stays when the Mac app was told no', async () => {
+                mockList.mockResolvedValue({ connectors: [] })
+                installMacBridge({
+                    oldConnectorKeys: jest.fn().mockResolvedValue(['LINEAR']),
+                    removeOldConnectorKeys: jest.fn().mockRejectedValue(new Error('Not done: it was cancelled on this Mac.')),
+                    device: device(),
+                })
+                render(<ConnectorsSettings />)
+
+                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('No connector on this Mac uses this older key: LINEAR')
+                await userEvent.click(screen.getByTestId('remove-old-keys'))
+
+                await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+                expect(screen.getByTestId('old-connector-keys')).toBeInTheDocument()
+            })
+
+            test('nothing is shown without any, or in a Mac app that has no such list', async () => {
+                installMacBridge({ localSecrets: jest.fn().mockResolvedValue(secrets(true)), oldConnectorKeys: jest.fn().mockResolvedValue([]), removeOldConnectorKeys: jest.fn(), device: device() })
+                await renderLocal()
+                await screen.findByTestId('test-local-lms_github')
+                expect(screen.queryByTestId('old-connector-keys')).not.toBeInTheDocument()
             })
         })
 

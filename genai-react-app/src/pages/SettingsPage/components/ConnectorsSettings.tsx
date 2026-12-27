@@ -34,7 +34,7 @@ import {
     suggestedCredentialRef,
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
-import { serverMessageText } from '../../../utils/serverMessage'
+import { bridgeErrorText, serverMessageText } from '../../../utils/serverMessage'
 import { MacAgentDenial, MacConnectorAddressApproval, MacDevice, MacLocalServerApproval, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
 import { commandLine } from '../../../utils/commandLine'
 import { useSettingsShell } from '../SettingsShellContext'
@@ -181,6 +181,9 @@ export function ConnectorsSettings(): React.ReactElement {
     const [addressApprovals, setAddressApprovals] = useState<Record<string, MacConnectorAddressApproval>>({})
     // What agents may not use for now, since the person chose Deny on this Mac
     const [denials, setDenials] = useState<MacAgentDenial[]>([])
+    // Keys an earlier Mac app kept that no connector on this Mac uses, by name
+    const [oldKeys, setOldKeys] = useState<string[]>([])
+    const [removingOldKeys, setRemovingOldKeys] = useState(false)
 
     const loadConnectors = useCallback(async () => {
         if (!isAuthenticated || !customerId) return
@@ -267,6 +270,19 @@ export function ConnectorsSettings(): React.ReactElement {
     useEffect(() => {
         if (connectors.some(connector => connector.kind === 'mcp')) void loadAddressApprovals()
     }, [connectors, loadAddressApprovals])
+
+    const loadOldKeys = useCallback(async () => {
+        if (!bridge?.oldConnectorKeys || !bridge.removeOldConnectorKeys) return
+        try {
+            setOldKeys(await bridge.oldConnectorKeys())
+        } catch (error) {
+            console.error(error)
+        }
+    }, [bridge])
+
+    useEffect(() => {
+        void loadOldKeys()
+    }, [connectors, loadOldKeys])
 
     // An edited server can need other secrets, so they are read again with the list
     useEffect(() => {
@@ -398,6 +414,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: Object.fromEntries(names.map(key => [key, secret.trim()])),
+                    addresses: operations.map(operation => operation.request.url),
                 }, customerId)
                 setSecret('')
             }
@@ -440,6 +457,7 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: { [MCP_CREDENTIAL_KEY]: secret.trim() },
+                    addresses: [url.trim()],
                 }, customerId)
                 setSecret('')
                 withKey = true
@@ -605,6 +623,7 @@ export function ConnectorsSettings(): React.ReactElement {
                 toolType: connector.credentialRef,
                 authType: AUTH_TYPE,
                 credentials: Object.fromEntries(names.map(name => [name, key])),
+                connectorId: connector.id,
             }, customerId)
             setKeyInput('')
             setKeyFor(null)
@@ -664,6 +683,21 @@ export function ConnectorsSettings(): React.ReactElement {
             setMacBusy(null)
         }
         await reload()
+    }
+
+    /** The Mac app names each key in a dialog of its own and waits for yes there. */
+    const handleRemoveOldKeys = async () => {
+        if (!bridge?.removeOldConnectorKeys) return
+        setRemovingOldKeys(true)
+        try {
+            await bridge.removeOldConnectorKeys(oldKeys)
+        } catch (error) {
+            console.error(error)
+            showToast(bridgeErrorText(error, t('settingsPage.connectorsSettings.macErrorToast')))
+        } finally {
+            setRemovingOldKeys(false)
+        }
+        await loadOldKeys()
     }
 
     const testText = (outcome: MacTestOutcome): string => {
@@ -960,6 +994,25 @@ export function ConnectorsSettings(): React.ReactElement {
                     <p className={styles.emptyState}>{t('settingsPage.connectorsSettings.noConnectorsYet')}</p>
                 ) : (
                     <div className={styles.connectorList}>{connectors.map(renderConnector)}</div>
+                )}
+
+                {oldKeys.length > 0 && (
+                    <SettingsRow
+                        label={t('settingsPage.connectorsSettings.oldKeys', { count: oldKeys.length, keys: oldKeys.join(', ') })}
+                        action={(
+                            <PillButton
+                                onClick={() => void handleRemoveOldKeys()}
+                                label={removingOldKeys
+                                    ? t('settingsPage.connectorsSettings.removingLabel')
+                                    : t('settingsPage.connectorsSettings.remove')}
+                                variant="secondary"
+                                size={narrow ? 'lg' : 'md'}
+                                disabled={removingOldKeys}
+                                data-testid="remove-old-keys"
+                            />
+                        )}
+                        data-testid="old-connector-keys"
+                    />
                 )}
             </div>
 

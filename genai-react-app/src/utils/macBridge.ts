@@ -34,9 +34,9 @@ export interface MacConnectorAddressApproval {
     approvedAt: string
 }
 
-/** A local server or an MCP connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
+/** A local server or a connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
 export interface MacAgentDenial {
-    kind: 'local' | 'mcp'
+    kind: 'local' | 'mcp' | 'openapi'
     id: string
     until: string
 }
@@ -294,6 +294,10 @@ export interface MacBridge {
     agentDenials?(): Promise<MacAgentDenial[]>
     /** Takes a Deny back, so the Mac app asks again the next time an agent wants it; true when there was one. Settings only. */
     askAgain?(kind: MacAgentDenial['kind'], id: string): Promise<boolean>
+    /** The names of the keys an earlier Mac app kept that no connector on this Mac uses. Absent in a Mac app older than keys per account. */
+    oldConnectorKeys?(): Promise<string[]>
+    /** Asks in the Mac app's own window, then deletes those keys; how many went. Settings only. */
+    removeOldConnectorKeys?(names: string[]): Promise<number>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>

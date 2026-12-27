@@ -220,6 +220,20 @@ describe('the dialog before a connector reaches a private network (UA-801)', () 
     );
   });
 
+  it("asks before a key first goes to an address on the internet: the key's name, the exact address and who gets it, with Deny focused (UA-663)", () => {
+    const page = html(connectorAddressPage({ ...request, name: 'Wiki', origin: 'https://mcp.example.com', addresses: ['93.184.216.34'], credentialRef: 'WIKI_KEY', isPublic: true, purpose: 'agent', by: { agentName: 'Site fixer', stepName: 'Fix', folder: '/work/site' } }));
+    expect(page).toContain("<title>Send this connector's key to this address?</title>");
+    expect(page).toContain('<pre class="command exact" data-testid="address">https://mcp.example.com</pre>');
+    expect(page).toContain('<dt>Key it gets</dt><dd><code><bdi class="name">WIKI_KEY</bdi></code></dd><dt>Connector</dt><dd><bdi class="name">Wiki</bdi></dd>');
+    expect(page).toContain("An agent wants to use this connector. The key wasn't allowed to go to this address on this Mac yet. Whoever runs the server there can read it, so allow it only if you know this address.");
+    expect(page).toContain('Site fixer');
+    expect(page).toMatch(/deny" autofocus>Deny</);
+    expect(page).not.toMatch(/private|93\.184/);
+    const crafted = html(connectorAddressPage({ ...request, isPublic: true, name: '<script>alert(1)</script>', credentialRef: 'K\u202eEY</code><b>' }));
+    expect(crafted).not.toMatch(/<script>alert|<\/code><b>/);
+    expect(crafted).toContain('\\u{202e}');
+  });
+
   it('lets no markup or hidden character through', () => {
     const page = html(connectorAddressPage({ ...request, name: '<script>alert(1)</script>', credentialRef: 'K\u202eEY</code><b>' }));
     expect(page).not.toContain('<script>alert(1)</script>');

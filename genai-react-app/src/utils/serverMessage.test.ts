@@ -182,6 +182,16 @@ describe('serverMessages in translation.json', () => {
         )
     })
 
+    it("says why a connector's key wasn't sent, and how to allow it (UA-663)", () => {
+        expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_KEY_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED']))
+        expect(serverMessageText({ code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: 'https://mcp.example.com' } })).toBe(
+            "The connector's key wasn't sent to https://mcp.example.com, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens."
+        )
+        expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'Wiki', address: 'https://mcp.example.com' } })).toBe(
+            "Wiki is left out of this run: sending its key to https://mcp.example.com wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
+        )
+    })
+
     it('has no text for a code the server no longer sends', () => {
         const codes = new Set(serverCodes())
         expect(translated.filter((code) => !codes.has(code))).toEqual([])

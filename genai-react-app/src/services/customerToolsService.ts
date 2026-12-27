@@ -127,6 +127,10 @@ export interface StoreToolCredentialsRequest {
     credentials?: Record<string, string>
     /** Omit to update credentials only — stored settings are left untouched. */
     settings?: Record<string, string>
+    /** The addresses the key was typed for. For the Mac app alone, which sends the key to no other address without asking. */
+    addresses?: string[]
+    /** The connector whose key this replaces, for the Mac app alone. */
+    connectorId?: string
 }
 
 export interface StoreToolCredentialsResponse {
@@ -451,8 +455,8 @@ async function storedBody(
     payload: StoreToolCredentialsRequest,
     customerId: string | null
 ): Promise<StoredCredentialsBody> {
-    const { credentials, ...rest } = payload
-    if (!credentials) return payload
+    const { credentials, addresses, connectorId, ...rest } = payload
+    if (!credentials) return rest
     const key = await sealingKey(token)
     if ('local' in key) return payload
     if (!customerId) throw new ServerMessageError(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'connectors' } }), 401, 'LOGIN_REQUIRED', { feature: 'connectors' })

@@ -8,7 +8,7 @@ import type { StoredConnector } from '../store/buildStore';
 function originOf(raw: string): string | null {
   const address = raw.trim();
   const authority = /^https?:\/\/([^/?#]*)/i.exec(address)?.[1];
-  if (!authority || /[\\@%{}\s\u0000-\u001f\u007f]/.test(authority)) return null;
+  if (!authority || /[\\@%{}\s\p{Cc}]/u.test(authority)) return null;
   try {
     return new URL(address.split('{{')[0]).origin;
   } catch {
