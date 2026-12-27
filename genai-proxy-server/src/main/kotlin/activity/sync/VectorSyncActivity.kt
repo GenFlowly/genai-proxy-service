@@ -25,6 +25,7 @@ import io.ktor.server.routing.Route
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -40,6 +41,8 @@ data class SyncEmbeddingModelResponse(val model: String?, val vendor: String?, v
  * pushes the vectors it made on it into the account's own vector DB, through the engine. Signed in like the
  * runner's routes and gated on the Mac app's minimum version like them. A push whose model isn't the
  * account's is refused (409 SYNC_EMBEDDING_MODEL_MISMATCH): the Mac resolves the model again and re-embeds.
+ * Chat rows go no further than here unless the customer turned chat indexing on (UA-793): an installed Mac
+ * app doesn't check the preference itself.
  */
 fun Route.registerVectorSyncRoutes(
     vectors: EngineVectorsClient,
@@ -66,8 +69,8 @@ fun Route.registerVectorSyncRoutes(
             summary = "Push vectors the Mac made on the account's model"
             description = "Body { model, modelRevision, chunkParams, rows[{ id, itemId, chunk, dataType, text, metadata, vector }] }, " +
                 "at most $maxRows rows (413 SYNC_VECTORS_TOO_MANY). model must be the account's (409 " +
-                "SYNC_EMBEDDING_MODEL_MISMATCH). Relayed to the engine, which writes them into the account's vector DB: " +
-                "{ upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE while the cloud " +
+                "SYNC_EMBEDDING_MODEL_MISMATCH). Conversation rows are left out unless the account's indexChats preference " +
+                "is on. Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE while the cloud " +
                 "re-embeds the collection for the current model."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -78,7 +81,12 @@ fun Route.registerVectorSyncRoutes(
                 return@post call.respondMessage(HttpStatusCode.PayloadTooLarge, SyncMessage.SYNC_VECTORS_TOO_MANY, "maxRows" to maxRows.toString())
             }
             if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
-            call.relayEngine(vectors.upsert(customerId, text))
+            val allowed = rows.withoutChatsUnlessIndexed(customerId, customerProfileService)
+            when {
+                allowed.size == rows.size -> call.relayEngine(vectors.upsert(customerId, text))
+                allowed.isEmpty() -> call.respond(JsonObject(mapOf("upserted" to JsonPrimitive(0))))
+                else -> call.relayEngine(vectors.upsert(customerId, JsonObject(body + ("rows" to JsonArray(allowed))).toString()))
+            }
         }
 
         post(Routes.SYNC_VECTORS_DELETE, {
@@ -97,6 +105,19 @@ fun Route.registerVectorSyncRoutes(
 }
 
 private fun String.asJsonObject(): JsonObject? = runCatching { lenientJson.parseToJsonElement(this) as? JsonObject }.getOrNull()
+
+/**
+ * The rows that may leave the proxy: a chat's only when the customer indexes chats. A preference that can't
+ * be read counts as off, and a row that doesn't name a kind known to need no opt-in counts as a chat's.
+ */
+private suspend fun JsonArray.withoutChatsUnlessIndexed(customerId: String, profiles: CustomerProfileService): List<JsonElement> {
+    val (free, chats) = partition { ((it as? JsonObject)?.get("dataType") as? JsonPrimitive)?.contentOrNull in KINDS_WITHOUT_OPT_IN }
+    if (chats.isEmpty()) return this
+    val indexed = runCatching { profiles.getAIConfigPreferences(customerId)?.indexChats }.getOrNull() == true
+    return if (indexed) this else free
+}
+
+private val KINDS_WITHOUT_OPT_IN = setOf("memory", "instructions", "parts")
 
 /** True when the body's model is the account's; otherwise the 409 is sent and false comes back. */
 private suspend fun ApplicationCall.modelIsTheAccounts(body: JsonObject, accountModel: AccountEmbeddingModelService, customerId: String): Boolean {
