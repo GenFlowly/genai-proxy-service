@@ -11,11 +11,12 @@ port 443 or 19530, and a host safe_client accepts (no internal name such as
 raises VectorDbEndpointRefused before any connection. Platform clusters come
 from our own configuration and are not wrapped.
 
-clients_for_delete() is get_milvus_clients_for_delete for purges: a refused
-own endpoint is left out instead of failing the purge, so the customer's
-vectors on the platform cluster are still deleted.
+clients_for_delete() is get_milvus_clients_for_delete for purges: the platform
+cluster comes first, so the customer's vectors there are deleted even when their
+own cluster can't be used, which then fails the purge.
 """
 import logging
+from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 from graph.messages import CodedMessage
@@ -29,6 +30,13 @@ REFUSED_CODE = "VECTOR_DB_ENDPOINT_REFUSED"
 
 class VectorDbEndpointRefused(CodedMessage, ValueError):
     """The customer's vector-DB endpoint isn't one the engine connects to."""
+
+
+class VectorDbConnectionIncomplete(RuntimeError):
+    """The customer's row names a cluster of their own but holds no token for it."""
+
+    def __init__(self):
+        super().__init__("the stored vector DB connection has no token")
 
 
 def check_endpoint(endpoint) -> None:
@@ -73,30 +81,28 @@ def install() -> None:
     vector_db._own_client = checked_own_client
 
 
-def clients_for_delete(customer_id: str) -> list:
-    """Every cluster that may hold the customer's vectors, for deleting them:
-    their own when its endpoint passes check_endpoint, and the platform cluster
-    their row is assigned to. Raises the refusal when the own endpoint is
-    refused and there is no platform cluster (a purge then fails rather than
-    report vectors it couldn't reach as gone), VectorDBNotConfigured when there
-    is neither."""
-    from encoding_library.utils import platform_vector_db, vector_db
+def clients_for_delete(customer_id: str) -> Iterator:
+    """Every cluster that may hold the customer's vectors, one after the other,
+    for deleting them: the platform cluster their row is assigned to, then their
+    own when its endpoint passes check_endpoint. Raises when their own can't be
+    used, after the platform cluster was handed out: a cluster of theirs that is
+    gone for good never keeps their vectors on ours, and a purge that missed one
+    never reads as done. A connection sealed on the device is one value under
+    `endpoint`, with no `token` on the row. VectorDBNotConfigured, which callers
+    report as nothing to delete, only for a row with neither."""
+    from encoding_library.utils import platform_vector_db, sealed_keys, vector_db
 
     install()
     item = vector_db._config_item(customer_id)
-    clients = []
-    refused = None
-    if item.get("endpoint") and item.get("token"):
-        endpoint, token = vector_db._own_credentials(customer_id, item)
-        try:
-            clients.append(vector_db._own_client(customer_id, endpoint, token, record_usage=True))
-        except VectorDbEndpointRefused as e:
-            refused = e
     cluster = platform_vector_db.deletable_cluster(customer_id, item.get(vector_db.PLATFORM_CLUSTER_ATTRIBUTE))
     if cluster is not None:
-        clients.append(vector_db._platform_client(customer_id, cluster, record_usage=True))
-    if not clients:
-        if refused is not None:
-            raise refused
-        raise vector_db.VectorDBNotConfigured(customer_id)
-    return clients
+        yield vector_db._platform_client(customer_id, cluster, record_usage=True)
+    stored = item.get("endpoint")
+    if not stored:
+        if cluster is None:
+            raise vector_db.VectorDBNotConfigured(customer_id)
+        return
+    if not sealed_keys.is_sealed(stored) and not item.get("token"):
+        raise VectorDbConnectionIncomplete()
+    endpoint, token = vector_db._own_credentials(customer_id, item)
+    yield vector_db._own_client(customer_id, endpoint, token, record_usage=True)
