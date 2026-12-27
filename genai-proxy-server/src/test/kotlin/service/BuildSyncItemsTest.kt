@@ -87,6 +87,7 @@ class BuildSyncItemsTest {
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
     }
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { id -> parts.shares[id].orEmpty().toList() }
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }

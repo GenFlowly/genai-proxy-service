@@ -40,7 +40,7 @@ class VersionHistoryContractTest {
         override suspend fun publish(
             authorId: String, id: String, published: Published?, snapshot: JsonElement, version: Int, bearerToken: String?
         ) = Publication(emptyList(), snapshot)
-        override suspend fun render(customerId: String, snapshot: JsonElement) = snapshot.toString()
+        override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String) = snapshot.toString()
     }
 
     private val service = VersioningService(versions, null, listOf(adapter))

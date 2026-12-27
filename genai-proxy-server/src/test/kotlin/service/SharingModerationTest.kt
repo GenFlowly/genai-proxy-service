@@ -182,9 +182,7 @@ class SharingModerationTest {
     fun `an instruction's detail is denied to a signed-in viewer with a block`() = runTest {
         val viewer = "CU-VIEWER"
         stubInstruction()
-        coEvery { resolver.getUsersWithSharedEntity(ins) } returns listOf(
-            CustomerProfile(customerId = "PUBLIC", sub = "", client = "", role = ShareRole.VIEW)
-        )
+        resolver.answersRoles { listOf("PUBLIC" to ShareRole.VIEW) }
         coEvery { blockService.isBlockedEitherWay(viewer, owner) } returns true
         assertNull(instructionService.getInstructionVersion(viewer, ins, 1))
         assertEquals(ins, instructionService.getInstructionVersion("PUBLIC", ins, 1)?.id)

@@ -72,6 +72,7 @@ class PartRenderCascadeTest {
     /** Instruction shares: who each instruction is shared with, and how. */
     private val instructionShares = mutableMapOf<String, List<Pair<String, ShareRole>>>()
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { id -> instructionShares[id].orEmpty() }
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             instructionShares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }

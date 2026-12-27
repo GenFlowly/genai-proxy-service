@@ -522,12 +522,12 @@ class InstructionService(
     }
 
     /**
-     * Whether [customerId] may read [instruction]: they created it, it is a
-     * System instruction, or it is shared with them or with everyone and no
-     * block stands between them and its creator.
+     * Whether [customerId] may read [instructionId], which [creator] made: they
+     * created it, it is a System instruction, or it is shared with them or with
+     * everyone and no block stands between them and its creator.
      */
-    suspend fun canRead(customerId: String, instruction: com.genflowly.models.Instruction): Boolean =
-        instruction.creator == DynamoDBConstants.SYSTEM_GRAPH_OWNER || roleOf(customerId, instruction) != null
+    suspend fun canRead(customerId: String, instructionId: String, creator: String): Boolean =
+        creator == DynamoDBConstants.SYSTEM_GRAPH_OWNER || roleOf(customerId, instructionId, creator) != null
 
     /** [customerId]'s role on [instruction]; null when it isn't shared with them, or a block stands between them. */
     private suspend fun roleOf(customerId: String, instruction: com.genflowly.models.Instruction): ShareRole? =
@@ -535,13 +535,9 @@ class InstructionService(
 
     private suspend fun roleOf(customerId: String, instructionId: String, creator: String): ShareRole? {
         if (creator == customerId) return ShareRole.OWNER
-        val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instructionId)
-        val specificShare = sharedUsers.find { it.customerId == customerId }
-        val publicShare = sharedUsers.find { it.customerId == PUBLIC_CUSTOMER_ID }
-        if ((specificShare ?: publicShare) == null) return null
+        val shared = sharedUsersResolver.roleOn(instructionId, customerId) ?: return null
         if (customerId != PUBLIC_CUSTOMER_ID && blockService.isBlockedEitherWay(customerId, creator)) return null
-        // The public share is read-only whatever its row says (SharePolicy grants it VIEW only).
-        return if (specificShare?.role == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
+        return if (shared == ShareRole.EDIT) ShareRole.EDIT else ShareRole.VIEW
     }
 
     /** The instruction's first line, without markdown markers, when nothing else names it. */

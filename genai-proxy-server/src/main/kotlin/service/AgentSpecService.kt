@@ -76,6 +76,8 @@ class AgentSpecService(
     private val helperService: HelperService,
     private val instructionRepository: InstructionRepository,
     private val instructionService: InstructionService,
+    /** Whose instructions an export carries: by default only the agent owner's own and System ones. */
+    private val readable: ReadableInstructions = ReadableInstructions(instructionRepository),
     /** What an export, which carries the text of every instruction its steps use, is counted against. */
     private val reads: ConversationReads = ConversationReads(),
 ) {
@@ -85,6 +87,10 @@ class AgentSpecService(
 
     /** A spec, and the node each of its step ids stands for ("<step>#tools" for a step's tool loop). */
     class ExportedSpec(val spec: JsonObject, val stepIds: Map<String, String>)
+
+    // An export carries only instructions its agent's owner may read now: the caller's for their own agent
+    // or a draft, whose ids are whatever the request says, and System's for a System agent, which every
+    // customer's run of it reads too. Any other stays the id the step has, as one that doesn't exist does.
 
     /** The agent as a spec, without ids or account data. */
     suspend fun export(customerId: String, graphId: String): JsonObject =
@@ -98,12 +104,12 @@ class AgentSpecService(
     suspend fun exportWithIds(customerId: String, graphId: String): ExportedSpec =
         exportOf(customerId, graphService.getAgent(customerId, graphId))
 
-    /** An editor's graph, saved or not, as a spec. */
     /** Every issue with the editor's agent, saved or not, and what each of its steps can read. Writes nothing. */
     suspend fun checkDraft(customerId: String, graph: EditorGraph): AgentValidationResponse =
         graphService.validationOfDraft(customerId, graph)
 
-    suspend fun specOf(customerId: String, graph: EditorGraph): ExportedSpec =
+    /** An editor's graph, saved or not, as a spec: a version of [ownerId]'s agent, or [customerId]'s draft. */
+    suspend fun specOf(customerId: String, graph: EditorGraph, ownerId: String = customerId): ExportedSpec =
         exportOf(
             customerId,
             AgentResponse(
@@ -120,6 +126,7 @@ class AgentSpecService(
                     graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
                         ?: AgentCategory.CONVERSATION.name,
                 ),
+                isSystem = ownerId == SYSTEM_GRAPH_OWNER,
             ),
         )
 
@@ -157,7 +164,7 @@ class AgentSpecService(
             val c = configs.getValue(id)
             c.string("instruction_id")?.let { it to c.int("instruction_version") }
         } + helpers.embedded.mapNotNull { h -> h.instructionId?.let { it to h.instructionVersion } }
-        val instructions = exportInstructions(instructionRefs, gathering)
+        val instructions = exportInstructions(if (agent.isSystem) SYSTEM_GRAPH_OWNER else customerId, instructionRefs, gathering)
 
         fun stepJson(id: String): JsonObject {
             val n = byId.getValue(id)
@@ -366,13 +373,16 @@ class AgentSpecService(
 
     private class ExportedInstructions(val specs: List<JsonObject>, val refs: Map<Pair<String, Int?>, String>)
 
-    /** Each (instruction, pinned version or latest) once. */
-    private suspend fun exportInstructions(refs: List<Pair<String, Int?>>, gathering: ConversationReads.Gathering): ExportedInstructions {
+    /** Each (instruction, pinned version or latest) [ownerId] may read, once. */
+    private suspend fun exportInstructions(
+        ownerId: String, refs: List<Pair<String, Int?>>, gathering: ConversationReads.Gathering,
+    ): ExportedInstructions {
+        val newest = refs.map { it.first }.distinct().associateWith { readable.head(ownerId, it)?.version }
         val ids = mutableMapOf<Pair<String, Int?>, String>()
         val byVersion = mutableMapOf<Pair<String, Int>, String>()
         val specs = mutableListOf<JsonObject>()
         refs.distinct().forEach { (id, pinned) ->
-            val version = pinned ?: instructionRepository.getLatestInstructionVersion(id) ?: return@forEach
+            val version = newest[id]?.let { pinned ?: it } ?: return@forEach
             byVersion[id to version]?.let { ids[id to pinned] = it; return@forEach }
             val instruction = instructionRepository.getInstruction(id, version) ?: return@forEach
             gathering.take(HeapWeight.ofInstruction(instruction))

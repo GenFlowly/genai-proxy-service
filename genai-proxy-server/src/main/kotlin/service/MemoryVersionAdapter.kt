@@ -90,7 +90,7 @@ class MemoryVersionAdapter(
         )
     }
 
-    override suspend fun render(customerId: String, snapshot: JsonElement): String {
+    override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String): String {
         val shown = MemorySnapshot.from(snapshot)
         return "${shown.text}\n\n${memories.placementLabels(customerId, shown.placements)}"
     }

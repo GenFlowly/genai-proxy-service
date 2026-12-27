@@ -92,7 +92,7 @@ class SyncPagesTest {
     private val memoryOps = MemoryOpLog(ddb, sequence, logger)
     private val memories = MemoryRepository(ddb, logger, lists.versions, ops = memoryOps)
     private val agents = GraphService(graphs, lists.instructionRepository, mockk(relaxed = true), mockk(relaxed = true), reads = reads)
-    private val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads)
+    private val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = reads)
     private var now: Instant = Instant.now()
     private val memorySync = spyk(MemorySyncService(memories, mockk(), memoryOps))
     private val sync = BuildSyncService(
@@ -394,7 +394,7 @@ class SyncPagesTest {
         graphs.createCustomerGraph(ada, "GRP-huge", "Huge", isDefault = false, nodeIds = listOf("NOD-a", "NOD-b", "NOD-c"), edges = """{"edges":[]}""", entryPoint = "NOD-a", category = "CODE")
         agent("GRP-ok", size = 10)
         val tight = ConversationReads(limits.copy(readHeapBytes = 4 * mib))
-        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, tight)
+        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = tight)
         val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, tight), projects, mockk(), mockk(), graphs, agents, specs, sequence)
 
         val page = tight.leased("mac") { sync.pull(ada, null, 200) }
@@ -407,7 +407,7 @@ class SyncPagesTest {
     fun `an agent has the same room on a page that has grown large`() = runBlocking<Unit> {
         val roomy = ConversationReads(limits.copy(pullPageHeapBytes = 14 * mib))
         val ids = List(14) { i -> "GRP-%02d".format(i).also { instruction("INS-$i", size = 390_000); agent(it, size = 10, instruction = "INS-$i") } }
-        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, roomy)
+        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = roomy)
         val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, roomy), projects, mockk(), mockk(), graphs, agents, specs, sequence)
 
         val page = roomy.leased("mac") { sync.pull(ada, null, 200).also { assertTrue(roomy.inUse > roomy.limits.readHeapBytes / 2, "${roomy.inUse}") } }
