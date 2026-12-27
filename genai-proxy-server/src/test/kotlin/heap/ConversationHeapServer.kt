@@ -1,0 +1,89 @@
+package com.genflowly.heap
+
+import com.genflowly.activity.conversation.registerGetConversationRoutes
+import com.genflowly.config.ConversationLimits
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.configureRequestErrors
+import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.CustomerBlockRepository
+import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.ShareRepository
+import com.genflowly.repository.UsageRollupRepository
+import com.genflowly.service.ContentFilter
+import com.genflowly.service.ConversationService
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.bearer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.header
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.mockk.mockk
+import java.net.URI
+import kotlinx.coroutines.runBlocking
+import mu.KotlinLogging
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+
+/**
+ * GET /chat over the real service and repositories, as [HeapServer] starts it in a JVM of its own
+ * with production's flags. Argument: DynamoDB Local's endpoint. `-Dunlimited` lifts the limits, to
+ * measure what a read takes; `/peak` answers the most heap (KB) that survived a collection since it
+ * was last asked, and starts the sampling; `/held` what the reads' budget holds.
+ */
+fun main(args: Array<String>) {
+    val ddb = DynamoDbClient.builder().endpointOverride(URI.create(args[0])).region(Region.US_EAST_1)
+        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local"))).build()
+    val logger = KotlinLogging.logger("ConversationHeapServer")
+    val limits = ConversationLimits()
+    val reads = ConversationReads(
+        if (System.getProperty("unlimited") == null) limits
+        else limits.copy(readHeapBytes = 1L shl 40, budgetBytes = 1L shl 60, clientBudgetBytes = 1L shl 60)
+    )
+    val conversations = ConversationRepository(ddb, logger, UsageRollupRepository(ddb, logger), reads = reads)
+    val service = ConversationService(
+        conversations, ShareRepository(ddb, logger), CustomerProfileRepository(ddb, logger), ProjectRepository(ddb, logger),
+        CustomerBlockRepository(ddb, logger), ContentFilter(emptyList()),
+    )
+    val heap = Sampler().apply { isDaemon = true; start() }
+    val server = embeddedServer(Netty, port = 0) {
+        configureRequestErrors()
+        install(ContentNegotiation) { json() }
+        install(Authentication) {
+            bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
+            bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
+        }
+        routing {
+            registerGetConversationRoutes(mockk(relaxed = true), service, reads)
+            get("/peak") { call.respondText(heap.peakKb().toString()) }
+            get("/held") { call.respondText(reads.inUse.toString()) }
+        }
+    }.start(wait = false)
+    println("PORT " + runBlocking { server.engine.resolvedConnectors().first().port })
+    Thread.currentThread().join()
+}
+
+private class Sampler : Thread("heap-sampler") {
+    @Volatile private var on = false
+    @Volatile private var peak = 0L
+
+    fun peakKb(): Long = (peak / 1024).also { peak = 0; on = true }
+
+    override fun run() {
+        val runtime = Runtime.getRuntime()
+        while (true) {
+            sleep(15)
+            if (!on) continue
+            System.gc()
+            peak = maxOf(peak, runtime.totalMemory() - runtime.freeMemory())
+        }
+    }
+}

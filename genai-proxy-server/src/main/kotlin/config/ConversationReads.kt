@@ -1,0 +1,163 @@
+package com.genflowly.config
+
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.observability.Metrics
+import com.genflowly.utils.TtlCache
+import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration as KDuration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/**
+ * How much conversations may take of one instance (-Xmx512m). The first group counts heap as
+ * `utils/HeapWeight` estimates it from the content, the second bytes as DynamoDB stores them.
+ */
+data class ConversationLimits(
+    /** CONVERSATION_READ_HEAP_BYTES: the most one conversation may take to read and answer; past it the read is 413 CONVERSATION_TOO_LARGE. */
+    val readHeapBytes: Long = DEFAULT_READ_HEAP_BYTES,
+    /** CONVERSATION_READ_BUDGET_BYTES: the most all whole-conversation reads in flight may take together; past it a read waits, then is 503 SERVER_BUSY. */
+    val budgetBytes: Long = DEFAULT_BUDGET_BYTES,
+    /**
+     * CONVERSATION_READ_CLIENT_BUDGET_BYTES: the share of that budget one client may hold. Everyone who
+     * reads without an account is one client together, so public links can't crowd out the customers.
+     * Neither budget is ever less than one read needs.
+     */
+    val clientBudgetBytes: Long = DEFAULT_CLIENT_BUDGET_BYTES,
+    /**
+     * CONVERSATION_THREAD_BUDGET_BYTES: the most the threads of all running generations and voice
+     * sessions may take together, half of it one customer's; past it a turn waits, then is 503
+     * SERVER_BUSY. Apart from the reads' budget, since a thread is held for minutes.
+     */
+    val threadBudgetBytes: Long = DEFAULT_THREAD_BUDGET_BYTES,
+    /** SYNC_PULL_PAGE_HEAP_BYTES: a Mac's pull page ends once its messages take this much. */
+    val pullPageHeapBytes: Long = DEFAULT_PULL_PAGE_HEAP_BYTES,
+    /** CONVERSATION_READ_WAIT_MS: how long a read waits for room in the budget before it is refused. */
+    val wait: KDuration = DEFAULT_WAIT,
+
+    /** CONVERSATION_MAX_STORED_BYTES: a conversation larger than this takes no new turn (413 CONVERSATION_FULL). Well under what [readHeapBytes] can read, so the replies still on their way fit. */
+    val storedBytes: Long = DEFAULT_STORED_BYTES,
+    /** SYNC_PULL_PAGE_READ_BYTES: a Mac's pull page ends once it has read this much, whatever part of it the page carries. */
+    val pullPageReadBytes: Long = DEFAULT_PULL_PAGE_READ_BYTES,
+    /** CONVERSATION_FORK_BYTES_PER_HOUR: how much one customer may copy into forks; past it a fork is 429 CONVERSATION_FORK_LIMIT. */
+    val forkBytesPerHour: Long = DEFAULT_FORK_BYTES_PER_HOUR,
+) {
+    companion object {
+        private const val MIB = 1024L * 1024
+        const val DEFAULT_READ_HEAP_BYTES = 64 * MIB
+        const val DEFAULT_BUDGET_BYTES = 144 * MIB
+        const val DEFAULT_CLIENT_BUDGET_BYTES = 72 * MIB
+        const val DEFAULT_THREAD_BUDGET_BYTES = 48 * MIB
+        const val DEFAULT_PULL_PAGE_HEAP_BYTES = 24 * MIB
+        const val DEFAULT_STORED_BYTES = 6 * MIB
+        const val DEFAULT_PULL_PAGE_READ_BYTES = 32 * MIB
+        const val DEFAULT_FORK_BYTES_PER_HOUR = 128 * MIB
+        val DEFAULT_WAIT = 3.seconds
+    }
+}
+
+/**
+ * The heap whole-conversation reads take on this instance ([ConversationLimits]).
+ *
+ * An operation runs in [leased]: every whole message read inside it, however deep, is charged to its
+ * [Lease] (found in the coroutine context) and given back when the operation ends, so an answer is
+ * covered until it is written. A read outside one takes a lease of its own for as long as it runs.
+ */
+class ConversationReads(val limits: ConversationLimits = ConversationLimits()) {
+    private val budget = (limits.readHeapBytes + PAGE_HEAP_BYTES).let { oneRead ->
+        ByteBudget(maxOf(limits.budgetBytes, oneRead), maxOf(limits.clientBudgetBytes, oneRead))
+    }
+
+    /**
+     * Conversations that turned out too large, for a while: finding out costs a read of everything up
+     * to the limit, which someone with a link could otherwise ask for again and again.
+     */
+    val knownTooLarge = TtlCache<String, Boolean>(Duration.ofMinutes(10), capacity = 10_000)
+
+    private val threads = ByteBudget(limits.threadBudgetBytes, limits.threadBudgetBytes / 2)
+
+    val inUse: Long get() = budget.inUse
+    val threadsInUse: Long get() = threads.inUse
+
+    /** Runs [block] under one lease for [client]; inside another lease, under that one. */
+    suspend fun <T> leased(client: String, block: suspend () -> T): T {
+        if (currentCoroutineContext()[ConversationReads] != null) return block()
+        val lease = Lease(client)
+        try {
+            return withContext(lease) { block() }
+        } finally {
+            lease.settle(0)
+        }
+    }
+
+    /** The lease this coroutine runs under; null outside [leased]. */
+    suspend fun current(): Lease? = currentCoroutineContext()[ConversationReads]
+
+    /**
+     * Holds the thread a generation sends to its model, [bytes] of it, until the handle is closed.
+     * One larger than a customer's whole share is refused (CONVERSATION_FULL): that is more text than
+     * any model reads.
+     */
+    suspend fun holdThread(customerId: String, bytes: Long): AutoCloseable {
+        if (bytes > limits.threadBudgetBytes / 2) throw ConversationRefusedException.full()
+        reserve(threads, customerId, bytes, "thread")
+        val open = AtomicBoolean(true)
+        return AutoCloseable { if (open.compareAndSet(true, false)) threads.release(customerId, bytes) }
+    }
+
+    /** Waits for room up to [ConversationLimits.wait], then throws 503 SERVER_BUSY. */
+    private suspend fun reserve(from: ByteBudget, client: String, bytes: Long, kind: String) {
+        val started = TimeSource.Monotonic.markNow()
+        while (!from.tryReserve(client, bytes)) {
+            if (started.elapsedNow() >= limits.wait) {
+                Metrics.count("conversation_budget_full_total", 1.0, "kind" to kind)
+                throw ConversationRefusedException.busy(RETRY_SECONDS)
+            }
+            delay(POLL)
+        }
+    }
+
+    /** What one operation holds of the budget. Used by one coroutine at a time. */
+    inner class Lease internal constructor(private val client: String) : AbstractCoroutineContextElement(ConversationReads) {
+        var held: Long = 0L
+            private set
+
+        val limits: ConversationLimits get() = this@ConversationReads.limits
+
+        /**
+         * Holds [bytes] in all: more waits for room, up to [ConversationLimits.wait], then throws 503
+         * SERVER_BUSY; less gives the rest back at once.
+         */
+        suspend fun hold(bytes: Long) {
+            val more = bytes - held
+            if (more <= 0) return settle(bytes)
+            reserve(budget, client, more, "read")
+            held = bytes
+        }
+
+        /** [hold]s [bytes] more than now. */
+        suspend fun add(bytes: Long) = hold(held + bytes)
+
+        /** Gives back all but [bytes]. */
+        fun settle(bytes: Long) {
+            val less = held - bytes.coerceAtLeast(0)
+            if (less <= 0) return
+            held -= less
+            budget.release(client, less)
+        }
+    }
+
+    companion object Key : CoroutineContext.Key<Lease> {
+        /** What reading one Query page (at most 1 MB of items) takes while the SDK parses it. */
+        const val PAGE_HEAP_BYTES = 8L * 1024 * 1024
+        /** How long a refused reader is told to wait. */
+        private const val RETRY_SECONDS = 2L
+        private val POLL = 25.milliseconds
+    }
+}

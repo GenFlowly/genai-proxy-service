@@ -20,8 +20,6 @@ import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,50 +31,12 @@ private const val BUDGET_RETRY_SECONDS = 1L
 private const val READ_CHUNK_BYTES = 64 * 1024
 
 /**
- * The request body bytes held by calls in flight on this instance: at most [capacity] in all
- * (REQUEST_BODY_BUDGET_BYTES) and [perClient] for one client (REQUEST_BODY_CLIENT_BUDGET_BYTES), so
- * one account can't fill the budget for everyone. With -Xmx512m and each body held up to three
+ * The request body bytes held by calls in flight on this instance: REQUEST_BODY_BUDGET_BYTES in all
+ * and REQUEST_BODY_CLIENT_BUDGET_BYTES for one client. With -Xmx512m and each body held up to three
  * times while it is read and parsed (the bytes, the decoded text, the object), 64 MiB keeps bodies
  * under about 200 MiB of heap however many calls run at once.
  */
-class RequestBodyBudget(private val capacity: Long, private val perClient: Long) {
-    private val used = AtomicLong()
-    private val byClient = ConcurrentHashMap<String, Long>()
-
-    val inUse: Long get() = used.get()
-
-    fun inUseBy(client: String): Long = byClient[client] ?: 0L
-
-    /** Takes [bytes] for [client] when they fit both its share and the whole; false otherwise. */
-    fun tryReserve(client: String, bytes: Long): Boolean {
-        var taken = false
-        byClient.compute(client) { _, current ->
-            val mine = current ?: 0L
-            if (mine + bytes <= perClient) {
-                taken = true
-                mine + bytes
-            } else current
-        }
-        if (!taken) return false
-        while (true) {
-            val total = used.get()
-            if (total + bytes > capacity) {
-                releaseClient(client, bytes)
-                return false
-            }
-            if (used.compareAndSet(total, total + bytes)) return true
-        }
-    }
-
-    fun release(client: String, bytes: Long) {
-        used.addAndGet(-bytes)
-        releaseClient(client, bytes)
-    }
-
-    private fun releaseClient(client: String, bytes: Long) {
-        byClient.compute(client) { _, current -> ((current ?: 0L) - bytes).takeIf { it > 0 } }
-    }
-}
+class RequestBodyBudget(capacity: Long, perClient: Long) : ByteBudget(capacity, perClient)
 
 /** How fast a body must arrive: a gap of [idle] with no byte, or a whole body taking past [total], is 408. */
 data class BodyReadTimeouts(val idle: Duration = 15.seconds, val total: Duration = 120.seconds)

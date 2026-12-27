@@ -90,8 +90,7 @@ class MemoryExtractionLifecycleTest {
         coEvery { memoryService.getMemorySettings("CU1") } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
         coEvery { conversationService.getLatestMessageId("CONV1") } returns "M-last"
-        coEvery { conversationService.getMessageThread("CONV1", "M-last") } returns
-            (1..threadSize).map { message(it) }
+        stubThread("M-last", (1..threadSize).map { message(it) })
         coEvery { memoryRepo.claimConversationExtraction("CU1", "CONV1", processed, threadSize) } returns true
         coEvery { memoryRepo.getMemories("CU1") } returns emptyList()
         coEvery { resolution.resolve(RequestType.MEMORY_EXTRACTION, "CU1") } returns agent
@@ -398,9 +397,9 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `a customer with more memories than fit shows the agent the related ones, then the newest`() = runTest {
         baseline()
-        coEvery { conversationService.getMessageThread("CONV1", "M-last") } returns (1..6).map {
+        stubThread("M-last", (1..6).map {
             message(it).copy(text = if (it == 2) "I'm moving the proxy from Ktor 2 to Ktor 3 this week." else "msg $it")
-        }
+        })
         val related = CustomerMemory(
             memoryId = "MEM#ktor", text = "Maintains a Ktor proxy server written in Kotlin.", kind = MemoryKind.CORE,
             sourceType = MemorySourceType.CONVERSATION, createdAt = "2026-01-01T00:00:00Z",
@@ -478,16 +477,23 @@ class MemoryExtractionLifecycleTest {
         previousMessageId = previous, learnedFactsJson = facts
     )
 
+    /** The thread that ends at [head], as the service reads its end back. */
+    private fun stubThread(head: String, thread: List<Message>) {
+        coEvery { conversationService.getThreadTail("CONV1", head, any(), any()) } answers {
+            ConversationService.ThreadTail(thread.size, thread.takeLast(thirdArg()).map { it.copy(text = it.text.take(arg(3))) })
+        }
+    }
+
     private fun turnBaseline(processed: Int?, responses: List<Message>) {
         baseline(processed = processed)
         coEvery { memoryRepo.duePendingExtractions(any(), any()) } returns listOf(
             pending.copy(turnMessageId = "U5", responseMessageId = responses.first().messageId)
         )
-        coEvery { conversationService.getMessageThread("CONV1", "U5") } returns listOf(
+        stubThread("U5", listOf(
             turnMessage("U1", "user", "I build a multi-model AI workspace.", null),
             turnMessage("A2", "assistant", "Noted.", "U1", AIVendor.OPENAI),
             turnMessage("U5", "user", "We're a TypingMind alternative.", "A2"),
-        )
+        ))
         coEvery { conversationService.getTurnResponses("CONV1", "U5") } returns responses
     }
 

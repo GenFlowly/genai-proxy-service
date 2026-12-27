@@ -1,7 +1,9 @@
 package com.genflowly.activity.conversation
 
 import com.genflowly.Routes
+import com.genflowly.config.ConversationReads
 import com.genflowly.config.PublicRoute
+import com.genflowly.config.respondHeld
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -10,7 +12,6 @@ import com.genflowly.models.api.GetConversationResponse
 import io.github.smiley4.ktoropenapi.get
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.auth.authenticate
-import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.ConversationService
@@ -23,7 +24,8 @@ import com.genflowly.utils.withholdsBuildContent
 @PublicRoute("A conversation shared with PUBLIC is readable from its link without signing in. A non-author, signed in or not, gets the redacted view (ConversationService.getConversationHistory): no customer ids, storage keys, instruction ids, tokens, costs or run ids.")
 fun Route.registerGetConversationRoutes(
     customerProfileService: CustomerProfileService,
-    conversationService: ConversationService
+    conversationService: ConversationService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0", "apiKey", optional = true) {
         get(Routes.GET_CONVERSATION, {
@@ -53,6 +55,14 @@ fun Route.registerGetConversationRoutes(
                     description = "Caller does not have access to this conversation"
                     body<ErrorResponse>()
                 }
+                code(HttpStatusCode.PayloadTooLarge) {
+                    description = "CONVERSATION_TOO_LARGE: longer than the server reads at once"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.ServiceUnavailable) {
+                    description = "SERVER_BUSY: too many long conversations are being read; try again after Retry-After seconds"
+                    body<ErrorResponse>()
+                }
                 code(HttpStatusCode.InternalServerError) {
                     description = "Unexpected server error"
                     body<ErrorResponse>()
@@ -70,10 +80,14 @@ fun Route.registerGetConversationRoutes(
 
                 val customerId = call.getAuthenticatedCustomerId(customerProfileService) ?: "PUBLIC"
 
-                val response = conversationService.getConversationHistory(
-                    conversationId, customerId, withholdBuildContent = call.withholdsBuildContent()
-                )
-                call.respond(response)
+                // Held until the last byte is written: an answer is as large as what it was read from.
+                reads.leased(customerId) {
+                    call.respondHeld(GetConversationResponse.serializer()) {
+                        conversationService.getConversationHistory(
+                            conversationId, customerId, withholdBuildContent = call.withholdsBuildContent()
+                        )
+                    }
+                }
 
             } catch (e: ConversationAccessDeniedException) {
                 call.respondMessage(HttpStatusCode.Forbidden, GeneralMessage.ACCESS_DENIED)

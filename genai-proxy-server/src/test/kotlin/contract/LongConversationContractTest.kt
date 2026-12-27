@@ -51,7 +51,8 @@ class LongConversationContractTest {
     fun setUp() = runTest {
         DynamoDbLocal.recreate(CONVERSATION_TABLE, MESSAGE_TABLE)
         conversations.createConversation(Conversation(conversationId = conv, customerId = customer, client = "REACT_APP"))
-        (MESSAGES - 1 downTo 0).forEach { conversations.createMessage(message(it, textOf(it))) }
+        // A copy counts no usage: the mock that would count it keeps every message it is given.
+        (MESSAGES - 1 downTo 0).forEach { conversations.createMessage(message(it, textOf(it)), preserveCreatedAt = true) }
 
         val firstPage = ddb.query(
             QueryRequest.builder().tableName(MESSAGE_TABLE).keyConditionExpression("conversationId = :c")

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.HasServerMessage
@@ -479,7 +480,8 @@ class ConversationService(
      * places the new conversation in that project, which must be in [space]
      * too (PROJECT_NOT_IN_CONVERSATION_SPACE).
      * [prompt] from someone the conversation is shared with goes through the
-     * content filter, since the owner and other recipients will see it.
+     * content filter, since the owner and other recipients will see it. A
+     * conversation that takes no more ([requireRoom]) is refused.
      */
     suspend fun resolveWritableConversationId(
         customerId: String,
@@ -524,7 +526,20 @@ class ConversationService(
                 throw ContentBlockedException(ModerationMessage.MESSAGE_CONTENT_BLOCKED)
             }
         }
+        requireRoom(conversationId)
         return conversationId
+    }
+
+    /** Refuses a turn (CONVERSATION_FULL) in a conversation already larger than one may grow: it could soon no longer be opened. */
+    private suspend fun requireRoom(conversationId: String) {
+        if (conversationRepository.getExtent(conversationId).storedBytes > conversationRepository.reads.limits.storedBytes) {
+            throw ConversationRefusedException.full()
+        }
+    }
+
+    /** [requireRoom] for a turn the engine runs and stores itself; it checks [customerId]'s access, so someone without any learns nothing here. */
+    suspend fun requireRoomForTurn(conversationId: String, customerId: String) {
+        if (getConversationRole(conversationId, customerId)?.canEdit == true) requireRoom(conversationId)
     }
 
     /**
@@ -539,12 +554,11 @@ class ConversationService(
 
     /**
      * The assistant responses that answer [turnMessageId] (one per vendor,
-     * plus regenerations), oldest first.
+     * plus regenerations), oldest first, without their activity logs, tool
+     * calls and sources.
      */
     suspend fun getTurnResponses(conversationId: String, turnMessageId: String): List<Message> =
-        conversationRepository.getMessagesForConversation(conversationId)
-            .filter { it.role == "assistant" && it.previousMessageId == turnMessageId }
-            .sortedBy { it.sequence ?: 0 }
+        conversationRepository.getTurnResponses(conversationId, turnMessageId).sortedBy { it.sequence ?: 0 }
 
     /**
      * Takes [memoryId] out of every learned-facts list in the conversation, so
@@ -553,11 +567,10 @@ class ConversationService(
      */
     suspend fun removeLearnedFact(conversationId: String, memoryId: String): Int {
         var changed = 0
-        conversationRepository.getMessagesForConversation(conversationId)
-            .filter { it.learnedFactsJson?.contains(memoryId) == true }
-            .forEach { message ->
+        conversationRepository.getLearnedFactsNaming(conversationId, memoryId)
+            .forEach { (messageId, factsJson) ->
                 val facts = runCatching {
-                    webSourcesJsonParser.parseToJsonElement(message.learnedFactsJson!!) as? kotlinx.serialization.json.JsonArray
+                    webSourcesJsonParser.parseToJsonElement(factsJson) as? kotlinx.serialization.json.JsonArray
                 }.getOrNull() ?: return@forEach
                 val kept = facts.filterNot {
                     (it as? kotlinx.serialization.json.JsonObject)?.get("memoryId")
@@ -565,7 +578,7 @@ class ConversationService(
                 }
                 if (kept.size != facts.size) {
                     conversationRepository.setMessageLearnedFacts(
-                        conversationId, message.messageId, kotlinx.serialization.json.JsonArray(kept).toString()
+                        conversationId, messageId, kotlinx.serialization.json.JsonArray(kept).toString()
                     )
                     changed++
                 }
@@ -625,6 +638,31 @@ class ConversationService(
         }
 
         return messages.reversed()
+    }
+
+    /** The end of a thread: how many messages it has, and the last few with only the start of their text. */
+    class ThreadTail(val size: Int, val messages: List<Message>)
+
+    /**
+     * The thread that ends at [messageId], read back one message at a time: all are counted, the
+     * last [keep] kept with [maxChars] of text and without logs, tools and sources.
+     */
+    suspend fun getThreadTail(conversationId: String, messageId: String, keep: Int, maxChars: Int): ThreadTail {
+        var size = 0
+        val newestFirst = mutableListOf<Message>()
+        var next: String? = messageId
+        while (!next.isNullOrBlank()) {
+            val message = getMessage(conversationId, next) ?: break
+            size++
+            if (newestFirst.size < keep) {
+                newestFirst += message.copy(
+                    text = message.text.take(maxChars), systemPrompt = "", attachments = emptyList(),
+                    toolCallsJson = null, toolResultsJson = null, webSourcesJson = null, activityJson = null, errorJson = null,
+                )
+            }
+            next = message.previousMessageId
+        }
+        return ThreadTail(size, newestFirst.reversed())
     }
 
     suspend fun addMessageInConversation(
@@ -687,17 +725,14 @@ class ConversationService(
             // relative order is undefined (DDB scan order, not insertion
             // order), so "latest wins" display logic needs an unambiguous
             // sequence: always bump past whatever's newest in the conversation too.
-            val latestSequence = conversationRepository.getMessagesForConversation(message.conversationId)
-                .maxOfOrNull { it.sequence ?: 0 } ?: 0
+            val latestSequence = conversationRepository.getExtent(message.conversationId).latestSequence
             message.sequence = maxOf(previousMessage.sequence?.plus(1) ?: 1, latestSequence + 1)
         }
         return message
     }
 
-    suspend fun getLatestMessageId(conversationId: String): String? {
-        val messages = conversationRepository.getMessagesForConversation(conversationId)
-        return messages.maxByOrNull { it.sequence ?: 0 }?.messageId
-    }
+    suspend fun getLatestMessageId(conversationId: String): String? =
+        conversationRepository.getExtent(conversationId).latestMessageId
 
     /**
      * Returns the user message of the turn currently being generated, if the
@@ -712,8 +747,7 @@ class ConversationService(
         attachmentIds: List<String> = emptyList(),
         toolResultsJson: String? = null
     ): Message? {
-        val messages = conversationRepository.getMessagesForConversation(conversationId)
-        val latest = messages.maxByOrNull { it.sequence ?: 0 } ?: return null
+        val latest = getLatestMessageId(conversationId)?.let { getMessage(conversationId, it) } ?: return null
         return latest.takeIf {
             it.role == "user" && it.text == promptText &&
                     it.attachments.map { a -> a.attachmentId } == attachmentIds &&

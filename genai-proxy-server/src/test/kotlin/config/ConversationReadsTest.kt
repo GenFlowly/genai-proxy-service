@@ -1,0 +1,137 @@
+package com.genflowly.config
+
+import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
+import io.ktor.http.HttpStatusCode
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+/** What whole-conversation reads hold of an instance, and what happens when it is all held (UA-799). */
+class ConversationReadsTest {
+
+    private val page = ConversationReads.PAGE_HEAP_BYTES
+    /** Room for one largest read and its page twice over, one of them per client. */
+    private fun reads(wait: Int = 100) = ConversationReads(
+        ConversationLimits(readHeapBytes = page, budgetBytes = 4 * page, clientBudgetBytes = 2 * page, threadBudgetBytes = 1000, wait = wait.milliseconds)
+    )
+
+    @Test
+    fun `a lease holds what it was asked to, gives back the rest, and everything when it ends`() = runBlocking<Unit> {
+        val reads = reads()
+        assertNull(reads.current())
+        reads.leased("a") {
+            val lease = reads.current()!!
+            lease.hold(2 * page)
+            assertEquals(2 * page, reads.inUse)
+            lease.settle(10)
+            lease.add(5)
+            assertEquals(15L to 15L, reads.inUse to lease.held)
+            reads.leased("b") { assertEquals(lease, reads.current(), "a read inside an operation counts for the operation") }
+            assertEquals(15L, reads.inUse)
+        }
+        assertEquals(0L, reads.inUse)
+        assertFailsWith<IllegalStateException> { reads.leased("a") { reads.current()!!.hold(page); error("failed") } }
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `past the budget a read waits briefly, then is 503 with Retry-After, and holds nothing`() = runBlocking<Unit> {
+        val reads = reads()
+        val done = CompletableDeferred<Unit>()
+        val holders = listOf("a", "b").map { client -> launch { reads.leased(client) { reads.current()!!.hold(2 * page); done.await() } } }
+        while (reads.inUse < 4 * page) delay(5)
+
+        val refused = assertFailsWith<ConversationRefusedException> { reads.leased("c") { reads.current()!!.hold(1) } }
+        assertEquals(HttpStatusCode.ServiceUnavailable to GeneralMessage.SERVER_BUSY, refused.status to refused.serverMessage)
+        assertEquals(2L, refused.retryAfterSeconds)
+        assertEquals(4 * page, reads.inUse)
+
+        done.complete(Unit)
+        holders.forEach { it.join() }
+        reads.leased("c") { reads.current()!!.hold(2 * page) }
+    }
+
+    @Test
+    fun `room given back while a read waits lets it go on`() = runBlocking<Unit> {
+        val reads = reads(wait = 5_000)
+        val held = CompletableDeferred<Unit>()
+        val first = launch { reads.leased("a") { reads.current()!!.hold(2 * page); held.await() } }
+        while (reads.inUse == 0L) delay(5)
+        val second = async { reads.leased("a") { reads.current()!!.hold(page); "read" } }
+        delay(50)
+        held.complete(Unit)
+        assertEquals("read", second.await())
+        first.join()
+    }
+
+    @Test
+    fun `one client can't hold everyone's share`() = runBlocking<Unit> {
+        val reads = reads()
+        reads.leased("a") {
+            reads.current()!!.hold(2 * page)
+            assertFailsWith<ConversationRefusedException> { reads.current()!!.add(1) }
+        }
+        val free = CompletableDeferred<Unit>()
+        val greedy = launch { reads.leased("a") { reads.current()!!.hold(2 * page); free.await() } }
+        while (reads.inUse == 0L) delay(5)
+        reads.leased("b") { reads.current()!!.hold(2 * page) }
+        free.complete(Unit)
+        greedy.join()
+    }
+
+    @Test
+    fun `the budget always has room for the largest single read, however it is configured`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(readHeapBytes = 3 * page, budgetBytes = 1, clientBudgetBytes = 1, wait = 1.milliseconds))
+        reads.leased("a") { reads.current()!!.hold(4 * page) }
+    }
+
+    @Test
+    fun `a generation's thread is held until it is closed, once, and half the budget is the most one customer's take`() = runBlocking<Unit> {
+        val reads = reads()
+        val full = assertFailsWith<ConversationRefusedException> { reads.holdThread("a", 501) }
+        assertEquals(ConversationMessage.CONVERSATION_FULL, full.serverMessage, "one larger than the share could never run")
+        val largest = reads.holdThread("a", 500)
+        assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { reads.holdThread("a", 1) }.serverMessage)
+        val other = reads.holdThread("b", 400)
+        largest.close()
+        largest.close()
+        assertEquals(400L, reads.threadsInUse)
+        other.close()
+        assertEquals(0L to 0L, reads.threadsInUse to reads.inUse)
+    }
+
+    @Test
+    fun `each refusal says what it is`() {
+        val tooLarge = ConversationRefusedException.tooLarge()
+        assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_TOO_LARGE, tooLarge.status to tooLarge.serverMessage)
+        val full = ConversationRefusedException.full()
+        assertEquals(HttpStatusCode.PayloadTooLarge to ConversationMessage.CONVERSATION_FULL, full.status to full.serverMessage)
+        val forks = ConversationRefusedException.forkLimit(61)
+        assertEquals(HttpStatusCode.TooManyRequests to mapOf("minutes" to "2"), forks.status to forks.params)
+        assertEquals(61L, forks.retryAfterSeconds)
+    }
+
+    @Test
+    fun `every limit is read from its variable`() {
+        val set = mapOf(
+            "CONVERSATION_READ_HEAP_BYTES" to "1", "CONVERSATION_READ_BUDGET_BYTES" to "2", "CONVERSATION_READ_CLIENT_BUDGET_BYTES" to "3",
+            "CONVERSATION_THREAD_BUDGET_BYTES" to "4", "SYNC_PULL_PAGE_HEAP_BYTES" to "5", "CONVERSATION_READ_WAIT_MS" to "6",
+            "CONVERSATION_MAX_STORED_BYTES" to "7", "SYNC_PULL_PAGE_READ_BYTES" to "8", "CONVERSATION_FORK_BYTES_PER_HOUR" to "9",
+        )
+        assertEquals(
+            ConversationLimits(1, 2, 3, 4, 5, 6.milliseconds, 7, 8, 9),
+            ServingConfig.fromEnv("production", set::get).conversations
+        )
+        assertEquals(ConversationLimits(), ServingConfig.fromEnv("production") { null }.conversations)
+        assertEquals(ConversationLimits(), ServingConfig.fromEnv("production") { "-1" }.conversations)
+    }
+}

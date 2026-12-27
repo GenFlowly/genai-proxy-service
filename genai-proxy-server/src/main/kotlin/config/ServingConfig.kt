@@ -1,5 +1,7 @@
 package com.genflowly.config
 
+import kotlin.time.Duration.Companion.milliseconds
+
 /**
  * How the API answers callers: the browser origins CORS lets through, the
  * docs pages, request size and rate limits, and whether user content may be logged. Read once at
@@ -32,6 +34,8 @@ data class ServingConfig(
     val requestBodyIdleTimeoutSeconds: Long = DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS,
     /** REQUEST_BODY_READ_TIMEOUT_SECONDS: a body not all there after this long is 408. */
     val requestBodyReadTimeoutSeconds: Long = DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECONDS,
+    /** What conversations may take of this instance, and how large one may grow; each field names its variable. */
+    val conversations: ConversationLimits = ConversationLimits(),
     /** WEBSOCKET_MAX_FRAME_BYTES: the largest WebSocket frame a client may send (the voice relay). */
     val webSocketMaxFrameBytes: Long = DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
     /**
@@ -77,6 +81,19 @@ data class ServingConfig(
                 requestBodyClientBudgetBytes = positiveLong("REQUEST_BODY_CLIENT_BUDGET_BYTES") ?: DEFAULT_REQUEST_BODY_CLIENT_BUDGET_BYTES,
                 requestBodyIdleTimeoutSeconds = positiveLong("REQUEST_BODY_IDLE_TIMEOUT_SECONDS") ?: DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_SECONDS,
                 requestBodyReadTimeoutSeconds = positiveLong("REQUEST_BODY_READ_TIMEOUT_SECONDS") ?: DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECONDS,
+                conversations = ConversationLimits().let { default ->
+                    default.copy(
+                        readHeapBytes = positiveLong("CONVERSATION_READ_HEAP_BYTES") ?: default.readHeapBytes,
+                        budgetBytes = positiveLong("CONVERSATION_READ_BUDGET_BYTES") ?: default.budgetBytes,
+                        clientBudgetBytes = positiveLong("CONVERSATION_READ_CLIENT_BUDGET_BYTES") ?: default.clientBudgetBytes,
+                        threadBudgetBytes = positiveLong("CONVERSATION_THREAD_BUDGET_BYTES") ?: default.threadBudgetBytes,
+                        pullPageHeapBytes = positiveLong("SYNC_PULL_PAGE_HEAP_BYTES") ?: default.pullPageHeapBytes,
+                        wait = positiveLong("CONVERSATION_READ_WAIT_MS")?.milliseconds ?: default.wait,
+                        storedBytes = positiveLong("CONVERSATION_MAX_STORED_BYTES") ?: default.storedBytes,
+                        pullPageReadBytes = positiveLong("SYNC_PULL_PAGE_READ_BYTES") ?: default.pullPageReadBytes,
+                        forkBytesPerHour = positiveLong("CONVERSATION_FORK_BYTES_PER_HOUR") ?: default.forkBytesPerHour,
+                    )
+                },
                 webSocketMaxFrameBytes = positiveLong("WEBSOCKET_MAX_FRAME_BYTES") ?: DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
                 logContent = contentLoggingAllowed(environment, env("LOG_CONTENT")),
             )

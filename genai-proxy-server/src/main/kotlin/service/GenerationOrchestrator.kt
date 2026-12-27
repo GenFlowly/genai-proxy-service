@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.utils.HeapWeight
 import com.genflowly.models.api.ResolvedCodingPreference
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -97,6 +99,8 @@ class GenerationOrchestrator(
     private val contextSnapshots: ContextSnapshotService? = null,
     /** A test stack's ceiling on every model's thread budget (AppConfig.contextBudgetTokenCap). */
     private val contextBudgetTokenCap: Int? = null,
+    /** What the threads of running generations may take of this instance. */
+    private val reads: ConversationReads = ConversationReads(),
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -198,8 +202,8 @@ class GenerationOrchestrator(
         return conversationService.getMessageThread(conversationId, messageId)
     }
 
-    /** The thread one turn sends, and what the retrieval server is told of it. */
-    private data class TurnThread(val history: List<ConversationMessage>, val context: ContextWindowPayload?)
+    /** The thread one turn sends, what the retrieval server is told of it, and the heap it takes while the turn runs. */
+    private data class TurnThread(val history: List<ConversationMessage>, val context: ContextWindowPayload?, val heapBytes: Long)
 
     /**
      * The thread [message] sends to [vendor]'s [model]: whole while it fits
@@ -214,7 +218,7 @@ class GenerationOrchestrator(
         maxOutputTokens: Int,
         systemPrompt: String,
         settings: ContextSettings?,
-    ): TurnThread {
+    ): TurnThread = reads.leased(message.customerId) {
         val service = contextSnapshots
         val window = if (service == null || settings == null || message.conversationId.isBlank()) {
             ContextWindow(
@@ -233,7 +237,7 @@ class GenerationOrchestrator(
                 message.conversationId, vendor, model, pinned.turn, window.messages.size
             )
         }
-        return TurnThread(window.history(message.customerId), window.payload(message.conversationId))
+        TurnThread(window.history(message.customerId), window.payload(message.conversationId), HeapWeight.ofThread(window.messages))
     }
 
     /** B for [model]: its catalog window less the reply, the prompt and the snapshot (null when unknown). */
@@ -295,8 +299,8 @@ class GenerationOrchestrator(
      * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
      * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
      * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
-     * is the caller's or a System one; and a PAYGO FREE caller is within the caps. Throws what
-     * those flows throw, so the routes answer it the same way.
+     * is the caller's or a System one; a PAYGO FREE caller is within the caps; and the conversation
+     * takes another turn. Throws what those flows throw, so the routes answer it the same way.
      */
     suspend fun validateCallerInput(
         customerId: String,
@@ -306,12 +310,14 @@ class GenerationOrchestrator(
         toolResults: List<ToolResult>,
         responseSchema: kotlinx.serialization.json.JsonObject?,
         agentId: String?,
+        conversationId: String?,
     ) {
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
+        conversationId?.takeIf { it.isNotBlank() }?.let { conversationService.requireRoomForTurn(it, customerId) }
     }
 
     /**
@@ -577,18 +583,21 @@ class GenerationOrchestrator(
             contextWindow = turnThread.context
         )
 
-        var result = generateOn(key)
-        while (result.text == null && result.toolCallsJson == null) {
-            // A platform key the vendor refused or limited gives way to the vendor's next one.
-            val failure = chatKeys.failureOf(key, result.failure)
-            if (failure == KeyFailure.OTHER) break
-            val next = chatKeys.next(key, failure)
-            if (next == null) {
-                result = result.copy(errorMessage = PaygoMessage.NO_PLATFORM_KEY.text())
-                break
+        val result = reads.holdThread(message.customerId, turnThread.heapBytes).use {
+            var answer = generateOn(key)
+            while (answer.text == null && answer.toolCallsJson == null) {
+                // A platform key the vendor refused or limited gives way to the vendor's next one.
+                val failure = chatKeys.failureOf(key, answer.failure)
+                if (failure == KeyFailure.OTHER) break
+                val next = chatKeys.next(key, failure)
+                if (next == null) {
+                    answer = answer.copy(errorMessage = PaygoMessage.NO_PLATFORM_KEY.text())
+                    break
+                }
+                key = next
+                answer = generateOn(key)
             }
-            key = next
-            result = generateOn(key)
+            answer
         }
 
         val turnCost = costCalculationService.turnCost(
@@ -860,6 +869,7 @@ class GenerationOrchestrator(
         // generation runs to completion and the response is persisted, so the
         // client can recover it by refetching the conversation.
         val chunkChannel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val threadHold = reads.holdThread(customerId, turnThread.heapBytes)
         val generationJob = appScope.launch {
             val emit: suspend (String) -> Unit = { chunkChannel.send(it) }
             val sb = StringBuilder()
@@ -1259,6 +1269,7 @@ class GenerationOrchestrator(
         activeGenerations[responseMessageId] = activeGeneration
         clientGenerationId?.takeIf { it.isNotBlank() }?.let { activeGenerations[it] = activeGeneration }
         generationJob.invokeOnCompletion {
+            threadHold.close()
             activeGenerations.remove(responseMessageId)
             clientGenerationId?.let { activeGenerations.remove(it) }
             activeRunIds.remove(responseMessageId)

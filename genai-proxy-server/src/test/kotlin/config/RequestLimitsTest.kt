@@ -127,6 +127,18 @@ class RequestLimitsTest {
     }
 
     @Test
+    fun `a bucket larger than a minute's refill takes what a request costs`() {
+        var now = 0L
+        val limiter = ClientRateLimiter(perMinute = 10, nanoTime = { now }, burst = 100.0)
+        assertNull(limiter.tryAcquire("a", 60.0))
+        assertNull(limiter.tryAcquire("a", 40.0))
+        assertEquals(120L, limiter.tryAcquire("a", 20.0))
+        assertNull(limiter.tryAcquire("b", 1_000.0), "one that costs more than a full bucket takes a full one")
+        now += 120_000_000_000
+        assertNull(limiter.tryAcquire("a", 20.0))
+    }
+
+    @Test
     fun `a full limiter drops its least recently used client, never resets the others (UA-706)`() {
         var now = 0L
         val limiter = ClientRateLimiter(1, maxClients = 10, nanoTime = { now })

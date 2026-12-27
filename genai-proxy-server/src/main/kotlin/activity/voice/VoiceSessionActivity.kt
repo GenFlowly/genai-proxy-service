@@ -239,6 +239,7 @@ fun Route.registerVoiceSessionRoutes(
                     } catch (_: Exception) {
                     }
                 } finally {
+                    session.threadHold.close()
                     try {
                         clientSession.close(CloseReason(CloseReason.Codes.NORMAL, "session ended"))
                     } catch (_: Exception) {

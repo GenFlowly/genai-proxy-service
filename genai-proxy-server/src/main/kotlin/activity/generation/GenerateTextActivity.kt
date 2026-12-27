@@ -118,7 +118,7 @@ fun Route.registerGenerateTextRoutes(
                 if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
                     generationOrchestrator.validateCallerInput(
                         customerId, request.aiConfig, request.prompt.attachments, request.tools,
-                        request.toolResults, request.responseSchema, request.agentId,
+                        request.toolResults, request.responseSchema, request.agentId, request.conversationId,
                     )
                     val answered = engineRelay.complete(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),

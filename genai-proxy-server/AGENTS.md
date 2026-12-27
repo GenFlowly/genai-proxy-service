@@ -81,6 +81,8 @@ lists them. When one is annotated, change its row to `@PublicRoute` in the same 
   `ConversationRepository.getConversationRow(customerId, conversationId)`). A lookup by
   another key (`getConversationById`) is followed by the access check in the service before any
   side effect.
+- Messages are read whole only inside `ConversationReads.leased`, and answered with `respondHeld`
+  (`development.md`, "Conversation limits"): one conversation can be larger than the heap.
 - Every new route, repository method or share path gets a negative test: another customer gets
   403/404. Copy `src/test/kotlin/activity/GenerationWriteAccessRoutesTest.kt` (routes) or
   `src/test/kotlin/contract/*ContractTest.kt` (DynamoDB Local).

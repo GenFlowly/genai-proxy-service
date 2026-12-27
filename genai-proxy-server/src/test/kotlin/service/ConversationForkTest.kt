@@ -82,7 +82,7 @@ class ConversationForkTest {
         coEvery { conversationService.getConversationRole(conv, caller) } returns role
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP", space = space)
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns attributes
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns messages
+        conversationRepo.stores(conv, messages)
         coEvery {
             conversationRepo.createForkedConversation(any(), any(), any(), any())
         } returns "2026-10-21T00:00:00Z"

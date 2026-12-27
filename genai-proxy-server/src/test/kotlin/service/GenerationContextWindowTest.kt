@@ -1,6 +1,10 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationLimits
+import com.genflowly.config.ConversationReads
 import com.genflowly.di.AppScope
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.models.AIConfig
@@ -21,9 +25,16 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -49,6 +60,8 @@ class GenerationContextWindowTest {
     private val catalog = mockk<ModelCatalogService>()
     private val snapshots = mockk<ContextSnapshotService>(relaxed = true)
 
+    private val reads = ConversationReads(ConversationLimits(threadBudgetBytes = 2_000_000, wait = 50.milliseconds))
+
     private val orchestrator = GenerationOrchestrator(
         credentialsService,
         mockk(relaxed = true),          // instructionService
@@ -64,6 +77,7 @@ class GenerationContextWindowTest {
         mockk(relaxed = true),          // conversationManagementService
         entitlementServiceWith(),
         contextSnapshots = snapshots,
+        reads = reads,
     )
 
     private val history = slot<List<ConversationMessage>>()
@@ -161,6 +175,34 @@ class GenerationContextWindowTest {
         }
         assertEquals(GenerationMessage.GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL, batch.serverMessage)
         coVerify(exactly = 0) { conversationService.addMessageInConversation(any()) }
+    }
+
+    @Test
+    fun `a turn holds its thread while it runs, and is 503 when running turns hold all there is room for (UA-799)`() = runTest {
+        val running = Channel<Unit>()
+        var heldWhileRunning = 0L
+        every { runsClient.streamRun(any(), "run_1", any()) } returns flow { heldWhileRunning = reads.threadsInUse; running.receive() }
+        val result = orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "next question", "conv-1", null, "REACT_APP", cust)
+        running.send(Unit)
+        result.flow.toList()
+        assertTrue(heldWhileRunning > 0)
+        eventually { assertEquals(0L, reads.threadsInUse) }
+
+        val others = reads.holdThread(cust, 1_000_000)
+        for (turn in listOf<suspend () -> Any>(
+            { orchestrator.processTextGenerateStreamRequest(aiConfig, "", "", "next question", "conv-1", null, "REACT_APP", cust) },
+            { orchestrator.processTextGenerateRequest(aiConfig, "", "", "next question", "conv-1", null, "REACT_APP", cust) },
+        )) {
+            val refused = assertFailsWith<ConversationRefusedException> { turn() }
+            assertEquals(GeneralMessage.SERVER_BUSY, refused.serverMessage)
+        }
+        others.close()
+        orchestrator.processTextGenerateRequest(aiConfig, "", "", "next question", "conv-1", null, "REACT_APP", cust)
+        assertEquals(0L to 0L, reads.threadsInUse to reads.inUse)
+    }
+
+    private suspend fun eventually(check: () -> Unit) = withContext(Dispatchers.Default) {
+        withTimeout(5_000) { while (runCatching(check).isFailure) delay(10) }
     }
 
     @Test

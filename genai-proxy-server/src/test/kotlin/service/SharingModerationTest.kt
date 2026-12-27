@@ -42,13 +42,12 @@ class SharingModerationTest {
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
 
-    private fun message(text: String) = mockk<Message> { every { this@mockk.text } returns text }
 
     private fun stubConversation(title: String = "Plan", texts: List<String> = listOf("all fine")) {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns title
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns texts.map(::message)
+        coEvery { conversationRepo.forEachText(conv, any()) } answers { texts.forEach(secondArg<(String) -> Unit>()) }
         coEvery { shareRepo.getConversationShare(conv, any()) } returns null
         coEvery { shareRepo.getConversationShareRow(conv, any()) } returns null
     }

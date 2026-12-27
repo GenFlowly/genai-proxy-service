@@ -397,6 +397,7 @@ fun Application.configureRouting(
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
+    conversationReads: com.genflowly.config.ConversationReads = com.genflowly.config.ConversationReads(),
 ) {
     routing {
         markDeveloperKeyCalls()
@@ -437,7 +438,7 @@ fun Application.configureRouting(
         registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
-        buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
+        buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null) {
@@ -452,7 +453,7 @@ fun Application.configureRouting(
         registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain))
         registerGetTextGenerationModelsRoutes(aiModelsService, customerProfileService, vendorAllowlistService)
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
-        registerGetConversationRoutes(customerProfileService, conversationService)
+        registerGetConversationRoutes(customerProfileService, conversationService, conversationReads)
         registerGetConversationMetaRoutes(customerProfileService, conversationService)
         registerGetActivityDetailRoutes(customerProfileService, conversationService, activityDetails)
         registerCreateInstructionRoutes(instructionService, customerProfileService, versioningService)

@@ -111,10 +111,13 @@ val testEnvironment = mapOf(
 
 // Tests that run only on request, never in `test`: "budget" times the
 // Instructions Page budgets on DynamoDB Local, "walkthrough" runs
-// scripts/instructions-walkthrough.py against the routes served locally.
-val onRequestTags = mapOf("budget" to "budgetTest", "walkthrough" to "walkthroughTest")
+// scripts/instructions-walkthrough.py against the routes served locally, "heap"
+// measures what reading a conversation takes of production's heap.
+val onRequestTags = mapOf("budget" to "budgetTest", "walkthrough" to "walkthroughTest", "heap" to "heapTest")
 
 tasks.test {
+    // One JVM runs every class, and MockK keeps what its mocks were called with: 512 MB, the default, is about full.
+    maxHeapSize = "1g"
     useJUnitPlatform { excludeTags(*onRequestTags.keys.toTypedArray()) }
     environment(testEnvironment)
 }

@@ -272,6 +272,23 @@ class ContextSnapshotServiceTest {
     }
 
     @Test
+    fun `only two folds run beside the turns that started them, the rest stay queued for the reconciler (UA-799)`() = runTest {
+        branch(3)
+        coEvery { snapshots.claimPending(cust, conv, any(), any()) } returns true
+        val folding = java.util.concurrent.atomic.AtomicInteger()
+        coEvery { profiles.getContextSettings(cust) } coAnswers { folding.incrementAndGet(); kotlinx.coroutines.awaitCancellation() }
+        val replies = listOf("a1", "a2", "a3")
+        val window = ContextWindow(messages = emptyList(), turnsSinceSnapshot = 4, read = replies.associateWith { messages.getValue(it) })
+
+        replies.forEach { service.onTurnStarted(cust, conv, it, window, ContextSettings(turnsPerSnapshot = 3)) }
+
+        replies.forEach { coVerify(timeout = 2_000) { snapshots.claimPending(cust, conv, it, any()) } }
+        Thread.sleep(300)
+        assertEquals(2, folding.get())
+        coVerify(exactly = 0) { snapshots.deletePending(any(), any()) }
+    }
+
+    @Test
     fun `a final outcome clears the pending row, a failure keeps it for a retry`() = runTest {
         branch(3)
         service.foldAndSettle(cust, conv, "a3", emptyMap())

@@ -11,6 +11,7 @@ enum class SyncMessage(
     SYNC_BAD_ROW("A {table} row is missing {field} or carries it in a shape the server doesn't read."),
     SYNC_UNKNOWN_PARENT("Message '{id}' names a parent the server doesn't have yet. Pull first, then push it again."),
     SYNC_UNKNOWN_CONVERSATION("Message '{id}' belongs to a conversation the server doesn't have."),
+    SYNC_CONVERSATION_FULL("Message '{id}' stays on this Mac: its conversation has reached its maximum length."),
     SYNC_UNKNOWN_AGENT("Conversation '{id}' names an agent the server doesn't know."),
     SYNC_AGENT_INVALID("Agent '{id}' can't be imported: {detail}"),
     SYNC_UNKNOWN_PART("Instruction '{id}' places a part the server doesn't have ('{partId}'). Pull, then push it again."),
