@@ -27,7 +27,7 @@ export interface MacLocalServerApproval {
     approvedAt: string
 }
 
-/** A server on a private network a connector reaches from this Mac without asking, because the person chose "Always allow": its scheme, host and port. */
+/** A server at a private address a connector reaches from this Mac without asking, because the person chose "Always allow": its scheme, host and port. */
 export interface MacConnectorAddressApproval {
     connectorId: string
     address: string

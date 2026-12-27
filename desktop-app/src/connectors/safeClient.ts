@@ -270,6 +270,17 @@ export function isPrivateNetworkAddress(text: string): boolean {
   return kind === 4 ? inside(PRIVATE_V4) && !inside(METADATA_V4) : inside(PRIVATE_V6) && !inside(METADATA_V6);
 }
 
+const PROXY_V4 = nets(32, ['198.18.0.0/15']);
+
+/**
+ * Whether an address is one a proxy app hands out in place of a name's own ("fake IP": Clash, Surge
+ * and the like answer every name from the benchmarking block, which nothing else uses). It says
+ * nothing about where the server is; only the proxy knows.
+ */
+export function isProxyAddress(text: string): boolean {
+  return ipKind(text) === 4 && PROXY_V4.some((n) => within(v4(text), 32, n));
+}
+
 /** This Mac's own loopback: 127.0.0.0/8 or ::1. */
 export function isLoopbackAddress(text: string): boolean {
   const kind = ipKind(text);

@@ -177,7 +177,7 @@ export function ConnectorsSettings(): React.ReactElement {
     const [macBusy, setMacBusy] = useState<{ serverId: string; action: 'secret' | 'test' | 'approval' } | null>(null)
     // The local servers this Mac starts without asking, by server id
     const [approvals, setApprovals] = useState<Record<string, MacLocalServerApproval>>({})
-    // The servers on a private network connectors may reach from this Mac without asking, by connector id
+    // The servers at a private address connectors may reach from this Mac without asking, by connector id
     const [addressApprovals, setAddressApprovals] = useState<Record<string, MacConnectorAddressApproval>>({})
 
     const loadConnectors = useCallback(async () => {

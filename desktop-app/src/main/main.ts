@@ -634,7 +634,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     attended,
     ...(dialogMs && { askMs: dialogMs }),
   });
-  // A connector's address may come from the account too; one on a private network is reached only once the person allowed it here (UA-801).
+  // A connector's address may come from the account too; one that leads to a private address is reached only once the person allowed it here (UA-801).
   const addressApprovals = new ConnectorAddressApprovals(path.join(app.getPath('userData'), CONNECTOR_ADDRESS_APPROVALS_FILE));
   const addressGate = new ConnectorAddressGate({
     approvals: addressApprovals,

@@ -164,7 +164,7 @@ export class ElectronJobDialogs implements JobDialogs {
     return this.askAllow(localServerTitle(request), localServerPage(request), parseLocalServerAnswer, signal);
   }
 
-  /** Whether a connector may reach a server on a private network (UA-801); null when the window closes or `signal` aborts first. */
+  /** Whether a connector may reach a server at a private address (UA-801); null when the window closes or `signal` aborts first. */
   approveConnectorAddress(request: AddressApprovalRequest, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
     return this.askAllow(connectorAddressTitle(request), connectorAddressPage(request), parseConnectorAddressAnswer, signal);
   }

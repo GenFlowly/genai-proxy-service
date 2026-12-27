@@ -5,7 +5,7 @@ import type { LocalServerAnswer } from '../../src/runner/mcp-bridge/localApprova
 import { tempStore } from '../facade/handlers/fakeRequest';
 import { addressGate } from '../helpers/addressGate';
 
-const DNS: Record<string, string[]> = { 'mcp.example.com': ['93.184.216.34'], 'nas.local': ['192.168.1.20'], 'api.corp.example': ['10.0.0.5'], 'api.example.com': ['93.184.216.34'], 'meta.example.com': ['169.254.169.254'] };
+const DNS: Record<string, string[]> = { 'mcp.example.com': ['93.184.216.34'], 'nas.local': ['192.168.1.20'], 'api.corp.example': ['10.0.0.5'], 'api.example.com': ['93.184.216.34'], 'meta.example.com': ['169.254.169.254'], 'fake.example.com': ['198.18.0.5'] };
 
 describe("where an agent's connector call may go, through the gateway (UA-801)", () => {
   let temp: ReturnType<typeof tempStore>;
@@ -39,7 +39,7 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
     const allowed = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always', 'deny']);
     expect(await allowed.go()).toEqual(['192.168.1.20']);
     expect(await allowed.go()).toEqual(['192.168.1.20']);
-    expect(allowed.gate.asked).toEqual([{ name: 'C', origin: 'https://nas.local', addresses: ['192.168.1.20'], credentialRef: 'KEY', changed: false, purpose: 'agent' }]);
+    expect(allowed.gate.asked).toEqual([{ name: 'C', origin: 'https://nas.local', addresses: ['192.168.1.20'], credentialRef: 'KEY', viaProxy: false, changed: false, purpose: 'agent' }]);
     expect(await (await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['deny'])).go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
     const away = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always'], false);
     expect(await away.go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
@@ -49,6 +49,9 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
   it("an API connector's private address, and any connector's never-allowed one, is refused unasked", async () => {
     const api = await reach({ kind: 'openapi', url: 'https://api.corp.example/v1/{{args.id}}' }, ['always']);
     expect(await api.go()).toBe('UNSAFE_REQUEST_HOST_NOT_PUBLIC');
+    const proxied = await reach({ kind: 'openapi', url: 'https://fake.example.com/v1/{{args.id}}' }, ['always']);
+    expect([await proxied.go(), proxied.gate.asked]).toEqual(['UNSAFE_REQUEST_HOST_NOT_PUBLIC', []]);
+    expect(await (await reach({ kind: 'mcp', ref: 'https://fake.example.com/mcp' }, ['once'])).go()).toEqual(['198.18.0.5']);
     const metadata = await reach({ kind: 'mcp', ref: 'https://meta.example.com/mcp' }, ['always']);
     expect(await metadata.go()).toBe('UNSAFE_REQUEST_HOST_NOT_PUBLIC');
     expect([api.gate.asked, metadata.gate.asked]).toEqual([[], []]);

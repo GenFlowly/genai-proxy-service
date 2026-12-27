@@ -217,7 +217,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       const gate = addressGate(['always']);
       handlers = build({ remote: nas.remote, addressGate: gate.gate });
       expect(await discover()).toMatchObject({ status: 200, body: { ok: true, tool_count: 4 } });
-      expect(gate.asked).toEqual([{ name: 'nas.home.arpa', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', changed: false, purpose: 'connect' }]);
+      expect(gate.asked).toEqual([{ name: 'nas.home.arpa', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, changed: false, purpose: 'connect' }]);
       expect(gate.approvals.list('local')).toEqual([]);
       const added = (await connect()).body as { connector: { id: string } };
       expect(gate.approvals.list('local')).toEqual([expect.objectContaining({ connectorId: added.connector.id, address: nas.origin })]);
@@ -240,7 +240,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       handlers = build({ remote: nas.remote, ...(attended !== null && { addressGate: addressGate(['deny'], attended).gate }) });
       expect(await discover()).toMatchObject({ status: 200, body: {
         ok: false, code: 'CONNECTOR_ADDRESS_NOT_ALLOWED', params: { address: nas.origin },
-        error: `${nas.origin} is on a private network and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`,
+        error: `${nas.origin} leads to a private address and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`,
       } });
       expect([nas.dialed, nas.headers]).toEqual([[], []]);
     });

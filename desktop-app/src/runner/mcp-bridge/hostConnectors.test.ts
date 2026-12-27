@@ -215,14 +215,14 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
   };
   const leftOut = (address: string) => ({
     name: 'NAS', reason: "its address wasn't allowed on this Mac",
-    message: { code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address }, text: `NAS is left out of this run: ${address} is on a private network and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.` },
+    message: { code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address }, text: `NAS is left out of this run: ${address} leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.` },
   });
 
   it('is put to the person before the run starts; allowed always, it works and is asked about no more', async () => {
     const gate = addressGate(['always', 'deny']);
     await withNas(gate);
     const host = await start();
-    expect(gate.asked).toEqual([{ name: 'NAS', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', changed: false, purpose: 'run' }]);
+    expect(gate.asked).toEqual([{ name: 'NAS', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, changed: false, purpose: 'run' }]);
     expect(nas.headers).toEqual([]);
     expect(await call(host, 'hello')).toEqual([false, 'hello']);
     expect(await call(await start(), 'again')).toEqual([false, 'again']);
@@ -286,10 +286,39 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     expect(nas.dialed).toEqual([]);
   });
 
+  it('behind a proxy app that answers every name with an address of its own, it is asked about once and works on, each run at the address given then', async () => {
+    const gate = addressGate(['always', 'deny']);
+    await withNas(gate);
+    nas.resolvesTo(['198.18.0.5']);
+    expect(await call(await start(), 'one')).toEqual([false, 'one']);
+    expect(gate.asked).toEqual([expect.objectContaining({ origin: nas.origin, addresses: ['198.18.0.5'], viaProxy: true })]);
+    expect(new Set(nas.dialed)).toEqual(new Set(['198.18.0.5']));
+    nas.dialed.length = 0;
+    nas.resolvesTo(['198.18.7.9']);
+    expect(await call(await start(), 'two')).toEqual([false, 'two']);
+    expect(new Set(nas.dialed)).toEqual(new Set(['198.18.7.9']));
+    expect(gate.asked).toHaveLength(1);
+    // The proxy off and the name on the person's own network: that was not what they allowed.
+    nas.resolvesTo([NAS_ADDRESS]);
+    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
+    expect(gate.asked[1]).toMatchObject({ addresses: [NAS_ADDRESS], viaProxy: false, changed: true });
+  });
+
+  it('allowed once through a proxy app, a run asks again when the name then leads into the network', async () => {
+    const gate = addressGate(['once', 'deny']);
+    await withNas(gate);
+    nas.resolvesTo(['198.18.0.5']);
+    const host = await start();
+    nas.resolvesTo([NAS_ADDRESS]);
+    expect((await call(host, 'x'))[0]).toBe(true);
+    expect(gate.asked.map((a) => a.viaProxy)).toEqual([true, false]);
+    expect(nas.dialed).toEqual([]);
+  });
+
   it('one that leads to an address no connector may use is left out and nobody is asked, allowed before or not', async () => {
     const gate = addressGate(['always']);
     await withNas(gate, 'https://127.0.0.1:8443/mcp');
-    gate.approvals.approve('local', 'nas', { origin: 'https://127.0.0.1:8443', credentialRef: 'NAS_KEY' });
+    gate.approvals.approve('local', 'nas', { origin: 'https://127.0.0.1:8443', credentialRef: 'NAS_KEY' }, false);
     expect((await start()).skipped).toEqual([expect.objectContaining({
       message: { code: 'CONNECTOR_LEFT_OUT_REFUSED', params: { name: 'NAS', address: 'https://127.0.0.1:8443' }, text: 'NAS is left out of this run: https://127.0.0.1:8443 leads to an address a connector on this Mac may not use.' },
     })]);

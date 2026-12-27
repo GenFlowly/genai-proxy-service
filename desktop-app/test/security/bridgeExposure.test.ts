@@ -270,8 +270,8 @@ describe('Settings lists and takes back the private addresses connectors may rea
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addresses-bridge-'));
     try {
       const approvals = new ConnectorAddressApprovals(path.join(dir, 'a.json'), () => new Date('2026-12-26T10:00:00Z'));
-      approvals.approve('local', 'nas', { origin: 'https://nas.local:8443', credentialRef: '' });
-      approvals.approve('cus_1', 'nas', { origin: 'https://10.0.0.5', credentialRef: 'K' });
+      approvals.approve('local', 'nas', { origin: 'https://nas.local:8443', credentialRef: '' }, false);
+      approvals.approve('cus_1', 'nas', { origin: 'https://10.0.0.5', credentialRef: 'K' }, false);
       const log = jest.fn();
       const bridge = settingsBridge({
         log, confirm: async () => true, sync: { partitions: async () => [], removeAccountData: async () => undefined },

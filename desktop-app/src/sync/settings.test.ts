@@ -261,7 +261,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       const nas = (url: string, updatedAt: string) => h.server.putMcpConnector({ name: 'nas', url, label: 'NAS', tools: [{ name: 'files' }], updatedAt });
       nas('https://nas.local/mcp', '2026-12-20T00:00:00Z');
       // The same connector was allowed as This Mac: that is not the account's.
-      gate.approvals.approve(LOCAL_PARTITION, 'nas', allowed);
+      gate.approvals.approve(LOCAL_PARTITION, 'nas', allowed, false);
       h.engine.start();
       await synced(h);
       expect(h.store.connector(P, 'nas')).toMatchObject({ ref: 'https://nas.local/mcp' });
@@ -269,7 +269,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(gate.approvals.state(P, 'nas', allowed)).toBe('new');
 
       // Allowed here, then moved in the account and moved back: what was allowed doesn't come back with it.
-      gate.approvals.approve(P, 'nas', allowed);
+      gate.approvals.approve(P, 'nas', allowed, false);
       nas('https://nas.local/other', '2026-12-21T00:00:00Z');
       await h.engine.syncNow();
       expect(gate.approvals.state(P, 'nas', allowed)).toBe('approved');
@@ -279,7 +279,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       await h.engine.syncNow();
       expect(gate.approvals.state(P, 'nas', allowed)).toBe('new');
 
-      gate.approvals.approve(P, 'nas', allowed);
+      gate.approvals.approve(P, 'nas', allowed, false);
       h.server.removeConnector('nas');
       await h.engine.syncNow();
       expect(h.store.connector(P, 'nas')).toBeNull();

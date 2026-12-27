@@ -170,7 +170,7 @@ describe('the local server dialog (UA-681)', () => {
 });
 
 describe('the dialog before a connector reaches a private network (UA-801)', () => {
-  const request = { name: 'NAS <home>', origin: 'https://nas.local:8443', addresses: ['192.168.1.20', 'fd12::5'], credentialRef: 'NAS_KEY', changed: false, purpose: 'run' as const };
+  const request = { name: 'NAS <home>', origin: 'https://nas.local:8443', addresses: ['192.168.1.20', 'fd12::5'], credentialRef: 'NAS_KEY', viaProxy: false, changed: false, purpose: 'run' as const };
 
   it('shows the exact address, where it leads and that the key goes there, with Deny focused', () => {
     const page = html(connectorAddressPage(request));
@@ -187,7 +187,19 @@ describe('the dialog before a connector reaches a private network (UA-801)', () 
     expect(keyless).not.toContain('key is sent there');
     expect(keyless).not.toContain('Key it gets');
     expect(keyless).toContain('You are adding this connector in Settings.');
-    expect(keyless).toContain('Its address or its key changed since you allowed it.');
+    expect(keyless).toContain('Its address, its key or where it leads changed since you allowed it.');
+  });
+
+  it("says a proxy app may have answered for the name, and nothing about the person's own network", () => {
+    const page = html(connectorAddressPage({ ...request, name: 'DeepWiki', origin: 'https://mcp.deepwiki.com', addresses: ['198.18.0.5'], viaProxy: true }));
+    expect(page).toContain('<title>Let "DeepWiki" connect through your network or proxy app?</title>');
+    expect(page).toContain("This Mac's network, or a proxy app on it, gives a private address for this name, so Unbiase Code can't tell where the server really is.");
+    expect(page).toContain('<pre class="command" data-testid="address">https://mcp.deepwiki.com</pre>');
+    expect(page).toContain('<dd><code>198.18.0.5</code></dd>');
+    expect(page).toContain("The connector's key is sent there. Allow it only if you know this address and use such a network or app.");
+    expect(page).not.toMatch(/your private network|home network|not on the internet/);
+    expect(page).toMatch(/deny" autofocus>Deny</);
+    expect(html(connectorAddressPage(request))).not.toContain('proxy');
   });
 
   it('lets no markup or hidden character through', () => {

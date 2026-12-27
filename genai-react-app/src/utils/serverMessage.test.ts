@@ -175,10 +175,10 @@ describe('serverMessages in translation.json', () => {
         )
     })
 
-    it("says why a run left a connector on a private network out, and how to allow it", () => {
+    it("says why a run left a connector at a private address out, and how to allow it", () => {
         expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_ADDRESS_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', 'LOCAL_MCP_SERVER_NOT_ALLOWED']))
         expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address: 'https://nas.local' } })).toBe(
-            "NAS is left out of this run: https://nas.local is on a private network and wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
+            "NAS is left out of this run: https://nas.local leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
         )
     })
 

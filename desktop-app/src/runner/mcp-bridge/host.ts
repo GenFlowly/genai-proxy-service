@@ -62,8 +62,8 @@ export const LEFT_OUT_MESSAGES = {
   LOCAL_MCP_SERVER_KEY_READABLE: '{name} is left out of this run: at this level, commands could read its key.',
   /** UA-681: the person didn't allow the server's command line on this Mac. */
   LOCAL_MCP_SERVER_NOT_ALLOWED: "{name} is left out of this run: its command wasn't allowed on this Mac.",
-  /** UA-801: the person didn't allow the connector's address, on a private network, on this Mac. */
-  CONNECTOR_LEFT_OUT_NOT_ALLOWED: "{name} is left out of this run: {address} is on a private network and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
+  /** UA-801: the person didn't allow the connector's server, at a private address, on this Mac. */
+  CONNECTOR_LEFT_OUT_NOT_ALLOWED: "{name} is left out of this run: {address} leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
   /** UA-801: the connector leads to an address no connector here may use, such as this Mac's own. */
   CONNECTOR_LEFT_OUT_REFUSED: '{name} is left out of this run: {address} leads to an address a connector on this Mac may not use.',
 } as const;
@@ -141,7 +141,7 @@ export interface HostConnectors {
   held: HeldConnectors;
   partition: Partition;
   remote?: RemoteOptions;
-  /** Whether an MCP connector may reach a server on a private network: the person's approval on this Mac (UA-801). Without it none may. */
+  /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). Without it none may. */
   addressGate?: Pick<ConnectorAddressGate, 'allow'>;
   /** How an OpenAPI connector's operation is sent (connectors/httpTool.ts); without it, such a connector is left out. */
   fetch?: FetchDeps;
@@ -376,8 +376,9 @@ export class McpHost {
    * A connector this Mac holds, served from the app: its approved tools listed as they were approved,
    * each call made here with the key read from the vault just then, and kept in the job's record. An
    * MCP connector keeps one connection for the run, opened at the first call. One that leads to a
-   * private network is put to the person before the run starts, as a local server is, and is left out
-   * when they don't allow it; each connection is checked again, and asks at most once a run.
+   * private address is put to the person before the run starts, as a local server is, and is left out
+   * when they don't allow it; each connection is checked again, and the same question is asked at
+   * most once a run.
    */
   private async heldConnector(name: string, connector: StoredConnector) {
     const { held, remote, fetch, addressGate, partition } = this.options.connectors!;
@@ -388,11 +389,12 @@ export class McpHost {
       return null;
     }
     const answers = new Map<string, Promise<boolean>>();
-    const permit: Permit = ({ origin, addresses }) => {
-      const answer = answers.get(origin)
-        ?? addressGate?.allow({ partition, connectorId: connector.id, name: connector.label, origin, addresses, credentialRef: connector.credentialRef }, 'run', this.options.signal)
+    const permit: Permit = (server) => {
+      const question = `${server.origin} ${server.viaProxy}`;
+      const answer = answers.get(question)
+        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', this.options.signal)
         ?? Promise.resolve(false);
-      answers.set(origin, answer);
+      answers.set(question, answer);
       return answer;
     };
     if (connector.kind === 'mcp') {

@@ -5,10 +5,12 @@ import type { LogFields } from '../log';
 import { askPerson, LOCAL_SERVER_ASK_MS, LocalServerAnswer } from './localApproval';
 
 /**
- * An MCP connector's address can come from the account, so one on a private network (the person's
- * home or office, or a VPN) is reached only after they allowed it on this Mac (UA-801). What they
- * always allow is the record below, kept in the app's profile only and never synced: the connector,
- * its exact origin and the name of the key that is sent there.
+ * An MCP connector's address can come from the account, so one that leads to a private address (the
+ * person's home or office, a VPN, or a proxy app of theirs) is reached only after they allowed it on
+ * this Mac (UA-801). What they always allow is the record below, kept in the app's profile only and
+ * never synced: the connector, its exact origin and the name of the key that is sent there. The
+ * origin is what is allowed, not the IP addresses its name has: those change with every lease, and
+ * with every answer of a proxy app, and are checked again at each connection.
  */
 
 /** The file the person's approvals are kept in, in the app's profile. */
@@ -21,6 +23,8 @@ export interface ApprovedAddress {
 }
 
 interface AddressEntry extends ApprovedAddress {
+  /** Allowed while a proxy app answered for the name, which said nothing of a private network. */
+  viaProxy: boolean;
   approvedAt: string;
 }
 
@@ -47,9 +51,11 @@ export function addressOf(connector: Pick<StoredConnector, 'ref' | 'credentialRe
 }
 
 const same = (a: ApprovedAddress, b: ApprovedAddress) => a.origin === b.origin && a.credentialRef === b.credentialRef;
+/** Whether what was allowed for the origin holds now: on a private network it holds through a proxy app too, but not the other way round. */
+const holds = (allowedViaProxy: boolean, viaProxy: boolean) => viaProxy || !allowedViaProxy;
 const isEntry = (value: unknown): value is AddressEntry => {
   const entry = value as Partial<AddressEntry> | null;
-  return !!entry && typeof entry === 'object' && typeof entry.origin === 'string' && typeof entry.credentialRef === 'string' && typeof entry.approvedAt === 'string';
+  return !!entry && typeof entry === 'object' && typeof entry.origin === 'string' && typeof entry.credentialRef === 'string' && typeof entry.viaProxy === 'boolean' && typeof entry.approvedAt === 'string';
 };
 
 /** The private addresses the person chose to always allow on this Mac, by partition and connector. */
@@ -71,17 +77,17 @@ export class ConnectorAddressApprovals {
     this.file.write({ version: 1, partitions: Object.fromEntries([...partitions].filter(([, held]) => held.size).map(([partition, held]) => [partition, Object.fromEntries(held)])) });
   }
 
-  /** Whether this address of the connector is the one allowed here, one allowed before it changed, or one never allowed. */
-  state(partition: Partition, connectorId: string, address: ApprovedAddress): 'approved' | 'changed' | 'new' {
+  /** Whether this address of the connector is the one allowed here, one allowed before it or where it leads changed, or one never allowed. */
+  state(partition: Partition, connectorId: string, address: ApprovedAddress, viaProxy = false): 'approved' | 'changed' | 'new' {
     const entry = this.read().get(partition)?.get(connectorId);
     if (!entry) return 'new';
-    return same(entry, address) ? 'approved' : 'changed';
+    return same(entry, address) && holds(entry.viaProxy, viaProxy) ? 'approved' : 'changed';
   }
 
-  approve(partition: Partition, connectorId: string, address: ApprovedAddress): void {
+  approve(partition: Partition, connectorId: string, address: ApprovedAddress, viaProxy: boolean): void {
     const partitions = this.read();
     const held = partitions.get(partition) ?? new Map<string, AddressEntry>();
-    held.set(connectorId, { origin: address.origin, credentialRef: address.credentialRef, approvedAt: this.now().toISOString() });
+    held.set(connectorId, { origin: address.origin, credentialRef: address.credentialRef, viaProxy, approvedAt: this.now().toISOString() });
     this.write(partitions.set(partition, held));
   }
 
@@ -120,7 +126,7 @@ export class ConnectorAddressApprovals {
 /** Who wants to reach it: a coding run's MCP host, an agent the engine runs, or the person adding it in Settings. */
 export type AddressPurpose = 'run' | 'agent' | 'connect';
 
-/** The connector and the server on a private network it leads to. */
+/** The connector and the server at a private address it leads to. */
 export interface AddressAsked extends PrivateServer {
   partition: Partition;
   /** Null while it is being added: it has no id yet. */
@@ -135,7 +141,9 @@ export interface AddressApprovalRequest {
   origin: string;
   addresses: string[];
   credentialRef: string;
-  /** The address or the key allowed before has changed since. */
+  /** A proxy app answered for the name (PrivateServer). */
+  viaProxy: boolean;
+  /** The address, the key or where the address leads has changed since it was allowed. */
   changed: boolean;
   purpose: AddressPurpose;
 }
@@ -150,7 +158,7 @@ export interface AddressGateOptions {
 }
 
 /**
- * Decides whether a connector may reach a server on a private network, the way LocalServerGate
+ * Decides whether a connector may reach a server at a private address, the way LocalServerGate
  * decides whether a local server may start. It is asked only where the connector is used or added
  * on this Mac (checkServer's `permit`), never by sync. Allow once holds for the run or the discovery
  * that asked; for an agent the engine runs, until the app quits.
@@ -163,15 +171,15 @@ export class ConnectorAddressGate {
 
   async allow(asked: AddressAsked, purpose: AddressPurpose, signal?: AbortSignal): Promise<boolean> {
     const { approvals, log } = this.options;
-    const { partition, connectorId } = asked;
+    const { partition, connectorId, viaProxy } = asked;
     const address: ApprovedAddress = { origin: asked.origin, credentialRef: asked.credentialRef };
     const fields = { connector: connectorId ?? '', purpose };
-    const state = connectorId === null ? 'new' : approvals.state(partition, connectorId, address);
+    const state = connectorId === null ? 'new' : approvals.state(partition, connectorId, address, viaProxy);
     if (state === 'approved') return true;
     // An address that changed is no longer allowed, whatever the answer now.
     if (state === 'changed') approvals.forget(partition, connectorId!);
-    const key = sessionKey(purpose, partition, connectorId, address);
-    if (this.forSession.has(key)) return true;
+    const key = sessionKey(purpose, partition, connectorId, address, viaProxy);
+    if ([true, false].some((allowed) => holds(allowed, viaProxy) && this.forSession.has(sessionKey(purpose, partition, connectorId, address, allowed)))) return true;
     if (signal?.aborted) return false;
     if (this.options.attended && !this.options.attended()) {
       log('connector address refused', { ...fields, answer: 'nobody here' });
@@ -179,14 +187,14 @@ export class ConnectorAddressGate {
     }
     const open = this.pending.get(key);
     if (open) return open;
-    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], changed: state === 'changed', purpose };
+    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], viaProxy, changed: state === 'changed', purpose };
     const asking = askPerson((ended) => this.options.ask(request, ended), this.options.askMs ?? LOCAL_SERVER_ASK_MS, signal)
       .then((answer) => {
         if (answer !== 'always' && answer !== 'once') {
           log('connector address refused', { ...fields, answer: answer ?? 'none' });
           return false;
         }
-        if (answer === 'always' && connectorId !== null) approvals.approve(partition, connectorId, address);
+        if (answer === 'always' && connectorId !== null) approvals.approve(partition, connectorId, address, viaProxy);
         // Always, for one being added, waits for the id it gets (connected).
         else if (purpose === 'agent' || answer === 'always') this.forSession.add(key);
         log('connector address allowed', { ...fields, always: answer === 'always' });
@@ -200,7 +208,9 @@ export class ConnectorAddressGate {
   /** The person added a connector here: what they always allowed while adding it is now this connector's. */
   connected(partition: Partition, connector: Pick<StoredConnector, 'id' | 'ref' | 'credentialRef'>): void {
     const address = addressOf(connector);
-    if (address && this.forSession.delete(sessionKey('connect', partition, null, address))) this.options.approvals.approve(partition, connector.id, address);
+    if (!address) return;
+    const allowed = [false, true].filter((viaProxy) => this.forSession.delete(sessionKey('connect', partition, null, address, viaProxy)));
+    if (allowed.length) this.options.approvals.approve(partition, connector.id, address, allowed[0]);
   }
 
   forget(partition: Partition, connectorId: string): void {
@@ -208,5 +218,5 @@ export class ConnectorAddressGate {
   }
 }
 
-const sessionKey = (purpose: AddressPurpose, partition: Partition, connectorId: string | null, address: ApprovedAddress) =>
-  JSON.stringify([purpose, partition, connectorId, address.origin, address.credentialRef]);
+const sessionKey = (purpose: AddressPurpose, partition: Partition, connectorId: string | null, address: ApprovedAddress, viaProxy: boolean) =>
+  JSON.stringify([purpose, partition, connectorId, address.origin, address.credentialRef, viaProxy]);

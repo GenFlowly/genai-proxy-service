@@ -73,7 +73,7 @@ export interface EngineAppDeps {
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
   localServerGate: Pick<LocalServerGate, 'allow'>;
-  /** Whether an MCP connector may reach a server on a private network: the person's approval on this Mac (UA-801). */
+  /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). */
   addressGate: Pick<ConnectorAddressGate, 'allow'>;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
@@ -189,7 +189,7 @@ export async function connectorTarget(
   const credentials = await connectors.credentials(held);
   if (credentials === null) return null;
   const permit: Permit | null = held.kind === 'mcp'
-    ? ({ origin, addresses }) => addressGate.allow({ partition, connectorId: held.id, name: held.label, origin, addresses, credentialRef: held.credentialRef }, 'agent')
+    ? (server) => addressGate.allow({ ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef }, 'agent')
     : null;
   const reach = async (origin: URL) => (await checkServer(origin.origin, permit, remote)).addresses;
   try {

@@ -1,6 +1,6 @@
 import http from 'http';
 import net from 'net';
-import { callRemoteTool, checkServer, CheckedServer, connectRemote, ConnectorCallError, discoverTools, Permit } from '../../src/connectors/mcpRemote';
+import { callRemoteTool, checkServer, CheckedServer, connectRemote, ConnectorCallError, discoverTools, Permit, PrivateServer } from '../../src/connectors/mcpRemote';
 import { pinnedFetch, pinnedLookup } from '../../src/connectors/pinned';
 import { isPrivateNetworkAddress, isPublicAddress } from '../../src/connectors/safeClient';
 import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../helpers/privateServer';
@@ -13,7 +13,7 @@ const named = (table: Record<string, string[]>) => async (host: string) => {
 
 /** What a check came to: the pinned addresses, or the refusal's code and params; and whom it asked about. */
 async function check(raw: string, table: Record<string, string[]> = {}, answer = true, options: { allowLoopbackHttp?: boolean } = {}) {
-  const asked: { origin: string; addresses: readonly string[] }[] = [];
+  const asked: PrivateServer[] = [];
   const permit: Permit = async (server) => {
     asked.push(server);
     return answer;
@@ -36,13 +36,13 @@ describe('where an MCP connector may connect (UA-801)', () => {
   ])('%s: reached only with leave, asked for with the exact origin', async (_name, address) => {
     const host = address.includes(':') ? `[${address}]` : address;
     const origin = `https://${host}:8443`;
-    expect(await check(`${origin}/mcp?x=1`, {}, true)).toEqual({ addresses: [address], asked: [{ origin, addresses: [address] }] });
+    expect(await check(`${origin}/mcp?x=1`, {}, true)).toEqual({ addresses: [address], asked: [{ origin, addresses: [address], viaProxy: false }] });
     expect(await check(`${origin}/mcp`, {}, false)).toMatchObject({ code: 'CONNECTOR_ADDRESS_NOT_ALLOWED', params: { address: origin } });
     expect(await check('https://nas.example.com/mcp', { 'nas.example.com': [address] }, false)).toMatchObject({ code: 'CONNECTOR_ADDRESS_NOT_ALLOWED', params: { address: 'https://nas.example.com' } });
   });
 
   it.each([
-    '127.0.0.1', '127.8.8.8', '[::1]', '0.0.0.0', '[::]', '169.254.169.254', '169.254.1.1', '[fe80::1]', '224.0.0.1', '[ff02::1]', '240.0.0.1', '255.255.255.255', '192.0.0.192', '198.18.0.1', '192.0.2.1',
+    '127.0.0.1', '127.8.8.8', '[::1]', '0.0.0.0', '[::]', '169.254.169.254', '169.254.1.1', '[fe80::1]', '224.0.0.1', '[ff02::1]', '240.0.0.1', '255.255.255.255', '192.0.0.192', '192.0.2.1', '198.51.100.1',
     '100.100.100.200', '[fd00:ec2::254]', '[fd20:ce::254]', '[::ffff:192.168.1.20]', '[64:ff9b::c0a8:114]', '[2002:c0a8:114::1]', '[2001:db8::1]', '[fec0::1]',
   ])('%s is refused whatever the person would say, and they are not asked', async (host) => {
     expect(await check(`https://${host}/mcp`)).toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', asked: [] });
@@ -57,16 +57,30 @@ describe('where an MCP connector may connect (UA-801)', () => {
   });
 
   it('an internal name needs leave even where it leads to a public address too, and is refused where it leads to no private one', async () => {
-    expect(await check('https://nas.local/mcp', { 'nas.local': ['192.168.1.20'] })).toEqual({ addresses: ['192.168.1.20'], asked: [{ origin: 'https://nas.local', addresses: ['192.168.1.20'] }] });
+    expect(await check('https://nas.local/mcp', { 'nas.local': ['192.168.1.20'] })).toEqual({ addresses: ['192.168.1.20'], asked: [{ origin: 'https://nas.local', addresses: ['192.168.1.20'], viaProxy: false }] });
     expect(await check('https://nas/mcp', { nas: ['93.184.216.34'] })).toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', asked: [] });
     expect(await check('https://my-mac.localhost/mcp', { 'my-mac.localhost': ['127.0.0.1'] })).toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', asked: [] });
   });
 
   it('a name with a private address among others needs leave, and only its private addresses are ever connected to', async () => {
     const bonjour = ['fe80::1c2b%en0', '::1', '127.0.0.1', '192.168.1.20', '2601:200::5', 'fd12::5'];
-    expect(await check('https://nas.local/mcp', { 'nas.local': bonjour })).toEqual({ addresses: ['192.168.1.20', 'fd12::5'], asked: [{ origin: 'https://nas.local', addresses: ['192.168.1.20', 'fd12::5'] }] });
+    expect(await check('https://nas.local/mcp', { 'nas.local': bonjour })).toEqual({ addresses: ['192.168.1.20', 'fd12::5'], asked: [{ origin: 'https://nas.local', addresses: ['192.168.1.20', 'fd12::5'], viaProxy: false }] });
     expect(await check('https://mixed.example.com/mcp', { 'mixed.example.com': ['93.184.216.34', '10.0.0.5'] }, false)).toMatchObject({ code: 'CONNECTOR_ADDRESS_NOT_ALLOWED' });
     expect(await check('https://mixed.example.com/mcp', { 'mixed.example.com': ['93.184.216.34', '127.0.0.1'] })).toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', asked: [] });
+  });
+
+  it("a proxy app's address for a name needs leave, says so, and is the only one used, whatever else came with it", async () => {
+    for (const address of ['198.18.0.0', '198.18.0.5', '198.19.255.255']) {
+      expect(await check('https://mcp.example.com/mcp', { 'mcp.example.com': [address] })).toEqual({ addresses: [address], asked: [{ origin: 'https://mcp.example.com', addresses: [address], viaProxy: true }] });
+    }
+    expect(await check('https://mcp.example.com/mcp', { 'mcp.example.com': ['198.18.0.5'] }, false)).toMatchObject({ code: 'CONNECTOR_ADDRESS_NOT_ALLOWED', params: { address: 'https://mcp.example.com' } });
+    const mixed = ['198.18.0.5', '192.168.1.20', 'fd12::5', '127.0.0.1', '169.254.169.254', '2606:4700::1111'];
+    expect(await check('https://nas.local/mcp', { 'nas.local': mixed })).toEqual({ addresses: ['198.18.0.5'], asked: [{ origin: 'https://nas.local', addresses: ['198.18.0.5'], viaProxy: true }] });
+    // The neighbours of the block are public, and the block itself is nobody's address to type.
+    expect(await check('https://mcp.example.com/mcp', { 'mcp.example.com': ['198.17.255.255', '198.20.0.0'] })).toMatchObject({ asked: [] });
+    for (const host of ['198.18.0.5', '198.19.255.255', '[::ffff:198.18.0.5]']) expect(await check(`https://${host}/mcp`)).toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', asked: [] });
+    // Without anyone to ask, as for an API connector, it stays refused.
+    await expect(checkServer('https://api.example.com/v1', null, { lookup: async () => ['198.18.0.5'] })).rejects.toMatchObject({ code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC' });
   });
 
   it('https stays required, and the host that is checked is the one that is connected to', async () => {

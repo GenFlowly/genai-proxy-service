@@ -203,21 +203,26 @@ const ADDRESS_PURPOSES: Record<AddressApprovalRequest['purpose'], string> = {
   connect: 'You are adding this connector in Settings.',
 };
 
-export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'name'>): string {
-  return `Let "${request.name}" connect to your private network?`;
+export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'name' | 'viaProxy'>): string {
+  return `Let "${request.name}" connect ${request.viaProxy ? 'through your network or proxy app' : 'to your private network'}?`;
 }
 
 /**
- * Asks before a connector reaches a server on a private network (UA-801): its address can come from
+ * Asks before a connector reaches a server at a private address (UA-801): its address can come from
  * the account, so the page shows the exact one, in a monospace block, where it leads, and that the
- * connector's key is sent there. Deny has the focus.
+ * connector's key is sent there. Where a proxy app answered for the name, it says so, and claims
+ * nothing about where the server is. Deny has the focus.
  */
 export function connectorAddressPage(request: AddressApprovalRequest): string {
   const title = connectorAddressTitle(request);
   const key = request.credentialRef ? " The connector's key is sent there." : '';
+  const where = request.viaProxy
+    ? "This Mac's network, or a proxy app on it, gives a private address for this name, so Unbiase Code can't tell where the server really is."
+    : 'Its address is not on the internet but on a private network, such as your home network, your office or a VPN.';
+  const when = request.viaProxy ? 'Allow it only if you know this address and use such a network or app.' : 'Allow it only if you know this server.';
   return dataPage(page(title, `<h1>${escapeText(title)}</h1>
-${request.changed ? '<p class="warn" data-testid="address-changed">Its address or its key changed since you allowed it.</p>' : ''}
-<p>${escapeText(ADDRESS_PURPOSES[request.purpose])} Its address is not on the internet but on a private network, such as your home network, your office or a VPN.${key} Allow it only if you know this server.</p>
+${request.changed ? '<p class="warn" data-testid="address-changed">Its address, its key or where it leads changed since you allowed it.</p>' : ''}
+<p>${escapeText(ADDRESS_PURPOSES[request.purpose])} ${where}${key} ${when}</p>
 <h2>Address</h2><pre class="command" data-testid="address">${escapeText(shellWord(request.origin))}</pre>
 <dl style="margin-top:10px"><dt>Connector</dt><dd>${escapeText(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(request.addresses.join(', '))}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${escapeText(shellWord(request.credentialRef))}</code></dd>` : ''}</dl>
 <form method="get" action="${CONNECTOR_ADDRESS_URL}answer">

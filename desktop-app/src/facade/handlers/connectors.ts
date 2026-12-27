@@ -197,7 +197,7 @@ export interface ConnectorHandlerDeps {
   server?: ServerCall;
   /** How an MCP server is reached from this Mac. */
   remote?: RemoteOptions;
-  /** Whether a server on a private network may be reached: the person's approval on this Mac (UA-801). Without it none may. */
+  /** Whether a server at a private address may be reached: the person's approval on this Mac (UA-801). Without it none may. */
   addressGate?: Pick<ConnectorAddressGate, 'allow' | 'connected' | 'forget'>;
   /** How an OpenAPI spec is fetched (connectors/safeClient.ts); without it, the OpenAPI routes answer 501. */
   fetch?: FetchDeps;
@@ -365,9 +365,9 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     }
     let found: Awaited<ReturnType<typeof discoverTools>>;
     try {
-      // The person is adding it, so a server on a private network is put to them here.
-      const server = await checkServer(serverUrl, async ({ origin, addresses }) => (await deps.addressGate?.allow(
-        { partition: request.partition, connectorId: null, name: labelFor(serverUrl) || origin, origin, addresses, credentialRef }, 'connect')) ?? false, deps.remote);
+      // The person is adding it, so a server at a private address is put to them here.
+      const server = await checkServer(serverUrl, async (found) => (await deps.addressGate?.allow(
+        { ...found, partition: request.partition, connectorId: null, name: labelFor(serverUrl) || found.origin, credentialRef }, 'connect')) ?? false, deps.remote);
       found = await discoverTools(server, renderHeaders(headers, credentials), deps.remote);
     } catch (error) {
       if (error instanceof ConnectorCallError) return noDiscovery(error.code, error.params);

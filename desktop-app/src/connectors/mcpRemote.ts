@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { ConnectorTool } from '../store/buildStore';
 import type { CredentialMap } from '../runner/secrets';
 import { pinnedFetch, type PinnedServer, type PinnedTestOptions } from './pinned';
-import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isPublicAddress, systemLookup } from './safeClient';
+import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isProxyAddress, isPublicAddress, systemLookup } from './safeClient';
 
 /**
  * An MCP server by its address, reached from this Mac (P-UA-41) the way the retrieval server reaches
@@ -14,7 +14,8 @@ import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isPublicAdd
  * party's text in our prompt.
  *
  * Every connection goes to a CheckedServer and to nothing but the addresses that were checked. A
- * public address needs nobody's leave; one on a private network, which the cloud always refuses,
+ * public address needs nobody's leave; one on a private network, or one a proxy app on this Mac
+ * gives in place of the server's own, which the cloud always refuses,
  * needs the person's, given on this Mac (UA-801, runner/mcp-bridge/addressApproval.ts); any other is
  * refused whatever they say.
  */
@@ -42,13 +43,13 @@ export class ConnectorCallError extends Error {
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-/** The person didn't allow a server on a private network (UA-801). Params: `address`, its origin. */
+/** The person didn't allow a server whose name leads to a private address (UA-801). Params: `address`, its origin. */
 export const ADDRESS_NOT_ALLOWED = 'CONNECTOR_ADDRESS_NOT_ALLOWED';
 /** An address no connector on this Mac may use, allowed or not: the cloud's code for one that isn't public. */
 export const ADDRESS_REFUSED = 'UNSAFE_REQUEST_HOST_NOT_PUBLIC';
 
 export function addressNotAllowedText(address: string): string {
-  return `${address} is on a private network and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`;
+  return `${address} leads to a private address and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`;
 }
 
 /** safe_client.validate_url's scheme and host checks: the address, or why it is refused. Where it leads is checkServer's. */
@@ -72,23 +73,26 @@ export interface CheckedServer extends PinnedServer {
   readonly [checkedBrand]: true;
 }
 
-/** A server on a private network, as the person is asked about it. */
+/** A server at a private address, as the person is asked about it. */
 export interface PrivateServer {
   /** Scheme, host and port. */
   origin: string;
   /** The private addresses its name has: the ones a connection would use. */
   addresses: readonly string[];
+  /** The addresses are a proxy app's (isProxyAddress), so where the server really is can't be told; otherwise it is on a private network. */
+  viaProxy: boolean;
 }
 
-/** Whether the person allows a server on a private network on this Mac. */
+/** Whether the person allows a server at a private address on this Mac. */
 export type Permit = (server: PrivateServer) => Promise<boolean>;
 
 /**
  * Where `raw` leads, looked up now. Public addresses only: let through. A name that only means
  * something inside a network, or one with any address that isn't public: `permit` decides, and the
  * connection may use its private addresses alone (Bonjour gives a link-local or loopback one beside
- * them, which are never used). No private address among them, or no `permit`: refused, and nobody
- * is asked.
+ * them, which are never used). Where a proxy app answered for the name, its addresses are the only
+ * ones asked about and used. No private address among them, or no `permit`: refused, and nobody is
+ * asked. A proxy app answers names, so its block typed as the address itself is refused too.
  */
 export async function checkServer(raw: string, permit: Permit | null, options: RemoteOptions = {}): Promise<CheckedServer> {
   const url = checkServerUrl(raw, options.allowLoopbackHttp);
@@ -106,9 +110,11 @@ export async function checkServer(raw: string, permit: Permit | null, options: R
   if (!found.length) throw new ConnectorCallError('UNSAFE_REQUEST_HOST_NO_ADDRESSES', { host });
   if (options.allowLoopbackHttp && found.every(isLoopbackAddress)) return checked(found);
   if (!isInternalName(host) && found.every(isPublicAddress)) return checked(found);
-  const addresses = found.filter(isPrivateNetworkAddress);
+  const proxied = net.isIP(host) ? [] : found.filter(isProxyAddress);
+  const viaProxy = proxied.length > 0;
+  const addresses = viaProxy ? proxied : found.filter(isPrivateNetworkAddress);
   if (!addresses.length || !permit) throw new ConnectorCallError(ADDRESS_REFUSED, { host });
-  if (!(await permit({ origin: url.origin, addresses }))) throw new ConnectorCallError(ADDRESS_NOT_ALLOWED, { address: url.origin });
+  if (!(await permit({ origin: url.origin, addresses, viaProxy }))) throw new ConnectorCallError(ADDRESS_NOT_ALLOWED, { address: url.origin });
   return checked(addresses);
 }
 
