@@ -108,6 +108,7 @@ Nothing in it is any one CLI's.
   - Output it doesn't know fails the run as an unsupported version; it never guesses.
 - **Finding the CLI:** the adapter reads the login shell's PATH once, because an app opened from the Dock doesn't get it.
 - **MCP servers:** each server a job may use (a connector through our server, a local server with its secrets, and the app's own `unbiase` server with the ask tools) listens on a Unix socket in the run's folder (`src/runner/mcp-bridge/host.ts`). The CLI reaches a socket through `/usr/bin/nc -U`, which every Mac has; the packaged app can't relay as Node itself, because its RunAsNode fuse is off (`scripts/package.js`).
+- **MCP connectors by address** (`src/connectors/mcpRemote.ts`, UA-801): this Mac calls the ones it holds itself. `checkServer` looks the address up and lets a public one through. One on a private network (RFC 1918, unique-local IPv6, the 100.64.0.0/10 block VPNs use, or an internal name that leads to those) needs the person's leave on this Mac, in a dialog like the one for a local server's command (`src/runner/mcp-bridge/addressApproval.ts`): when they add the connector, when a coding run that has it starts, or when an agent uses it. Loopback, link-local, cloud metadata, multicast and reserved addresses are refused, asked or not. A connection opens only to the addresses that were checked (`src/connectors/pinned.ts`). "Always allow" names the partition, the connector, its scheme, host and port, and its key's name; it stays on this Mac, and Settings › Connectors lists it with Remove. Sync never asks and never allows. API connectors reach public addresses only, as in the cloud.
 - **Stop:** the CLI runs in a process group of its own, so stopping it ends everything it started within 2 s. When a run ends, anything it left running goes too.
 - **Tests:**
   - Every adapter passes `test/adapters/conformance.ts`, which runs against its CLI's recorded fixtures in `test/fake-cli/fixtures/<agent>/`.
@@ -301,6 +302,7 @@ Build works on this Mac without an account (the Mac app v4 project, UA-443 to UA
 | `secrets.json` | The vault (safeStorage): the account's refresh token and the local MCP servers' secrets. Mode 0600, never a plain value. |
 | `identity.json` | The remembered account's display fields (id, name, email, picture); never a token. |
 | `models/` | Downloaded embedding models, one folder per model id; the bundled one is in the app's resources. |
+| `mcp-server-approvals.json`, `connector-address-approvals.json` | What the person always allows on this Mac: a local server's command line, and a connector's address on a private network. Mode 0600; never synced. |
 | `workspaces.json`, `runner.json`, `current-job.json`, `mcp-reported.json` | The folders by name, the runner's id, the job a crash may have cut off, the local servers whose tools were reported. |
 | `logs/runner.log` (a `--user-data-dir` profile) or `~/Library/Logs/<name>/runner.log` | One line per facade call and runner event; never a token, a prompt or a body. |
 

@@ -1,7 +1,10 @@
+import net from 'net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { ConnectorTool } from '../store/buildStore';
 import type { CredentialMap } from '../runner/secrets';
+import { pinnedFetch, type PinnedServer, type PinnedTestOptions } from './pinned';
+import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isPublicAddress, systemLookup } from './safeClient';
 
 /**
  * An MCP server by its address, reached from this Mac (P-UA-41) the way the retrieval server reaches
@@ -9,6 +12,11 @@ import type { CredentialMap } from '../runner/secrets';
  * transport, a time limit on every request, its headers' `{{credential.x}}` filled in from the vault
  * only as the request is made. The server's `instructions` are never read: they would be a third
  * party's text in our prompt.
+ *
+ * Every connection goes to a CheckedServer and to nothing but the addresses that were checked. A
+ * public address needs nobody's leave; one on a private network, which the cloud always refuses,
+ * needs the person's, given on this Mac (UA-801, runner/mcp-bridge/addressApproval.ts); any other is
+ * refused whatever they say.
  */
 
 /** mcp_tool.DEFAULT_TIMEOUT_SECONDS */
@@ -16,14 +24,12 @@ export const MCP_TIMEOUT_MS = 30_000;
 /** routes/connectors.py: a discovered tool's description, at most. */
 export const MAX_TOOL_DESCRIPTION_CHARS = 1024;
 
-export type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
-
-export interface RemoteOptions {
-  /** The app passes Electron's net.fetch; the global fetch otherwise. */
-  fetch?: FetchLike;
+export interface RemoteOptions extends PinnedTestOptions {
   timeoutMs?: number;
-  /** Tests only: an http address on this Mac's loopback is let through, for a fake server. */
+  /** Tests only: an address on this Mac's loopback is let through, over http too, for a fake server. */
   allowLoopbackHttp?: boolean;
+  /** Every address a name has: the system's lookup, or a test's. */
+  lookup?: (host: string) => Promise<string[]>;
 }
 
 /** A refusal or a failure, with the code the apps translate it by (the retrieval server's catalog). */
@@ -36,7 +42,16 @@ export class ConnectorCallError extends Error {
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-/** safe_client.validate_url's scheme and host checks: the address, or why it is refused. */
+/** The person didn't allow a server on a private network (UA-801). Params: `address`, its origin. */
+export const ADDRESS_NOT_ALLOWED = 'CONNECTOR_ADDRESS_NOT_ALLOWED';
+/** An address no connector on this Mac may use, allowed or not: the cloud's code for one that isn't public. */
+export const ADDRESS_REFUSED = 'UNSAFE_REQUEST_HOST_NOT_PUBLIC';
+
+export function addressNotAllowedText(address: string): string {
+  return `${address} is on a private network and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`;
+}
+
+/** safe_client.validate_url's scheme and host checks: the address, or why it is refused. Where it leads is checkServer's. */
 export function checkServerUrl(raw: string, allowLoopbackHttp = false): URL {
   let url: URL;
   try {
@@ -48,6 +63,53 @@ export function checkServerUrl(raw: string, allowLoopbackHttp = false): URL {
   if (url.protocol === 'http:' && allowLoopbackHttp && LOOPBACK.has(url.hostname)) return url;
   if (url.protocol !== 'https:') throw new ConnectorCallError('UNSAFE_REQUEST_NOT_HTTPS', { scheme: url.protocol.replace(/:$/, '') });
   return url;
+}
+
+declare const checkedBrand: unique symbol;
+
+/** What checkServer let through: the only thing connectRemote connects to. */
+export interface CheckedServer extends PinnedServer {
+  readonly [checkedBrand]: true;
+}
+
+/** A server on a private network, as the person is asked about it. */
+export interface PrivateServer {
+  /** Scheme, host and port. */
+  origin: string;
+  /** The private addresses its name has: the ones a connection would use. */
+  addresses: readonly string[];
+}
+
+/** Whether the person allows a server on a private network on this Mac. */
+export type Permit = (server: PrivateServer) => Promise<boolean>;
+
+/**
+ * Where `raw` leads, looked up now. Public addresses only: let through. A name that only means
+ * something inside a network, or one with any address that isn't public: `permit` decides, and the
+ * connection may use its private addresses alone (Bonjour gives a link-local or loopback one beside
+ * them, which are never used). No private address among them, or no `permit`: refused, and nobody
+ * is asked.
+ */
+export async function checkServer(raw: string, permit: Permit | null, options: RemoteOptions = {}): Promise<CheckedServer> {
+  const url = checkServerUrl(raw, options.allowLoopbackHttp);
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const checked = (addresses: readonly string[]) => ({ url, addresses: Object.freeze([...addresses]) }) as unknown as CheckedServer;
+  let found: string[];
+  if (net.isIP(host)) found = [host];
+  else {
+    try {
+      found = [...new Set(await (options.lookup ?? systemLookup)(host))];
+    } catch {
+      throw new ConnectorCallError('UNSAFE_REQUEST_HOST_UNRESOLVED', { host });
+    }
+  }
+  if (!found.length) throw new ConnectorCallError('UNSAFE_REQUEST_HOST_NO_ADDRESSES', { host });
+  if (options.allowLoopbackHttp && found.every(isLoopbackAddress)) return checked(found);
+  if (!isInternalName(host) && found.every(isPublicAddress)) return checked(found);
+  const addresses = found.filter(isPrivateNetworkAddress);
+  if (!addresses.length || !permit) throw new ConnectorCallError(ADDRESS_REFUSED, { host });
+  if (!(await permit({ origin: url.origin, addresses }))) throw new ConnectorCallError(ADDRESS_NOT_ALLOWED, { address: url.origin });
+  return checked(addresses);
 }
 
 const PLACEHOLDER = /\{\{\s*(args|credential)\.([A-Za-z0-9_]+)\s*\}\}/g;
@@ -75,10 +137,14 @@ export function renderHeaders(templates: Record<string, string>, credentials: Cr
   return out;
 }
 
-/** A connection to the server, its headers sent with every request; redirects to another origin aren't followed. */
-export async function connectRemote(url: URL, headers: Record<string, string>, options: RemoteOptions = {}): Promise<Client> {
+/**
+ * A connection to a checked server, its headers sent with every request. Every request it makes,
+ * reconnections and same-origin redirects included, goes through pinnedFetch; a redirect to another
+ * origin isn't followed.
+ */
+export async function connectRemote(server: CheckedServer, headers: Record<string, string>, options: RemoteOptions = {}): Promise<Client> {
   const client = new Client({ name: 'unbiase-code', version: '0.1.0' });
-  const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers }, redirectPolicy: 'same-origin', ...(options.fetch && { fetch: options.fetch }) });
+  const transport = new StreamableHTTPClientTransport(server.url, { requestInit: { headers }, redirectPolicy: 'same-origin', fetch: pinnedFetch(server, options) });
   try {
     await client.connect(transport, { timeout: options.timeoutMs ?? MCP_TIMEOUT_MS });
   } catch (error) {
@@ -98,8 +164,8 @@ function discovered(tool: { name?: unknown; description?: unknown; inputSchema?:
 }
 
 /** One connection, one tools/list, then close (routes/connectors._list_mcp_tools). */
-export async function discoverTools(url: URL, headers: Record<string, string>, options: RemoteOptions = {}): Promise<{ serverName: string; tools: ConnectorTool[] }> {
-  const client = await connectRemote(url, headers, options);
+export async function discoverTools(server: CheckedServer, headers: Record<string, string>, options: RemoteOptions = {}): Promise<{ serverName: string; tools: ConnectorTool[] }> {
+  const client = await connectRemote(server, headers, options);
   try {
     const listed = await client.listTools(undefined, { timeout: options.timeoutMs ?? MCP_TIMEOUT_MS });
     const tools = (listed.tools ?? []).map(discovered).filter((tool): tool is ConnectorTool => tool !== null);

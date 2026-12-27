@@ -10,7 +10,9 @@ import { PERMISSION_LEVELS, type McpStdioServer } from '../../adapters/types';
 import { HeldConnectors } from '../../connectors/held';
 import { BuildStore } from '../../store/buildStore';
 import { plant, scan } from '../../../test/helpers/secretScan';
+import { addressGate } from '../../../test/helpers/addressGate';
 import { answeringGate } from '../../../test/helpers/localServerGate';
+import { NAS, NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../../test/helpers/privateServer';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
@@ -169,6 +171,138 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     expect(sent.map((r) => r.url)).toEqual(['https://petstore.swagger.io/v2/pets/7']);
     expect(t.recorded).toEqual([expect.objectContaining({ connector: imported.connectorId, tool: 'find_pet_by_id', status: 'used' })]);
     expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls) } })).toEqual([]);
+  });
+});
+
+describe('a connector on a private network, in a coding run (UA-801)', () => {
+  const decoys = plant('nas key');
+  let nas: PrivateMcp;
+  let t: ReturnType<typeof setup>;
+  const hosts: McpHost[] = [];
+  const clients: Client[] = [];
+  let dropping = false;
+  beforeEach(async () => {
+    dropping = false;
+    nas = await startPrivateMcp({ token: decoys.token, intercept: (req) => {
+      if (dropping) req.socket.destroy();
+      return dropping;
+    } });
+  });
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
+    await Promise.all(hosts.splice(0).map((h) => h.close()));
+    await nas.close();
+    t.cleanup();
+  });
+
+  /** The Mac has the connector and its key; `gate` answers for the person. */
+  async function withNas(gate: ReturnType<typeof addressGate> | null, ref = nas.url) {
+    t = setup({ servers: [{ kind: 'connector', id: 'nas', name: 'NAS' }] });
+    t.options.connectors = { held: t.options.connectors!.held, partition: 'local', remote: nas.remote, ...(gate && { addressGate: gate.gate }) };
+    t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref, credentialRef: 'NAS_KEY', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: '' }] });
+    await t.keys.set('NAS_KEY', { token: decoys.token });
+  }
+  const start = async () => {
+    const host = await McpHost.start(t.options);
+    hosts.push(host);
+    return host;
+  };
+  const call = async (host: McpHost, text: string) => {
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    const result = await cli.callTool({ name: 'echo', arguments: { text } });
+    return [result.isError === true, textOf(result)];
+  };
+  const leftOut = (address: string) => ({
+    name: 'NAS', reason: "its address wasn't allowed on this Mac",
+    message: { code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address }, text: `NAS is left out of this run: ${address} is on a private network and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.` },
+  });
+
+  it('is put to the person before the run starts; allowed always, it works and is asked about no more', async () => {
+    const gate = addressGate(['always', 'deny']);
+    await withNas(gate);
+    const host = await start();
+    expect(gate.asked).toEqual([{ name: 'NAS', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', changed: false, purpose: 'run' }]);
+    expect(nas.headers).toEqual([]);
+    expect(await call(host, 'hello')).toEqual([false, 'hello']);
+    expect(await call(await start(), 'again')).toEqual([false, 'again']);
+    expect(gate.asked).toHaveLength(1);
+    expect(new Set(nas.dialed)).toEqual(new Set([NAS_ADDRESS]));
+  });
+
+  it.each([['the person denies it', ['deny' as const], true], ['nobody is at this Mac', ['always' as const], false]])('when %s it is left out, says how to allow it, and gets no request and no key', async (_when, answers, attended) => {
+    const gate = addressGate(answers, attended);
+    await withNas(gate);
+    const host = await start();
+    expect(host.servers).toEqual([]);
+    expect(host.skipped).toEqual([leftOut(nas.origin)]);
+    expect(gate.asked).toHaveLength(attended ? 1 : 0);
+    expect([nas.dialed, nas.headers]).toEqual([[], []]);
+    expect(gate.approvals.list('local')).toEqual([]);
+  });
+
+  it('without a gate it is never reached', async () => {
+    await withNas(null);
+    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('allowed once, it is asked about at most once in the run, a dropped connection included, and again in the next run', async () => {
+    const gate = addressGate(['once', 'deny']);
+    await withNas(gate);
+    const host = await start();
+    expect(await call(host, 'one')).toEqual([false, 'one']);
+    dropping = true;
+    expect(await call(host, 'lost')).toEqual([true, "The call to echo didn't go through (MCP_UNREACHABLE)."]);
+    dropping = false;
+    expect(await call(host, 'two')).toEqual([false, 'two']);
+    expect(gate.asked).toHaveLength(1);
+    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
+    expect(gate.asked).toHaveLength(2);
+  });
+
+  it('asks again when the address changed since, saying so, and what was allowed before is gone', async () => {
+    const gate = addressGate(['always', 'deny']);
+    await withNas(gate);
+    await start();
+    const moved = nas.url.replace('/mcp', '/other');
+    t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref: moved, credentialRef: 'NAS_KEY', headers: {}, tools: [{ name: 'echo', description: '' }] });
+    await start();
+    // Another path on the same server is the same address.
+    expect(gate.asked).toHaveLength(1);
+    t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref: `https://${NAS}:1/mcp`, credentialRef: 'NAS_KEY', headers: {}, tools: [{ name: 'echo', description: '' }] });
+    expect((await start()).skipped).toEqual([leftOut(`https://${NAS}:1`)]);
+    expect(gate.asked[1]).toMatchObject({ origin: `https://${NAS}:1`, changed: true });
+    expect(gate.approvals.list('local')).toEqual([]);
+  });
+
+  it('checks each new connection again: a name that leads elsewhere by then is not followed there', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate);
+    const host = await start();
+    nas.resolvesTo(['169.254.169.254']);
+    expect(await call(host, 'x')).toEqual([true, `The call to echo didn't go through: Host '${NAS}' resolves to a non-public address and cannot be called`]);
+    expect(t.recorded).toEqual([expect.objectContaining({ status: 'failed', code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC' })]);
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('one that leads to an address no connector may use is left out and nobody is asked, allowed before or not', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate, 'https://127.0.0.1:8443/mcp');
+    gate.approvals.approve('local', 'nas', { origin: 'https://127.0.0.1:8443', credentialRef: 'NAS_KEY' });
+    expect((await start()).skipped).toEqual([expect.objectContaining({
+      message: { code: 'CONNECTOR_LEFT_OUT_REFUSED', params: { name: 'NAS', address: 'https://127.0.0.1:8443' }, text: 'NAS is left out of this run: https://127.0.0.1:8443 leads to an address a connector on this Mac may not use.' },
+    })]);
+    expect(gate.asked).toEqual([]);
+  });
+
+  it('a server that is away when the run starts is not left out: its calls say so', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate, 'https://away.home.arpa/mcp');
+    const host = await start();
+    expect(host.skipped).toEqual([]);
+    expect(await call(host, 'x')).toEqual([true, "The call to echo didn't go through: Could not resolve host 'away.home.arpa'"]);
+    expect(gate.asked).toEqual([]);
   });
 });
 

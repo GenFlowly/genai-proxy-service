@@ -105,6 +105,8 @@ export const FACADE_CODES = {
   VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
   /** A key set on this Mac lost to a newer one set elsewhere (I-9 rule 4). Params: `replacedAt`, a UTC instant. */
   KEY_REPLACED_ELSEWHERE: 'KEY_REPLACED_ELSEWHERE',
+  /** An MCP server on a private network the person didn't allow on this Mac (UA-801). Params: `address`, its scheme, host and port. */
+  CONNECTOR_ADDRESS_NOT_ALLOWED: 'CONNECTOR_ADDRESS_NOT_ALLOWED',
 } as const;
 
 export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];

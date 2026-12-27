@@ -204,6 +204,11 @@ export class EngineItems implements ItemSource {
     return this.snapshot(partition).connectors.get(id) ?? null;
   }
 
+  /** Whether the partition's items were ever read: before that, a connector it doesn't know may still exist. */
+  loaded(partition: Partition): boolean {
+    return this.snapshots.has(partition);
+  }
+
   /** The partition's remote connectors as last loaded, for the connector keys' upload. */
   connectors(partition: Partition): StoredConnector[] {
     return [...this.snapshot(partition).connectors.values()];

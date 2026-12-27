@@ -105,6 +105,22 @@ export class LocalServerApprovals {
 /** The person's answer to the dialog; null when there was none (closed, the job ended, or it timed out). */
 export type LocalServerAnswer = 'once' | 'always' | 'deny';
 
+/** Puts a question to the person and waits at most `askMs`: null when they don't answer, `signal` aborts first, or the dialog fails or says anything else. */
+export async function askPerson(ask: (signal: AbortSignal) => Promise<LocalServerAnswer | null>, askMs: number, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), askMs);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const ended = new Promise<null>((resolve) => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
+    const answer = await Promise.race([ask(controller.signal).catch((): null => null), ended]);
+    return answer === 'once' || answer === 'always' || answer === 'deny' ? answer : null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 /** Who wants the server started: a coding run's MCP host, Settings' Test, or an agent the engine runs. */
 export type LocalServerPurpose = 'run' | 'test' | 'agent';
 
@@ -191,22 +207,8 @@ export class LocalServerGate {
     return asking;
   }
 
-  private async ask(server: LocalServer, changed: boolean, purpose: LocalServerPurpose, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.options.askMs ?? LOCAL_SERVER_ASK_MS);
-    const onAbort = () => controller.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      const ended = new Promise<null>((resolve) => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
-      const answer = await Promise.race([
-        this.options.ask({ serverId: server.id, name: server.name, command: server.command, args: [...server.args], secretNames: [...server.secretNames], changed, purpose }, controller.signal)
-          .catch((): null => null),
-        ended,
-      ]);
-      return answer === 'once' || answer === 'always' || answer === 'deny' ? answer : null;
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-    }
+  private ask(server: LocalServer, changed: boolean, purpose: LocalServerPurpose, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
+    const request = { serverId: server.id, name: server.name, command: server.command, args: [...server.args], secretNames: [...server.secretNames], changed, purpose };
+    return askPerson((ended) => this.options.ask(request, ended), this.options.askMs ?? LOCAL_SERVER_ASK_MS, signal);
   }
 }

@@ -8,6 +8,7 @@
  *   node test/fake-mcp/http-server.js [port]    (FAKE_MCP_TOKEN wants a token)
  */
 const http = require('http');
+const https = require('https');
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { CallToolRequestSchema, ListToolsRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
@@ -19,13 +20,14 @@ const TOOLS = [
   { name: 'fail', description: 'Always fails.', inputSchema: { type: 'object', properties: {} } },
 ];
 
-/** Starts the server; resolves to its address, the calls it took, the headers it saw, and close(). */
-function startFakeMcpHttp({ token = process.env.FAKE_MCP_TOKEN || '', port = 0, name = 'fake-remote' } = {}) {
+/** Starts the server, over TLS with `tls` ({key, cert}); resolves to its address, the calls it took, the headers it saw, and close(). `intercept(req, res)` may answer a request itself, returning true. */
+function startFakeMcpHttp({ token = process.env.FAKE_MCP_TOKEN || '', port = 0, name = 'fake-remote', tls = null, intercept = () => false } = {}) {
   const calls = [];
   const headers = [];
   const wanted = token ? `Bearer ${token}` : null;
-  const server = http.createServer(async (req, res) => {
+  const handle = async (req, res) => {
     headers.push({ ...req.headers });
+    if (intercept(req, res)) return;
     if (wanted && req.headers.authorization !== wanted) {
       res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unauthorized' }));
       return;
@@ -53,12 +55,14 @@ function startFakeMcpHttp({ token = process.env.FAKE_MCP_TOKEN || '', port = 0, 
     });
     await mcp.connect(transport);
     await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
-  });
+  };
+  const server = tls ? https.createServer(tls, handle) : http.createServer(handle);
   return new Promise((resolve) => {
     server.listen(port, '127.0.0.1', () => {
       const address = server.address();
       resolve({
-        url: `http://127.0.0.1:${address.port}/mcp`,
+        url: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}/mcp`,
+        port: address.port,
         calls,
         headers,
         close: () => new Promise((done) => {

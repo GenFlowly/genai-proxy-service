@@ -1,6 +1,8 @@
 import http from 'http';
 import https from 'https';
 import type net from 'net';
+import { ConnectorCallError } from '../connectors/mcpRemote';
+import { pinnedLookup } from '../connectors/pinned';
 import type { LogFields } from '../runner/log';
 import { type CredentialMap, STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
@@ -81,6 +83,8 @@ export interface ConnectorTarget {
   headers: Record<string, string>;
   /** Its credentials, for `{{credential.x}}` the sidecar leaves in a header or the query. */
   credentials: CredentialMap;
+  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801). */
+  reach(origin: URL): Promise<readonly string[]>;
 }
 
 export interface GatewayOptions {
@@ -94,6 +98,8 @@ export interface GatewayOptions {
   ca?: string | Buffer;
   /** http to 127.0.0.1 allowed (unpackaged tests); a release is https only. */
   allowLoopbackHttp?: boolean;
+  /** Tests only: where a connection to a connector's checked address really goes. */
+  dial?: (address: string) => string;
   timeoutMs?: number;
 }
 
@@ -164,6 +170,8 @@ interface Routed {
   headers: Record<string, string>;
   secrets: string[];
   namespace: KeyNamespace | 'connector';
+  /** A connector's: the only addresses the call may connect to. A vendor's host is ours to name. */
+  addresses?: readonly string[];
 }
 
 /**
@@ -210,7 +218,7 @@ export class VendorGateway {
       req.resume();
       return;
     }
-    const { url, headers, secrets } = routed;
+    const { url, headers, secrets, addresses } = routed;
     let sent = 0;
     let received = 0;
     req.on('data', (chunk: Buffer) => { sent += chunk.length; });
@@ -219,6 +227,7 @@ export class VendorGateway {
       method: req.method,
       headers,
       ...(url.protocol === 'https:' && { agent: this.agent }),
+      ...(addresses && { lookup: pinnedLookup(addresses, this.options.dial) }),
       timeout: this.options.timeoutMs ?? 10 * 60_000,
     }, (answer) => {
       const status = answer.statusCode ?? 502;
@@ -347,13 +356,16 @@ export class VendorGateway {
       if (origin && !connector.origins.includes(origin)) throw new GatewayError(403, GATEWAY_CODES.VENDOR_NOT_ALLOWED);
       const base = origin ? new URL(origin) : connector.base;
       this.checkScheme(base);
+      const addresses = await connector.reach(base).catch((error: unknown) => {
+        throw error instanceof ConnectorCallError ? new GatewayError(403, error.code) : error;
+      });
       const url = targetUrl(base, rest, query ? `?${fillCredentials(query.replace(/^\?/, ''), connector.credentials)}` : '');
       for (const [name, value] of Object.entries(headers)) headers[name] = fillCredentials(value, connector.credentials);
       for (const [name, value] of Object.entries(connector.headers)) headers[name.toLowerCase()] = value;
       headers.host = url.host;
       const secrets = Object.values(connector.credentials).filter((v) => v.length >= 8);
       for (const secret of secrets) this.seen.add(secret);
-      return { vendor, url, headers, secrets, namespace: 'connector' };
+      return { vendor, url, headers, secrets, namespace: 'connector', addresses };
     }
     const spec = VENDORS[vendor];
     const base = this.bases[vendor];

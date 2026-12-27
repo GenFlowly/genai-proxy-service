@@ -1,0 +1,56 @@
+import { HeldConnectors } from '../../src/connectors/held';
+import { connectorTarget } from '../../src/engine/app';
+import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import type { LocalServerAnswer } from '../../src/runner/mcp-bridge/localApproval';
+import { tempStore } from '../facade/handlers/fakeRequest';
+import { addressGate } from '../helpers/addressGate';
+
+const DNS: Record<string, string[]> = { 'mcp.example.com': ['93.184.216.34'], 'nas.local': ['192.168.1.20'], 'api.corp.example': ['10.0.0.5'], 'api.example.com': ['93.184.216.34'], 'meta.example.com': ['169.254.169.254'] };
+
+describe("where an agent's connector call may go, through the gateway (UA-801)", () => {
+  let temp: ReturnType<typeof tempStore>;
+  beforeEach(() => {
+    temp = tempStore();
+  });
+  afterEach(() => temp.cleanup());
+
+  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: LocalServerAnswer[] = ['deny'], attended = true) {
+    const gate = addressGate(answers, attended);
+    const keys = connectorKeys(new MemoryVault());
+    await keys.set('KEY', { token: 'x' });
+    temp.store.putConnector('local', connector.kind === 'mcp'
+      ? { id: 'c', kind: 'mcp', label: 'C', ref: connector.ref, credentialRef: 'KEY', tools: [{ name: 'a', description: '' }] }
+      : { id: 'c', kind: 'openapi', label: 'C', ref: 'https://api.example.com/openapi.json', credentialRef: 'KEY', operations: [{ name: 'a', request: { url: connector.url } }] });
+    const deps = { connectors: new HeldConnectors(temp.store, keys), items: { load: async () => undefined }, addressGate: gate.gate, remote: { lookup: async (host: string) => DNS[host] } };
+    const go = async () => {
+      const target = (await connectorTarget(deps, 'local', 'c'))!;
+      return target.reach(target.base).then((addresses) => [...addresses], (error: { code?: string }) => error.code);
+    };
+    return { gate, go };
+  }
+
+  it('a public server needs no leave', async () => {
+    const { gate, go } = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' });
+    expect(await go()).toEqual(['93.184.216.34']);
+    expect(gate.asked).toEqual([]);
+  });
+
+  it('an MCP server on a private network is put to the person as an agent uses it, and refused without them', async () => {
+    const allowed = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always', 'deny']);
+    expect(await allowed.go()).toEqual(['192.168.1.20']);
+    expect(await allowed.go()).toEqual(['192.168.1.20']);
+    expect(allowed.gate.asked).toEqual([{ name: 'C', origin: 'https://nas.local', addresses: ['192.168.1.20'], credentialRef: 'KEY', changed: false, purpose: 'agent' }]);
+    expect(await (await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['deny'])).go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
+    const away = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always'], false);
+    expect(await away.go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
+    expect(away.gate.asked).toEqual([]);
+  });
+
+  it("an API connector's private address, and any connector's never-allowed one, is refused unasked", async () => {
+    const api = await reach({ kind: 'openapi', url: 'https://api.corp.example/v1/{{args.id}}' }, ['always']);
+    expect(await api.go()).toBe('UNSAFE_REQUEST_HOST_NOT_PUBLIC');
+    const metadata = await reach({ kind: 'mcp', ref: 'https://meta.example.com/mcp' }, ['always']);
+    expect(await metadata.go()).toBe('UNSAFE_REQUEST_HOST_NOT_PUBLIC');
+    expect([api.gate.asked, metadata.gate.asked]).toEqual([[], []]);
+  });
+});

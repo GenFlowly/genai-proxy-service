@@ -270,6 +270,23 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       expect(forgotten).toEqual(['lms_1', 'lms 2']);
     });
 
+    it('a connector added through the sidecar takes over what was allowed while adding it, and a removed one loses its approval, each in the partition that asked (UA-801)', async () => {
+      const calls: unknown[] = [];
+      const half = vaultHalf({
+        keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
+        addressGate: { connected: (partition, connector) => calls.push(['connected', partition, connector]), forget: (partition, id) => calls.push(['forget', partition, id]) },
+      });
+      const request = (method: string, target: string) => ({ method, path: target, headers: new Headers(), partition: 'cus_1' }) as unknown as Parameters<typeof half.before>[0];
+      const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      const nas = { id: 'nas', kind: 'mcp', ref: 'https://nas.local/mcp', credentialRef: 'NAS_KEY', label: 'NAS' };
+      await half.after(request('POST', '/v1/connectors/mcp/connect'), answer({ connector: nas }));
+      await half.after(request('POST', '/v1/connectors/mcp/connect'), answer({ code: 'CONNECTOR_NAME_TAKEN' }, 400));
+      await half.after(request('POST', '/v1/connectors/openapi/import'), answer({ connector: { ...nas, kind: 'openapi' } }));
+      await half.after(request('GET', '/v1/connectors'), answer({ connectors: [nas] }));
+      await half.before(request('DELETE', '/v1/connectors/nas'), null);
+      expect(calls).toEqual([['connected', 'cus_1', { id: 'nas', ref: 'https://nas.local/mcp', credentialRef: 'NAS_KEY' }], ['forget', 'cus_1', 'nas']]);
+    });
+
     it('keeps the value in the vault and sends the sidecar the name and settings only', async () => {
       const value = ['sk', 'live', 'Zx81'].join('-');
       const answer = await send('POST', '/v1/tool-credentials', { toolType: 'pets_key', authType: 'api_key', credentials: { api_key: value }, settings: { region: 'eu' } });

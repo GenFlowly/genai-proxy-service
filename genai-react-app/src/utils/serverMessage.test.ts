@@ -9,7 +9,8 @@ const repo = path.resolve(__dirname, '../../..')
 /**
  * Every code the server can send: the proxy's message enums, the retrieval server's catalogs,
  * and what the Mac app sends in its place: its facade codes (desktop-app/src/facade/types.ts)
- * and the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES).
+ * the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES), and
+ * why a run left a server out (mcp-bridge/host.ts LEFT_OUT_MESSAGES).
  */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
@@ -26,7 +27,10 @@ function serverCodes(): string[] {
     const turns = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/orchestrator/messages.ts'), 'utf8')
     const turnBlock = turns.slice(turns.indexOf('export const TURN_MESSAGES'), turns.indexOf('\n};', turns.indexOf('export const TURN_MESSAGES')))
     const turnCodes = Array.from(turnBlock.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm), (m) => m[1])
-    return [...kotlin, ...retrieval, ...facadeCodes, ...turnCodes]
+    const host = fs.readFileSync(path.join(repo, 'desktop-app/src/runner/mcp-bridge/host.ts'), 'utf8')
+    const leftOut = host.slice(host.indexOf('export const LEFT_OUT_MESSAGES'), host.indexOf('\n} as const;', host.indexOf('export const LEFT_OUT_MESSAGES')))
+    const leftOutCodes = Array.from(leftOut.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm), (m) => m[1])
+    return [...kotlin, ...retrieval, ...facadeCodes, ...turnCodes, ...leftOutCodes]
 }
 
 describe('serverMessageText', () => {
@@ -168,6 +172,13 @@ describe('serverMessages in translation.json', () => {
         expect(serverCodes()).toEqual(expect.arrayContaining(['CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_TIME_LIMIT', 'TURN_FAILED']))
         expect(serverMessageText({ code: 'CODING_AGENT_APPROVAL_NEEDED' })).toBe(
             'Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.'
+        )
+    })
+
+    it("says why a run left a connector on a private network out, and how to allow it", () => {
+        expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_ADDRESS_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', 'LOCAL_MCP_SERVER_NOT_ALLOWED']))
+        expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address: 'https://nas.local' } })).toBe(
+            "NAS is left out of this run: https://nas.local is on a private network and wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
         )
     })
 

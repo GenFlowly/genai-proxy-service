@@ -1,5 +1,6 @@
 import type { Device } from '../connectors/device';
 import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
+import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import type { ConnectorKeys, SecretStore } from '../runner/secrets';
 import { json, message } from './respond';
 import type { FacadeRequest } from './types';
@@ -11,6 +12,8 @@ export interface VaultHalfDeps {
   device: Device;
   /** Forgets a removed local server's "Always allow" on this Mac (UA-681); a failed removal only means it is asked about again. */
   forgetApproval?: (serverId: string) => void;
+  /** The private addresses connectors may reach from this Mac (UA-801): an added connector gets what was allowed while adding it, a removed one's is forgotten. */
+  addressGate?: Pick<ConnectorAddressGate, 'connected' | 'forget'>;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }
 
@@ -73,7 +76,10 @@ export function vaultHalf(deps: VaultHalfDeps) {
       headers.delete('x-device');
       if (CONNECTOR_PATHS.includes(request.path)) headers.set('x-device', JSON.stringify(deps.device));
       const removed = request.method === 'DELETE' ? REMOVAL.exec(request.path) : null;
-      if (removed) deps.forgetApproval?.(decodeURIComponent(removed[1]));
+      if (removed) {
+        deps.forgetApproval?.(decodeURIComponent(removed[1]));
+        deps.addressGate?.forget(request.partition, decodeURIComponent(removed[1]));
+      }
       if (request.method === 'DELETE' && request.path.startsWith('/v1/tool-credentials/')) {
         const toolType = decodeURIComponent(request.path.slice('/v1/tool-credentials/'.length));
         if (toolType && !toolType.includes('/') && !builtIn(toolType)) {
@@ -120,7 +126,11 @@ export function vaultHalf(deps: VaultHalfDeps) {
         const connectors = await Promise.all(body.connectors.map((c) => (c && typeof c === 'object' ? overlaid(c as Record<string, unknown>) : c)));
         return json({ ...body, connectors }, { status: response.status });
       }
-      if (body.connector && typeof body.connector === 'object') return json({ ...body, connector: await overlaid(body.connector as Record<string, unknown>) }, { status: response.status });
+      if (body.connector && typeof body.connector === 'object') {
+        const { kind, id, ref, credentialRef } = body.connector as Record<string, unknown>;
+        if (kind === 'mcp' && isString(id) && isString(ref)) deps.addressGate?.connected(request.partition, { id, ref, credentialRef: isString(credentialRef) ? credentialRef : '' });
+        return json({ ...body, connector: await overlaid(body.connector as Record<string, unknown>) }, { status: response.status });
+      }
       return response;
     },
   };

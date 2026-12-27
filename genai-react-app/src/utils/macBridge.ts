@@ -27,6 +27,13 @@ export interface MacLocalServerApproval {
     approvedAt: string
 }
 
+/** A server on a private network a connector reaches from this Mac without asking, because the person chose "Always allow": its scheme, host and port. */
+export interface MacConnectorAddressApproval {
+    connectorId: string
+    address: string
+    approvedAt: string
+}
+
 /** Which folder on this Mac a workspace is, and whether that folder is still there. */
 export interface MacFolder {
     name: string
@@ -272,6 +279,10 @@ export interface MacBridge {
     localServerApprovals?(): Promise<MacLocalServerApproval[]>
     /** Forgets a server's "Always allow", so the Mac app asks again before it starts; true when there was one. Settings only. */
     forgetLocalServerApproval?(serverId: string): Promise<boolean>
+    /** The private addresses connectors may reach from this Mac without asking. Absent in a Mac app older than that. */
+    connectorAddressApprovals?(): Promise<MacConnectorAddressApproval[]>
+    /** Forgets a connector's "Always allow", so the Mac app asks again before it connects; true when there was one. Settings only. */
+    forgetConnectorAddressApproval?(connectorId: string): Promise<boolean>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>

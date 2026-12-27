@@ -35,7 +35,7 @@ export interface FetchDeps {
   lookup?: (host: string) => Promise<string[]>;
 }
 
-const systemLookup = async (host: string): Promise<string[]> => (await dns.promises.lookup(host, { all: true, verbatim: true })).map((a) => a.address);
+export const systemLookup = async (host: string): Promise<string[]> => (await dns.promises.lookup(host, { all: true, verbatim: true })).map((a) => a.address);
 
 // urllib.parse.urlsplit, as Python 3.11 splits.
 
@@ -247,6 +247,33 @@ export function isPublicAddress(text: string): boolean {
   }
   const ip = v6(text);
   return v6Public(ip) && !DENIED_V6.some((n) => within(ip, 128, n));
+}
+
+/**
+ * The private networks a person can have a server of their own on: a home or office network
+ * (RFC 1918, unique-local IPv6) and a VPN's addresses (the carrier-NAT block). None of it is public;
+ * only an MCP connector allowed on this Mac reaches it (mcpRemote.ts checkServer).
+ */
+const PRIVATE_V4 = nets(32, ['10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16']);
+const PRIVATE_V6 = nets(128, ['fc00::/7']);
+/** The cloud metadata addresses inside those networks: Alibaba's, and AWS's and Google's over IPv6. */
+const METADATA_V4 = nets(32, ['100.100.100.200/32']);
+const METADATA_V6 = nets(128, ['fd00:ec2::254/128', 'fd20:ce::254/128']);
+
+/** Whether an address is on a private network a person may allow a connector to reach. Loopback, link-local, cloud metadata, multicast, reserved and every IPv6 form that carries an IPv4 address are not. */
+export function isPrivateNetworkAddress(text: string): boolean {
+  const kind = ipKind(text);
+  if (kind === 0 || text.includes('%')) return false;
+  const bits = kind === 4 ? 32 : 128;
+  const ip = kind === 4 ? v4(text) : v6(text);
+  const inside = (list: Net[]) => list.some((n) => within(ip, bits, n));
+  return kind === 4 ? inside(PRIVATE_V4) && !inside(METADATA_V4) : inside(PRIVATE_V6) && !inside(METADATA_V6);
+}
+
+/** This Mac's own loopback: 127.0.0.0/8 or ::1. */
+export function isLoopbackAddress(text: string): boolean {
+  const kind = ipKind(text);
+  return kind === 4 ? v4(text) >> 24n === 127n : kind === 6 && !text.includes('%') && v6(text) === 1n;
 }
 
 /** safe_client._INTERNAL_SUFFIXES, held equal as DENIED_NETWORKS is. */

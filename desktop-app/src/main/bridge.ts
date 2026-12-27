@@ -9,6 +9,7 @@ import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
+import type { ListedAddress } from '../runner/mcp-bridge/addressApproval';
 import type { ListedApproval } from '../runner/mcp-bridge/localApproval';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
@@ -34,6 +35,8 @@ export const BRIDGE_CHANNELS = {
   testLocalServer: 'unbiase:test-local-server',
   localServerApprovals: 'unbiase:local-server-approvals',
   forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
+  connectorAddressApprovals: 'unbiase:connector-address-approvals',
+  forgetConnectorAddressApproval: 'unbiase:forget-connector-address-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
@@ -181,6 +184,8 @@ export interface SettingsBridgeDeps {
   test(server: LocalServer): Promise<TestOutcome>;
   /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
   approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): string[] };
+  /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes. */
+  addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): void };
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
@@ -383,6 +388,13 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (typeof serverId !== 'string' || !serverId || serverId.length > MAX_ID) throw new Error('Not a local server.');
       const forgotten = deps.approvals?.forget(serverId) ?? false;
       deps.log('local server approval removed', { server: serverId, forgotten });
+      return forgotten;
+    },
+    connectorAddressApprovals: async () => deps.addresses?.list() ?? [],
+    forgetConnectorAddressApproval: async (connectorId) => {
+      const id = idArg(connectorId, 'a connector');
+      const forgotten = deps.addresses?.forget(id) ?? false;
+      deps.log('connector address approval removed', { connector: id, forgotten });
       return forgotten;
     },
     folders: async () => deps.workspaces.list().map((w) => ({ ...w, exists: deps.folderExists(w.folder) })),
@@ -603,6 +615,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
         }, 'account data removal', { account: id });
       }
       await deps.sync.removeAccountData(id);
+      deps.addresses?.forgetPartition(id);
     },
     partitions: async () => deps.sync.partitions(),
     searchStatus: async () => search().status(),
@@ -758,6 +771,8 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   testLocalServer: [SETTINGS_ROUTE],
   forgetLocalServerApproval: [SETTINGS_ROUTE],
   localServerApprovals: [SETTINGS_ROUTE],
+  forgetConnectorAddressApproval: [SETTINGS_ROUTE],
+  connectorAddressApprovals: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
   forgetFolder: [SETTINGS_ROUTE],
   chooseFolder: [AGENT_EDITOR_ROUTE],

@@ -30,6 +30,7 @@ import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
+import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { LOCAL_LEVELS_FILE, LocalLevels } from '../runner/localLevels';
 import { serverCall, serverGet } from '../facade/forward';
@@ -616,7 +617,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   /** The connectors a job's MCP host calls, the partition's read afresh (the engine's while it runs). */
   const heldFor = async (partition: string) => {
     await items.load(partition);
-    return { held: heldConnectors, partition, remote, fetch: specFetch };
+    return { held: heldConnectors, partition, remote, addressGate, fetch: specFetch };
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
@@ -629,6 +630,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const localServerGate = new LocalServerGate({
     approvals: serverApprovals,
     ask: (request, signal) => dialogs.approveLocalServer(request, signal),
+    log: (event, fields) => log.write(event, fields ?? {}),
+    attended,
+    ...(dialogMs && { askMs: dialogMs }),
+  });
+  // A connector's address may come from the account too; one on a private network is reached only once the person allowed it here (UA-801).
+  const addressApprovals = new ConnectorAddressApprovals(path.join(app.getPath('userData'), CONNECTOR_ADDRESS_APPROVALS_FILE));
+  const addressGate = new ConnectorAddressGate({
+    approvals: addressApprovals,
+    ask: (request, signal) => dialogs.approveConnectorAddress(request, signal),
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
     ...(dialogMs && { askMs: dialogMs }),
@@ -655,6 +665,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       for (const name of names) await secrets.delete(serverId, name);
       serverApprovals.forget(serverId);
     },
+    connectorsPulled: (partition) => void addressApprovals.prune(partition, (id) => store.connector(partition, id)),
     keys,
     vendorKeys: attachableVendorKeys(vault),
   });
@@ -790,6 +801,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     connectors: heldConnectors,
     serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
     localServerGate,
+    addressGate,
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
     online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
@@ -852,6 +864,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         }
         uploader.forget(account);
         await uploadKeys(account);
+        // What a pulled connector was allowed goes once it is gone or leads elsewhere (UA-801).
+        await engine.items.load(account);
+        if (engine.items.loaded(account)) addressApprovals.prune(account, (id) => engine.items.connector(account, id));
       })();
     });
     keysChanged = () => {
@@ -958,6 +973,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     confirm: (request) => dialogs.confirm(request),
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
     approvals: serverApprovals,
+    addresses: {
+      list: () => addressApprovals.list(partitionOf(identityService.state) ?? LOCAL_PARTITION),
+      forget: (connectorId) => addressApprovals.forget(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId),
+      forgetPartition: (partition) => addressApprovals.forgetPartition(partition),
+    },
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
@@ -1222,6 +1242,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     keys,
     localSecrets: secrets,
     forgetApproval: (serverId) => void serverApprovals.forget(serverId),
+    addressGate,
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     remote,
     fetch: specFetch,
@@ -1387,7 +1408,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

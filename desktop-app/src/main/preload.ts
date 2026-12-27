@@ -12,6 +12,8 @@ export const PRELOAD_CHANNELS = {
   testLocalServer: 'unbiase:test-local-server',
   localServerApprovals: 'unbiase:local-server-approvals',
   forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
+  connectorAddressApprovals: 'unbiase:connector-address-approvals',
+  forgetConnectorAddressApproval: 'unbiase:forget-connector-address-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',

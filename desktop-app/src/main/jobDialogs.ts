@@ -2,6 +2,7 @@ import { leftOutText } from '../runner/mcp-bridge/host';
 import { parseServerKey } from '../runner/mcpServers';
 import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import { Approval, ApprovalRequest, PathRequest, Remember } from '../runner/jobLoop';
+import type { AddressApprovalRequest } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
 import { dataPage, escapeAttribute, escapeText } from './page';
 
@@ -180,12 +181,53 @@ ${request.changed ? '<p class="warn" data-testid="command-changed">Its command l
 </form>`, LOCAL_SERVER_URL));
 }
 
-/** The local server dialog's answer: null for anything it didn't offer. */
-export function parseLocalServerAnswer(rawUrl: string): LocalServerAnswer | null {
-  if (rawUrl === `${LOCAL_SERVER_URL}deny`) return 'deny';
-  if (!rawUrl.startsWith(`${LOCAL_SERVER_URL}answer?`)) return null;
+/** The answer of a dialog at `base` that offers Deny, Allow once and Always allow: null for anything else. */
+function parseAllowAnswer(rawUrl: string, base: string): LocalServerAnswer | null {
+  if (rawUrl === `${base}deny`) return 'deny';
+  if (!rawUrl.startsWith(`${base}answer?`)) return null;
   const answer = new URL(rawUrl).searchParams.get('answer');
   return answer === 'once' || answer === 'always' ? answer : null;
+}
+
+/** The local server dialog's answer: null for anything it didn't offer. */
+export function parseLocalServerAnswer(rawUrl: string): LocalServerAnswer | null {
+  return parseAllowAnswer(rawUrl, LOCAL_SERVER_URL);
+}
+
+/** Where the connector address dialog's answers go; the window catches them. */
+export const CONNECTOR_ADDRESS_URL = 'https://connector-address.unbiase.invalid/';
+
+const ADDRESS_PURPOSES: Record<AddressApprovalRequest['purpose'], string> = {
+  run: 'A coding run wants to use this connector.',
+  agent: 'An agent wants to use this connector.',
+  connect: 'You are adding this connector in Settings.',
+};
+
+export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'name'>): string {
+  return `Let "${request.name}" connect to your private network?`;
+}
+
+/**
+ * Asks before a connector reaches a server on a private network (UA-801): its address can come from
+ * the account, so the page shows the exact one, in a monospace block, where it leads, and that the
+ * connector's key is sent there. Deny has the focus.
+ */
+export function connectorAddressPage(request: AddressApprovalRequest): string {
+  const title = connectorAddressTitle(request);
+  const key = request.credentialRef ? " The connector's key is sent there." : '';
+  return dataPage(page(title, `<h1>${escapeText(title)}</h1>
+${request.changed ? '<p class="warn" data-testid="address-changed">Its address or its key changed since you allowed it.</p>' : ''}
+<p>${escapeText(ADDRESS_PURPOSES[request.purpose])} Its address is not on the internet but on a private network, such as your home network, your office or a VPN.${key} Allow it only if you know this server.</p>
+<h2>Address</h2><pre class="command" data-testid="address">${escapeText(shellWord(request.origin))}</pre>
+<dl style="margin-top:10px"><dt>Connector</dt><dd>${escapeText(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(request.addresses.join(', '))}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${escapeText(shellWord(request.credentialRef))}</code></dd>` : ''}</dl>
+<form method="get" action="${CONNECTOR_ADDRESS_URL}answer">
+<footer><a class="button" href="${CONNECTOR_ADDRESS_URL}deny" autofocus>Deny</a><button type="submit" name="answer" value="once">Allow once</button><button type="submit" name="answer" value="always">Always allow</button></footer>
+</form>`, CONNECTOR_ADDRESS_URL));
+}
+
+/** The connector address dialog's answer: null for anything it didn't offer. */
+export function parseConnectorAddressAnswer(rawUrl: string): LocalServerAnswer | null {
+  return parseAllowAnswer(rawUrl, CONNECTOR_ADDRESS_URL);
 }
 
 /** Where the confirmation page's answers go; the window catches them. */

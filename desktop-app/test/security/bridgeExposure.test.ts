@@ -6,6 +6,7 @@ import {
 } from '../../src/main/bridge';
 import { APP_SCHEME_ORIGIN, resolveConfig } from '../../src/main/config';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
+import { ConnectorAddressApprovals } from '../../src/runner/mcp-bridge/addressApproval';
 import { definitionHash, LocalServerApprovals } from '../../src/runner/mcp-bridge/localApproval';
 import { MemoryVault, mcpSecretNames, mcpSecrets } from '../../src/runner/secrets';
 import { Workspaces } from '../../src/runner/workspaces';
@@ -25,7 +26,7 @@ const GUARDED: BridgeCall[] = [
   'agentDataSources', 'importAgentData', 'agentDataSummary', 'importedConversations', 'importedConversation', 'mcpProposals', 'folderNotes',
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
   'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
-  'localServerApprovals',
+  'localServerApprovals', 'forgetConnectorAddressApproval', 'connectorAddressApprovals',
 ];
 /** Calls every page of our site makes or may make: who the app is, the update toast, the sync status, read-only listings. */
 const OPEN: BridgeCall[] = ['identity', 'signIn', 'signOut', 'updateState', 'updateAction', 'syncStatus', 'engineState', 'connectivity', 'codingModels', 'device', 'takeHandoff', 'exportDiagnostics', 'sendCrashReport', 'localSecrets', 'folders'];
@@ -258,6 +259,32 @@ describe("Settings lists and takes back the local servers allowed always on this
       expect(await bridge.forgetLocalServerApproval('lms_1')).toBe(false);
       await expect(bridge.forgetLocalServerApproval('')).rejects.toThrow('Not a local server.');
       expect(log).toHaveBeenCalledWith('local server approval removed', { server: 'lms_1', forgotten: true });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Settings lists and takes back the private addresses connectors may reach from this Mac (UA-801)', () => {
+  it("lists the app's own partition, removes one by its connector, and an account's go with its data", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addresses-bridge-'));
+    try {
+      const approvals = new ConnectorAddressApprovals(path.join(dir, 'a.json'), () => new Date('2026-12-26T10:00:00Z'));
+      approvals.approve('local', 'nas', { origin: 'https://nas.local:8443', credentialRef: '' });
+      approvals.approve('cus_1', 'nas', { origin: 'https://10.0.0.5', credentialRef: 'K' });
+      const log = jest.fn();
+      const bridge = settingsBridge({
+        log, confirm: async () => true, sync: { partitions: async () => [], removeAccountData: async () => undefined },
+        addresses: { list: () => approvals.list('local'), forget: (id: string) => approvals.forget('local', id), forgetPartition: (partition: string) => approvals.forgetPartition(partition) },
+      } as unknown as SettingsBridgeDeps);
+      expect(await bridge.connectorAddressApprovals()).toEqual([{ connectorId: 'nas', address: 'https://nas.local:8443', approvedAt: '2026-12-26T10:00:00.000Z' }]);
+      expect(await bridge.forgetConnectorAddressApproval('nas')).toBe(true);
+      expect(await bridge.forgetConnectorAddressApproval('nas')).toBe(false);
+      await expect(bridge.forgetConnectorAddressApproval({ id: 'nas' })).rejects.toThrow('Not a connector');
+      expect(log).toHaveBeenCalledWith('connector address approval removed', { connector: 'nas', forgotten: true });
+      expect(approvals.list('cus_1')).toHaveLength(1);
+      await bridge.removeAccountData('cus_1');
+      expect(approvals.list('cus_1')).toEqual([]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

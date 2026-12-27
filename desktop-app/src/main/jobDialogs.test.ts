@@ -1,5 +1,5 @@
 import { ApprovalRequest } from '../runner/jobLoop';
-import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, RUN_BUTTON, RUN_HOLD_MS, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
+import { APPROVE_URL, approvalPage, commandLine, CONFIRM_URL, confirmPage, CONNECTOR_ADDRESS_URL, connectorAddressPage, parseConnectorAddressAnswer, LOCAL_SERVER_URL, localServerPage, parseApproval, parseConfirm, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, RUN_BUTTON, RUN_HOLD_MS, savedElsewhere, SECRET_URL, secretPage, secretsExposed, shellWord } from './jobDialogs';
 
 const REQUEST: ApprovalRequest = {
   agentName: 'Site <fixer>', stepName: 'Fix the build', cli: 'Claude Code', folder: '/Users/a/site',
@@ -166,6 +166,41 @@ describe('the local server dialog (UA-681)', () => {
     expect(parseLocalServerAnswer(`${LOCAL_SERVER_URL}answer?answer=always`)).toBe('always');
     expect(parseLocalServerAnswer(`${LOCAL_SERVER_URL}answer?answer=forever`)).toBeNull();
     expect(parseLocalServerAnswer('https://example.com/answer?answer=always')).toBeNull();
+  });
+});
+
+describe('the dialog before a connector reaches a private network (UA-801)', () => {
+  const request = { name: 'NAS <home>', origin: 'https://nas.local:8443', addresses: ['192.168.1.20', 'fd12::5'], credentialRef: 'NAS_KEY', changed: false, purpose: 'run' as const };
+
+  it('shows the exact address, where it leads and that the key goes there, with Deny focused', () => {
+    const page = html(connectorAddressPage(request));
+    expect(page).toContain('<title>Let "NAS &lt;home&gt;" connect to your private network?</title>');
+    expect(page).toContain('<pre class="command" data-testid="address">https://nas.local:8443</pre>');
+    expect(page).toContain('<dd><code>192.168.1.20, fd12::5</code></dd>');
+    expect(page).toContain("The connector's key is sent there.");
+    expect(page).toContain('<code>NAS_KEY</code>');
+    expect(page).toContain('A coding run wants to use this connector.');
+    expect(page).toContain(`form-action ${CONNECTOR_ADDRESS_URL}`);
+    expect(page).toMatch(/href="https:\/\/connector-address\.unbiase\.invalid\/deny" autofocus>Deny</);
+    expect(page).not.toContain('address-changed');
+    const keyless = html(connectorAddressPage({ ...request, credentialRef: '', purpose: 'connect', changed: true }));
+    expect(keyless).not.toContain('key is sent there');
+    expect(keyless).not.toContain('Key it gets');
+    expect(keyless).toContain('You are adding this connector in Settings.');
+    expect(keyless).toContain('Its address or its key changed since you allowed it.');
+  });
+
+  it('lets no markup or hidden character through', () => {
+    const page = html(connectorAddressPage({ ...request, name: '<script>alert(1)</script>', credentialRef: 'K\u202eEY</code><b>' }));
+    expect(page).not.toContain('<script>alert(1)</script>');
+    expect(page).not.toContain('</code><b>');
+    expect(page).toContain('\\u{202e}');
+  });
+
+  it('reads Deny, Allow once and Always allow, and nothing else, another dialog\'s answer included', () => {
+    expect(['deny', 'answer?answer=once', 'answer?answer=always', 'answer?answer=forever', 'answer'].map((a) => parseConnectorAddressAnswer(`${CONNECTOR_ADDRESS_URL}${a}`))).toEqual(['deny', 'once', 'always', null, null]);
+    expect(parseConnectorAddressAnswer(`${LOCAL_SERVER_URL}answer?answer=always`)).toBeNull();
+    expect(parseLocalServerAnswer(`${CONNECTOR_ADDRESS_URL}answer?answer=always`)).toBeNull();
   });
 });
 

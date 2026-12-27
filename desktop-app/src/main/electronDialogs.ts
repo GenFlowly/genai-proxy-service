@@ -1,8 +1,9 @@
 import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import path from 'path';
 import { JobDialogs, PathRequest } from '../runner/jobLoop';
+import type { AddressApprovalRequest } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
-import { APPROVE_URL, approvalPage, CONFIRM_URL, RUN_BUTTON, RUN_HOLD_MS, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
+import { APPROVE_URL, approvalPage, CONFIRM_URL, connectorAddressPage, connectorAddressTitle, parseConnectorAddressAnswer, RUN_BUTTON, RUN_HOLD_MS, confirmPage, ConfirmRequest, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
@@ -160,8 +161,18 @@ export class ElectronJobDialogs implements JobDialogs {
 
   /** Whether a local MCP server's command line may run (UA-681); null when the window closes or `signal` aborts first. */
   approveLocalServer(request: LocalServerApprovalRequest, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
+    return this.askAllow(localServerTitle(request), localServerPage(request), parseLocalServerAnswer, signal);
+  }
+
+  /** Whether a connector may reach a server on a private network (UA-801); null when the window closes or `signal` aborts first. */
+  approveConnectorAddress(request: AddressApprovalRequest, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
+    return this.askAllow(connectorAddressTitle(request), connectorAddressPage(request), parseConnectorAddressAnswer, signal);
+  }
+
+  /** A page that offers Deny, Allow once and Always allow, in a window of its own. */
+  private askAllow(title: string, page: string, parse: (url: string) => LocalServerAnswer | null, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
     if (signal?.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: localServerTitle(request), width: 560, height: 470 }, this.presence);
+    const window = localWindow({ title, width: 560, height: 470 }, this.presence);
     return new Promise((resolve) => {
       let answered = false;
       const answer = (value: LocalServerAnswer | null) => {
@@ -173,10 +184,10 @@ export class ElectronJobDialogs implements JobDialogs {
       closeOnAbort(window, signal, answer);
       window.webContents.on('will-navigate', (event, url) => {
         event.preventDefault();
-        answer(url.startsWith(LOCAL_SERVER_URL) ? parseLocalServerAnswer(url) : null);
+        answer(parse(url));
       });
       window.on('closed', () => answer(null));
-      void window.loadURL(localServerPage(request));
+      void window.loadURL(page);
     });
   }
 
