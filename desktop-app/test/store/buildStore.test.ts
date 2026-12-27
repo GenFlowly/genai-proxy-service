@@ -621,8 +621,10 @@ describe('the Build store', () => {
       expect(store.connectorsWithoutCloudKey(other).map((c) => c.id)).toEqual(['spec-1a2b3c4d']);
       store.markKeyInCloud(other, 'API');
       expect(store.connectorsWithoutCloudKey(other)).toEqual([]);
-      expect(store.credentialRefInUse('API')).toBe(true);
-      expect(store.credentialRefInUse('GONE')).toBe(false);
+      expect(store.credentialRefInUse(other, 'API')).toBe(true);
+      expect(store.credentialRefInUse(other, 'GONE')).toBe(false);
+      // Another account's connector is no use of this one's key.
+      expect(store.credentialRefInUse('cus_none', 'API')).toBe(false);
     });
 
     it('renames connectors all at once as the server named them, a pending one in the way stepping aside, and the preferences follow', () => {

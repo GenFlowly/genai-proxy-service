@@ -13,7 +13,14 @@ import { SyncError } from '../../src/sync/syncError';
 const P = 'cus_1';
 const PUBLIC_KEY = crypto.generateKeyPairSync('rsa', { modulusLength: 4096 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
 
+const API = 'https://api.example.com';
+/** A connector whose key is due, at one address. */
+const due = (credentialRef: string, origins: string[] | null = [API]): KeyedConnector => ({ credentialRef, origins, due: true });
+
+/** `vault` is the account's own keys, each allowed at API; another account's of the same names are beside them. */
 function harness(connectors: KeyedConnector[], vault: Record<string, Record<string, string>>) {
+  const allowed = new Map(Object.keys(vault).map((ref) => [ref, [API]]));
+  let changes = 0;
   const stored: { toolType: string; sealed: Sealed }[] = [];
   const calls: string[] = [];
   const log = jest.fn();
@@ -37,20 +44,28 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
   const uploaded: string[] = [];
   const uploader = new KeyUploader({
     client,
-    keys: { get: async (ref) => vault[ref] ?? null, has: (ref) => ref in vault },
+    keys: {
+      read: async (partition, ref) => {
+        const now = changes;
+        const credentials = partition === P ? vault[ref] : { token: 'of-another-account' };
+        return credentials ? { credentials, unchanged: () => changes === now } : null;
+      },
+      has: (partition, ref) => partition !== P || ref in vault,
+      goesTo: (partition, ref, origin) => partition === P && !!allowed.get(ref)?.includes(origin),
+    },
     connectors: async () => connectors,
     uploaded: (_partition, ref) => void uploaded.push(ref),
     tokenRejected,
     log,
   });
-  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, rotate: (id: string) => { keyId = id; } };
+  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
 }
 
 describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
   it("uploads this Mac's keys of the connectors the cloud holds without one, sealed and bound to the account, once; never a built-in tool's or one the cloud has", async () => {
     const h = harness([
-      { credentialRef: 'GITHUB', inCloud: false }, { credentialRef: 'GITHUB', inCloud: false }, { credentialRef: 'LINEAR', inCloud: true },
-      { credentialRef: 'WEB_SEARCH', inCloud: false }, { credentialRef: 'NOT_HERE', inCloud: false }, { credentialRef: '', inCloud: false },
+      due('GITHUB'), due('GITHUB'), { ...due('LINEAR'), due: false },
+      due('WEB_SEARCH'), due('NOT_HERE'), due(''),
     ], { GITHUB: { token: 'gh-key' }, LINEAR: { token: 'li-key' }, WEB_SEARCH: { key: 'ws' } });
     await h.uploader.upload(P);
     expect(h.stored.map((s) => s.toolType)).toEqual(['GITHUB']);
@@ -69,13 +84,13 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
   });
 
   it("seals a key again once when the cloud's key changed, and waits for the next run when the cloud can't take it", async () => {
-    const h = harness([{ credentialRef: 'GITHUB', inCloud: false }, { credentialRef: 'GHE', inCloud: false }], { GITHUB: { token: 'a' }, GHE: { token: 'b' } });
+    const h = harness([due('GITHUB'), due('GHE')], { GITHUB: { token: 'a' }, GHE: { token: 'b' } });
     h.replies.sealing = [{ status: 200, body: { keyId: 'kms-key-0', algorithm: SEALING_ALGORITHM, publicKey: PUBLIC_KEY } }];
     await h.uploader.upload(P);
     expect(h.stored.map((s) => [s.toolType, s.sealed.keyId])).toEqual([['GITHUB', 'kms-key-1'], ['GHE', 'kms-key-1']]);
     expect(h.calls).toEqual(['sealing-key', 'store GITHUB', 'sealing-key', 'store GITHUB', 'store GHE']);
 
-    const later = harness([{ credentialRef: 'GHE', inCloud: false }], { GHE: { token: 'b' } });
+    const later = harness([due('GHE')], { GHE: { token: 'b' } });
     later.replies.sealing = [{ status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }];
     await later.uploader.upload(P);
     expect(later.stored).toEqual([]);
@@ -88,16 +103,65 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
   });
 
   it('a key the cloud refuses is not tried again this session; a refused token is reported and stops the run', async () => {
-    const h = harness([{ credentialRef: 'BAD', inCloud: false }, { credentialRef: 'GOOD', inCloud: false }], { BAD: { token: 'x' }, GOOD: { token: 'y' } });
+    const h = harness([due('BAD'), due('GOOD')], { BAD: { token: 'x' }, GOOD: { token: 'y' } });
     h.replies.store = [{ status: 400, body: { code: 'KEY_SEALED_INVALID' } }];
     await h.uploader.upload(P);
     expect(h.stored.map((s) => s.toolType)).toEqual(['GOOD']);
     await h.uploader.upload(P);
     expect(h.calls.filter((c) => c === 'store BAD')).toHaveLength(1);
 
-    const refused = harness([{ credentialRef: 'GOOD', inCloud: false }], { GOOD: { token: 'y' } });
+    const refused = harness([due('GOOD')], { GOOD: { token: 'y' } });
     refused.replies.store = [{ status: 401, body: null }];
     await expect(refused.uploader.upload(P)).rejects.toBeInstanceOf(SyncError);
     expect(refused.tokenRejected).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a key only leaves for addresses the person allowed it to go to on this Mac (UA-663)', () => {
+    it.each([
+      ['none was allowed', [due('GITHUB', ['https://elsewhere.example'])]],
+      ['only some of an API connector\'s were', [due('GITHUB', [API, 'https://elsewhere.example'])]],
+      ['an address can\'t be told', [due('GITHUB', null)]],
+      ['it has none', [due('GITHUB', [])]],
+      ['another connector of the account that names it leads elsewhere', [due('GITHUB'), { ...due('GITHUB', ['https://elsewhere.example']), due: false }]],
+    ])('not when %s', async (_case, connectors) => {
+      const h = harness(connectors, { GITHUB: { token: 'gh-key' } });
+      expect(await h.uploader.due(P)).toEqual([]);
+      await h.uploader.upload(P);
+      expect(h.calls).toEqual([]);
+      // Once it is allowed there, it goes.
+      h.allowed.set('GITHUB', [API, 'https://elsewhere.example']);
+      await h.uploader.upload(P);
+      expect(h.stored).toHaveLength(connectors.every((c) => c.origins?.length) ? 1 : 0);
+    });
+
+    it("never another partition's of the same name", async () => {
+      const h = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
+      await h.uploader.upload('cus_2');
+      await h.uploader.upload('local');
+      expect(h.calls).toEqual([]);
+    });
+
+    it('nor when an address was taken back, or the key changed, while the cloud was asked', async () => {
+      const h = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
+      const sealingKey = h.client.sealingKey;
+      h.client.sealingKey = async () => {
+        h.allowed.set('GITHUB', []);
+        return sealingKey();
+      };
+      await h.uploader.upload(P);
+      expect(h.calls).toEqual(['sealing-key']);
+
+      const changed = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
+      changed.replies.store = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }];
+      const store = changed.client.storeSealed;
+      changed.client.storeSealed = async (body) => {
+        const reply = await store(body);
+        changed.change();
+        return reply;
+      };
+      await changed.uploader.upload(P);
+      expect(changed.calls).toEqual(['sealing-key', 'store GITHUB', 'sealing-key']);
+      expect(changed.stored).toEqual([]);
+    });
   });
 });
