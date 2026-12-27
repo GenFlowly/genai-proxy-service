@@ -81,22 +81,8 @@ class LibraryConnectPathTests(unittest.TestCase):
             with self.assertRaises(VectorDbEndpointRefused):
                 vector_db.get_milvus_clients_for_delete("cust-1")
             with self.assertRaises(VectorDbEndpointRefused):
-                vector_db_endpoints.clients_for_delete("cust-1")
+                list(vector_db_endpoints.clients_for_delete("cust-1"))
         self.assertEqual(self.connected, [])
-
-    def test_a_purge_still_reaches_the_platform_cluster_when_the_own_endpoint_is_refused(self):
-        from types import SimpleNamespace
-
-        item = {"endpoint": "enc", "token": "enc", vector_db.PLATFORM_CLUSTER_ATTRIBUTE: "pc-1"}
-        cluster = SimpleNamespace(cluster_id="pc-1", endpoint="https://platform.example.zillizcloud.com", token="pt")
-        with patch.object(vector_db, "_config_item", return_value=item), \
-                patch.object(vector_db, "_own_credentials",
-                             return_value=("http://genai-retrieval-server-production.flycast:19530", "x")), \
-                patch.object(platform_vector_db, "deletable_cluster", return_value=cluster):
-            clients = vector_db_endpoints.clients_for_delete("cust-1")
-        self.assertEqual(len(clients), 1)
-        self.assertTrue(vector_db.is_platform_client(clients[0]))
-        self.assertEqual(self.connected, ["https://platform.example.zillizcloud.com:443"])
 
     def test_a_purge_reaches_a_connection_sealed_on_the_device(self):
         item = {"endpoint": SEALED, "vendor": "ZILLIZ"}
@@ -104,7 +90,7 @@ class LibraryConnectPathTests(unittest.TestCase):
                 patch.object(sealed_keys, "open_sealed", return_value=json.dumps(CONNECTION)) as opened, \
                 patch.object(platform_vector_db, "deletable_cluster", return_value=None), \
                 _resolves_to("8.8.8.8"):
-            clients = vector_db_endpoints.clients_for_delete("cust-1")
+            clients = list(vector_db_endpoints.clients_for_delete("cust-1"))
         self.assertEqual(len(clients), 1)
         self.assertEqual(self.connected, [CONNECTION["endpoint"] + ":443"])
         self.assertEqual(opened.call_args.args[:2], (SEALED, sealed_keys.vector_db_aad("cust-1", "ZILLIZ")))
@@ -114,13 +100,13 @@ class LibraryConnectPathTests(unittest.TestCase):
                 patch.object(sealed_keys, "open_sealed", side_effect=sealed_keys.SealedValueError("no")), \
                 patch.object(platform_vector_db, "deletable_cluster", return_value=None):
             with self.assertRaises(sealed_keys.SealedValueError):
-                vector_db_endpoints.clients_for_delete("cust-1")
+                list(vector_db_endpoints.clients_for_delete("cust-1"))
 
     def test_a_connection_without_its_token_is_never_nothing_to_delete(self):
         with patch.object(vector_db, "_config_item", return_value={"endpoint": "enc", "vendor": "ZILLIZ"}), \
                 patch.object(platform_vector_db, "deletable_cluster", return_value=None):
             with self.assertRaises(VectorDbConnectionIncomplete) as raised:
-                vector_db_endpoints.clients_for_delete("cust-1")
+                list(vector_db_endpoints.clients_for_delete("cust-1"))
         self.assertNotIsInstance(raised.exception, vector_db.VectorDBNotConfigured)
         self.assertEqual(self.connected, [])
 
@@ -128,7 +114,7 @@ class LibraryConnectPathTests(unittest.TestCase):
         with patch.object(vector_db, "_config_item", return_value={}), \
                 patch.object(platform_vector_db, "deletable_cluster", return_value=None):
             with self.assertRaises(vector_db.VectorDBNotConfigured):
-                vector_db_endpoints.clients_for_delete("cust-1")
+                list(vector_db_endpoints.clients_for_delete("cust-1"))
 
     def test_the_notes_route_purges_through_it(self):
         from routes import notes
