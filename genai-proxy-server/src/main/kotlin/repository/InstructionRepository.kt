@@ -84,6 +84,10 @@ class InstructionRepository(
     /** The Mac's own id of [instructionId], kept on its first version. */
     suspend fun syncClientIdOf(instructionId: String): String? = versions.syncClientIdOf(instructionId)
 
+    /** What [version] of [instructionId], or its newest, is called; its text isn't read. */
+    suspend fun nameOf(instructionId: String, version: Int?): String? =
+        version?.let { instructionCache["$instructionId#$it"]?.name } ?: versions.attributeOf(instructionId, version, INSTRUCTION_NAME_KEY)
+
     suspend fun getInstruction(instructionId: String, version: Int, consistent: Boolean = false): com.genflowly.models.Instruction? =
         withContext(Dispatchers.IO) {
             // Guard: DynamoDB rejects an empty string as a key attribute value.

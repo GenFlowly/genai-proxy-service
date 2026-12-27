@@ -29,6 +29,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import mu.KotlinLogging
+import software.amazon.awssdk.core.exception.SdkException
 import java.time.Instant
 
 private val logger = KotlinLogging.logger {}
@@ -206,22 +207,24 @@ class HelperService(
             instructionAccess?.canRead(customerId, instruction) == true
 
     /** helperId → the account's agents whose LLM steps list it. */
-    private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> {
-        val nodes = if (failClosed) graphRepository.listCustomerGraphNodesOrThrow(customerId)
-            else graphRepository.listCustomerGraphNodes(customerId)
-        val graphs = if (failClosed) graphRepository.listCustomerGraphsOrThrow(customerId)
-            else graphRepository.listCustomerGraphs(customerId)
-        val configs = nodes.associate { (it[NODE_ID_KEY]?.s() ?: "") to (it[NODE_CONFIG_KEY]?.s() ?: "{}") }
-        val usage = mutableMapOf<String, MutableList<HelperUsage>>()
-        graphs.forEach { graph ->
-            val graphId = graph[GRAPH_ID_KEY]?.s() ?: return@forEach
-            val name = graph[GRAPH_NAME_KEY]?.s() ?: ""
-            val ids = graph[GRAPH_NODE_IDS_KEY]?.l()?.mapNotNull { it.s() }.orEmpty()
-                .flatMap { helperIdsOf(configs[it]) }
-                .toSet()
-            ids.forEach { usage.getOrPut(it) { mutableListOf() }.add(HelperUsage(graphId, name)) }
+    private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> = try {
+        val listed = HashMap<String, Set<String>>()
+        graphRepository.nodePages(customerId, NODE_ID_KEY, NODE_CONFIG_KEY).collect { page ->
+            page.forEach { node -> helperIdsOf(node[NODE_CONFIG_KEY]?.s()).toSet().takeIf { it.isNotEmpty() }?.let { listed[node[NODE_ID_KEY]?.s() ?: ""] = it } }
         }
-        return usage
+        val usage = mutableMapOf<String, MutableList<HelperUsage>>()
+        graphRepository.graphPages(customerId, GRAPH_ID_KEY, GRAPH_NAME_KEY, GRAPH_NODE_IDS_KEY).collect { page ->
+            page.forEach { graph ->
+                val graphId = graph[GRAPH_ID_KEY]?.s() ?: return@forEach
+                graph[GRAPH_NODE_IDS_KEY]?.l()?.mapNotNull { it.s() }.orEmpty().flatMap { listed[it].orEmpty() }.toSet()
+                    .forEach { usage.getOrPut(it) { mutableListOf() }.add(HelperUsage(graphId, graph[GRAPH_NAME_KEY]?.s() ?: "")) }
+            }
+        }
+        usage
+    } catch (e: SdkException) {
+        if (failClosed) throw e
+        logger.error(e) { "Could not read which agents of $customerId use a helper" }
+        emptyMap()
     }
 
     companion object {

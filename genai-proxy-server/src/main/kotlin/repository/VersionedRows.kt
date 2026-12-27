@@ -141,12 +141,20 @@ internal class VersionedRows(
     }
 
     /** The Mac's own id the item was made with, kept on its first version. */
-    suspend fun syncClientIdOf(id: String): String? = withContext(Dispatchers.IO) {
+    suspend fun syncClientIdOf(id: String): String? = attributeOf(id, 1, ITEM_SYNC_CLIENT_ID_KEY)
+
+    /** The one [attribute] of [id]'s [version], or of its newest. */
+    suspend fun attributeOf(id: String, version: Int?, attribute: String): String? = withContext(Dispatchers.IO) {
         if (id.isBlank()) return@withContext null
-        dynamoDbClient.getItem(
-            GetItemRequest.builder().tableName(table).key(keyOf(id, 1))
-                .projectionExpression("#c").expressionAttributeNames(mapOf("#c" to ITEM_SYNC_CLIENT_ID_KEY)).build()
-        ).item()?.get(ITEM_SYNC_CLIENT_ID_KEY)?.s()
+        val row = if (version == null) {
+            dynamoDbClient.query(projected(idKey, id, listOf(attribute)).scanIndexForward(false).limit(1).build()).items().firstOrNull()
+        } else {
+            dynamoDbClient.getItem(
+                GetItemRequest.builder().tableName(table).key(keyOf(id, version))
+                    .projectionExpression("#c").expressionAttributeNames(mapOf("#c" to attribute)).build()
+            ).item()
+        }
+        row?.get(attribute)?.s()
     }
 
     /** [heads] in their order, in groups whose rows take one page (1 MB, and at most one row over) together. */

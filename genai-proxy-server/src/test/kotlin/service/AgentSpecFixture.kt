@@ -105,14 +105,9 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.deleteCustomerGraphNode(any()) } answers {
             nodes.values.forEach { list -> list.removeAll { it["nodeId"]?.s() == firstArg<String>() } }
         }
-        coEvery { repo.listCustomerGraphs(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-        coEvery { repo.listCustomerGraphNodes(any()) } answers { nodes[firstArg()].orEmpty().toList() }
-        coEvery { repo.getCustomerGraphNodes(any()) } answers {
-            val ids = firstArg<Collection<String>>().toSet()
-            nodes.values.flatten().filter { it["nodeId"]?.s() in ids && !it.containsKey("deletedAt") }
-        }
-        coEvery { repo.listCustomerGraphsOrThrow(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } answers { nodes[firstArg()].orEmpty().toList() }
+        repo.answersGraphs { owner -> graphs.values.filter { it["customerId"]?.s() == owner } }
+        repo.answersNodes { owner -> nodes[owner].orEmpty().toList() }
+        repo.answersNodesById { nodes }
     }
 
     private fun graphItem(

@@ -10,6 +10,7 @@ import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PartFollowerRepository
 import com.genflowly.repository.ShareRepository
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -72,7 +73,7 @@ suspend fun byDeveloperKey(): Boolean = currentCoroutineContext()[DeveloperKeyCa
 
 /** Whether any of [customerId]'s agents has a Coding step; an error reading them fails rather than answering no. */
 suspend fun GraphRepository.hasCodingStep(customerId: String): Boolean =
-    listCustomerGraphNodesOrThrow(customerId).any { GraphNodeTypes.isCoding(it[NODE_TYPE_KEY]?.s()) }
+    nodePages(customerId, NODE_TYPE_KEY).firstOrNull { page -> page.any { GraphNodeTypes.isCoding(it[NODE_TYPE_KEY]?.s()) } } != null
 
 /** The name (else the id) of a Coding step in an agent snapshot ([com.genflowly.models.api.EditorGraph]'s JSON), or null. */
 internal fun codingStepName(snapshot: JsonElement): String? {

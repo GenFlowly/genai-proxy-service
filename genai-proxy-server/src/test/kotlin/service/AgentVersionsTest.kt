@@ -85,7 +85,7 @@ class AgentVersionsTest {
     fun `a commit and the read after it see every step, even while the customer index lags`() = runTest {
         val agent = createAgent()
         val (notes, writer) = agent.nodes.map { it.nodeId }
-        io.mockk.coEvery { fixture.graphRepo.listCustomerGraphNodes(any()) } returns emptyList()
+        fixture.graphRepo.answersNodes { emptyList() }
         val draft = EditorGraph(
             name = "Two steps, renamed", maxIterations = 5, entryPoint = notes, edges = agent.edges,
             nodes = agent.nodes.map { EditorGraphNode(it.nodeId, it.nodeType, it.name, it.config) },

@@ -128,12 +128,9 @@ class FakeVersionStore(
     /** Answers [repo]'s reads of agents and steps from [graphs] and [nodes]. */
     fun backReadsOf(repo: GraphRepository) {
         coEvery { repo.getCustomerGraph(any()) } answers { graphs[firstArg()] }
-        coEvery { repo.listCustomerGraphNodes(any()) } answers { nodes[firstArg()].orEmpty().toList() }
-        coEvery { repo.getCustomerGraphNodes(any()) } answers {
-            val ids = firstArg<Collection<String>>().toSet()
-            nodes.values.flatten().filter { it[NODE_ID_KEY]?.s() in ids && !it.containsKey(DELETED_AT_KEY) }
-        }
-        coEvery { repo.listCustomerGraphs(any()) } answers { graphs.values.filter { it[CUSTOMER_ID_KEY]?.s() == firstArg<String>() } }
+        repo.answersNodes { owner -> nodes[owner].orEmpty().toList() }
+        repo.answersNodesById { nodes }
+        repo.answersGraphs { owner -> graphs.values.filter { it[CUSTOMER_ID_KEY]?.s() == owner } }
     }
 
     private fun apply(item: TransactWriteItem) {

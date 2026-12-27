@@ -388,9 +388,7 @@ class GenerationOrchestrator(
     }
 
     private suspend fun defaultGraphId(owner: String): String? =
-        graphRepository.listCustomerGraphs(owner)
-            .firstOrNull { it["isDefault"]?.bool() == true && it["deletedAt"] == null }
-            ?.get("graphId")?.s()
+        graphRepository.getDefaultCustomerGraph(owner)?.get("graphId")?.s()
 
     suspend fun processTextGenerateRequest(
         aiConfig: List<AIConfig>,

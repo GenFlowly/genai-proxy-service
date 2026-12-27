@@ -206,9 +206,9 @@ class QueryPagingTest {
     private val graphs = GraphRepository(client, logger)
 
     private val graphReads: Map<String, suspend () -> List<Map<String, AttributeValue>>> = mapOf(
-        "listCustomerGraphNodes" to { graphs.listCustomerGraphNodes("CU-1") },
+        "nodePages" to { graphs.nodePages("CU-1").toList().flatten() },
         "getCustomerGraphNodeVersions" to { graphs.getCustomerGraphNodeVersions("NOD-1") },
-        "listCustomerGraphs" to { graphs.listCustomerGraphs("CU-1") },
+        "graphPages" to { graphs.graphPages("CU-1").toList().flatten() },
         "getCustomerGraphVersions" to { graphs.getCustomerGraphVersions("GRP-1") },
     )
 
@@ -221,10 +221,13 @@ class QueryPagingTest {
     }
 
     @Test
-    fun `the agent and step lists stay empty, never partial, when a page can't be read`() = runTest {
+    fun `the agent and step lists fail, and their versions stay empty, when a page can't be read`() = runTest {
         serve(mapOf("version" to n(2))) { throw throttled }
 
-        assertEquals(graphReads.mapValues { emptyList() }, graphReads.mapValues { (_, read) -> read() })
+        for ((name, read) in graphReads) {
+            if (name.endsWith("Pages")) assertFailsWith<ProvisionedThroughputExceededException>(name) { read() }
+            else assertEquals(emptyList(), read(), name)
+        }
     }
 
     // ─── Credentials, keys and tools ──────────────────────────────────────────

@@ -223,9 +223,8 @@ class ForkAgentTest {
             .plus("entryPoint" to av("NOD-OLD"))
             .plus("edges" to av("""{"edges":[{"from":"NOD-OLD","to":"__end__"}]}"""))
         coEvery { graphRepo.getCustomerGraph("GRP-OLD") } returns own
-        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(node)
         coEvery { graphRepo.getCustomerGraphNodes(listOf("NOD-OLD")) } returns listOf(node)
-        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
+        graphRepo.answersGraphs { listOf(own) }
         coEvery { mapRepo.listMapEntries(SYSTEM_SCOPE) } returns emptyList()
         coEvery { mapRepo.listMapEntries("CU1") } returns listOf(
             RequestAgentMapEntry(scope = "CU1", requestType = "CONVERSATION_TITLE", mapKey = "k", graphId = "GRP-OLD")
@@ -237,8 +236,7 @@ class ForkAgentTest {
     fun `an invalid category on update is rejected before any write`() = runTest {
         val own = systemGraph("GRP-OWN", "Mine").plus("customerId" to av("CU1"))
         coEvery { graphRepo.getCustomerGraph("GRP-OWN") } returns own
-        coEvery { graphRepo.listCustomerGraphNodes("CU1") } returns listOf(systemNode)
-        coEvery { graphRepo.listCustomerGraphs("CU1") } returns listOf(own)
+        graphRepo.answersGraphs { listOf(own) }
 
         assertFailsWith<IllegalArgumentException> {
             service.updateAgent("CU1", "GRP-OWN", UpdateAgentRequest(category = "BOGUS"))
@@ -249,7 +247,7 @@ class ForkAgentTest {
     @Test
     fun `an agent carries the requesting customer's usage, and one they never ran reads 0 and null`() = runTest {
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
-        coEvery { graphRepo.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
+        graphRepo.answersNodesById { mapOf(SYSTEM_GRAPH_OWNER to listOf(systemNode)) }
         coEvery { graphRepo.getCustomerGraph("GRP-USED") } returns systemGraph("GRP-USED", "Used")
         coEvery { graphRepo.agentUsage("CU1", "GRP-USED") } returns GraphRepository.AgentUsage(42, "2026-11-29T10:00:00Z")
         coEvery { graphRepo.agentUsage("CU2", "GRP-USED") } returns null
@@ -266,10 +264,8 @@ class ForkAgentTest {
     @Test
     fun `the agents list shows each System agent with the requesting customer's own usage`() = runTest {
         coEvery { mapRepo.listMapEntries(any()) } returns emptyList()
-        coEvery { graphRepo.listCustomerGraphs("CU1") } returns emptyList()
-        coEvery { graphRepo.listCustomerGraphsOrThrow(SYSTEM_GRAPH_OWNER) } returns listOf(systemGraph("GRP-USED", "Used"))
-        coEvery { graphRepo.listCustomerGraphNodes(any()) } returns emptyList()
-        coEvery { graphRepo.listCustomerGraphNodesOrThrow(SYSTEM_GRAPH_OWNER) } returns listOf(systemNode)
+        graphRepo.answersGraphs { owner -> if (owner == SYSTEM_GRAPH_OWNER) listOf(systemGraph("GRP-USED", "Used")) else emptyList() }
+        graphRepo.answersNodes { owner -> if (owner == SYSTEM_GRAPH_OWNER) listOf(systemNode) else emptyList() }
         coEvery { graphRepo.agentUsage("CU1") } returns mapOf("GRP-USED" to GraphRepository.AgentUsage(3, "2026-12-01T09:00:00Z"))
 
         val agent = service.getCustomerAgents("CU1").agents.single()

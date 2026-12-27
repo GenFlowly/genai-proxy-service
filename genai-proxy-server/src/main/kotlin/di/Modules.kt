@@ -264,6 +264,7 @@ fun appModule(): Module = module {
             instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
                 get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
             },
+            reads = get(),
         )
     }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
@@ -310,7 +311,7 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.repository.ProviderStatsRepository(get(), get()) }
     single { com.genflowly.service.ProviderStatsService(get(), get(), get()) }
-    single { com.genflowly.service.AgentSpecService(get(), get(), get(), get()) }
+    single { com.genflowly.service.AgentSpecService(get(), get(), get(), get(), reads = get()) }
     single { com.genflowly.service.AgentTemplateService(get(), get(), get()) }
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
