@@ -108,6 +108,16 @@ def label(kind: str, vendor: str) -> str:
     return vendor
 
 
+def in_cloud(storage, partition: str) -> list[dict]:
+    """The partition's vendor keys the cloud has a copy of as they are here, by their vault names:
+    the ones a sign-in brings back after a sign-out deleted them on this Mac."""
+    from hosts.mac.sync.rows import after
+
+    return [{"namespace": row["namespace"], "vendor": row["vendor"]} for row in storage.query(partition, vault_keys.TABLE)
+            if row.get("namespace") and row.get("vendor") and row.get(CLOUD_UPDATED_AT)
+            and not after(row.get("updatedAt"), row[CLOUD_UPDATED_AT])]
+
+
 class CloudKeys:
     def __init__(self, client):
         self._client = client

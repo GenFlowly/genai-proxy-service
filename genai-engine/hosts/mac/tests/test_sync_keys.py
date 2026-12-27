@@ -219,6 +219,21 @@ class KeysGoUpTest(_KeysTest):
         self.assertEqual([k["name"] for k in self.script.uploaded_keys[0]["keys"]], ["xai"], "only the key this Mac set later goes up")
         self.assertEqual(self.meta("llm", "xai")[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:30:00Z")
 
+    async def test_the_keys_a_sign_out_would_lose_are_the_ones_the_cloud_has_no_copy_of_or_an_older_one(self):
+        def named(partition=P):
+            return sorted((k["namespace"], k["vendor"]) for k in cloud_keys.in_cloud(self.h.storage, partition))
+
+        cloud = {cloud_keys.CLOUD_UPDATED_AT: "2026-12-20T00:00:00Z"}
+        self.set_here("llm", "openai")
+        self.assertEqual(named(), [], "set here, never sent")
+        self.set_here("llm", "openai", **cloud)
+        self.assertEqual(named(), [], "changed here since the cloud's copy")
+        self.set_here("llm", "openai", "2026-12-20T00:00:00Z", **cloud)
+        self.set_here("embedding", "voyage", "2026-12-19T00:00:00Z", **cloud)
+        self.set_here("vectordb", "zilliz")
+        self.assertEqual(named(), [("embedding", "voyage"), ("llm", "openai")])
+        self.assertEqual(named("cust-other"), [], "another account's keys are none of its own")
+
     async def test_a_key_the_cloud_refuses_waits_for_a_change_here_and_a_passing_failure_is_tried_again(self):
         self.set_here("llm", "openai", "2026-12-23T00:00:00Z", aiVendor="OPENAI")
         self.set_here("llm", "xai", "2026-12-23T00:00:00Z", aiVendor="xai")

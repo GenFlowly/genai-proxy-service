@@ -105,3 +105,9 @@ class PartitionTest(_Durable):
                                               "parts": 0, "connectors": 0, "jobs": 0})
             self.assertEqual(c.get("/engine/partitions/cust-2/counts").json()["agents"], 0)
             self.assertEqual(c.get("/engine/partitions/bad%20id/counts").status_code, 400)
+
+    def test_says_which_of_a_partitions_keys_the_cloud_has(self):
+        with self.sidecar.client() as c:
+            named = c.get("/engine/partitions/cust-1/keys-in-cloud")
+            self.assertEqual((named.status_code, named.json()), (200, {"keys": []}))
+            self.assertEqual(c.get("/engine/partitions/bad%20id/keys-in-cloud").status_code, 400)

@@ -97,6 +97,17 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
             return _starting()
         return await asyncio.to_thread(partitions.counts, ports.installed("storage"), account_id)
 
+    @app.get("/engine/partitions/{account_id}/keys-in-cloud")
+    async def partition_keys_in_cloud(account_id: str):
+        import ports
+        from hosts.mac.sync import keys
+
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return {"keys": await asyncio.to_thread(keys.in_cloud, ports.installed("storage"), account_id)}
+
     app.include_router(turns.router)
     from hosts.mac.sync import routes as sync_routes
 
