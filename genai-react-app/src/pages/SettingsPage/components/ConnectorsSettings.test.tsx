@@ -1363,7 +1363,7 @@ describe('ConnectorsSettings', () => {
                 })
                 await renderLocal()
 
-                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('No connector on this Mac uses these older keys: LINEAR, STRIPE')
+                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('Older connector keys still on this Mac: LINEAR, STRIPE')
                 ;(bridge.oldConnectorKeys as jest.Mock).mockResolvedValue([])
                 await userEvent.click(screen.getByTestId('remove-old-keys'))
 
@@ -1380,7 +1380,7 @@ describe('ConnectorsSettings', () => {
                 })
                 render(<ConnectorsSettings />)
 
-                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('No connector on this Mac uses this older key: LINEAR')
+                expect(await screen.findByTestId('old-connector-keys')).toHaveTextContent('Older connector key still on this Mac: LINEAR')
                 await userEvent.click(screen.getByTestId('remove-old-keys'))
 
                 await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
