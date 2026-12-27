@@ -336,6 +336,18 @@ export function chosenLevel(folder: string, level: 'read' | 'edit' | 'edit_and_r
   return { [LOCAL_LEVELS_FILE]: { version: 1, folders: { [folder]: { 'chat:C1': { level, servers } } } } };
 }
 
+/** Scrolls what a dialog asks about to its end, as the person has to before they can allow it (UA-803). */
+export async function readToEnd(dialog: Page): Promise<void> {
+  await dialog.locator('.read').evaluate((part) => { part.scrollTop = part.scrollHeight; });
+}
+
+/** Presses the button that refuses, once a press counts: the ones that allow are free no sooner (UA-803). Playwright waits forever after a press that the app ignored. */
+export async function refuse(dialog: Page, button: 'Cancel' | 'Deny'): Promise<void> {
+  await readToEnd(dialog);
+  await expect(dialog.locator('button[data-hold]').first()).toBeEnabled({ timeout: DIALOG_MS });
+  await dialog.getByRole('link', { name: button }).click();
+}
+
 /** The dialog that asks before a local MCP server's command line runs on this Mac (UA-681). */
 export async function localServerDialog(app: ElectronApplication, name: string, timeout = DIALOG_MS): Promise<Page> {
   const dialog = await windowTitled(app, LOCAL_SERVER_TITLE, timeout);

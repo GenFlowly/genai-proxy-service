@@ -24,27 +24,34 @@ export function spelled(text: string): string {
   return text.replace(HIDDEN_CHARACTERS, spell);
 }
 
-/** The scripts whose letters carry several marks each, or are joined and parted by U+200C and U+200D. */
-const MARKED_SCRIPTS = [
-  'Arabic', 'Syriac', 'Hebrew', 'Thaana', 'Nko', 'Mongolian', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala',
-  'Thai', 'Lao', 'Tibetan', 'Myanmar', 'Khmer', 'Tai_Tham', 'Balinese', 'Javanese', 'Sundanese', 'Cham',
-];
-/** A letter of such a script with the marks of its own script, and what joins it to the next one or parts them (U+200D also gives the last letter of a word its form). Khmer's two vowels that are never seen are none of them. */
-const MARKED = MARKED_SCRIPTS.map((script) => {
+/**
+ * The scripts whose letters carry several marks each, by where ordinary writing in them has a joiner:
+ * parting two letters, or giving the last one of a word its joined form (`cursive`); beside the sign
+ * that takes a vowel away, given here (`conjunct`); or nowhere.
+ */
+const MARKED_SCRIPTS: Record<string, 'cursive' | 'none' | { conjunct: string }> = {
+  Arabic: 'cursive', Syriac: 'cursive', Nko: 'cursive', Mongolian: 'cursive',
+  Devanagari: { conjunct: '\\u094D' }, Bengali: { conjunct: '\\u09CD' }, Gurmukhi: { conjunct: '\\u0A4D' }, Gujarati: { conjunct: '\\u0ACD' }, Oriya: { conjunct: '\\u0B4D' },
+  Tamil: { conjunct: '\\u0BCD' }, Telugu: { conjunct: '\\u0C4D' }, Kannada: { conjunct: '\\u0CCD' }, Malayalam: { conjunct: '\\u0D4D' }, Sinhala: { conjunct: '\\u0DCA' },
+  Hebrew: 'none', Thaana: 'none', Thai: 'none', Lao: 'none', Tibetan: 'none', Myanmar: 'none', Khmer: 'none', Tai_Tham: 'none', Balinese: 'none', Javanese: 'none', Sundanese: 'none', Cham: 'none',
+};
+/** A letter of such a script with the marks of its own script and its joiners. Khmer's two vowels that are never seen are none of them. */
+const MARKED = Object.entries(MARKED_SCRIPTS).map(([script, joiners]) => {
   const mark = String.raw`[[\p{Script_Extensions=${script}}&&\p{M}]--[\u17B4\u17B5]]`;
   const letter = String.raw`[\p{Script_Extensions=${script}}&&\p{L}]`;
-  return `${letter}(?:[\\u200C\\u200D]?${mark})*(?:\\u200D|\\u200C(?=${letter}))?`;
+  if (joiners === 'none') return `${letter}${mark}*`;
+  if (joiners === 'cursive') return `${letter}${mark}*(?:\\u200D(?!${letter})|\\u200C(?=${letter}))?`;
+  return `${letter}(?:${joiners.conjunct}[\\u200C\\u200D]?|[\\u200C\\u200D](?=${joiners.conjunct})|${mark})*`;
 }).join('|');
 const NO_ROOM = /\p{Mn}/u;
-/** The most marks that take no room of their own on one letter of ordinary writing: a Burmese or Tibetan stack has six; a Thai or Lao letter two or three, all of them above it. */
-const mostMarks = (text: string) => (/^[\u0E00-\u0EFF]/.test(text) ? 3 : 6);
+/** The most marks that take no room of their own on one letter of ordinary writing: a Burmese or Tibetan stack has six, a pointed Hebrew letter four, any other three. More of them reach the lines above and below. */
+const mostMarks = (text: string) => (/^[\u0F00-\u109F\uA9E0-\uA9FF\uAA60-\uAA7F]/.test(text) ? 6 : /^[\u0590-\u05FF]/.test(text) ? 4 : 3);
 
-/** What ordinary writing makes of characters that would be spelled out elsewhere: line ends, spaces of other widths, emoji (keycaps and the three flags made of tags among them), an ideograph's variant, and MARKED. */
+/** What ordinary writing makes of characters that would be spelled out elsewhere: line ends, spaces of other widths, emoji (at most four joined into one, keycaps and the three flags made of tags among them), and MARKED. */
 const ORDINARY = [
   String.raw`\r?\n|\t|\p{Zs}`,
-  String.raw`\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?[\uFE0E\uFE0F]?(?:\u200D\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?)*(?:(?<=\u{1F3F4})\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})?`,
+  String.raw`\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?[\uFE0E\uFE0F]?(?:\u200D\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?){0,3}(?:(?<=\u{1F3F4})\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})?`,
   String.raw`[0-9#*]\uFE0F?\u20E3`,
-  String.raw`\p{Ideographic}[\uFE00-\uFE02\u{E0100}-\u{E01EF}]`,
 ].join('|');
 const PROSE = new RegExp(String.raw`(?<ordinary>${ORDINARY})|(?<marked>${MARKED})|${HIDDEN}`, 'gv');
 
@@ -65,6 +72,21 @@ export function spelledProse(text: string): string {
     const groups = match.at(-1) as { ordinary?: string; marked?: string };
     return groups.ordinary ?? (groups.marked === undefined ? spell(match[0] as string) : marked(groups.marked));
   });
+}
+
+/** The most characters of one letter with all that is joined to it, before a line may end in it: Chromium breaks a line nowhere else in it, so that one wider than its box would be cut off. */
+const LONGEST_LETTER = 16;
+const LETTERS = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+/** Where such a letter can be: ordinary writing in Latin letters has none. */
+const JOINED = new RegExp(String.raw`[^\x00-\x7f]{${LONGEST_LETTER + 1},}`, 'gu');
+
+/** Text for a page, escaped, which stays inside its box whatever it is joined into. */
+export function textHtml(text: string): string {
+  return escapeText(text).replace(JOINED, (run) => Array.from(LETTERS.segment(run), ({ segment }) => {
+    const characters = Array.from(segment);
+    if (characters.length <= LONGEST_LETTER) return segment;
+    return Array.from({ length: Math.ceil(characters.length / LONGEST_LETTER) }, (_, i) => characters.slice(i * LONGEST_LETTER, (i + 1) * LONGEST_LETTER).join('')).join('<wbr>');
+  }).join(''));
 }
 
 /** The most of a name a dialog shows. */
@@ -96,7 +118,7 @@ export function nameHtml(name: string): string {
 
 /** A sentence on a page: each `named` part as nameHtml shows it, and any hidden character outside them spelled out. */
 export function sentence(text: string): string {
-  return text.split(/(\u2068[^\u2068\u2069]*\u2069)/).map((part, i) => (i % 2 ? nameHtml(part.slice(1, -1)) : escapeText(spelledProse(part)))).join('');
+  return text.split(/(\u2068[^\u2068\u2069]*\u2069)/).map((part, i) => (i % 2 ? nameHtml(part.slice(1, -1)) : textHtml(spelledProse(part)))).join('');
 }
 
 /** A small page in the app's own style: a title, a line of text and links. Values are escaped here. */

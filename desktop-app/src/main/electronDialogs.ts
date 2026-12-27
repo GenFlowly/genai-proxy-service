@@ -7,7 +7,7 @@ import { type AskedBy, TooLongToShow, untilAborted } from '../runner/mcp-bridge/
 import { DialogLine } from './dialogLine';
 import {
   APPROVE_URL, approvalPage, CONFIRM_URL, connectorAddressPage, connectorAddressTitle, confirmPage, ConfirmRequest, DIALOG_SIZES, GUARD_SCRIPT, HOLD_MS, HOLD_SCRIPT, LOCAL_SERVER_TITLE,
-  localServerPage, PAINTED_SCRIPT, parseApproval, parseConfirm, parseConnectorAddressAnswer, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, pathTitle, READ_SCRIPT, RELEASE_SCRIPT,
+  localServerPage, PAINTED_SCRIPT, parseApproval, parseConfirm, parseConnectorAddressAnswer, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, pathTitle, READ_CHANGE_SCRIPT, READ_SCRIPT, RELEASE_SCRIPT,
   SECRET_TITLE, SECRET_URL, secretPage,
 } from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
@@ -46,14 +46,14 @@ const MOST_OPEN_MS = 15 * 60_000;
 /** The most characters of a page's data URL that Chromium opens (kMaxURLChars, 2 MiB): past it loadURL fails with ERR_INVALID_URL. */
 export const MAX_PAGE_CHARS = 2 * 1024 * 1024;
 
-/** The answers that allow nothing: the dialog closes on them at once. */
+/** The answers that allow nothing. */
 const refuses = (answer: unknown) => answer === null || answer === false || answer === 'deny';
 
 /**
  * Keeps the page's `data-hold` buttons disabled until all it asks about was seen (READ_SCRIPT) and
  * the window was in front, painted, for HOLD_MS; losing the front starts that again. `free` is
  * whether they may be pressed now: a yes that comes sooner is not the person's. `seen` is whether
- * the dialog was in front for that long: a no that comes sooner may be a press meant for something
+ * the dialog was ever in front for that long: a no that comes sooner is a press meant for something
  * else. A window that is never shown (hidden mode) counts as in front.
  */
 function heldButtons(window: BrowserWindow, presence: Presence): { free(): boolean; seen(): boolean } {
@@ -62,26 +62,25 @@ function heldButtons(window: BrowserWindow, presence: Presence): { free(): boole
   let painted = false;
   let read = false;
   let waited = false;
-  let free = false;
+  let seen = false;
   let timer: NodeJS.Timeout | undefined;
-  const settle = () => {
-    if (free || !read || !waited) return;
-    free = true;
-    void run(RELEASE_SCRIPT);
-  };
   const hold = () => {
     clearTimeout(timer);
+    if (waited) void run(HOLD_SCRIPT);
     waited = false;
-    if (free) void run(HOLD_SCRIPT);
-    free = false;
   };
   const begin = () => {
     hold();
     if (!front || !painted) return;
     timer = setTimeout(() => {
       waited = true;
-      settle();
+      seen = true;
+      void run(RELEASE_SCRIPT);
     }, HOLD_MS);
+  };
+  const hearRead = async () => {
+    for (let now = await run(READ_CHANGE_SCRIPT); typeof now === 'boolean'; now = await run(READ_CHANGE_SCRIPT)) read = now;
+    read = false;
   };
   window.on('focus', () => {
     front = true;
@@ -100,12 +99,10 @@ function heldButtons(window: BrowserWindow, presence: Presence): { free(): boole
   }));
   window.webContents.once('did-finish-load', () => {
     void run(GUARD_SCRIPT);
-    void run(READ_SCRIPT).then((done) => {
-      read = done === true;
-      settle();
-    });
+    void run(READ_SCRIPT);
+    void hearRead();
   });
-  return { free: () => free, seen: () => waited };
+  return { free: () => read && waited, seen: () => seen };
 }
 
 /** One dialog of ours: its page, and what a navigation of it answers. */
@@ -125,15 +122,37 @@ interface Asked<T> {
  * The app's dialogs, one at a time (DialogLine): the native folder and save panels, the run dialog,
  * and our own windows for a local server's command line and secret, a private address, a path and a
  * destructive call. An answer that allows something counts only from buttons that are free
- * (heldButtons); no answer, a closed window, an aborted signal and a no before the dialog could be
- * seen are null. What is too long for a page is refused with TooLongToShow. `testFolder` answers
- * the folder picker in end-to-end tests, which can't drive a native panel; in hidden mode (UA-466)
- * a native panel never opens, so the picker answers null instead.
+ * (heldButtons), and a no only once the dialog could be seen; a press before that leaves it open.
+ * A closed window, an aborted signal and an app that is quitting (`leave`) are no answer: null.
+ * What is too long for a page is refused with TooLongToShow. `testFolder` answers the folder picker
+ * in end-to-end tests, which can't drive a native panel; in hidden mode (UA-466) a native panel never
+ * opens, so the picker answers null instead.
  */
 export class ElectronJobDialogs implements JobDialogs {
   private readonly line = new DialogLine();
+  /** Aborted while the app is quitting. */
+  private leaving = new AbortController();
 
   constructor(private readonly presence: Presence, private readonly testFolder?: string) {}
+
+  /**
+   * The app is about to quit, or to close its windows for an update: every question that is open or
+   * in the line ends without an answer, and none opens, until `stay`. A window that opened then would
+   * keep the app from quitting.
+   */
+  leave(): void {
+    this.leaving.abort();
+  }
+
+  /** The quit was called off. */
+  stay(): void {
+    if (this.leaving.signal.aborted) this.leaving = new AbortController();
+  }
+
+  /** Whoever asks is gone, or the app is going. */
+  private ending(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([signal, this.leaving.signal]) : this.leaving.signal;
+  }
 
   async chooseFolder(request: { workspace: string; stepName: string | null; agentName?: string | null }, signal?: AbortSignal): Promise<string | null> {
     if (this.testFolder) return this.testFolder;
@@ -227,15 +246,16 @@ export class ElectronJobDialogs implements JobDialogs {
   /** Opens a dialog of ours in its turn. */
   private async ask<T>(asked: Asked<T>): Promise<T | null> {
     if (asked.page.length > MAX_PAGE_CHARS) throw new TooLongToShow();
-    const leave = await this.line.enter(asked.signal);
+    const signal = this.ending(asked.signal);
+    const leave = await this.line.enter(signal);
     try {
-      return asked.signal?.aborted ? null : await this.open(asked);
+      return signal.aborted ? null : await this.open({ ...asked, signal });
     } finally {
       leave();
     }
   }
 
-  private open<T>({ title, size, page, answer, signal, shown }: Asked<T>): Promise<T | null> {
+  private open<T>({ title, size, page, answer, signal, shown }: Asked<T> & { signal: AbortSignal }): Promise<T | null> {
     const window = localWindow({ title, ...size }, this.presence);
     const buttons = heldButtons(window, this.presence);
     return new Promise((resolve) => {
@@ -245,10 +265,10 @@ export class ElectronJobDialogs implements JobDialogs {
       };
       const stop = () => close(null);
       const timer = setTimeout(stop, MOST_OPEN_MS);
-      signal?.addEventListener('abort', stop, { once: true });
+      signal.addEventListener('abort', stop, { once: true });
       window.once('closed', () => {
         clearTimeout(timer);
-        signal?.removeEventListener('abort', stop);
+        signal.removeEventListener('abort', stop);
         resolve(null);
       });
       window.once('ready-to-show', () => shown?.());
@@ -258,8 +278,7 @@ export class ElectronJobDialogs implements JobDialogs {
         const seen = buttons.seen();
         void Promise.resolve(answer(url, window)).then((given) => {
           if (given === undefined) return;
-          if (refuses(given)) close(seen ? given : null);
-          else if (free) close(given);
+          if (refuses(given) ? seen : free) close(given);
         }, stop);
       });
       window.webContents.once('render-process-gone', stop);
@@ -272,16 +291,17 @@ export class ElectronJobDialogs implements JobDialogs {
    * since the last dialog closed. Nor can it be closed from here: when `signal` aborts, or it was
    * open for as long as any dialog may be, the next one no longer waits for it.
    */
-  private async panel<T>(open: () => Promise<T | null>, signal?: AbortSignal): Promise<T | null> {
+  private async panel<T>(open: () => Promise<T | null>, asker?: AbortSignal): Promise<T | null> {
+    const signal = this.ending(asker);
     const leave = await this.line.enter(signal);
     const timers: NodeJS.Timeout[] = [];
     try {
       await untilAborted(new Promise((resolve) => timers.push(setTimeout(resolve, HOLD_MS - this.line.sinceLast()))), signal);
-      if (signal?.aborted) return null;
+      if (signal.aborted) return null;
       const chosen = open();
       timers.push(setTimeout(leave, MOST_OPEN_MS));
       await untilAborted(chosen, signal);
-      return signal?.aborted ? null : await chosen;
+      return signal.aborted ? null : await chosen;
     } finally {
       for (const timer of timers) clearTimeout(timer);
       leave();

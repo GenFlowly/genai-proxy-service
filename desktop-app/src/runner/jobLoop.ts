@@ -29,6 +29,20 @@ export const QUIT_WAIT_MS = 3_000;
 
 export type Remember = 'chat' | 'project' | 'run';
 
+/** An instruction as the run dialog shows it. */
+export interface PickedInstruction {
+  /** Null where the job doesn't say. */
+  name: string | null;
+  text: string;
+}
+
+/** The instruction the job's coding agent gets, wherever the job came from: what the run dialog shows and what the run is given are this. */
+function pickedInstruction(job: Job): PickedInstruction | null {
+  const { name, text } = job.instructions ?? {};
+  if (typeof text !== 'string' || !text.trim()) return null;
+  return { name: typeof name === 'string' && name.trim() ? name : null, text };
+}
+
 export interface ApprovalRequest {
   agentName: string | null;
   stepName: string | null;
@@ -37,6 +51,8 @@ export interface ApprovalRequest {
   folder: string;
   /** The whole prompt: the person allows what they can read. */
   prompt: string;
+  /** The instruction the coding agent gets with it, whole. */
+  instruction?: PickedInstruction;
   /** The levels the step allows and the coding agent can run, lowest first. */
   levels: PermissionLevel[];
   /** What a level lets this coding agent do, where it differs from the app's own wording. */
@@ -614,6 +630,7 @@ export class JobLoop {
     const asking = new AbortController();
     const onEnd = () => asking.abort();
     signal.addEventListener('abort', onEnd, { once: true });
+    const instruction = pickedInstruction(job);
     let timedOut = false;
     let tooLong = false;
     let timer: NodeJS.Timeout | undefined;
@@ -629,6 +646,7 @@ export class JobLoop {
       cli: adapter.name,
       folder,
       prompt: job.prompt,
+      ...(instruction && { instruction }),
       ...(serversUnchosen && saved ? { levels: [saved.level], suggested: saved.level, note: SERVERS_ONLY_NOTE } : {
         levels,
         ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
@@ -649,7 +667,7 @@ export class JobLoop {
       signal.removeEventListener('abort', onEnd);
     });
     if (tooLong) {
-      this.options.log('prompt too long to show', { jobId: job.jobId, characters: job.prompt.length });
+      this.options.log('prompt too long to show', { jobId: job.jobId, characters: job.prompt.length + (instruction?.text.length ?? 0) });
       return 'too long';
     }
     if (timedOut && !signal.aborted) {
@@ -705,8 +723,8 @@ export class JobLoop {
    * fails the job rather than run it without. Its text is never logged.
    */
   private instructionsInto(job: Job, dir: string): { dir: string; file: string; text: string } | null {
-    const text = job.instructions?.text;
-    if (!text || !text.trim()) return null;
+    const text = pickedInstruction(job)?.text;
+    if (!text) return null;
     const file = path.join(dir, 'instructions.md');
     fs.writeFileSync(file, text, { mode: 0o600 });
     this.options.log('instructions written', { jobId: job.jobId, instructionId: job.instructions!.id, version: job.instructions!.version, characters: text.length });
