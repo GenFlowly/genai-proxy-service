@@ -4,14 +4,15 @@ Every expected value in fixtures/golden/ comes from running genai-engine's code 
 inputs listed here (and the specs in fixtures/specs/), so the Mac's TypeScript port is
 checked against the real thing rather than against a reading of it.
 
-Regenerate (from the repository root, never with --network host):
+Regenerate (from the repository root; it needs no network):
   docker build -t gps-conn-openapi-retrieval:test genai-engine
-  docker run --rm -v "$PWD":/repo -w /repo/genai-engine --entrypoint python \
+  docker run --rm --network none --user "$(id -u)" -v "$PWD":/repo -w /repo/genai-engine --entrypoint python \
     gps-conn-openapi-retrieval:test -I /repo/desktop-app/test/connectors/fixtures/generate.py
 """
 import asyncio
 import base64
 import datetime
+import ipaddress
 import json
 import os
 import socket
@@ -21,6 +22,8 @@ sys.path.insert(0, "/repo/genai-engine")
 
 import httpx  # noqa: E402
 import yaml  # noqa: E402
+
+import hosts.cloud  # noqa: E402,F401 - puts the engine and the cloud host on sys.path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPECS = os.path.join(HERE, "specs")
@@ -150,6 +153,78 @@ def json_cases():
     return out
 
 
+# ── safe_client._is_public_address and is_internal_name ──────────────────────
+
+# Beside the edges of every block the engine lists: ranges ipaddress alone refuses, the
+# addresses it calls global inside a block, ordinary public addresses, and text that is
+# no address or spells one in another way.
+MORE_ADDRESSES = [
+    "1.1.1.1", "8.8.8.8", "93.184.216.34", "104.21.32.1", "185.199.108.153", "192.0.0.9", "192.0.0.10",
+    "192.0.0.170", "100.100.100.200", "169.254.169.254",
+    "2606:4700:4700::1111", "2606:50c0:8000::154", "2a00:1450:4001:81b::200e", "2000::", "3fff:1000::",
+    "2001:1::1", "2001:1::2", "2001:3::1", "2001:4:112::1", "2001:20::1", "2001:30::1", "2001:200::1",
+    "2620:4f:8000::1", "fd00:ec2::254", "fdaa::3", "fe00::1", "fe7f:ffff::1", "ff02::1",
+    "100:0:0:1::1", "200::1", "400::1", "800::1", "1000::1", "1fff::1", "4000::1", "5eff::1", "5f01::1",
+    "6000::1", "8000::1", "a000::1", "c000::1", "e000::1", "f000::1", "f800::1", "fbff::1",
+    "2606:4700:4700::1111%eth0", "fe80::1%en0", "::1%lo0", "2606:4700:4700::1111%", "1.1.1.1%en0",
+    "2606:4700:4700:0:0:0:0:1111", "2606:4700:4700::AbCd", "0:0:0:0:0:ffff:0a00:0001", "0:0:0:0:0:FFFF:10.0.0.1",
+    "", " ", "1.1.1", "1.1.1.1.1", "01.1.1.1", "1.1.1.256", "1.1.1.1 ", "0x7f.0.0.1", "2130706433", "1.1.1.1/32",
+    "[2606:4700:4700::1111]", ":::", "2606:4700", "2606::4700::1", "::ffff:1.1.1", "::ffff:1.1.1.256", "example.com",
+]
+
+# IPv4 addresses, each also written in every IPv6 form that carries one.
+EMBEDDED = ["10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "192.168.1.1", "192.88.99.1", "93.184.216.34"]
+
+
+def embedded_forms(text):
+    v4 = int(ipaddress.IPv4Address(text))
+    high, low = f"{v4 >> 16:x}", f"{v4 & 0xffff:x}"
+    inverted = v4 ^ 0xffffffff
+    return [
+        f"::ffff:{text}", f"::ffff:{high}:{low}",                         # IPv4-mapped
+        f"::{text}", f"::{high}:{low}",                                   # IPv4-compatible
+        f"64:ff9b::{text}", f"64:ff9b::{high}:{low}",                     # NAT64
+        f"64:ff9b:1::{high}:{low}",                                       # local-use NAT64
+        f"2002:{high}:{low}::1",                                          # 6to4
+        f"2001:0:{high}:{low}::1",                                        # Teredo, as the server
+        f"2001:0:5db8:d822:0:0:{inverted >> 16:x}:{inverted & 0xffff:x}",  # Teredo, as the client
+        f"::ffff:0:{high}:{low}",                                         # IPv4-translated
+        f"fe80::5efe:{high}:{low}", f"2606:4700::5efe:{high}:{low}",      # ISATAP
+    ]
+
+
+def address_cases():
+    from graph_tools.providers import safe_client
+
+    texts = []
+    for network in safe_client._DENIED_NETWORKS:
+        kind = type(network.network_address)
+        first, last = int(network.network_address), int(network.broadcast_address)
+        for number in (first - 1, first, (first + last) // 2, last, last + 1):
+            if 0 <= number < 2 ** network.max_prefixlen:
+                texts.append(str(kind(number)))
+    texts += MORE_ADDRESSES
+    for text in EMBEDDED:
+        texts += [text, *embedded_forms(text)]
+    return [{"address": text, "public": safe_client._is_public_address(text)} for text in dict.fromkeys(texts)]
+
+
+NAMES = [
+    "metadata.google.internal", "_api.internal", "printer.local", "x.localhost", "retrieval-server.flycast",
+    "router.home.arpa", "box.localdomain", "METADATA.GOOGLE.INTERNAL.", "printer.local...", " printer.local ",
+    "internal", "local", "localhost", "metadata", "localhost.", "home.arpa", "2130706433", "", " ", ".", "a.", ".a",
+    "example.com", "example.com.", "customer-mcp.fly.dev", "internal.example.com", "local.example.com", "notlocal.example",
+    "mylocal", "printer.locale", "x.notinternal", "arpa.home", "x.arpa", "b\xfccher.example", "printer\u3002local",
+    "93.184.216.34", "10.0.0.1", "127.0.0.1.", "::1", "[::1]", "[2606:4700:4700::1111]", "fe80::1%en0", "0x7f.1",
+]
+
+
+def name_cases():
+    from graph_tools.providers import safe_client
+
+    return [{"name": name, "internal": safe_client.is_internal_name(name)} for name in NAMES]
+
+
 # ── a fake network: DNS and one canned response per case ─────────────────────
 
 FAKE_DNS = {
@@ -163,6 +238,11 @@ FAKE_DNS = {
     "mapped.example.com": ["::ffff:10.0.0.1"],
     "cgnat.example.com": ["100.64.0.1"],
     "sixtofour.example.com": ["2002:c000:0204::1"],
+    "mapped-public.example.com": ["::ffff:93.184.216.34"],
+    # A public address behind each name below: the name alone refuses it.
+    "printer.local": ["93.184.216.34"],
+    "metadata.google.internal.": ["93.184.216.34"],
+    "intranet": ["93.184.216.34"],
 }
 
 HTTPX_DEFAULTS = {
@@ -303,6 +383,11 @@ PREVIEW_CASES = [
     ("an IPv4-mapped private address", "https://mapped.example.com/spec.json", inline(TINY)),
     ("shared address space", "https://cgnat.example.com/spec.json", inline(TINY)),
     ("6to4", "https://sixtofour.example.com/spec.json", inline(TINY)),
+    ("an IPv4-mapped public address", "https://mapped-public.example.com/spec.json", inline(TINY)),
+    ("a shared address space literal", "https://100.64.0.1/spec.json", inline(TINY)),
+    ("a .local name", "https://Printer.local/spec.json", inline(TINY)),
+    ("an .internal name with a trailing dot", "https://metadata.google.internal./spec.json", inline(TINY)),
+    ("a single-label name", "https://intranet:8443/spec.json", inline(TINY)),
     ("an unknown host", "https://nowhere.example.com/spec.json", inline(TINY)),
     ("loopback literal", "https://127.0.0.1/spec.json", inline(TINY)),
     ("IPv6 loopback literal", "https://[::1]/spec.json", inline(TINY)),
@@ -333,13 +418,10 @@ def relay(status, body):
 
 
 def preview_cases():
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from routes import connectors
+    from tests.service_auth_support import guarded_app, signed_client
 
-    app = FastAPI()
-    app.include_router(connectors.router)
-    client = TestClient(app, raise_server_exceptions=False)
+    client = signed_client(guarded_app(connectors.router), raise_server_exceptions=False)
     out = []
     for name, url, response in PREVIEW_CASES:
         trimmed = url.strip()
@@ -435,6 +517,8 @@ HTTP_CASES = [
     ("a newline in a header value", record(props=SEARCH_PROPS, headers={"X-Q": "{{args.q}}"}), '{"id": "1", "q": "a\\r\\nX-Evil: 1"}', None, ok("{}")),
     ("a non-ASCII header value", record(props=SEARCH_PROPS, headers={"X-Q": "{{args.q}}"}), '{"id": "1", "q": "café"}', None, ok("{}")),
     ("a private destination", record(url="https://internal.example.com/items/{{args.id}}"), '{"id": "7"}', None, ok("{}")),
+    ("a shared address space destination", record(url="https://cgnat.example.com/items/{{args.id}}"), '{"id": "7"}', None, ok("{}")),
+    ("an internal name", record(url="https://printer.local/items/{{args.id}}"), '{"id": "7"}', None, ok("{}")),
     ("an unknown destination", record(url="https://nowhere.example.com/items/{{args.id}}"), '{"id": "7"}', None, ok("{}")),
     ("the query replaces the URL's own", record(url="https://api.example.com/items?fixed=1&x=2", props=SEARCH_PROPS, query={"q": "{{args.q}}"}),
      '{"id": "1", "q": "v w"}', None, ok("{}")),
@@ -490,6 +574,8 @@ def http_cases():
 def main():
     write("yaml.json", yaml_cases())
     write("json.json", json_cases())
+    write("addresses.json", address_cases())
+    write("names.json", name_cases())
     install_fakes()
     write("preview.json", preview_cases())
     write("http.json", http_cases())
