@@ -344,6 +344,7 @@ On macOS, no docker:
 
 ```
 uv venv --python 3.11 .venv-mac && uv pip install --python .venv-mac/bin/python --no-deps -r hosts/mac/requirements.lock.txt
+uv pip install --python .venv-mac/bin/python --no-deps -e ../encoding-library
 ENGINE_TEST_MODELS_DIR=<folder with granite-embedding-small-english-r2/> .venv-mac/bin/python -m unittest discover -s hosts/mac/tests -t .
 ```
 

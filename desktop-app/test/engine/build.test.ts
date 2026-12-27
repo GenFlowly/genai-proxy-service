@@ -11,6 +11,8 @@ const build = require('../../scripts/engine/build.js') as {
   PLATFORM: string;
   CLOUD_ONLY: string[];
   MAC_LOCK: string;
+  OWN_PACKAGES: string[];
+  TIKTOKEN_CACHE: string;
   ENGINE_MANIFEST: string;
   MANIFEST_FORMAT: number;
   MINIMUM_MACOS: string;
@@ -21,6 +23,7 @@ const build = require('../../scripts/engine/build.js') as {
   identifierFor(rel: string): string;
   metadataOf(text: string): { name: string; version: string; license: string | null; expression: string | null; classifiers: string[] };
   licences(root: string): string;
+  copyLibrary(library: string, root: string): string[];
   manifestFor(root: string, version: string): { format: number; version: string; files: { path: string; size: number; sha256: string; executable?: boolean }[] };
   writeManifest(root: string, version: string): { sha256: string };
   writeZip(root: string, files: string[], zipPath: string): number;
@@ -119,6 +122,21 @@ describe('the engine package build (UA-600)', () => {
       expect(text).toContain('demo 1.0\nLicence: MIT');
       expect(text).toContain('MIT License text');
       expect(build.metadataOf('Name: x\nVersion: 2\nLicense: BSD\n\nbody').license).toBe('BSD');
+    });
+
+    it("copies our library's source and its token encoding from the checkout, and names them as our own", () => {
+      expect(build.copyLibrary(path.join(REPO, 'encoding-library'), root)).toEqual(['encoding_library', build.TIKTOKEN_CACHE]);
+      expect(build.OWN_PACKAGES).toContain('encoding_library');
+      const files = build.manifestFor(root, '2.0.0').files.map((f) => f.path);
+      expect(files).toEqual(expect.arrayContaining(['encoding_library/__init__.py', 'encoding_library/core/chunk/recursive.py', 'encoding_library/observability/__init__.py',
+        `${build.TIKTOKEN_CACHE}/gpt2.json`, `${build.TIKTOKEN_CACHE}/gpt2.tiktoken`]));
+      expect(files.filter((f) => f.includes('__pycache__'))).toEqual([]);
+      const text = build.licences(root);
+      expect(text).toContain("Not third-party: hosts/, encoding_library/ at the package's root are Unbiase Code's own code, AGPL-3.0-only.");
+      expect(text).toContain('Modified MIT License');
+      expect(text).not.toContain('genflowly');
+      expect(() => build.copyLibrary(path.join(REPO, 'encoding-library'), root)).toThrow(/would replace/);
+      expect(() => build.copyLibrary(path.join(root, 'no-library'), root)).toThrow(/from the checkout/);
     });
 
     it('lists every file with its size, sha256 and executable bit, refuses a symlink, and zips it the way the app reads', async () => {
