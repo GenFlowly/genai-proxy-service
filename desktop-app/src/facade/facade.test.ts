@@ -362,11 +362,21 @@ describe('the facade', () => {
 
     it('tells the identity service when the server says the account is gone, on the account routes only', async () => {
       identity = SIGNED_IN;
-      api.reply = (_seen, res) => res.writeHead(410).end();
+      const gone = (status: number, body?: unknown) => { api.reply = (_seen, res) => res.writeHead(status, { 'content-type': 'application/json' }).end(body === undefined ? '' : JSON.stringify(body)); };
       try {
+        // A route that isn't there says nothing about the account (UA-663).
+        for (const [status, body] of [[404], [410], [404, { code: 'NOT_FOUND' }], [404, 'ACCOUNT_PROFILE_NOT_FOUND'], [500, { code: 'ACCOUNT_PROFILE_NOT_FOUND' }]] as [number, unknown?][]) {
+          gone(status, body);
+          expect((await call('GET', '/v1/profile')).status).toBe(status);
+          await call('POST', '/v1/onboard', { body: {} });
+        }
+        expect(accountGone).not.toHaveBeenCalled();
+        gone(404, { code: 'ACCOUNT_PROFILE_NOT_FOUND', params: {} });
         await call('GET', '/v1/instructions');
         expect(accountGone).not.toHaveBeenCalled();
-        await call('GET', '/v1/profile');
+        const answer = await call('GET', '/v1/profile');
+        // The page still gets the answer, whole.
+        expect([answer.status, await answer.json()]).toEqual([404, { code: 'ACCOUNT_PROFILE_NOT_FOUND', params: {} }]);
         expect(accountGone).toHaveBeenCalledTimes(1);
         await call('POST', '/v1/onboard', { body: {} });
         expect(accountGone).toHaveBeenCalledTimes(2);

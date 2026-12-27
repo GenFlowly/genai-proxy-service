@@ -1,3 +1,4 @@
+import { saysAccountGone } from '../facade/accountGone';
 import type { HostIdentity, HostUser } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import { Auth0Refused, Auth0Unreachable, decodeIdToken, IdClaims, SignInRefused, TokenSet } from './auth0';
@@ -208,7 +209,7 @@ export class IdentityService {
     await this.refreshNow();
   }
 
-  /** A good token got 404 or 410 for the account: it was deleted on the server. */
+  /** The server said of a good token that its account is gone (saysAccountGone): it was deleted there. */
   accountGone(): void {
     const user = this.record.user;
     if (this.record.detached || !user) return;
@@ -305,8 +306,9 @@ export class IdentityService {
     try {
       const reply = await this.deps.onboard(accessToken, claims);
       if (reply.status >= 200 && reply.status < 300) return { kind: 'ok', body: reply.body };
-      if (reply.status === 404 || reply.status === 410) return { kind: 'gone', status: reply.status };
-      if (reply.status >= 500) return { kind: 'unreachable' };
+      if (saysAccountGone(reply.status, reply.body)) return { kind: 'gone', status: reply.status };
+      // A 404 or 410 that doesn't say so is the server's mistake, not a word about the account.
+      if (reply.status >= 500 || reply.status === 404 || reply.status === 410) return { kind: 'unreachable' };
       return { kind: 'refused', status: reply.status };
     } catch {
       return { kind: 'unreachable' };
