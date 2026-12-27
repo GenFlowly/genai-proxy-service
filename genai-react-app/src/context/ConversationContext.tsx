@@ -35,7 +35,17 @@ import { localCodeAgentConfig } from '../hooks/useLocalCodeAgent'
 import { customerAgentsCache } from '../services/defaultsCacheService'
 import { isDesktopApp } from '../utils/desktopApp'
 import { lacksAccount } from '../utils/macBridge'
+import { ServerMessageError } from '../utils/serverMessage'
 import i18n from '../i18n'
+
+/** A conversation the server refused to open: what it said, and whether asking again can help. */
+export interface OpenFailure {
+    message: string
+    canRetry: boolean
+}
+
+/** The refusals that say something about this conversation: too long to open, or no room for it right now. */
+const OPEN_REFUSALS = [413, 503]
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
 export interface AppConversationContext extends IConversationContext {
@@ -43,6 +53,8 @@ export interface AppConversationContext extends IConversationContext {
     conversationSpace: Space | null
     /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
     contentWithheld: boolean
+    /** Why the conversation on screen didn't open (too long, or the server is busy); null once it did. */
+    openFailure: OpenFailure | null
     /**
      * Puts text into the composer, unsent: the prompt of the block the composer edits (the last
      * one not yet resolved). Nothing happens when every block is resolved.
@@ -221,6 +233,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     const [conversationId, setConversationId] = useState<string>('')
     const [conversationSpace, setConversationSpace] = useState<Space | null>(null)
     const [contentWithheld, setContentWithheld] = useState(false)
+    const [openFailure, setOpenFailure] = useState<OpenFailure | null>(null)
     const [activeBlockId, setActiveBlockId] = useState<string>('')
     const [conversationTitle, setConversationTitle] = useState<string | null>(null)
     const [conversationRole, setConversationRole] = useState<'OWNER' | 'EDIT' | 'VIEW'>('OWNER')
@@ -538,6 +551,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 setConversationId(data.conversationId)
                 setConversationSpace(loadedSpace)
                 setContentWithheld(!!data.contentWithheld)
+                setOpenFailure(null)
                 setConversationBlockList(data.blocks)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
@@ -693,6 +707,17 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
             } else {
                 console.error("Failed to load conversation", err)
+                // Only while the address still asks for it: another chat may have opened meanwhile.
+                if (err instanceof ServerMessageError && OPEN_REFUSALS.includes(err.status)
+                    && pathnameRef.current === spacePath(spaceRef.current, id)) {
+                    setConversationId(id)
+                    setConversationSpace(null)
+                    setContentWithheld(false)
+                    setConversationBlockList([])
+                    setConversationTitle(null)
+                    setConversationRole('VIEW')
+                    setOpenFailure({ message: err.message, canRetry: err.status === 503 })
+                }
             }
         }
     }, [isSessionAuthenticated, getAccessTokenSilently, showToast, navigate, setSelectedInstructionId, loginWithRedirect, replyEnded])
@@ -779,6 +804,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         setConversationId('')
         setConversationSpace(null)
         setContentWithheld(false)
+        setOpenFailure(null)
         // A fresh block id: the left chat's editor would otherwise stay mounted
         // for the new chat, still holding the prompt it sent.
         setConversationBlockList([
@@ -1633,6 +1659,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationId,
         conversationSpace,
         contentWithheld,
+        openFailure,
         activeBlockId,
         setActiveBlockId,
         systemPrompt,
@@ -1664,6 +1691,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationId,
         conversationSpace,
         contentWithheld,
+        openFailure,
         activeBlockId,
         systemPrompt,
         setSystemPrompt,

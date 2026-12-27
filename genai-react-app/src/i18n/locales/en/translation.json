@@ -416,6 +416,10 @@
         }
     },
     "conversation": {
+        "openFailure": {
+            "title": "Couldn't open this chat",
+            "retry": "Try again"
+        },
         "instructionPicker": {
             "error": "Failed to load instructions. Please try again.",
             "loading": "Loading…",

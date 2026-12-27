@@ -8,6 +8,7 @@ import { forkConversation } from '../../services/conversationHistoryService';
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../constants/events';
 import { customerAgentsCache } from '../../services/defaultsCacheService';
 import { getConversation } from '../../services/conversationService';
+import { ServerMessageError } from '../../utils/serverMessage';
 
 const mockAuth = { customerId: 'user123' };
 jest.mock('../../context/AuthContext', () => ({
@@ -65,6 +66,8 @@ const Tester = () => {
             <div data-testid="space">{conversation.conversationSpace ?? 'none'}</div>
             <div data-testid="withheld">{String(conversation.contentWithheld)}</div>
             <div data-testid="blocks">{conversation.conversationBlockList.length}</div>
+            <div data-testid="failure">{JSON.stringify(conversation.openFailure)}</div>
+            <div data-testid="shown">{`${conversation.conversationId}|${conversation.conversationTitle ?? ''}`}</div>
             <button data-testid="load" onClick={() => conversation.loadConversation('c-9')}>load</button>
             <button data-testid="stream" onClick={() => conversation.generateResponsesStream('conv-default', 'Fix the build')}>stream</button>
             <button data-testid="reset" onClick={() => conversation.resetConversation()}>reset</button>
@@ -309,6 +312,58 @@ describe('ConversationContext on Build', () => {
 
             await act(async () => { getByTestId('reset').click(); });
             expect(getByTestId('withheld')).toHaveTextContent('false');
+        });
+    });
+
+    describe('a conversation the server refuses to open', () => {
+        const opened = (id: string) => ({
+            conversationId: id, title: 'Trip', role: 'OWNER', pendingRuns: [], space: 'chat', contentWithheld: false,
+            blocks: [{ conversationBlockId: 'b1', prompt: 'Hi', responseMessages: [], isLoading: false, status: 'resolved' }],
+        });
+        beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+        afterEach(() => jest.restoreAllMocks());
+
+        test.each([
+            [413, 'This chat is too long to open here.', false],
+            [503, 'The server is busy. Try again shortly.', true],
+        ])('%i takes the screen from the chat that was there, with the reason', async (status, message, canRetry) => {
+            mockGetConversation.mockResolvedValueOnce(opened('c-1'));
+            const { getByTestId } = renderAt('/chat/c-9');
+            await act(async () => { getByTestId('load').click(); });
+            expect(getByTestId('blocks')).toHaveTextContent('1');
+
+            mockGetConversation.mockRejectedValueOnce(new ServerMessageError(message, status, 'X'));
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(JSON.parse(getByTestId('failure').textContent!)).toEqual({ message, canRetry });
+            expect(getByTestId('blocks')).toHaveTextContent('0');
+            expect(getByTestId('shown')).toHaveTextContent(/^c-9\|$/);
+
+            mockGetConversation.mockResolvedValueOnce(opened('c-9'));
+            await act(async () => { getByTestId('load').click(); });
+            expect(getByTestId('failure')).toHaveTextContent('null');
+            expect(getByTestId('blocks')).toHaveTextContent('1');
+        });
+
+        test('New Chat leaves the refusal behind', async () => {
+            mockGetConversation.mockRejectedValueOnce(new ServerMessageError('Too long', 413));
+            const { getByTestId } = renderAt('/chat/c-9');
+            await act(async () => { getByTestId('load').click(); });
+
+            await act(async () => { getByTestId('reset').click(); });
+
+            expect(getByTestId('failure')).toHaveTextContent('null');
+            expect(getByTestId('blocks')).toHaveTextContent('1');
+        });
+
+        test('a refusal that lands after the person went elsewhere changes nothing', async () => {
+            mockGetConversation.mockRejectedValueOnce(new ServerMessageError('Too long', 413));
+            const { getByTestId } = renderAt('/chat/c-other');
+
+            await act(async () => { getByTestId('load').click(); });
+
+            expect(getByTestId('failure')).toHaveTextContent('null');
+            expect(getByTestId('blocks')).toHaveTextContent('1');
         });
     });
 });
