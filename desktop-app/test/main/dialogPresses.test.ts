@@ -10,6 +10,8 @@ interface Outcome {
   doubleClicks: { gap: number; alone: number; first: unknown; after: unknown; then: unknown }[];
   oneByOne: { most: number; titles: string[]; shown: string[]; answers: unknown[] };
   heldAgainMs: number;
+  /** What a change of the page's size or of what is in it did to a dialog that was read. */
+  changed: Record<string, unknown>;
   [press: string]: unknown;
 }
 
@@ -57,8 +59,16 @@ describe('a press allows something only if it was meant for the dialog it lands 
     expect(out.readToTheEnd).toEqual({ level: 'read', remember: 'run', servers: [] });
   });
 
-  it('a no closes a dialog that could not be seen yet, but only one after that is a Deny', () => {
-    expect(out.denies).toEqual(['deny', null, null, 'deny']);
+  it('a no meant for the dialog before leaves the next one open; one once it was seen is a Deny, also at once after it comes back to the front', () => {
+    expect(out.early).toEqual(['deny', 'open']);
+    expect(out.heldNo).toBe('open');
+    expect(out.denies).toEqual(['deny', 'deny']);
+  });
+
+  it.each(['smaller', 'zoomed', 'longer'])('what was read is to be read again once it no longer fits: %s', (change) => {
+    expect(out.changed[change]).toEqual({
+      before: true, held: true, note: expect.stringMatching(/^\d+ more lines?\. Scroll to the end to run it\.$/), answer: 'open', then: change === 'longer' ? 'edit_and_run' : 'read',
+    });
   });
 
   it('one dialog is open at a time in the whole app; one that was stopped in the line never opens', () => {

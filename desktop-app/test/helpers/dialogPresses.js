@@ -189,22 +189,62 @@ async function main() {
     out.readToTheEnd = asked.answer;
   }
 
-  // The second click of a double click on Deny, and Return typed as the dialog comes up: no, but not a Deny. One once it could be seen is.
+  // The second click of a double click on Deny, a Return typed as the dialog comes up, and one still down from before, leave the next dialog open. A no once it could be seen is a Deny, also at once after it comes back to the front.
   {
-    const asks = [1, 2, 3, 4].map(() => kept(dialogs.approveLocalServer(evil)));
+    const asks = [1, 2].map(() => kept(dialogs.approveLocalServer(evil)));
     let window = await opened();
     const deny = await place(window, 'a.button');
     await free(window);
     click(window, deny);
     window = await opened(window);
     click(window, deny);
-    window = await opened(window);
     press(window, 'Return');
-    window = await opened(window);
+    await pause(100);
+    out.early = asks.map((one) => one.answer);
+    key(window, 'keyDown', 'Return');
     await free(window);
-    press(window, 'Return');
-    await until(() => asks[3].answer !== 'open', 'an answer');
+    for (let i = 0; i < 5; i++) {
+      key(window, 'keyDown', 'Return', ['isautorepeat']);
+      await pause(20);
+    }
+    key(window, 'keyUp', 'Return');
+    out.heldNo = asks[1].answer;
+    window.emit('blur');
+    await pause(HOLD_MS);
+    window.emit('focus');
+    click(window, deny);
+    await until(() => asks[1].answer !== 'open', 'an answer');
     out.denies = asks.map((one) => one.answer);
+  }
+
+  // Read to its end, then made smaller, zoomed, or longer by a choice: held at once, and until its end was seen again.
+  {
+    const long = { ...job, prompt: `Fix it.${'\nline'.repeat(8)}`, levels: ['read', 'edit_and_run'], serverSecretsReadableAt: ['edit_and_run'], servers: [1, 2, 3, 4, 5, 6].map((i) => ({ kind: 'local', id: `s${i}`, name: `Server ${i}`, ticked: true, hasSecrets: true })) };
+    const changes = {
+      smaller: (window) => window.setContentSize(680, 420),
+      zoomed: (window) => window.webContents.setZoomFactor(1.75),
+      longer: (window) => run(window, "document.querySelector('input[value=edit_and_run]').click()"),
+    };
+    out.changed = {};
+    for (const [name, change] of Object.entries(changes)) {
+      const asked = kept(dialogs.approve(long));
+      const window = await opened();
+      const toTheEnd = () => run(window, "(() => { const part = document.querySelector('.read'); part.scrollTop = part.scrollHeight; })()");
+      await toTheEnd();
+      const before = await free(window);
+      await change(window);
+      await pause(150);
+      const held = await run(window, "document.querySelector('button[data-hold]').disabled");
+      const note = await run(window, "(() => { const rest = document.querySelector('p.rest'); return rest.hidden ? null : rest.textContent; })()");
+      await run(window, "document.querySelector('button[data-hold]').click()");
+      await pause(50);
+      const answer = asked.answer;
+      await toTheEnd();
+      await free(window);
+      await run(window, "document.querySelector('button[data-hold]').click()");
+      await until(() => asked.answer !== 'open', 'an answer');
+      out.changed[name] = { before, held, note, answer, then: asked.answer.level };
+    }
   }
 
   // Whatever asks, one dialog is open at a time; one that is stopped in the line never opens, and the rest still do.

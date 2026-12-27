@@ -294,6 +294,26 @@ describe("the run's instructions (UA-547)", () => {
       t.cleanup();
     }
   });
+
+  it('is in the run dialog as the run gets it, whichever way the job came and whatever it says of itself, and only then', async () => {
+    const text = 'Be brief.\n\nCite sources.';
+    const odd = (instructions: unknown) => instructions as Job['instructions'];
+    const cases: [Job['instructions'], ApprovalRequest['instruction']][] = [
+      [{ id: 'ins-1', name: 'Reviewer', version: '3', text }, { name: 'Reviewer', text }],
+      // As our server sends it, with no name.
+      [{ id: 'ins-1', version: '3', text }, { name: null, text }], [{ id: 'ins-1', name: ' ', version: '3', text }, { name: null, text }], [odd({ text, name: 7 }), { name: null, text }],
+      [{ id: 'ins-1', name: 'Reviewer', version: '3', text: ' \n' }, undefined], [odd({ id: 'ins-1', text: 7 }), undefined], [null, undefined], [undefined, undefined],
+    ];
+    const t = setup(cases.map(([instructions], i) => job({ jobId: `job_${i}`, instructions, preferences: null })));
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === cases.length);
+      expect(t.approvals.map((request) => request.instruction)).toEqual(cases.map(([, shown]) => shown));
+      expect(t.starts.map((start) => start.instructions?.text)).toEqual(cases.map(([, shown]) => shown?.text));
+    } finally {
+      t.cleanup();
+    }
+  });
 });
 
 describe('the context pack (UA-391)', () => {

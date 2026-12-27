@@ -92,6 +92,36 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     expect(called).toHaveLength(1);
   });
 
+  it.each(['once', 'always'] as const)('an agent that gave up on a call takes its question back, open or waiting; an Allow (%s) that comes then starts nothing and is not kept', async (answer) => {
+    const called: string[] = [];
+    let give: (answer: 'once' | 'always') => void = () => undefined;
+    const late = answeringGate(new Promise((resolve) => { give = resolve; }));
+    const port = localMcpPort({
+      items: new EngineItems(fakeEngine().request), secrets: { get: async () => 'tok', has: async () => true, set: async () => undefined, delete: async () => undefined } as never,
+      env: async () => ({}), gate: late.gate, call: async (_approved, _env, tool) => { called.push(tool); return { content: [], isError: false }; },
+    });
+    const [open, waiting] = [new AbortController(), new AbortController()];
+    const calls = [open, waiting].map(({ signal }) => port.call('local', 'files', 'read_file', {}, { caller: signal }).then(() => 'ran', () => 'given up'));
+    while (!late.asked.length) await new Promise((resolve) => setImmediate(resolve));
+    waiting.abort();
+    expect(await calls[1]).toBe('given up');
+    expect(late.closed.map((signal) => signal.aborted)).toEqual([false]);
+    open.abort();
+    expect(await calls[0]).toBe('given up');
+    expect(late.closed.map((signal) => signal.aborted)).toEqual([true]);
+    give(answer);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(called).toEqual([]);
+    expect(late.asked).toHaveLength(1);
+    expect(late.approvals.list()).toEqual([]);
+    // Not even once: the next call is asked about.
+    const next = new AbortController();
+    const again = port.call('local', 'files', 'read_file', {}, { caller: next.signal }).then(() => 'ran', () => 'given up');
+    await again;
+    expect(late.asked).toHaveLength(2);
+    expect(called).toEqual(['read_file']);
+  });
+
   it("an agent's call to a Mac-run server whose command line isn't allowed on this Mac starts nothing and reads no secret (UA-681)", async () => {
     const engine = fakeEngine();
     const called: string[] = [];

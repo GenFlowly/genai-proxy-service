@@ -15,6 +15,7 @@ export const MAX_USAGE_CONVERSATIONS = 50;
 /** The instruction a turn runs with: its id, the version picked, and that version's rendered text. */
 export interface PickedInstruction {
   id: string;
+  name: string;
   version: string;
   text: string;
 }
@@ -62,7 +63,7 @@ export function pickInstruction(store: BuildStore, partition: Partition, instruc
     ? renderedText(item.snapshot)
     : renderedText(store.instructionVersions(partition, instructionId).find((v) => v.version === version)?.record);
   if (text === null) return refuseTurn(404, 'INSTRUCTION_VERSION_NOT_FOUND', { instructionId, version: String(version) });
-  return { id: item.id, version: String(version), text };
+  return { id: item.id, name: item.name, version: String(version), text };
 }
 
 /** Before any time a pull could carry: a row cached from one fetched version gives way to the account's own copy whenever sync brings it. */
@@ -101,7 +102,7 @@ export async function fetchInstruction(server: ServerGet, store: BuildStore, par
       });
     }
   });
-  return { id: instructionId, version: String(version), text };
+  return { id: instructionId, name: typeof body.name === 'string' ? body.name : '', version: String(version), text };
 }
 
 /** GET /instructions/recent's default and largest page (GetRecentInstructionsActivity). */

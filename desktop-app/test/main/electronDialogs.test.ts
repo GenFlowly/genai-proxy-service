@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
 import type { ElectronJobDialogs as Dialogs } from '../../src/main/electronDialogs';
 import {
-  APPROVE_URL, CONFIRM_URL, CONNECTOR_ADDRESS_URL, DIALOG_SIZES, GUARD_SCRIPT, HOLD_MS, HOLD_SCRIPT, LOCAL_SERVER_URL, PAINTED_SCRIPT, PATH_URL, READ_SCRIPT, RELEASE_SCRIPT, SECRET_URL,
+  APPROVE_URL, CONFIRM_URL, CONNECTOR_ADDRESS_URL, DIALOG_SIZES, GUARD_SCRIPT, HOLD_MS, HOLD_SCRIPT, LOCAL_SERVER_URL, PAINTED_SCRIPT, PATH_URL, READ_CHANGE_SCRIPT, RELEASE_SCRIPT, SECRET_URL,
 } from '../../src/main/jobDialogs';
 import { Presence } from '../../src/main/hidden';
 import { TooLongToShow } from '../../src/runner/mcp-bridge/questions';
@@ -14,15 +14,15 @@ class FakeWindow extends EventEmitter {
   focused = false;
   url = '';
   readonly scripts: string[] = [];
-  /** The person scrolled everything to its end. */
-  read: () => void = () => undefined;
+  /** The page says that everything was read to its end, or that something no longer was. */
+  read: (all?: boolean) => void = () => undefined;
   /** The page was painted. */
   paint: () => void = () => undefined;
   readonly webContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: () => undefined,
     executeJavaScript: (script: string): Promise<unknown> => {
       this.scripts.push(script);
-      if (script === READ_SCRIPT) return new Promise((resolve) => { this.read = () => resolve(true); });
+      if (script === READ_CHANGE_SCRIPT) return new Promise((resolve) => { this.read = (all = true) => resolve(all); });
       if (script === PAINTED_SCRIPT) return new Promise((resolve) => { this.paint = () => resolve(true); });
       return Promise.resolve(script.includes("getElementById('secret')") ? 'tok' : undefined);
     },
@@ -109,6 +109,7 @@ describe('a dialog takes a yes only once what it asks about was seen (UA-803)', 
       expect(window.destroyed).toBe(false);
     };
     window.read();
+    await settled();
     await pass(10 * HOLD_MS);
     await refused();
     window.paint();
@@ -122,7 +123,7 @@ describe('a dialog takes a yes only once what it asks about was seen (UA-803)', 
     expect(await asked).toEqual(answer);
   });
 
-  it.each(cases)('%s: a yes waits for what was not read, however long it was open; no closes it at once', async (_name, open, yes, _answer, _size, no) => {
+  it.each(cases)('%s: a yes waits for what was not read, however long it was open; a no closes it', async (_name, open, yes, _answer, _size, no) => {
     const asked = open();
     await settled();
     const [window] = FakeWindow.all;
@@ -137,17 +138,104 @@ describe('a dialog takes a yes only once what it asks about was seen (UA-803)', 
     expect(window.destroyed).toBe(true);
   });
 
-  it('a no before the dialog could be seen closes it, and is not the Deny that is remembered', async () => {
-    for (const [seen, answer] of [[HOLD_MS - 1, null], [HOLD_MS, 'deny']] as const) {
+  it.each(cases)('%s: a no before the dialog could be seen leaves it open, and is an answer from then on, also as it comes back to the front', async (_name, open, yes, _answer, _size, no) => {
+    dialogs = make(false);
+    const asked = open();
+    await settled();
+    const [window] = FakeWindow.all;
+    window.read();
+    const ignored = async () => {
+      window.navigate(no);
+      await settled();
+      expect(window.destroyed).toBe(false);
+    };
+    await ignored();
+    window.front(true);
+    window.paint();
+    await settled();
+    await pass(HOLD_MS - 1);
+    await ignored();
+    // It lost the front before anyone could read it: that was no time to read.
+    window.front(false);
+    await pass(10 * HOLD_MS);
+    await ignored();
+    window.front(true);
+    await pass(HOLD_MS);
+    window.front(false);
+    window.front(true);
+    await pass(1);
+    window.navigate(yes);
+    await settled();
+    expect(window.destroyed).toBe(false);
+    window.navigate(no);
+    expect([null, false, 'deny']).toContain(await asked);
+    expect(window.destroyed).toBe(true);
+  });
+
+  it('closing the window is a no at any time, and never the Deny that is remembered', async () => {
+    for (const seen of [0, 10 * HOLD_MS]) {
       const asked = dialogs.approveLocalServer(server);
       await settled();
       const window = FakeWindow.all.at(-1)!;
       window.paint();
       await settled();
       await pass(seen);
-      window.navigate(`${LOCAL_SERVER_URL}deny`);
-      expect(await asked).toBe(answer);
+      window.destroy();
+      expect(await asked).toBeNull();
     }
+  });
+
+  it('what was read and no longer is, holds the buttons again, for as long as it takes to read it', async () => {
+    const asked = dialogs.approveLocalServer(server);
+    await settled();
+    const [window] = FakeWindow.all;
+    window.paint();
+    window.read();
+    await settled();
+    await pass(HOLD_MS);
+    // The window got smaller, or a choice brought up another line.
+    window.read(false);
+    await settled();
+    window.navigate(`${LOCAL_SERVER_URL}answer?answer=always`);
+    await settled();
+    expect(window.destroyed).toBe(false);
+    window.read(true);
+    await settled();
+    window.navigate(`${LOCAL_SERVER_URL}answer?answer=always`);
+    expect(await asked).toBe('always');
+  });
+
+  it('while the app quits, every question ends without an answer and none opens; called off, they open again', async () => {
+    const all = cases.map(([, open]) => open());
+    await settled();
+    expect(FakeWindow.open()).toHaveLength(1);
+    dialogs.leave();
+    dialogs.leave();
+    expect(FakeWindow.open()).toHaveLength(0);
+    for (const answer of await Promise.all(all)) expect([null, false]).toContain(answer);
+    for (const answer of await Promise.all(cases.map(([, open]) => open()))) expect([null, false]).toContain(answer);
+    expect(FakeWindow.all).toHaveLength(1);
+    dialogs.stay();
+    dialogs.stay();
+    const again = dialogs.approveLocalServer(server);
+    await settled();
+    expect(FakeWindow.open()).toHaveLength(1);
+    // The one before it still ends only its own.
+    dialogs.leave();
+    expect(await again).toBeNull();
+  });
+
+  it("while the app quits, macOS's panels don't open, and one that is up is no longer waited for", async () => {
+    dialogs = make(false);
+    const up = dialogs.chooseFolder({ workspace: 'Site', stepName: null });
+    await settled();
+    await pass(HOLD_MS);
+    expect(panels).toHaveLength(1);
+    const waiting = dialogs.pickFolder(null);
+    dialogs.leave();
+    expect(await Promise.all([up, waiting, dialogs.chooseFolder({ workspace: 'Site', stepName: null })])).toEqual([null, null, null]);
+    await pass(10 * HOLD_MS);
+    expect(panels).toHaveLength(1);
   });
 
   it('a window on screen is held until it is in front, and again each time it comes back', async () => {

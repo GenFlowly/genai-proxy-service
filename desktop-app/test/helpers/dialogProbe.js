@@ -1,7 +1,7 @@
 /*
  * Loads dialog pages in Electron, in windows that are never shown, at their real size, and measures
  * them: `electron dialogProbe.js <spec.json>`, where the spec is {pages: [{id, url, width, height}],
- * guardScript, readScript, releaseScript, held, out, shots?}. For each page: where the parts are when
+ * guardScript, readScript, readChangeScript, releaseScript, held, out, shots?}. For each page: where the parts are when
  * it opens, whether its buttons wait, whether they stop waiting once every `.read` part was scrolled
  * to its end, what of the page was still not seen at each step, and what it says of its servers at
  * each level.
@@ -60,7 +60,11 @@ app.whenReady().then(async () => {
     const run = (script) => window.webContents.executeJavaScript(script);
     await run(spec.guardScript);
     let read = false;
-    void run(spec.readScript).then(() => { read = true; return run(spec.releaseScript); });
+    await run(spec.readScript);
+    await run(spec.releaseScript);
+    void (async () => {
+      while (!window.isDestroyed()) read = await run(spec.readChangeScript);
+    })().catch(() => undefined);
     const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
     await pause();
     const opened = { ...(await run(MEASURE)), rest: await run(REST), readAtOnce: read, held: await run(HELD), unseen: await run(UNSEEN) };

@@ -85,8 +85,8 @@ export interface ConnectorTarget {
   headers: Record<string, string>;
   /** Its credentials, for `{{credential.x}}` the sidecar leaves in a header or the query. */
   credentials: CredentialMap;
-  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801) or may not get the key (UA-663). */
-  reach(origin: URL): Promise<readonly string[]>;
+  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801) or may not get the key (UA-663). The person isn't asked for a `caller` that no longer waits. */
+  reach(origin: URL, caller?: AbortSignal): Promise<readonly string[]>;
 }
 
 export interface GatewayOptions {
@@ -220,18 +220,18 @@ export class VendorGateway {
   /** `/vendor/...` on the host socket. */
   async handle(req: http.IncomingMessage, res: http.ServerResponse, partition: string, vendor: string, rest: string, query: string): Promise<void> {
     const started = Date.now();
-    let gone = false;
-    res.once('close', () => { gone = true; });
+    const left = new AbortController();
+    res.once('close', () => left.abort());
     let routed: Routed;
     try {
-      routed = await this.route(req, partition, vendor, rest, query);
+      routed = await this.route(req, partition, vendor, rest, query, left.signal);
     } catch (error) {
       this.refuse(res, vendor, req.method ?? '', error, started);
       req.resume();
       return;
     }
     // Finding the key, or the person's answer to a question, can take longer than the sidecar waits: a call nobody waits for isn't made.
-    if (gone) return;
+    if (left.signal.aborted) return;
     const { url, headers, secrets, addresses } = routed;
     let sent = 0;
     let received = 0;
@@ -363,7 +363,7 @@ export class VendorGateway {
   }
 
   /** The call for `partition`, the one the sidecar's request names (X-Engine-Partition), never whoever the app is now. */
-  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string): Promise<Routed> {
+  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string, caller?: AbortSignal): Promise<Routed> {
     const connectorCall = vendor.startsWith('connector:');
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
@@ -383,7 +383,7 @@ export class VendorGateway {
       if (origin && !connector.origins.includes(origin)) throw new GatewayError(403, GATEWAY_CODES.VENDOR_NOT_ALLOWED);
       const base = origin ? new URL(origin) : connector.base;
       this.checkScheme(base);
-      const addresses = await connector.reach(base).catch((error: unknown) => {
+      const addresses = await connector.reach(base, caller).catch((error: unknown) => {
         if (!(error instanceof ConnectorCallError)) throw error;
         throw new GatewayError(403, error.code, REFUSAL_WORDS[error.code]?.(error.params));
       });

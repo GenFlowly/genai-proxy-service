@@ -193,16 +193,16 @@ export async function connectorTarget(
   const key = await connectors.key(held);
   if (key === null) return null;
   const { credentials } = key;
-  const permit: Permit = async (server) => {
+  const permitFor = (signal?: AbortSignal): Permit => async (server) => {
     if (held.kind !== 'mcp' && !server.isPublic) throw new ConnectorCallError(ADDRESS_REFUSED, { host: new URL(server.origin).hostname });
     let until = '';
     const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
-    const allowed = await addressGate.allow(asked, 'agent', { refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
+    const allowed = await addressGate.allow(asked, 'agent', { signal, refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
     if (until) throw new ConnectorCallError(server.isPublic ? KEY_DENIED : ADDRESS_DENIED, { address: server.origin, until });
     return allowed;
   };
-  const reach = async (origin: URL) => {
-    const { addresses } = await checkServer(origin.origin, permit, remote);
+  const reach = async (origin: URL, caller?: AbortSignal) => {
+    const { addresses } = await checkServer(origin.origin, permitFor(caller), remote);
     if (!key.unchanged()) throw new ConnectorCallError('MCP_NOT_CONNECTED');
     return addresses;
   };

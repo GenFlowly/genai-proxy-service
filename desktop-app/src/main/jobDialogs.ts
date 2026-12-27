@@ -5,7 +5,7 @@ import { Approval, ApprovalRequest, PathRequest, Remember } from '../runner/jobL
 import type { AddressApprovalRequest } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
 import type { AskedBy } from '../runner/mcp-bridge/questions';
-import { dataPage, escapeAttribute, escapeText, nameHtml, sentence, shownName, spelled, spelledProse } from './page';
+import { dataPage, escapeAttribute, escapeText, nameHtml, sentence, shownName, spelled, spelledProse, textHtml } from './page';
 
 /** Where our local pages send their answers; the window catches the navigation, nothing loads. */
 export const APPROVE_URL = 'https://approve.unbiase.invalid/';
@@ -69,8 +69,8 @@ export const DIALOG_SIZES = {
 /**
  * What a dialog asks about: the one part of its page that scrolls when it is longer than the room
  * there is, with a line under it that says how much is not shown. The buttons marked `data-hold`
- * stay disabled until its end was seen (READ_SCRIPT) and HOLD_MS passed. Nothing in it scrolls on
- * its own, so nothing of it can stay unseen. What is allowed to the letter is `.exact`: its
+ * stay disabled until its end was seen as it is now (READ_SCRIPT) and HOLD_MS passed. Nothing in it
+ * scrolls on its own, so nothing of it can stay unseen. What is allowed to the letter is `.exact`: its
  * characters stand in the order they are in, right-to-left ones too.
  */
 function mustRead(html: string, then: string): string {
@@ -87,50 +87,85 @@ export const HOLD_MS = 1000;
 /** The buttons that allow something: they wait until what they are for was read, and for HOLD_MS. */
 export const HELD_BUTTONS = 'button[data-hold]';
 
-/** Resolves once every `.read` part of the page was seen to its end; until then the line under each says how many lines are left. */
-export const READ_SCRIPT = `new Promise((resolve) => {
-  const waiting = new Set(document.querySelectorAll('.read'));
-  const rest = (part) => part.scrollHeight - part.clientHeight - part.scrollTop;
-  const look = (part) => {
-    const line = part.nextElementSibling;
-    if (rest(part) < 2) waiting.delete(part);
-    const lines = Math.ceil(rest(part) / parseFloat(getComputedStyle(part).lineHeight));
-    line.textContent = waiting.has(part) ? lines + (lines === 1 ? ' more line. ' : ' more lines. ') + line.dataset.rest : 'That is all of it.';
-    if (!waiting.size) resolve(true);
-  };
-  for (const part of [...waiting]) {
-    if (rest(part) < 2) { waiting.delete(part); continue; }
-    part.nextElementSibling.hidden = false;
-    part.addEventListener('scroll', () => look(part));
-    look(part);
-  }
-  if (!waiting.size) resolve(true);
-})`;
-
 /**
  * Lets the app hold and release the buttons that allow something (HOLD_SCRIPT, RELEASE_SCRIPT), and
- * drops a press of one that began while they were held, or in another window: a second click, a key
- * still down. A press with no beginning at all is an assistive app's, and counts once they are free.
+ * the page itself while something is unread (READ_SCRIPT). It drops a press of one that began while
+ * they were held, or in another window: a second click, a key still down. A press with no beginning
+ * at all is an assistive app's, and counts once they are free.
  */
 export const GUARD_SCRIPT = `(() => {
-  const held = ${JSON.stringify(HELD_BUTTONS)};
+  const buttons = ${JSON.stringify(HELD_BUTTONS)};
+  let held = true;
+  let unread = true;
   let free = false;
   let begunFree = null;
+  const settle = () => {
+    free = !held && !unread;
+    for (const button of document.querySelectorAll(buttons)) button.disabled = !free;
+  };
   const begin = () => { begunFree = free; };
   const end = () => { setTimeout(() => { begunFree = null; }); };
   addEventListener('pointerdown', begin, true);
   addEventListener('keydown', (event) => { if (!event.repeat) begin(); else if (begunFree === null) begunFree = false; }, true);
   for (const type of ['pointerup', 'pointercancel', 'keyup']) addEventListener(type, end, true);
   addEventListener('click', (event) => {
-    if (!event.target.closest(held) || (free && begunFree !== false)) return;
+    if (!event.target.closest(buttons) || (free && begunFree !== false)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
-  globalThis.holdButtons = (hold) => {
-    free = !hold;
-    for (const button of document.querySelectorAll(held)) button.disabled = hold;
-  };
+  globalThis.holdButtons = (hold) => { held = hold; settle(); };
+  globalThis.unreadButtons = (is) => { unread = is; settle(); };
 })()`;
+
+/**
+ * Watches whether every `.read` part of the page was seen to its end, and looks again whenever its
+ * size or what is in it changes: the window, the zoom, a line that a choice brings up. What is wider
+ * than its box was not seen, wherever the part was scrolled to. The line under each part says what is
+ * left. After GUARD_SCRIPT.
+ */
+export const READ_SCRIPT = `(() => {
+  const parts = [...document.querySelectorAll('.read')];
+  const unread = new Set(parts);
+  const tooWide = new Set();
+  let told = null;
+  let hear = null;
+  const rest = (part) => part.scrollHeight - part.clientHeight - part.scrollTop;
+  const cut = (part) => [part, ...part.querySelectorAll('*')].some((e) => !e.matches('bdi.name, input') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline');
+  const tell = () => {
+    const all = !unread.size;
+    unreadButtons(!all);
+    if (!hear || all === told) return;
+    told = all;
+    hear(all);
+    hear = null;
+  };
+  const look = (part) => {
+    if (rest(part) < 2 && !tooWide.has(part)) unread.delete(part);
+    const line = part.nextElementSibling;
+    if (unread.has(part)) line.hidden = false;
+    const lines = Math.ceil(rest(part) / parseFloat(getComputedStyle(part).lineHeight));
+    line.textContent = tooWide.has(part) ? 'Some of it is too wide for this window, so it can\\'t be allowed here.'
+      : unread.has(part) ? lines + (lines === 1 ? ' more line. ' : ' more lines. ') + line.dataset.rest : 'That is all of it.';
+    tell();
+  };
+  const again = (part) => {
+    unread.add(part);
+    if (cut(part)) tooWide.add(part);
+    else tooWide.delete(part);
+    look(part);
+  };
+  globalThis.readChange = () => new Promise((resolve) => { hear = resolve; tell(); });
+  for (const part of parts) {
+    part.addEventListener('scroll', () => look(part));
+    const sizes = new ResizeObserver(() => again(part));
+    for (const e of [part, ...part.children]) sizes.observe(e);
+    again(part);
+  }
+  addEventListener('resize', () => parts.forEach(again));
+  tell();
+})()`;
+/** Resolves with whether all of it was read, once that is no longer what the last one said. */
+export const READ_CHANGE_SCRIPT = 'readChange()';
 export const HOLD_SCRIPT = 'holdButtons(true)';
 export const RELEASE_SCRIPT = 'holdButtons(false)';
 
@@ -143,7 +178,7 @@ function askedBy(by: AskedBy | undefined, cli?: string): string {
     by?.agentName && ['Agent', nameHtml(by.agentName)],
     by?.stepName && ['Step', nameHtml(by.stepName)],
     cli && ['Coding agent', escapeText(cli)],
-    by?.folder && ['Folder', escapeText(spelled(by.folder))],
+    by?.folder && ['Folder', textHtml(spelled(by.folder))],
   ].filter((row): row is string[] => !!row);
   return rows.length ? `<dl data-testid="asked-by">${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join('')}</dl>` : '';
 }
@@ -156,9 +191,9 @@ export function page(title: string, body: string, formAction: string): string {
 }
 
 /**
- * The dialog that asks how far the coding agent may go before it starts, with the whole prompt. Cancel
- * has the focus, and the lowest level is chosen: a level saved in the account is only said
- * (savedElsewhere), never chosen for the person.
+ * The dialog that asks how far the coding agent may go before it starts, with the whole prompt and
+ * the instruction picked for it. Cancel has the focus, and the lowest level is chosen: a level saved
+ * in the account is only said (savedElsewhere), never chosen for the person.
  */
 export function approvalPage(request: ApprovalRequest): string {
   // A local server's secrets go into its environment, which commands at some levels can read (UA-233), so the
@@ -176,7 +211,8 @@ export function approvalPage(request: ApprovalRequest): string {
 <h1>${escapeText(title)}</h1>
 ${mustRead(`${request.saved ? `<p class="warn" data-testid="saved-elsewhere">${escapeText(savedElsewhere(request.saved))}</p>` : ''}
 ${askedBy(request, request.cli)}
-<h2>Prompt</h2><blockquote dir="auto">${escapeText(spelledProse(request.prompt))}</blockquote>
+<h2>Prompt</h2><blockquote dir="auto" data-testid="prompt">${textHtml(spelledProse(request.prompt))}</blockquote>
+${request.instruction ? `<h2>Instruction it gets with the prompt</h2>${request.instruction.name ? `<p>${nameHtml(request.instruction.name)}</p>` : ''}<blockquote dir="auto" data-testid="instruction">${textHtml(spelledProse(request.instruction.text))}</blockquote>` : ''}
 <h2>What it may do</h2><fieldset>${levels}</fieldset>${request.note ? `<p class="note">${escapeText(request.note)}</p>` : ''}
 ${servers ? `<h2>MCP servers it may use</h2><fieldset class="server">${servers}</fieldset>` : ''}
 <h2>Remember this choice</h2><fieldset class="line">${remember}</fieldset>`, 'Scroll to the end to run it.')}
@@ -260,7 +296,7 @@ export function localServerPage(request: LocalServerApprovalRequest): string {
 ${mustRead(`${request.changed ? '<p class="warn" data-testid="command-changed">Its command line changed since you allowed it.</p>' : ''}
 ${askedBy(request.by)}
 <p>${escapeText(PURPOSES[request.purpose])} It is defined in your Unbiase AI account. It runs as you, with access to your files and the network, so allow it only if you know this command.</p>
-<h2>Command line</h2><pre class="command exact" data-testid="command-line">${escapeText(commandLine(request.command, request.args))}</pre>
+<h2>Command line</h2><pre class="command exact" data-testid="command-line">${textHtml(commandLine(request.command, request.args))}</pre>
 <dl><dt>Server</dt><dd>${nameHtml(request.name)}</dd><dt>Arguments</dt><dd>${request.args.length}</dd>${secrets}</dl>`, 'Scroll to the end to allow it.')}
 ${allowFooter(LOCAL_SERVER_URL)}
 </form>`, LOCAL_SERVER_URL));
@@ -311,7 +347,7 @@ export function connectorAddressPage(request: AddressApprovalRequest): string {
 <h1>${escapeText(title)}</h1>
 ${mustRead(`${askedBy(request.by)}
 <p>${escapeText(ADDRESS_PURPOSES[request.purpose])} The key wasn't allowed to go to this address on this Mac yet. Whoever runs the server there can read it, so allow it only if you know this address.</p>
-<h2>Address</h2><pre class="command exact" data-testid="address">${escapeText(shellWord(request.origin))}</pre>
+<h2>Address</h2><pre class="command exact" data-testid="address">${textHtml(shellWord(request.origin))}</pre>
 <dl><dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd><dt>Connector</dt><dd>${nameHtml(request.name)}</dd></dl>`, 'Scroll to the end to allow it.')}
 ${allowFooter(CONNECTOR_ADDRESS_URL)}
 </form>`, CONNECTOR_ADDRESS_URL));
@@ -328,7 +364,7 @@ ${allowFooter(CONNECTOR_ADDRESS_URL)}
 ${mustRead(`${request.changed ? '<p class="warn" data-testid="address-changed">Its address, its key or where it leads changed since you allowed it.</p>' : ''}
 ${askedBy(request.by)}
 <p>${escapeText(ADDRESS_PURPOSES[request.purpose])} ${where}${key} ${when}</p>
-<h2>Address</h2><pre class="command exact" data-testid="address">${escapeText(shellWord(request.origin))}</pre>
+<h2>Address</h2><pre class="command exact" data-testid="address">${textHtml(shellWord(request.origin))}</pre>
 <dl><dt>Connector</dt><dd>${nameHtml(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(leadsTo)}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd>` : ''}</dl>`, 'Scroll to the end to allow it.')}
 ${allowFooter(CONNECTOR_ADDRESS_URL)}
 </form>`, CONNECTOR_ADDRESS_URL));
@@ -361,7 +397,7 @@ export function confirmPage(request: ConfirmRequest): string {
   const shown = details.slice(0, CONFIRM_DETAILS);
   const more = details.length - shown.length;
   const block = shown.length
-    ? `<pre class="command" data-testid="confirm-details">${escapeText(shown.map(spelled).join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>` : '';
+    ? `<pre class="command" data-testid="confirm-details">${textHtml(shown.map(spelled).join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>` : '';
   return dataPage(page(request.title, `<form class="ask" method="get" action="${CONFIRM_URL}yes">
 <h1>${sentence(request.title)}</h1>
 ${mustRead(`<p data-testid="confirm-message">${sentence(request.message)}</p>
@@ -393,8 +429,8 @@ export function pathPage(request: PathRequest): string {
 <h1>${escapeText(title)}</h1>
 ${mustRead(`${askedBy(request.by)}
 <p>${escapeText(request.cli)} wants to ${request.access === 'read' ? 'read' : 'change'} this path, which is outside the folder it works in. Allow it only if the task needs it.</p>
-<h2>Path</h2><pre class="command exact" data-testid="path">${escapeText(shellWord(request.path))}</pre>
-<dl><dt>Tool</dt><dd>${nameHtml(request.tool)}</dd><dt>Folder</dt><dd>${escapeText(spelled(request.folder))}</dd></dl>`, 'Scroll to the end to allow it.')}
+<h2>Path</h2><pre class="command exact" data-testid="path">${textHtml(shellWord(request.path))}</pre>
+<dl><dt>Tool</dt><dd>${nameHtml(request.tool)}</dd><dt>Folder</dt><dd>${textHtml(spelled(request.folder))}</dd></dl>`, 'Scroll to the end to allow it.')}
 <footer><a class="button" href="${PATH_URL}deny" autofocus>Deny</a><button type="submit" data-hold disabled>Allow</button></footer>
 </form>`, PATH_URL));
 }

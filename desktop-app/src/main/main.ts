@@ -936,6 +936,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       endJob: () => jobs.quit(),
       importRunning: () => importJob.active,
       cancelImport: () => importJob.cancel(),
+      leaving: (is) => {
+        if (is) dialogs.leave();
+        else if (!quitRequested) dialogs.stay();
+      },
     },
     log: (event, fields) => log.write(event, fields),
     firstCheckMs,
@@ -1166,7 +1170,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     event.preventDefault();
     const hadJob = jobs.running !== null;
     // The coding agent is ended and its job reported as stopped before the app goes; the indexer's pass stops at its batch and the worker closes.
-    void (hadJob ? jobs.quit() : Promise.resolve()).finally(async () => {
+    const ended = jobs.quit();
+    // After the job's own end, which is what its open dialog then reports.
+    dialogs.leave();
+    void ended.finally(async () => {
       runner.stop();
       sync.stop();
       identityService.stop();

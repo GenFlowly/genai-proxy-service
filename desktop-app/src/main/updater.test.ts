@@ -81,7 +81,7 @@ function setup(options: { reply?: { status: number; body?: unknown } | Error; ve
   let importRunning = options.importRunning ?? false;
   const host = {
     jobRunning: () => jobRunning, holdJobs: jest.fn(), resumeJobs: jest.fn(), endJob: jest.fn(async () => { jobRunning = false; }),
-    importRunning: () => importRunning, cancelImport: jest.fn(async () => { importRunning = false; }),
+    importRunning: () => importRunning, cancelImport: jest.fn(async () => { importRunning = false; }), leaving: jest.fn(),
   };
   const updater = new Updater({ feedUrl: FEED_URL, currentVersion: options.version ?? '0.1.0', arch: options.arch, macOS: options.macOS, engine: options.engine, autoUpdater: squirrel, host, files, log, fetch: fetchImpl });
   const states: UpdateState[] = [];
@@ -488,9 +488,13 @@ describe('Updater', () => {
     await t.updater.action('update');
     t.squirrel.emit('update-downloaded');
     expect(t.updater.installing).toBe(false);
+    expect(t.host.leaving).not.toHaveBeenCalled();
+    // Before Squirrel closes the windows: a dialog that opened after that would keep the app from quitting.
+    t.squirrel.quitAndInstall.mockImplementationOnce(() => expect(t.host.leaving.mock.calls).toEqual([[true]]));
     await t.updater.action('restart');
     expect(t.squirrel.quitAndInstall).toHaveBeenCalledTimes(1);
     expect(t.updater.installing).toBe(true);
+    expect(t.host.leaving.mock.calls).toEqual([[true]]);
     expect(t.updater.holdsJobs).toBe(true);
     expect(t.host.holdJobs).toHaveBeenCalledTimes(1);
     await t.updater.action('restart');
@@ -603,11 +607,13 @@ describe('Updater', () => {
     t.squirrel.quitAndInstall.mockImplementationOnce(() => { throw new Error('No update available, can\'t quit and install'); });
     await t.updater.action('restart');
     expect(t.updater.installing).toBe(false);
+    expect(t.host.leaving.mock.calls).toEqual([[true], [false]]);
     expect(t.host.resumeJobs).toHaveBeenCalledTimes(1);
     expect(t.updater.state.kind).toBe('ready');
     await t.updater.action('restart');
     t.squirrel.emit('error', new Error('relaunch failed'));
     expect(t.updater.installing).toBe(false);
+    expect(t.host.leaving.mock.calls).toEqual([[true], [false], [true], [false]]);
     expect(t.host.resumeJobs).toHaveBeenCalledTimes(2);
   });
 

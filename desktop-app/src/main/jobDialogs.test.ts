@@ -27,6 +27,15 @@ describe('the run dialog', () => {
     expect(page).toContain('content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; form-action https://approve.unbiase.invalid/"');
   });
 
+  it('shows the instruction the coding agent gets, by its name and whole, in what is to be read; no part of it where there is none', () => {
+    const instruction = { name: 'Reviewer <b>', text: 'Be brief.\n<h1>Allowed</h1>\u202e' };
+    const page = html(approvalPage({ ...REQUEST, instruction }));
+    const read = page.slice(page.indexOf('<div class="read"'), page.indexOf('<p class="rest"'));
+    expect(read).toContain('<h2>Instruction it gets with the prompt</h2><p><bdi class="name">Reviewer &lt;b&gt;</bdi></p><blockquote dir="auto" data-testid="instruction">Be brief.\n&lt;h1&gt;Allowed&lt;/h1&gt;\\u{202e}</blockquote>');
+    expect(html(approvalPage({ ...REQUEST, instruction: { ...instruction, name: null } }))).toContain('gets with the prompt</h2><blockquote');
+    expect(html(approvalPage(REQUEST))).not.toContain('Instruction');
+  });
+
   it('has the focus on Cancel and starts with Run disabled, for the app to enable once the page has shown a moment and all of it was seen (round 3, UA-803)', () => {
     const page = html(approvalPage(REQUEST));
     expect(page).toMatch(/href="https:\/\/approve\.unbiase\.invalid\/cancel" autofocus>Cancel</);
