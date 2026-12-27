@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, launchApp, LaunchedApp, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
+import { closeApp, launchApp, LaunchedApp, localServerDialog, pressRun, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
@@ -169,7 +169,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     await run.locator(`input[name=server][value="local:${serverId}"]`).check();
     await run.locator('input[name=level][value=edit]').check();
     await run.screenshot({ path: path.join(shots(), 'mac-live-run-dialog-edit.png') });
-    await run.getByRole('button', { name: 'Run' }).click();
+    await pressRun(run);
     await (await localServerDialog(app, 'Fake local', 60_000)).getByRole('button', { name: 'Allow once' }).click();
     const all = await turnFrames(window, TURN_MS);
     expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
@@ -218,7 +218,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     await run.locator('input[name=level][value=edit_and_run]').check();
     await expect(run.locator('[data-testid="secrets-exposed"]')).toHaveText('Fake local is left out of this run: at this level, commands could read its key.');
     await run.screenshot({ path: path.join(shots(), 'mac-live-run-dialog-edit-and-run.png') });
-    await run.getByRole('button', { name: 'Run' }).click();
+    await pressRun(run);
     await (await localServerDialog(app, 'Fake local', 60_000)).getByRole('button', { name: 'Allow once' }).click();
     const all = await turnFrames(window, TURN_MS);
     expect(codingEvents(all).map((e) => e.text)).toContain('Fake local is left out of this run: at this level, commands could read its key.');

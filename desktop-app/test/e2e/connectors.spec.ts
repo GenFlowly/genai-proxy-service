@@ -6,7 +6,7 @@ import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
+import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, pressRun, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -165,7 +165,7 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     const run = await windowTitled(app, runDialogTitle('claude-code'), 30_000);
     await run.locator('input[name=server][value="connector:fake_remote"]').check();
     await run.locator('input[name=level][value=edit]').check();
-    await run.getByRole('button', { name: 'Run' }).click();
+    await pressRun(run);
     const all = await turnFrames(window, TURN_MS);
     expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
     const events = all.flatMap((frame) => {

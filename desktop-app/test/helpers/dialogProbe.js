@@ -65,7 +65,11 @@ app.whenReady().then(async () => {
     void (async () => {
       while (!window.isDestroyed()) read = await run(spec.readChangeScript);
     })().catch(() => undefined);
-    const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
+    // A page hears of a scroll or a new size with its next frame, which a busy Mac paints late.
+    const pause = async () => {
+      await run('new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))); setTimeout(resolve, 5000); })');
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    };
     await pause();
     const opened = { ...(await run(MEASURE)), rest: await run(REST), readAtOnce: read, held: await run(HELD), unseen: await run(UNSEEN) };
     if (spec.shots) fs.writeFileSync(path.join(spec.shots, `${page.id}.png`), (await window.webContents.capturePage()).toPNG());

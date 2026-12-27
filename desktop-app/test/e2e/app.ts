@@ -341,6 +341,12 @@ export async function readToEnd(dialog: Page): Promise<void> {
   await dialog.locator('.read').evaluate((part) => { part.scrollTop = part.scrollHeight; });
 }
 
+/** Presses Run once all of what the run dialog asks about was scrolled into view: with a picked instruction it is more than one window. */
+export async function pressRun(dialog: Page): Promise<void> {
+  await readToEnd(dialog);
+  await dialog.getByRole('button', { name: 'Run' }).click();
+}
+
 /** Presses the button that refuses, once a press counts: the ones that allow are free no sooner (UA-803). Playwright waits forever after a press that the app ignored. */
 export async function refuse(dialog: Page, button: 'Cancel' | 'Deny'): Promise<void> {
   await readToEnd(dialog);
