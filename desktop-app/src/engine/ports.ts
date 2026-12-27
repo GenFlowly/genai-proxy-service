@@ -244,10 +244,10 @@ export function localMcpPort(deps: {
       if (!stored) return null;
       const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };
       let why: Refused | undefined;
-      const approved = await deps.gate.allow(server, 'agent', { by, refused: (given) => { why = given; } });
-      if (!approved) return notAllowedResult(server.name, why);
+      const approved = await deps.gate.allow(server, 'agent', { signal: caller, by, refused: (given) => { why = given; } });
       // The person's answer may take longer than the sidecar waits: a tool nobody waits for isn't run.
       caller?.throwIfAborted();
+      if (!approved) return notAllowedResult(server.name, why);
       const env = { ...(await deps.env()) };
       for (const name of stored.secretNames) {
         const value = await deps.secrets.get(stored.id, name);

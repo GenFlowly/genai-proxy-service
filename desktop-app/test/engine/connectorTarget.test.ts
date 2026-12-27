@@ -1,7 +1,6 @@
 import { HeldConnectors } from '../../src/connectors/held';
 import { connectorTarget } from '../../src/engine/app';
 import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
-import type { LocalServerAnswer } from '../../src/runner/mcp-bridge/localApproval';
 import { DENIED_FOR_MS } from '../../src/runner/mcp-bridge/questions';
 import { tempStore } from '../facade/handlers/fakeRequest';
 import { addressGate } from '../helpers/addressGate';
@@ -15,7 +14,7 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
   });
   afterEach(() => temp.cleanup());
 
-  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: (LocalServerAnswer | null)[] = ['deny'], attended = true) {
+  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: Parameters<typeof addressGate>[0] = ['deny'], attended = true) {
     const gate = addressGate(answers, attended);
     const keys = connectorKeys(new MemoryVault());
     await keys.set('KEY', { token: 'x' });
@@ -47,6 +46,25 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
     const away = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always'], false);
     expect(await away.go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
     expect(away.gate.asked).toEqual([]);
+  });
+
+  it('a caller that gave up takes its question back; an Allow that comes then is not kept', async () => {
+    let give: (answer: 'always') => void = () => undefined;
+    const { gate, target } = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, [new Promise((resolve) => { give = resolve; }), 'deny']);
+    const caller = new AbortController();
+    const one = await target();
+    const reached = one.reach(one.base, caller.signal).then(() => 'reached', (error: { code?: string }) => error.code);
+    while (!gate.asked.length) await new Promise((resolve) => setImmediate(resolve));
+    caller.abort();
+    expect(await reached).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
+    expect(gate.closed[0].aborted).toBe(true);
+    give('always');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(gate.approvals.list('local')).toEqual([]);
+    // And one that is gone before its turn is never asked about.
+    await one.reach(one.base, AbortSignal.abort()).catch(() => undefined);
+    expect(gate.asked).toHaveLength(1);
+    await expect(one.reach(one.base)).rejects.toMatchObject({ code: 'CONNECTOR_ADDRESS_DENIED' });
   });
 
   it('a Deny is said as one, with when it ends, and asked about again once the person takes it back', async () => {

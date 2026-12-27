@@ -92,18 +92,21 @@ describe("a connector's calls through the gateway, over TLS to addresses that we
 
   it('nothing is opened once the sidecar has gone, however the person answers', async () => {
     let allow: (addresses: string[]) => void = () => undefined;
-    let asked = false;
-    target('nas', [], () => new Promise((resolve) => {
-      asked = true;
+    let caller: AbortSignal | undefined;
+    target('nas', [], (_origin, waiting) => new Promise((resolve) => {
+      caller = waiting;
       allow = resolve;
     }));
     const left = new AbortController();
     const request = openRequest(socket, token, { method: 'POST', path: '/vendor/connector:nas', partition: 'local', signal: left.signal }, () => undefined);
     request.on('error', () => undefined);
     request.end('{}');
-    while (!asked) await pause(5);
+    while (!caller) await pause(5);
+    expect(caller.aborted).toBe(false);
     left.abort();
     await pause(50);
+    // Its question is taken back.
+    expect(caller.aborted).toBe(true);
     allow(['192.168.1.20']);
     await pause(50);
     expect([dialed, taken]).toEqual([[], []]);

@@ -188,16 +188,16 @@ export async function connectorTarget(
   if (!held) return null;
   const credentials = await connectors.credentials(held);
   if (credentials === null) return null;
-  const permit: Permit | null = held.kind === 'mcp'
+  const permitFor = (signal?: AbortSignal): Permit | null => (held.kind === 'mcp'
     ? async (server) => {
       let until = '';
       const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
-      const allowed = await addressGate.allow(asked, 'agent', { refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
+      const allowed = await addressGate.allow(asked, 'agent', { signal, refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
       if (until) throw new ConnectorCallError(ADDRESS_DENIED, { address: server.origin, until });
       return allowed;
     }
-    : null;
-  const reach = async (origin: URL) => (await checkServer(origin.origin, permit, remote)).addresses;
+    : null);
+  const reach = async (origin: URL, caller?: AbortSignal) => (await checkServer(origin.origin, permitFor(caller), remote)).addresses;
   try {
     if (held.kind === 'mcp') {
       const base = new URL(held.ref);
