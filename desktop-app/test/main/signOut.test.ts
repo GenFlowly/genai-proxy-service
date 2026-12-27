@@ -4,7 +4,7 @@ import type { HostIdentity } from '../../src/facade/types';
 import { removeAccountKeys } from '../../src/main/devices';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
 import { named } from '../../src/main/page';
-import { AskedSignOut, type KeysLeaving, keysLeaving, NOT_CONFIRMED, toTypeAgain } from '../../src/main/signOut';
+import { AskedSignOut, KEYS_LEAVING_WAIT_MS, type KeysLeaving, keysLeaving, NOT_CONFIRMED, toTypeAgain } from '../../src/main/signOut';
 import { MemoryVault } from '../../src/runner/secrets';
 import { connectorKeys } from '../helpers/connectorKeys';
 
@@ -29,8 +29,10 @@ async function mac(identity: HostIdentity = ACCOUNT, answer: boolean | Error | P
   const asked: ConfirmRequest[] = [];
   const signOut = jest.fn(async () => ({ keysRemoved: await removeAccountKeys({ vault, connectorKeys: keys }, 'cus_1') }));
   const log = jest.fn();
+  const finishAttach = jest.fn(async () => undefined);
   const sign = new AskedSignOut({
     identity: () => who.identity,
+    finishAttach,
     keysLeaving: (partition) => keysLeaving(deps, partition, 50),
     confirm: async (request) => {
       asked.push(request);
@@ -40,7 +42,7 @@ async function mac(identity: HostIdentity = ACCOUNT, answer: boolean | Error | P
     signOut,
     log,
   });
-  return { vault, keys, deps, who, asked, signOut, log, sign };
+  return { vault, keys, deps, who, asked, signOut, finishAttach, log, sign };
 }
 
 describe('every sign-out the person starts (UA-663)', () => {
@@ -63,6 +65,29 @@ describe('every sign-out the person starts (UA-663)', () => {
       expect(no.signOut).not.toHaveBeenCalled();
       expect([no.keys.own('cus_1'), no.vault.names('llm')]).toEqual([['GITHUB', 'LINEAR'], ['cus_1/openai', 'cus_1/anthropic', 'cus_2/openai']]);
     }
+  });
+
+  it('finishes a "Sync this Mac" that stopped before it asks, so that the keys it moves are in the question; one that can\'t be finished holds up nothing', async () => {
+    const t = await mac({ mode: 'signedIn', user: { id: 'cus_3', name: 'Bo' } });
+    t.finishAttach.mockImplementationOnce(async () => void (await t.keys.set('cus_3', 'WIKI', { token: 'x' })));
+    await t.sign.run();
+    expect(t.asked.map((request) => request.details)).toEqual([['WIKI']]);
+    for (const finish of [() => Promise.reject(new Error('the Keychain is locked')), () => new Promise<undefined>(() => undefined)]) {
+      const stuck = await mac();
+      stuck.finishAttach.mockImplementationOnce(finish);
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const run = stuck.sign.run();
+        await jest.advanceTimersByTimeAsync(KEYS_LEAVING_WAIT_MS);
+        await run;
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(stuck.signOut).toHaveBeenCalledTimes(1);
+    }
+    const local = await mac(LOCAL);
+    await local.sign.run();
+    expect(local.finishAttach).not.toHaveBeenCalled();
   });
 
   it('asks nothing where no key goes: an account without one, or This Mac', async () => {

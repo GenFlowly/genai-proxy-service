@@ -138,7 +138,7 @@ export function thisMac(vault: MemoryVault, device = DEVICE): ThisMac {
       for (const name of names) await secrets.delete(serverId, name);
     },
     keys: connectorKeys(vault),
-    attachConnectors: attachConnectors(connectorKeys(vault), { movePartition: () => undefined }),
+    attachConnectors: attachConnectors(connectorKeys(vault), { allowedAt: () => ({}), move: () => undefined }),
     vendorKeys: attachableVendorKeys(vault),
   };
 }

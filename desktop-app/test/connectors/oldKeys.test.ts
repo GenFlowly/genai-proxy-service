@@ -5,6 +5,7 @@ import { ConnectorKeys } from '../../src/connectors/keys';
 import { OldConnectorKeys, oldKeyNames, OldKeysList } from '../../src/connectors/oldKeys';
 import { MemoryVault, type SecretNamespace } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
+import { noted } from '../helpers/attachNotes';
 
 /*
  * The one move of the keys that versions before UA-663 kept by name for every account on this Mac.
@@ -238,7 +239,7 @@ describe('the keys of versions before UA-663', () => {
   it("This Mac attached to an account before its connectors were looked at: what waited for it waits for the account, one that signed in later too", async () => {
     t = mac({ GITHUB: 'gh' }, { local: [connector('GITHUB')], cus_1: [] });
     const app = t.start(['local']);
-    await app.keys.move('local', 'cus_1', () => false);
+    await app.keys.move('local', 'cus_1', noted(app.keys.present('local', 'cus_1')));
     await app.oldKeys.take('local', []);
     await app.oldKeys.take('cus_1', [connector('GITHUB')]);
     expect(await t.kept(app)).toEqual({ old: [], local: {}, cus_1: { GITHUB: ['gh', []] } });
@@ -304,7 +305,7 @@ describe('the keys of versions before UA-663', () => {
       t = mac({ GITHUB: 'old' }, { local: [connector('GITHUB')], cus_1: [connector('GITHUB')] });
       const app = t.start();
       await app.keys.set(has, 'GITHUB', { token: 'newer' }, [API]);
-      await app.keys.move('local', 'cus_1', () => false);
+      await app.keys.move('local', 'cus_1', noted(app.keys.present('local', 'cus_1')));
       await app.oldKeys.take('cus_1', [connector('GITHUB')]);
       expect([has, await t.kept(app), app.oldKeys.unused()]).toEqual([has, { old: ['GITHUB'], local: {}, cus_1: { GITHUB: ['newer', [API]] } }, ['GITHUB']]);
       if (has === 'local') t.cleanup();

@@ -33,7 +33,7 @@ import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
-import { afterPull, afterSidecarSync, attachConnectors, forgetPartition, handOut, type KeptHere } from './forgetting';
+import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachConnectors, forgetPartition, handOut, type KeptHere } from './forgetting';
 import { AskedSignOut, keysLeaving } from './signOut';
 import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
@@ -73,13 +73,13 @@ import { ModelDownloader } from '../models/modelDownloader';
 import { installedModels } from '../models/registry';
 import { ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from '../engine/search';
 import { AgentDataFeed } from '../agent-data/searchFeed';
-import { ATTACH_NOTE_FILE, AttachNotes } from '../sync/attach';
+import { ATTACH_NOTE_FILE, AttachNotes, type LocalAttach } from '../sync/attach';
 import { SyncClient } from '../sync/syncClient';
 import { KeyUploader } from '../sync/keyUpload';
 import { AttachOffer, connectorKeysToAttach, SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
-import { accountDeleted, type AccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
+import { accountDeleted, type AccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
@@ -554,11 +554,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const appSecrets: AppSecretStore = config.testMode ? new MemoryAppSecrets() : new AppSecrets(vault);
   // This Mac on the account (UA-633): registered at every interactive sign-in; its keys for the account leave at sign-out (UA-636).
   let devices: DeviceRegistrar | null = null;
+  // "Sync this Mac" of the sync that runs, the sidecar's or the app's own.
+  let localAttach = (): LocalAttach | null => null;
   const identityService = startIdentity(config, log, runnerId, appSecrets, {
     signedIn: (user) => void devices?.register(user).catch((error: Error) => log.write('device registration failed', { message: error.message.slice(0, 200) })),
-    signedOut: async (user) => ({ keysRemoved: await removeAccountKeys(accountKeys(), user.id) }),
+    signedOut: (user) => accountSignedOut(user.id, accountKeys(), localAttach()),
     // The account was deleted on the server: its keys go the same way, its data stays, and the page hears one sentence.
-    accountGone: (user) => accountDeleted({ ...accountKeys(), notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user),
+    accountGone: (user) => accountGone(user.id, localAttach(), () => accountDeleted({ ...accountKeys(), notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user)),
   });
   if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
@@ -846,6 +848,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const sidecarSync = engine && new EngineSync({
     request: (request) => engine.supervisor.request(request),
     identity: () => identityService.state,
+    detached: () => identityService.detached,
     appVersion: app.getVersion(),
     runnerId,
     deviceName: device.name,
@@ -865,6 +868,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   engineSync = sidecarSync;
   const syncBridge: SyncBridge = sidecarSync ?? sync;
+  localAttach = () => (sidecarSync ?? sync).attach;
   if (engine && sidecarSync) {
     items.use(engine.items);
     sync.useEngine(engine.partitions);
@@ -903,6 +907,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   }, account);
   const signOut = new AskedSignOut({
     identity: () => identityService.state,
+    finishAttach: () => (sidecarSync ?? sync).finishAttach(),
     keysLeaving: accountKeysLeaving,
     confirm: (request) => dialogs.confirm(request),
     signOut: () => identityService.signOut(),
@@ -1117,7 +1122,6 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     engine.supervisor.onState((state) => {
       if (state.kind === 'ready') void sidecarSync.engineReady().finally(readOldKeys);
     });
-    void sidecarSync.start();
   } else {
     sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
     sync.start();

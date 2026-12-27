@@ -207,7 +207,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
     const confirm = jest.fn(async (request: ConfirmRequest) => { asked.push(request); return answer; });
     const signedOut = jest.fn(async () => ({ keysRemoved: keys }));
     const signOut = new AskedSignOut({
-      identity: () => identity as HostIdentity, keysLeaving: async () => ({ keys, onlyHere: ['GITHUB', 'OpenAI'].slice(0, keys), unclear: [] }), confirm, signOut: signedOut, log: jest.fn(),
+      identity: () => identity as HostIdentity, finishAttach: async () => undefined, keysLeaving: async () => ({ keys, onlyHere: ['GITHUB', 'OpenAI'].slice(0, keys), unclear: [] }), confirm, signOut: signedOut, log: jest.fn(),
     });
     const deps = {
       agentData: { deleteNote: jest.fn(() => true), removeImported: jest.fn(() => ({ files: 7, conversations: 3 })) },

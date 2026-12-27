@@ -135,13 +135,19 @@ export class ConnectorAddressApprovals {
     return gone;
   }
 
-  /** `from`'s connectors are `to`'s now. What is kept for one of `to`'s own by the same id stays. */
-  movePartition(from: Partition, to: Partition): void {
+  /** The connectors of the partition something is allowed for, each with when it was. */
+  allowedAt(partition: Partition): Record<string, string> {
+    return Object.fromEntries([...(this.read().get(partition) ?? [])].map(([connectorId, entry]) => [connectorId, entry.approvedAt]));
+  }
+
+  /** The `noted` connectors of `from` are `to`'s now, with what was allowed for each at that time. What is kept for one of `to`'s own by the same id stays. */
+  move(from: Partition, to: Partition, noted: Record<string, string>): void {
     const partitions = this.read();
-    const moving = partitions.get(from);
-    if (!moving) return;
+    const held = partitions.get(from) ?? new Map<string, AddressEntry>();
+    const moving = [...held].filter(([id, entry]) => noted[id] === entry.approvedAt);
+    if (!moving.length) return;
     partitions.set(to, new Map([...moving, ...(partitions.get(to) ?? [])]));
-    partitions.delete(from);
+    for (const [id] of moving) held.delete(id);
     this.write(partitions);
   }
 
@@ -294,10 +300,15 @@ export class ConnectorAddressGate {
     return this.questions.askAgain((subject) => subject.partition === partition && subject.connectorId === connectorId);
   }
 
-  /** This Mac's connectors became an account's: their addresses stay allowed, and what is open or holds for the session only is asked again. */
-  movePartition(from: Partition, to: Partition): void {
+  /** The connectors of the partition whose address the person always allows, each with when they said so. */
+  allowedAt(partition: Partition): Record<string, string> {
+    return this.options.approvals.allowedAt(partition);
+  }
+
+  /** This Mac's connectors became an account's: the addresses `noted` for them stay allowed, and what is open or holds for the session only is asked again. */
+  move(from: Partition, to: Partition, noted: Record<string, string>): void {
     this.drop((subject) => subject.partition === from);
-    this.options.approvals.movePartition(from, to);
+    this.options.approvals.move(from, to, noted);
   }
 
   /** The account's data left this Mac. */

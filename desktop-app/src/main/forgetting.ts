@@ -6,7 +6,7 @@ import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval'
 import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import type { SecretStore } from '../runner/secrets';
 import type { BuildStore, Partition } from '../store/buildStore';
-import type { AttachConnectors, AttachNotes } from '../sync/attach';
+import type { AttachableConnectors, AttachNotes, LocalAttach } from '../sync/attach';
 import type { ThisMac } from '../sync/syncEngine';
 import { type AccountKeys, removeAccountKeys } from './devices';
 
@@ -49,11 +49,14 @@ export async function afterSidecarSync(
 }
 
 /** Sync this Mac (UA-663): the connector keys, the addresses each may go to, and the private addresses allowed for the connectors themselves move together. */
-export function attachConnectors(keys: Pick<ConnectorKeys, 'move'>, addresses: Pick<ConnectorAddressGate, 'movePartition'>): AttachConnectors {
-  return async (from, to, replace) => {
-    const moved = await keys.move(from, to, replace);
-    addresses.movePartition(from, to);
-    return moved;
+export function attachConnectors(keys: Pick<ConnectorKeys, 'present' | 'move'>, addresses: Pick<ConnectorAddressGate, 'allowedAt' | 'move'>): AttachableConnectors {
+  return {
+    present: (from, to) => ({ keys: keys.present(from, to), addresses: addresses.allowedAt(from) }),
+    async move(from, to, noted) {
+      const moved = await keys.move(from, to, noted.keys);
+      addresses.move(from, to, noted.addresses);
+      return moved;
+    },
   };
 }
 
@@ -62,6 +65,19 @@ export function handOut(oldKeys: Pick<OldConnectorKeys, 'take'>, attach: Pick<At
   return async (partition, connectors) => {
     if (attach.read()?.from !== partition) await oldKeys.take(partition, connectors);
   };
+}
+
+/** The account was signed out: its keys leave this Mac, once none that "Sync this Mac" had begun to move is still on its way to it. How many went. */
+export async function accountSignedOut(partition: Partition, keys: AccountKeys, attach: Pick<LocalAttach, 'keysAtRest'> | null): Promise<{ keysRemoved: number }> {
+  await attach?.keysAtRest();
+  return { keysRemoved: await removeAccountKeys(keys, partition) };
+}
+
+/** The account is gone from the server: nothing is attached to it any more, and its keys leave this Mac (`deleted`). */
+export async function accountGone<T>(partition: Partition, attach: Pick<LocalAttach, 'forget' | 'keysAtRest'> | null, deleted: () => Promise<T>): Promise<T> {
+  attach?.forget(partition);
+  await attach?.keysAtRest();
+  return deleted();
 }
 
 /** The account's data left this Mac: its keys and everything allowed for them go too, also those of an account that isn't signed in. */

@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { after, attachableVendorKeys, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault, STAGED_KEY_SUFFIX, vendorKeyLabel } from './secrets';
 import { plant, scan } from '../../test/helpers/secretScan';
+import { noted } from '../../test/helpers/attachNotes';
 
 /**
  * A stand-in for safeStorage: "locks" by reversing and tagging with its key, and can be switched
@@ -406,7 +407,8 @@ describe('the vendor keys an attach moves to the account (UA-666)', () => {
 
   it("moves every key and staged twin under the account; a vendor the account holds is replaced only when confirmed, else the account's stays and the local one goes", async () => {
     const vault = await vaultWith();
-    expect(await attachableVendorKeys(vault).move('local', 'cus_1', () => false)).toEqual({ moved: 5, dropped: 1 });
+    const sync = (its: MemoryVault, replace?: (id: string) => boolean) => attachableVendorKeys(its).move('local', 'cus_1', noted(attachableVendorKeys(its).present('local', 'cus_1'), replace));
+    expect(await sync(vault)).toEqual({ moved: 5, dropped: 1 });
     expect(vault.names('llm').sort()).toEqual(['cus_1/anthropic', 'cus_1/openai', `cus_1/openai${STAGED_KEY_SUFFIX}`, 'cus_2/openai']);
     expect(await vault.get('llm', 'cus_1/openai')).toBe('sk-local-openai');
     expect(await vault.get('llm', `cus_1/openai${STAGED_KEY_SUFFIX}`)).toBe('sk-local-staged');
@@ -418,9 +420,29 @@ describe('the vendor keys an attach moves to the account (UA-666)', () => {
     expect([...vault.values.keys()].filter((k) => k.includes(':local/'))).toEqual([]);
 
     const confirmed = await vaultWith();
-    expect(await attachableVendorKeys(confirmed).move('local', 'cus_1', (key) => key.namespace === 'llm' && key.vendor === 'anthropic')).toEqual({ moved: 6, dropped: 0 });
+    expect(await sync(confirmed, (id) => id === 'llm/anthropic')).toEqual({ moved: 6, dropped: 0 });
     expect(await confirmed.get('llm', 'cus_1/anthropic')).toBe('sk-local-anthropic');
     expect(await confirmed.get('llm', 'cus_2/openai')).toBe('sk-other-account');
+  });
+
+  it('moves only the keys it was told of, and those only while they are as they were found, on either side; one it can\'t open stays (UA-663)', async () => {
+    const vault = await vaultWith();
+    const keys = attachableVendorKeys(vault);
+    const found = noted(keys.present('local', 'cus_1'), () => true);
+    expect(Object.keys(found).sort()).toEqual(['embedding/voyage', 'llm/anthropic', 'llm/openai', `llm/openai${STAGED_KEY_SUFFIX}`, 'search/tavily', 'vectordb/zilliz']);
+    expect(JSON.stringify(found)).not.toMatch(/sk-|pa-local|zilliz-local|tvly/);
+    // Typed later as This Mac, another one since, typed for the account since, and removed from it since.
+    await vault.set('llm', 'local/mistral', 'mi-later');
+    await vault.set('llm', 'local/openai', 'sk-later');
+    await vault.set('embedding', 'cus_1/voyage', 'pa-of-the-account');
+    await vault.delete('llm', 'cus_1/anthropic');
+    const get = vault.get.bind(vault);
+    vault.get = async (namespace, key) => (key === 'local/tavily' ? null : get(namespace, key));
+    expect(await keys.move('local', 'cus_1', found)).toEqual({ moved: 2, dropped: 0 });
+    expect(Object.fromEntries([...vault.values].filter(([name]) => !/connector|cus_2/.test(name)))).toEqual({
+      'llm:local/mistral': 'mi-later', 'llm:local/openai': 'sk-later', 'llm:local/anthropic': 'sk-local-anthropic', 'embedding:local/voyage': 'pa-local', 'search:local/tavily': 'tvly-local',
+      [`llm:cus_1/openai${STAGED_KEY_SUFFIX}`]: 'sk-local-staged', 'embedding:cus_1/voyage': 'pa-of-the-account', 'vectordb:cus_1/zilliz': 'zilliz-local',
+    });
   });
 
   it('names a vendor as the sidecar does: the LLM providers by their labels, the embedding vendors by theirs, the rest capitalised', () => {

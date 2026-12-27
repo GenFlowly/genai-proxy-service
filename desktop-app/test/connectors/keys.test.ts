@@ -6,6 +6,7 @@ import { ConnectorKeys, type KeyChange, mayLeave, savedOrigins } from '../../src
 import { connectorOrigins, originsOf } from '../../src/connectors/origins';
 import { MemoryVault, SECRETS_FILE, SecretVault } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
+import { noted } from '../helpers/attachNotes';
 import { plant, scan } from '../helpers/secretScan';
 
 const ME = 'cus_1';
@@ -128,7 +129,7 @@ describe("a connector's key on this Mac (UA-663)", () => {
     expect(held.unchanged()).toBe(true);
     const changes: [string, () => Promise<unknown> | void][] = [
       ['taken back', () => keys.takeBack(ME, 'KEY', NAS)], ['another value', () => keys.set(ME, 'KEY', { token: 'z' }, [API])], ['removed', () => keys.delete(ME, 'KEY')],
-      ['the partition removed', () => keys.removePartition(ME)], ['moved away', () => keys.move(ME, 'cus_3', () => true)], ['replaced by a moved one', () => keys.move(OTHER, ME, () => true)],
+      ['the partition removed', () => keys.removePartition(ME)], ['moved away', () => keys.move(ME, 'cus_3', noted(keys.present(ME, 'cus_3')))], ['replaced by a moved one', () => keys.move(OTHER, ME, noted(keys.present(OTHER, ME), () => true))],
     ];
     for (const [what, change] of changes) {
       if (!keys.has(ME, 'KEY')) await keys.set(ME, 'KEY', { token: 'x' }, [API]);
@@ -212,20 +213,21 @@ describe("a connector's key on this Mac (UA-663)", () => {
     await keys.set('local', 'REPLACES', { token: 'c' }, [API]);
     await keys.set(ME, 'KEPT', { token: 'mine' }, [NAS]);
     await keys.set(ME, 'REPLACES', { token: 'old' }, [NAS]);
-    expect(await keys.move('local', ME, (ref) => ref === 'REPLACES')).toEqual({ moved: 2, kept: 1 });
+    const move = (replace?: (ref: string) => boolean) => keys.move('local', ME, noted(keys.present('local', ME), replace));
+    expect(await move((ref) => ref === 'REPLACES')).toEqual({ moved: 2, kept: 1 });
     const at = async (partition: string) => Object.fromEntries(await Promise.all(keys.refs(partition).map(async (ref) => [ref, [(await keys.read(partition, ref))!.credentials.token, keys.addressesOf(partition, ref)]] as const)));
     expect(await at(ME)).toEqual({ MOVES: ['a', [API]], KEPT: ['mine', [NAS]], REPLACES: ['c', [API]] });
     expect(await at('local')).toEqual({ KEPT: ['b', [API]] });
     // The same key on both sides, as after a stop: one is left, with every address it was allowed.
     await keys.set('local', 'MOVES', { token: 'a' }, [API]);
     keys.allow(ME, 'MOVES', NAS);
-    expect(await keys.move('local', ME, () => false)).toEqual({ moved: 1, kept: 1 });
+    expect(await move()).toEqual({ moved: 1, kept: 1 });
     expect([keys.own('local'), keys.addressesOf(ME, 'MOVES')]).toEqual([['KEPT'], [API, NAS]]);
     // One that can't be read now stays where it is.
     await keys.set('local', 'LOCKED', { token: 'd' }, [API]);
     const get = vault.get.bind(vault);
     vault.get = async (namespace, name) => (name === 'local/LOCKED' ? null : get(namespace, name));
-    expect(await keys.move('local', ME, () => false)).toEqual({ moved: 0, kept: 2 });
+    expect(await move()).toEqual({ moved: 0, kept: 2 });
     vault.get = get;
     expect(keys.has('local', 'LOCKED')).toBe(true);
   });

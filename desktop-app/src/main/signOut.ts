@@ -73,6 +73,8 @@ export const theKeys = (count: number): string => (count === 1 ? 'the key' : `th
 
 export interface AskedSignOutDeps {
   identity(): HostIdentity;
+  /** Finishes "Sync this Mac" to the account in use where it stopped: afterwards its keys would stay with This Mac. */
+  finishAttach(): Promise<void>;
   keysLeaving(partition: Partition): Promise<KeysLeaving>;
   confirm(request: ConfirmRequest): Promise<boolean>;
   signOut(): Promise<SignOutEffects>;
@@ -101,6 +103,7 @@ export class AskedSignOut {
     const who = identity();
     log('sign-out asked', {});
     if (who.mode === 'signedIn' || who.mode === 'cached') {
+      await within(KEYS_LEAVING_WAIT_MS, this.deps.finishAttach().then(() => null));
       const leaving = await this.deps.keysLeaving(who.user.id);
       if (leaving.keys) {
         const { message, details } = toTypeAgain(leaving);
