@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -509,7 +510,8 @@ class CustomerCredentialsRepository(
      * a credentials write must not clobber stored settings and a settings
      * write must work on its own — even creating the item when the customer
      * has no stored key at all (platform-key users tuning limits). Null
-     * arguments leave their attribute untouched.
+     * arguments leave their attribute untouched, but new credentials always
+     * replace where the old ones could be sent: [addresses], or no list.
      */
     suspend fun saveCustomerToolCredentials(
         customerId: String,
@@ -518,9 +520,11 @@ class CustomerCredentialsRepository(
         encryptedCredentials: String?,
         settingsJson: String? = null,
         setOn: String = KEY_SET_ON_WEBSITE,
+        addresses: List<String>? = null,
     ) = withContext(Dispatchers.IO) {
         try {
             val now = java.time.Instant.now().toString()
+            var removes = ""
             val sets = mutableListOf(
                 "updatedAt = :now",
                 "createdAt = if_not_exists(createdAt, :now)",
@@ -539,6 +543,15 @@ class CustomerCredentialsRepository(
                 values[":credentials"] = AttributeValue.builder().s(encryptedCredentials).build()
                 values[":authType"] = AttributeValue.builder().s(authType).build()
                 values[":setOn"] = AttributeValue.builder().s(setOn).build()
+                sets += "#savedAt = :now"
+                names["#savedAt"] = DynamoDBConstants.TOOL_KEY_SAVED_AT_KEY
+                names["#addresses"] = DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY
+                if (addresses != null) {
+                    sets += "#addresses = :addresses"
+                    values[":addresses"] = AttributeValue.builder().s(KeyAddressList.of(encryptedCredentials, addresses)).build()
+                } else {
+                    removes = " REMOVE #addresses"
+                }
             }
             if (settingsJson != null) {
                 sets += "#settings = :settings"
@@ -551,7 +564,7 @@ class CustomerCredentialsRepository(
                     CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
                     DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
                 ))
-                .updateExpression("SET " + sets.joinToString(", "))
+                .updateExpression("SET " + sets.joinToString(", ") + removes)
                 .expressionAttributeValues(values)
             if (names.isNotEmpty()) update.expressionAttributeNames(names)
             dynamoDbClient.updateItem(update.build())
@@ -560,6 +573,74 @@ class CustomerCredentialsRepository(
             logger.error("Failed to save tool credentials for $customerId / $toolType", e)
             throw e
         }
+    }
+
+    /**
+     * Gives the key in [row] its list of [addresses], if the row still holds that key and nobody gave
+     * it a list since it was read: one conditional UpdateItem by the table key. Whether it was written.
+     */
+    suspend fun listToolKeyAddresses(customerId: String, row: Map<String, AttributeValue>, addresses: List<String>): Boolean =
+        withContext(Dispatchers.IO) {
+            val stored = row[DynamoDBConstants.TOOL_CREDENTIALS_KEY]?.s() ?: return@withContext false
+            val toolType = row[DynamoDBConstants.TOOL_TYPE_KEY]?.s() ?: return@withContext false
+            val before = row[DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY]
+            val values = mutableMapOf(
+                ":stored" to AttributeValue.builder().s(stored).build(),
+                ":addresses" to AttributeValue.builder().s(KeyAddressList.of(stored, addresses)).build(),
+            )
+            if (before != null) values[":before"] = before
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE)
+                        .key(mapOf(
+                            CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                            DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
+                        ))
+                        .updateExpression("SET #addresses = :addresses")
+                        .conditionExpression(
+                            "#credentials = :stored AND " + if (before == null) "attribute_not_exists(#addresses)" else "#addresses = :before"
+                        )
+                        .expressionAttributeNames(mapOf(
+                            "#credentials" to DynamoDBConstants.TOOL_CREDENTIALS_KEY,
+                            "#addresses" to DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY,
+                        ))
+                        .expressionAttributeValues(values)
+                        .build()
+                )
+                true
+            } catch (_: ConditionalCheckFailedException) {
+                false
+            }
+        }
+
+    /** One page of every customer's key rows. A Scan: only the one-time KeyAddressMigration calls it, never a request. */
+    suspend fun scanToolCredentials(startKey: Map<String, AttributeValue>?): ToolCredentialsPage = withContext(Dispatchers.IO) {
+        val request = ScanRequest.builder().tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE).limit(KEY_SCAN_PAGE_SIZE)
+        if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
+        val response = dynamoDbClient.scan(request.build())
+        ToolCredentialsPage(response.items(), response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() })
+    }
+
+    private val keyAddressMigrationKey = mapOf(
+        CUSTOMER_ID_KEY to AttributeValue.builder().s(DynamoDBConstants.KEY_ADDRESS_MIGRATION_ITEM_ID).build(),
+        DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(DynamoDBConstants.KEY_ADDRESS_MIGRATION_SORT_KEY).build(),
+    )
+
+    /** Whether every connector key has its list, so that one without is sent nowhere: one GetItem of the marker. */
+    suspend fun isKeyAddressMigrationDone(): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder().tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE).key(keyAddressMigrationKey).build()
+        ).item()?.get("completedAt") != null
+    }
+
+    suspend fun markKeyAddressMigrationDone(): Unit = withContext(Dispatchers.IO) {
+        dynamoDbClient.putItem(
+            PutItemRequest.builder()
+                .tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE)
+                .item(keyAddressMigrationKey + ("completedAt" to AttributeValue.builder().s(java.time.Instant.now().toString()).build()))
+                .build()
+        )
     }
 
     suspend fun getCustomerToolCredentials(
@@ -639,10 +720,12 @@ class CustomerCredentialsRepository(
                         CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
                         DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
                     ))
-                    .updateExpression("REMOVE #credentials, #authType")
+                    .updateExpression("REMOVE #credentials, #authType, #addresses, #savedAt")
                     .expressionAttributeNames(mapOf(
                         "#credentials" to DynamoDBConstants.TOOL_CREDENTIALS_KEY,
                         "#authType" to DynamoDBConstants.TOOL_AUTH_TYPE_KEY,
+                        "#addresses" to DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY,
+                        "#savedAt" to DynamoDBConstants.TOOL_KEY_SAVED_AT_KEY,
                     ))
                     .build()
             )
@@ -650,6 +733,7 @@ class CustomerCredentialsRepository(
         }
 
     companion object {
+        private const val KEY_SCAN_PAGE_SIZE = 100
         /** Sort-key suffix of a key's staging item while the vendor checks it (UA-507). */
         private const val STAGED_SUFFIX = "#PENDING"
         private const val STAGED_FLAG = "staged"

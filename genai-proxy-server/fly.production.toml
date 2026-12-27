@@ -30,6 +30,11 @@ primary_region = "iad"
   # only logs the counts it would write, "apply" writes them, "off" skips it.
   # It never runs while PAYGO_ENABLED is off.
   CUSTOMER_CLASS_MIGRATION = "off"
+  # Connector keys name the addresses they may be sent to (KeyAddressMigration).
+  # "dry-run" only logs how many keys have none; "apply" refuses to save one
+  # without, gives those stored without one the addresses of the connectors that
+  # use them, and makes the engine send a key without addresses nowhere.
+  KEY_ADDRESS_MIGRATION = "dry-run"
 
 [http_service]
   internal_port = 8080

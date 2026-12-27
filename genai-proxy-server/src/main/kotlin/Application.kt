@@ -473,6 +473,8 @@ fun Application.module() {
     get<com.genflowly.service.ProfileEmailLowerBackfill>().start()
     // One-time: accountClass (BYOK or PAYGO) on profiles written before classes existed.
     get<com.genflowly.service.CustomerClassBackfill>().start()
+    // One-time: where each connector key may be sent, on keys stored without it.
+    get<com.genflowly.service.KeyAddressMigration>().start()
     // The Mac app's release manifest, loaded in the background before the first runner asks.
     val desktopReleases = get<com.genflowly.service.DesktopReleaseService>().also { it.start() }
     val exchangeSideEffects = get<com.genflowly.service.ExchangeSideEffects>()

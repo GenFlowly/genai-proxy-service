@@ -40,7 +40,9 @@ fun Route.registerToolCredentialsRoutes(
                 "{v: 1, keyId, wrappedKey, iv, ciphertext}, see GET sealing-key), never both. A sealed key is stored as it " +
                 "came and never decrypted here: 400 KEY_SEALED_INVALID for one of the wrong shape or size, 409 " +
                 "KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one (read it again), 503 " +
-                "KEY_SEALING_UNAVAILABLE when the current key can't be read."
+                "KEY_SEALING_UNAVAILABLE when the current key can't be read. A connector's key comes with the addresses it may " +
+                "be sent to (addresses), and goes nowhere else: 400 KEY_ADDRESS_INVALID for one that isn't a public https " +
+                "address in its exact form, 400 KEY_PLAINTEXT_REFUSED for a connector's key without any, once they are required."
             request {
                 body<StoreToolCredentialsRequest> {
                     description = "Tool type, auth type and the credential values"
@@ -65,6 +67,7 @@ fun Route.registerToolCredentialsRoutes(
                     credentials = request.credentials,
                     settings = request.settings,
                     sealed = request.sealed,
+                    addresses = request.addresses,
                 )
             } catch (e: IllegalArgumentException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
@@ -98,7 +101,7 @@ fun Route.registerToolCredentialsRoutes(
             } catch (e: SealingUnavailableException) {
                 return@get call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
             }
-            call.respond(SealingKeyResponse(keyId = key.keyId, algorithm = key.algorithm, publicKey = key.publicKey))
+            call.respond(SealingKeyResponse(keyId = key.keyId, algorithm = key.algorithm, publicKey = key.publicKey, takesAddresses = true))
         }
 
         get(Routes.TOOL_CREDENTIALS, {

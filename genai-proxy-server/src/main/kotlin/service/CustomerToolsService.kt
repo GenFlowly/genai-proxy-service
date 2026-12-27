@@ -57,6 +57,7 @@ class CustomerToolsService(
     private val json: Json,
     private val httpClient: HttpClient,
     private val retrievalServerUrl: String,
+    private val keyAddresses: ConnectorKeyAddresses? = null,
 ) {
 
     suspend fun listTools(customerId: String): ListCustomerToolsResponse =
@@ -109,6 +110,7 @@ class CustomerToolsService(
             definition
         }
         requireInput(tool.status != "active" || tool.lastDryRunAt.isNotBlank(), ToolMessage.TOOL_NOT_DRY_RUN)
+        keyAddresses?.settle(customerId, tool.credentialRef)
         customerToolsRepository.saveCustomerTool(customerId, tool)
         logger.info { "Saved tool '${tool.name}' v${tool.version} (${tool.status}) for customer $customerId" }
         return tool
@@ -308,6 +310,7 @@ private fun CustomerTool.toUpsertRequest() = UpsertCustomerToolRequest(
  *     and every `args` key is declared in `parameters.properties`.
  *  9. `responseTransform.mode` is text|json|json_path (`path` required for
  *     json_path), `maxChars` in 1..32000.
+ * 10. `credentialRef` isn't the name of a built-in tool's key.
  *
  * Whether a tool may be `active` depends on the dry runs the server recorded,
  * not on the definition, so [CustomerToolsService.saveTool] checks that.
@@ -353,6 +356,7 @@ object CustomerToolValidator {
         validateName(request.name)
         validateDescription(request.description)
         validateEnums(request.provider, request.status, request.origin)
+        ConnectorKeyAddresses.requireOwnName(request.credentialRef)
 
         // An mcp record describes a SERVER, not a call: there is no method,
         // body or response transform to check, and each discovered tool brings

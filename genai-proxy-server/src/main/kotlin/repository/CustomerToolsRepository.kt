@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 
 /**
  * Data access for the CustomerTools table: the per-customer declarative HTTP
@@ -96,6 +97,36 @@ class CustomerToolsRepository(
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .build()
         ).mapNotNull { itemToTool(it) }
+    }
+
+    /**
+     * How many connectors and tools of all customers use a key by one of [names]; a spec's tools are
+     * one connector. A Scan: only the one-time KeyAddressMigration calls it, never a request.
+     */
+    suspend fun countConnectorsNaming(names: Set<String>): Int = withContext(Dispatchers.IO) {
+        val found = mutableSetOf<Pair<String, String>>()
+        val values = names.withIndex().associate { (i, name) -> ":n$i" to AttributeValue.builder().s(name).build() }
+        var startKey: Map<String, AttributeValue>? = null
+        do {
+            val request = ScanRequest.builder().tableName(CUSTOMER_TOOLS_TABLE)
+                .filterExpression("#ref IN (${values.keys.joinToString(", ")})")
+                .projectionExpression("#cid, #name, #provider, #origin, #originRef")
+                .expressionAttributeNames(mapOf(
+                    "#ref" to DynamoDBConstants.TOOL_CREDENTIAL_REF_KEY, "#cid" to CUSTOMER_ID_KEY, "#name" to DynamoDBConstants.TOOL_NAME_KEY,
+                    "#provider" to DynamoDBConstants.TOOL_PROVIDER_KEY, "#origin" to DynamoDBConstants.TOOL_ORIGIN_KEY,
+                    "#originRef" to DynamoDBConstants.TOOL_ORIGIN_REF_KEY,
+                ))
+                .expressionAttributeValues(values)
+            if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
+            val response = dynamoDbClient.scan(request.build())
+            response.items().forEach { item ->
+                val tool = itemToTool(item) ?: return@forEach
+                val spec = tool.originRef.trim().takeIf { tool.provider != "mcp" && tool.origin == "openapi" && it.isNotEmpty() }
+                found += item[CUSTOMER_ID_KEY]?.s().orEmpty() to (spec ?: tool.name)
+            }
+            startKey = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
+        } while (startKey != null)
+        found.size
     }
 
     suspend fun deleteCustomerTool(customerId: String, name: String) = withContext(Dispatchers.IO) {

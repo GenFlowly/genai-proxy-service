@@ -1,0 +1,92 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants
+import com.genflowly.DynamoDBConstants.BUILT_IN_TOOL_TYPES
+import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.requireInput
+import com.genflowly.models.api.CustomerTool
+import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.CustomerToolsRepository
+import com.genflowly.repository.KeyAddressList
+import com.genflowly.utils.KeyAddress
+import java.time.Duration
+import java.time.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import mu.KotlinLogging
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+
+private val logger = KotlinLogging.logger {}
+
+/**
+ * Where a customer's connector keys may be sent. Someone signed in to the account can name any
+ * address and any of its keys, so a key goes only to the addresses it was typed for: the engine
+ * holds to the list on the key's row, and this class says which list a key has.
+ *
+ * A key typed in an app that names the addresses gets them with its value
+ * ([CustomerCredentialsService.storeToolCredentials]). One without a list, stored before there were
+ * lists or by an app that names none, gets the addresses of the connectors that use it: from
+ * [KeyAddressMigration] at the latest, and before that from [settle].
+ */
+class ConnectorKeyAddresses(
+    private val credentials: CustomerCredentialsRepository,
+    private val tools: CustomerToolsRepository,
+    private val now: () -> Instant = Instant::now,
+) {
+    /**
+     * Before a connector or tool that uses [credentialRef] is saved: a key without a list gets the
+     * addresses of those that use it already, so the one being saved never adds its own. A key typed
+     * within [ON_ITS_WAY] waits: an app that names no address stores the key first and saves its
+     * connector next.
+     */
+    suspend fun settle(customerId: String, credentialRef: String) {
+        if (credentialRef.isBlank() || credentialRef in BUILT_IN_TOOL_TYPES) return
+        val row = credentials.getCustomerToolCredentials(customerId, credentialRef) ?: return
+        if (!holdsKey(row) || KeyAddressList.read(row) != null || isOnItsWay(row) || credentials.isKeyAddressMigrationDone()) return
+        credentials.listToolKeyAddresses(customerId, row, inUse(customerId)[credentialRef].orEmpty())
+        logger.info { "Listed the addresses of a connector key before a connector was saved for customer $customerId" }
+    }
+
+    /** The addresses each key name is used at now, by every connector and tool of the customer whatever its status. */
+    suspend fun inUse(customerId: String): Map<String, List<String>> =
+        tools.listCustomerTools(customerId).filter { it.credentialRef.isNotBlank() }
+            .groupBy({ it.credentialRef.trim() }, { addressOf(it) })
+            .mapValues { (_, addresses) -> addresses.filterNotNull().distinct().sorted() }
+
+    /** Which of the customer's keys the engine sends where: `(name, address) -> Boolean`, false for a name without a key. */
+    suspend fun goesTo(customerId: String): (String, String?) -> Boolean {
+        val rows = credentials.listCustomerToolCredentials(customerId).filter(::holdsKey)
+            .associateBy { it[DynamoDBConstants.TOOL_TYPE_KEY]?.s().orEmpty() }
+        val lists = rows.mapValues { (_, row) -> KeyAddressList.read(row) }
+        val unlistedGoes = lists.values.any { it == null } && !credentials.isKeyAddressMigrationDone()
+        return { ref, address ->
+            when {
+                ref in BUILT_IN_TOOL_TYPES || ref !in rows -> false
+                else -> lists[ref]?.let { address in it } ?: unlistedGoes
+            }
+        }
+    }
+
+    private fun isOnItsWay(row: Map<String, AttributeValue>): Boolean {
+        val savedAt = row[DynamoDBConstants.TOOL_KEY_SAVED_AT_KEY]?.s()?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return false
+        return savedAt.plus(ON_ITS_WAY).isAfter(now())
+    }
+
+    companion object {
+        /** How long a key stored without addresses waits for its connector to be saved. */
+        val ON_ITS_WAY: Duration = Duration.ofHours(1)
+
+        fun holdsKey(row: Map<String, AttributeValue>): Boolean = !row[DynamoDBConstants.TOOL_CREDENTIALS_KEY]?.s().isNullOrBlank()
+
+        /** The address the engine sends [tool]'s requests to; null when it is none a key goes to. */
+        fun addressOf(tool: CustomerTool): String? =
+            runCatching { ((Json.parseToJsonElement(tool.request) as? JsonObject)?.get("url") as? JsonPrimitive)?.content }.getOrNull()
+                ?.let { KeyAddress.of(it.trim()) }
+
+        /** A connector's key has a name of its own: a built-in tool's key goes to that tool's provider and nowhere else. */
+        fun requireOwnName(credentialRef: String) {
+            requireInput(credentialRef.trim() !in BUILT_IN_TOOL_TYPES, KeyMessage.KEY_NAME_RESERVED, "name" to credentialRef.trim())
+        }
+    }
+}

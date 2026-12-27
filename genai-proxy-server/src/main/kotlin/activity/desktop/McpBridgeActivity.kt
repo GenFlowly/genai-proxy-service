@@ -51,6 +51,7 @@ private val CALL_FAILURES = mapOf(
     "CODING_MCP_TOOL_NOT_FOUND" to HttpStatusCode.NotFound,
     "CODING_MCP_CONNECTOR_NOT_ACTIVE" to HttpStatusCode.Conflict,
     "CODING_MCP_NOT_CONNECTED" to HttpStatusCode.Conflict,
+    "CODING_MCP_KEY_NOT_FOR_ADDRESS" to HttpStatusCode.Conflict,
     "CODING_MCP_TIMEOUT" to HttpStatusCode.GatewayTimeout,
     "CODING_MCP_UNREACHABLE" to HttpStatusCode.BadGateway,
     "CODING_MCP_CALL_FAILED" to HttpStatusCode.BadGateway,
