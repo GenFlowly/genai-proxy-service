@@ -29,19 +29,21 @@ export interface PrivateMcp {
   close(): Promise<void>;
 }
 
-/** An MCP server over https on a private network, as far as the code under test can tell. */
-export async function startPrivateMcp(options: { token?: string; intercept?: (req: IncomingMessage, res: ServerResponse) => boolean } = {}): Promise<PrivateMcp> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'private-mcp-'));
-  let key: string;
-  let cert: string;
+/** A certificate of its own for a name. */
+export function certificateFor(name: string): { key: string; cert: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'certificate-'));
   try {
     execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k.pem'), '-out', path.join(dir, 'c.pem'),
-      '-subj', `/CN=${NAS}`, '-days', '1', '-addext', `subjectAltName=DNS:${NAS}`], { stdio: 'ignore' });
-    key = fs.readFileSync(path.join(dir, 'k.pem'), 'utf8');
-    cert = fs.readFileSync(path.join(dir, 'c.pem'), 'utf8');
+      '-subj', `/CN=${name}`, '-days', '1', '-addext', `subjectAltName=DNS:${name}`], { stdio: 'ignore' });
+    return { key: fs.readFileSync(path.join(dir, 'k.pem'), 'utf8'), cert: fs.readFileSync(path.join(dir, 'c.pem'), 'utf8') };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** An MCP server over https on a private network, as far as the code under test can tell. */
+export async function startPrivateMcp(options: { token?: string; intercept?: (req: IncomingMessage, res: ServerResponse) => boolean } = {}): Promise<PrivateMcp> {
+  const { key, cert } = certificateFor(NAS);
   const server = await startFakeMcpHttp({ ...options, tls: { key, cert } });
   const dialed: string[] = [];
   let addresses = [NAS_ADDRESS];

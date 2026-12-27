@@ -64,7 +64,8 @@ export interface McpCallResult {
 /** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. */
 export interface McpPort {
   servers(partition: string): Promise<McpServerManifest[]>;
-  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>): Promise<McpCallResult | null>;
+  /** `caller` is aborted once the sidecar no longer waits for the answer. */
+  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>, caller?: AbortSignal): Promise<McpCallResult | null>;
 }
 
 /** A vendor key the vault holds for a partition: its namespace and vendor, never its value. */
@@ -543,8 +544,10 @@ export class EngineHost implements HostSocket {
         return refuse(res, 400, 'INVALID_INPUT');
       }
       const started = Date.now();
+      const left = new AbortController();
+      res.once('close', () => left.abort());
       try {
-        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>);
+        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, left.signal);
         this.options.log('engine mcp call', { ok: !!result && !result.isError, ms: Date.now() - started });
         return result ? send(res, 200, result) : refuse(res, 404, 'MCP_SERVER_NOT_FOUND');
       } catch {

@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import type { LocalServer } from '../mcpServers';
 import { definitionHash, LocalServerAnswer, LocalServerApprovalRequest, LocalServerApprovals, LocalServerGate } from './localApproval';
+import { REFUSED_FOR_MS } from './questions';
 
 const server: LocalServer = { kind: 'local', id: 'lms_1', name: 'Jira', command: '/usr/local/bin/jira-mcp', args: ['--stdio'], secretNames: ['JIRA_TOKEN'] };
 
@@ -13,6 +14,7 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = []) {
   const asked: LocalServerApprovalRequest[] = [];
   const signals: AbortSignal[] = [];
   const log = jest.fn();
+  const clock = { now: 0 };
   const gate = new LocalServerGate({
     approvals,
     ask: (request, signal) => {
@@ -23,8 +25,9 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = []) {
     },
     log,
     askMs: 200,
+    now: () => clock.now,
   });
-  return { dir, file, approvals, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { clock, dir, file, approvals, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 describe('a local server definition hash', () => {
@@ -148,6 +151,53 @@ describe('the local server gate (UA-681)', () => {
     }
   });
 
+  it('a server that is removed takes with it what an agent was allowed or refused, and closes its dialog, whose answer no longer counts', async () => {
+    const t = setup(['once', 'deny', 'once', 'hang']);
+    try {
+      expect(await t.gate.allow(server, 'agent')).not.toBeNull();
+      t.gate.forget('lms_1');
+      expect(await t.gate.allow(server, 'agent')).toBeNull();
+      t.gate.prune(new Set(['lms_1']));
+      expect(await t.gate.allow(server, 'agent')).toBeNull();
+      expect(t.asked).toHaveLength(2);
+      t.gate.prune(new Set(['another']));
+      expect(await t.gate.allow(server, 'agent')).not.toBeNull();
+      expect(t.asked).toHaveLength(3);
+      t.gate.prune(new Set());
+      const asking = t.gate.allow(server, 'agent');
+      const waiting = t.gate.allow(server, 'agent');
+      await new Promise((resolve) => setImmediate(resolve));
+      t.gate.forget('lms_1');
+      expect([await asking, await waiting]).toEqual([null, null]);
+      expect(t.signals[3].aborted).toBe(true);
+      expect(t.asked).toHaveLength(4);
+      expect(t.approvals.list()).toEqual([]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("an agent's refusal holds for a while, so a model that tries again opens no more dialogs; a run asks for itself", async () => {
+    const t = setup(['deny', 'once', 'hang', 'once']);
+    try {
+      expect(await t.gate.allow(server, 'agent')).toBeNull();
+      t.clock.now = REFUSED_FOR_MS - 1;
+      for (let i = 0; i < 3; i++) expect(await t.gate.allow(server, 'agent')).toBeNull();
+      expect(t.asked).toHaveLength(1);
+      expect(t.log).toHaveBeenLastCalledWith('local server refused', expect.objectContaining({ answer: 'refused before' }));
+      expect(await t.gate.allow(server, 'run')).not.toBeNull();
+      // No answer at all counts as a refusal; so does a dialog for another definition, on its own.
+      const other = { ...server, args: ['--all'] };
+      expect(await t.gate.allow(other, 'agent')).toBeNull();
+      expect(await t.gate.allow(other, 'agent')).toBeNull();
+      expect(t.asked).toHaveLength(3);
+      t.clock.now = REFUSED_FOR_MS;
+      expect(await t.gate.allow(server, 'agent')).not.toBeNull();
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('no answer within the wait, or the job ending, is a refusal, and the dialog is told to close', async () => {
     const t = setup(['hang', 'hang']);
     try {
@@ -190,7 +240,51 @@ describe('the local server gate (UA-681)', () => {
     }
   });
 
-  it('two starts of the same definition at once share one dialog', async () => {
+  it('each run has a dialog and an answer of its own: stopping one refuses only that one, and Allow once is not for the other', async () => {
+    const t = setup(['hang', 'once', 'deny']);
+    try {
+      const stopped = new AbortController();
+      const first = t.gate.allow(server, 'run', stopped.signal);
+      const second = t.gate.allow(server, 'run', new AbortController().signal);
+      const third = t.gate.allow(server, 'run');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(t.asked).toHaveLength(1);
+      stopped.abort();
+      expect(await first).toBeNull();
+      expect(await second).not.toBeNull();
+      expect(await third).toBeNull();
+      expect(t.asked).toHaveLength(3);
+      expect(t.signals.map((signal) => signal.aborted)).toEqual([true, false, false]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('one that stops while it waits its turn never has a dialog', async () => {
+    let release: (answer: LocalServerAnswer) => void = () => undefined;
+    const t = setup();
+    try {
+      let asked = 0;
+      const gate = new LocalServerGate({ approvals: t.approvals, ask: () => { asked++; return new Promise((resolve) => (release = resolve)); }, log: () => undefined });
+      const stopped = new AbortController();
+      const first = gate.allow(server, 'run');
+      const second = gate.allow(server, 'run', stopped.signal);
+      await new Promise((resolve) => setImmediate(resolve));
+      stopped.abort();
+      expect(await second).toBeNull();
+      const third = gate.allow(server, 'run');
+      release('once');
+      expect(await first).not.toBeNull();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(asked).toBe(2);
+      release('deny');
+      expect(await third).toBeNull();
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('two starts at once of a definition the person then always allows are asked about once', async () => {
     let release: (answer: LocalServerAnswer) => void = () => undefined;
     const t = setup();
     try {

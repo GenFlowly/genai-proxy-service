@@ -235,13 +235,15 @@ export function localMcpPort(deps: {
         askBeforeAgentUse: server.askBeforeAgentUse,
       }));
     },
-    async call(partition, serverId, tool, args) {
+    async call(partition, serverId, tool, args, caller) {
       await items.load(partition);
       const stored = items.localServer(partition, serverId);
       if (!stored) return null;
       const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };
       const approved = await deps.gate.allow(server, 'agent');
       if (!approved) return notAllowedResult(server.name);
+      // The person's answer may take longer than the sidecar waits: a tool nobody waits for isn't run.
+      caller?.throwIfAborted();
       const env = { ...(await deps.env()) };
       for (const name of stored.secretNames) {
         const value = await deps.secrets.get(stored.id, name);

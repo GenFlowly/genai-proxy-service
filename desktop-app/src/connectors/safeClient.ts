@@ -2,6 +2,7 @@ import dns from 'dns';
 import net from 'net';
 import { domainToASCII } from 'url';
 import { ConnectorError } from './messages';
+import { pinnedFetch, type PinnedOptions } from './pinned';
 import { lstrip, parseInt10, rstrip, str, strip } from './py';
 import type { PyValue } from './py';
 import { dumps } from './pyJson';
@@ -29,8 +30,9 @@ export class UnsafeRequestError extends ConnectorError {}
 /** Python raised something other than a coded refusal: a ValueError from the URL parser, say. */
 export class RequestFailed extends Error {}
 
-export interface FetchDeps {
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+export interface FetchDeps extends Pick<PinnedOptions, 'ca' | 'dial' | 'userAgent'> {
+  /** Tests only: a stand-in for the network. Without it a request goes over a connection to the addresses that were checked, and to no other. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Every address `host` resolves to; the system resolver when left out. */
   lookup?: (host: string) => Promise<string[]>;
 }
@@ -281,6 +283,18 @@ export function isProxyAddress(text: string): boolean {
   return ipKind(text) === 4 && PROXY_V4.some((n) => within(v4(text), 32, n));
 }
 
+/**
+ * Whether an address is a public IPv4 one as a network without IPv4 gives it (NAT64, RFC 6052's
+ * well-known prefix): there every name that has no IPv6 address of its own gets one of these.
+ */
+export function isTranslatedPublicAddress(text: string): boolean {
+  if (ipKind(text) !== 6 || text.includes('%')) return false;
+  const ip = v6(text);
+  if (ip >> 32n !== v6('64:ff9b::') >> 32n) return false;
+  const inner = ip & 0xffffffffn;
+  return v4Public(inner) && !DENIED_V4.some((n) => within(inner, 32, n));
+}
+
 /** This Mac's own loopback: 127.0.0.0/8 or ::1. */
 export function isLoopbackAddress(text: string): boolean {
   const kind = ipKind(text);
@@ -316,8 +330,8 @@ async function resolvePublicAddresses(host: string, lookup: (host: string) => Pr
   return candidates;
 }
 
-/** safe_client.validate_url: the scheme, the host's name, and that every address it resolves to is public. */
-export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> = {}): Promise<void> {
+/** safe_client.validate_url: the scheme, the host's name, and that every address it resolves to is public. Answers those addresses. */
+export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> = {}): Promise<string[]> {
   const parts = urlsplit(url);
   if (!parts.scheme) throw new UnsafeRequestError('UNSAFE_REQUEST_NO_SCHEME');
   if (parts.scheme !== 'https') throw new UnsafeRequestError('UNSAFE_REQUEST_NOT_HTTPS', { scheme: parts.scheme });
@@ -327,22 +341,22 @@ export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> =
     if (!/^[0-9]+$/.test(port)) throw new RequestFailed(`Port could not be cast to integer value as '${port}'`);
     if (Number(port) > 65535) throw new RequestFailed('Port out of range 0-65535');
   }
-  await resolvePublicAddresses(hostname, deps.lookup ?? systemLookup);
+  return resolvePublicAddresses(hostname, deps.lookup ?? systemLookup);
 }
 
 /**
- * The host fetch connects to, held to the same rules when it isn't the one validateUrl checked:
- * fetch ends a host at a backslash and reads `0x7f.1` as an address, which urlsplit does not. The
- * engine needs no such step: it connects only to the addresses its check approved.
+ * The addresses of the host the request goes to: those validateUrl `checked`, unless a URL ends that
+ * host elsewhere than urlsplit does (at a backslash, or `0x7f.1` as an address); the host it really
+ * names is then held to the same rules.
  */
-async function checkFetchedHost(url: string, checkedUrl: string, deps: Pick<FetchDeps, 'lookup'>): Promise<void> {
+async function fetchedAddresses(url: string, checkedUrl: string, checked: string[], deps: Pick<FetchDeps, 'lookup'>): Promise<string[]> {
   let host: string;
   try {
     host = new URL(url).hostname;
   } catch {
     throw new RequestFailed('the request could not be sent');
   }
-  if (host !== hostOf(urlsplit(checkedUrl).netloc).hostname) await resolvePublicAddresses(host, deps.lookup ?? systemLookup);
+  return host === hostOf(urlsplit(checkedUrl).netloc).hostname ? checked : resolvePublicAddresses(host, deps.lookup ?? systemLookup);
 }
 
 /** safe_client.sanitize_headers: the transport's own headers dropped, a newline refused. */
@@ -559,14 +573,15 @@ async function readCapped(response: Response, maxBytes: number, restart: () => v
 export async function safeRequest(request: SafeRequest, deps: FetchDeps): Promise<SafeResponse> {
   const method = (request.method || '').toUpperCase();
   if (!ALLOWED_METHODS.has(method)) throw new UnsafeRequestError('UNSAFE_REQUEST_METHOD_NOT_ALLOWED', { method: request.method });
-  await validateUrl(request.url, deps);
+  const checked = await validateUrl(request.url, deps);
   const headers = sanitizeHeaders(request.headers ?? new Map());
   for (const [name, value] of headers) {
     if (!isAscii(name) || !isAscii(value)) throw new RequestFailed(`header '${name}' is not ASCII`);
   }
   const params = request.params && request.params.size ? [...request.params] : null;
   const url = httpxUrl(request.url, params);
-  await checkFetchedHost(url, request.url, deps);
+  const addresses = await fetchedAddresses(url, request.url, checked, deps);
+  const send = deps.fetch ?? pinnedFetch({ url: new URL(url), addresses }, deps);
   const { body, contentType } = encodeBody(request);
   const sent: [string, string][] = [...headers];
   if (contentType && ![...headers.keys()].some((k) => k.toLowerCase() === 'content-type')) sent.push(['Content-Type', contentType]);
@@ -580,7 +595,7 @@ export async function safeRequest(request: SafeRequest, deps: FetchDeps): Promis
   };
   restart();
   try {
-    const response = await deps.fetch(url, { method, headers: sent, body, redirect: 'manual', signal: controller.signal });
+    const response = await send(url, { method, headers: sent, body, redirect: 'manual', signal: controller.signal });
     restart();
     const { bytes, truncated } = await readCapped(response, request.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES, restart);
     return {

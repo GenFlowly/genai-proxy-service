@@ -1,8 +1,10 @@
 import { importOperations } from '../connectors/openapi';
+import { afterPull } from '../main/forgetting';
 import { connectorKeys, mcpSecrets } from '../runner/secrets';
 import { LOCAL_PARTITION, MAX_NAME, NewConnector, PUSHED_TABLES } from '../store/buildStore';
 import { plant, scan } from '../../test/helpers/secretScan';
 import { addressGate } from '../../test/helpers/addressGate';
+import { answeringGate } from '../../test/helpers/localServerGate';
 import { DEVICE, Harness, harness, LOCAL, NOW, settle, synced, USER } from '../../test/sync/harness';
 import type { PushBody } from './syncClient';
 import { BACKOFF_MS, DEBOUNCE_MS, type ThisMac } from './syncEngine';
@@ -257,7 +259,7 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       const allowed = { origin: 'https://nas.local', credentialRef: '' };
       h = await harness({ identity: SIGNED_IN, mac: true });
       const mac = (h.engine as unknown as { deps: { mac: ThisMac } }).deps.mac;
-      mac.connectorsPulled = (partition) => void gate.approvals.prune(partition, (id) => h.store.connector(partition, id));
+      Object.assign(mac, afterPull({ keys: connectorKeys(h.vault), secrets: mcpSecrets(h.vault), servers: answeringGate().gate, addresses: gate.gate }, h.store));
       const nas = (url: string, updatedAt: string) => h.server.putMcpConnector({ name: 'nas', url, label: 'NAS', tools: [{ name: 'files' }], updatedAt });
       nas('https://nas.local/mcp', '2026-12-20T00:00:00Z');
       // The same connector was allowed as This Mac: that is not the account's.

@@ -39,7 +39,7 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
     const allowed = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always', 'deny']);
     expect(await allowed.go()).toEqual(['192.168.1.20']);
     expect(await allowed.go()).toEqual(['192.168.1.20']);
-    expect(allowed.gate.asked).toEqual([{ name: 'C', origin: 'https://nas.local', addresses: ['192.168.1.20'], credentialRef: 'KEY', viaProxy: false, changed: false, purpose: 'agent' }]);
+    expect(allowed.gate.asked).toEqual([{ name: 'C', origin: 'https://nas.local', addresses: ['192.168.1.20'], credentialRef: 'KEY', viaProxy: false, internalName: true, changed: false, purpose: 'agent' }]);
     expect(await (await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['deny'])).go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
     const away = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always'], false);
     expect(await away.go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');

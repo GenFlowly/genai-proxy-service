@@ -173,7 +173,7 @@ describe('the local server dialog (UA-681)', () => {
 });
 
 describe('the dialog before a connector reaches a private network (UA-801)', () => {
-  const request = { name: 'NAS <home>', origin: 'https://nas.local:8443', addresses: ['192.168.1.20', 'fd12::5'], credentialRef: 'NAS_KEY', viaProxy: false, changed: false, purpose: 'run' as const };
+  const request = { name: 'NAS <home>', origin: 'https://nas.local:8443', addresses: ['192.168.1.20', 'fd12::5'], credentialRef: 'NAS_KEY', viaProxy: false, internalName: false, changed: false, purpose: 'run' as const };
 
   it('shows the exact address, where it leads and that the key goes there, with Deny focused', () => {
     const page = html(connectorAddressPage(request));
@@ -204,6 +204,11 @@ describe('the dialog before a connector reaches a private network (UA-801)', () 
     expect(page).not.toMatch(/your private network|home network|not on the internet/);
     expect(page).toMatch(/deny" autofocus>Deny</);
     expect(html(connectorAddressPage(request))).not.toContain('proxy');
+    expect(page).not.toContain('belongs to a private network');
+    // A name like nas.local is the person's network's, whoever answered for it.
+    expect(html(connectorAddressPage({ ...request, viaProxy: true, internalName: true }))).toContain(
+      "This name belongs to a private network, such as your home network, your office or a VPN. This Mac's network, or a proxy app on it, gives a private address for it, so Unbiase Code can't tell where the server really is.",
+    );
   });
 
   it('lets no markup or hidden character through', () => {

@@ -83,6 +83,11 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     expect((await port.servers('local')).map((s) => [s.id, s.tools.map((tool) => tool.name), s.askBeforeAgentUse])).toEqual([['files', ['read_file'], true]]);
     await port.call('local', 'files', 'read_file', {});
     expect(called).toEqual(['files:read_file:tok']);
+    // Allowed, but by then the sidecar no longer waited: the tool isn't run.
+    const left = new AbortController();
+    left.abort();
+    await expect(port.call('local', 'files', 'read_file', {}, left.signal)).rejects.toThrow();
+    expect(called).toHaveLength(1);
   });
 
   it("an agent's call to a Mac-run server whose command line isn't allowed on this Mac starts nothing and reads no secret (UA-681)", async () => {

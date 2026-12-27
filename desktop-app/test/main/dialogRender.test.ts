@@ -51,7 +51,7 @@ const run: ApprovalRequest = {
   levels: ['read', 'edit', 'edit_and_run'], suggested: 'read', remember: ['chat', 'project', 'run'],
   servers: [{ kind: 'connector', id: 'deepwiki', name: 'DeepWiki' }, { kind: 'local', id: 'lms_1', name: 'Browser' }],
 };
-const address = { name: 'Home NAS', origin: 'https://nas.example.com:8443', addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', changed: true, viaProxy: false, purpose: 'run' as const };
+const address = { name: 'Home NAS', origin: 'https://nas.example.com:8443', addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', changed: true, viaProxy: false, internalName: false, purpose: 'run' as const };
 const local = { serverId: 'lms_1', name: 'Browser', command: 'npx', args: ['-y', '@playwright/mcp'], secretNames: ['BROWSER_TOKEN'], changed: true, purpose: 'run' as const };
 
 type Size = keyof typeof DIALOG_SIZES;
@@ -60,6 +60,7 @@ for (const [kind, name] of Object.entries(NAMES)) {
   pages[`local-${kind}`] = { size: 'localServer', url: localServerPage({ ...local, name, secretNames: Array.from({ length: 32 }, () => name) }) };
   pages[`address-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, name, credentialRef: name || 'K', addresses: Array.from({ length: 60 }, (_, i) => `fd12:3456:789a:bcde:f012:3456:789a:${i.toString(16)}`) }) };
   pages[`proxy-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, name, viaProxy: true }) };
+  pages[`proxy-internal-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, name, origin: 'https://nas.home.arpa:8443', viaProxy: true, internalName: true }) };
   pages[`secret-${kind}`] = { size: 'secret', url: secretPage({ server: name, name }) };
   pages[`run-${kind}`] = { size: 'run', url: approvalPage({
     ...run, agentName: name, stepName: name, folder: `/Users/someone/${name}`, prompt: name, note: 'OpenCode can only read here.', saved: { level: 'edit', source: 'chat' }, serverSecretsReadableAt: ['edit_and_run'],

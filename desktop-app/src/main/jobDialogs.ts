@@ -273,7 +273,7 @@ export function connectorAddressPage(request: AddressApprovalRequest): string {
   const title = connectorAddressTitle(request);
   const key = request.credentialRef ? " The connector's key is sent there." : '';
   const where = request.viaProxy
-    ? "This Mac's network, or a proxy app on it, gives a private address for this name, so Unbiase Code can't tell where the server really is."
+    ? `${request.internalName ? 'This name belongs to a private network, such as your home network, your office or a VPN. ' : ''}This Mac's network, or a proxy app on it, gives a private address for ${request.internalName ? 'it' : 'this name'}, so Unbiase Code can't tell where the server really is.`
     : 'Its address is not on the internet but on a private network, such as your home network, your office or a VPN.';
   const when = request.viaProxy ? 'Allow it only if you know this address and use such a network or app.' : 'Allow it only if you know this server.';
   const more = request.addresses.length - SHOWN_ADDRESSES;

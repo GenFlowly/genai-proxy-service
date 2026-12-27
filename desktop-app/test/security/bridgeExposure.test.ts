@@ -274,8 +274,10 @@ describe('Settings lists and takes back the private addresses connectors may rea
       approvals.approve('local', 'nas', { origin: 'https://nas.local:8443', credentialRef: '' }, false);
       approvals.approve('cus_1', 'nas', { origin: 'https://10.0.0.5', credentialRef: 'K' }, false);
       const log = jest.fn();
+      const prune = jest.fn();
       const bridge = settingsBridge({
         log, confirm: async () => true, sync: { partitions: async () => [], removeAccountData: async () => undefined },
+        localServers: async () => [{ id: 'lms_1' }], approvals: { list: () => [], forget: () => true, prune },
         addresses: { list: () => approvals.list('local'), forget: (id: string) => approvals.forget('local', id), forgetPartition: (partition: string) => approvals.forgetPartition(partition) },
       } as unknown as SettingsBridgeDeps);
       expect(await bridge.connectorAddressApprovals()).toEqual([{ connectorId: 'nas', address: 'https://nas.local:8443', approvedAt: '2026-12-26T10:00:00.000Z' }]);
@@ -286,6 +288,8 @@ describe('Settings lists and takes back the private addresses connectors may rea
       expect(approvals.list('cus_1')).toHaveLength(1);
       await bridge.removeAccountData('cus_1');
       expect(approvals.list('cus_1')).toEqual([]);
+      // Its local servers' too: what is left is what the app still has.
+      expect(prune.mock.calls).toEqual([[new Set(['lms_1'])]]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

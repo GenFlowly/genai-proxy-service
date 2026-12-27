@@ -3,8 +3,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { ConnectorTool } from '../store/buildStore';
 import type { CredentialMap } from '../runner/secrets';
-import { pinnedFetch, type PinnedServer, type PinnedTestOptions } from './pinned';
-import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isProxyAddress, isPublicAddress, systemLookup } from './safeClient';
+import { pinnedFetch, type PinnedOptions, type PinnedServer } from './pinned';
+import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isProxyAddress, isPublicAddress, isTranslatedPublicAddress, systemLookup } from './safeClient';
 
 /**
  * An MCP server by its address, reached from this Mac (P-UA-41) the way the retrieval server reaches
@@ -22,11 +22,16 @@ import { isInternalName, isLoopbackAddress, isPrivateNetworkAddress, isProxyAddr
 
 /** mcp_tool.DEFAULT_TIMEOUT_SECONDS */
 export const MCP_TIMEOUT_MS = 30_000;
+/** The most of one answer, or of one event, an MCP server is read for; a run's record and the model get far less of it. */
+export const MAX_ANSWER_BYTES = 10 * 1024 * 1024;
 /** routes/connectors.py: a discovered tool's description, at most. */
 export const MAX_TOOL_DESCRIPTION_CHARS = 1024;
 
-export interface RemoteOptions extends PinnedTestOptions {
+export interface RemoteOptions extends Pick<PinnedOptions, 'ca' | 'dial' | 'userAgent'> {
+  /** For the connection as a whole, for each answer to begin, and for a call. */
   timeoutMs?: number;
+  /** Whoever wants the connection is gone: it isn't opened, or it is closed. */
+  signal?: AbortSignal;
   /** Tests only: an address on this Mac's loopback is let through, over http too, for a fake server. */
   allowLoopbackHttp?: boolean;
   /** Every address a name has: the system's lookup, or a test's. */
@@ -81,6 +86,8 @@ export interface PrivateServer {
   addresses: readonly string[];
   /** The addresses are a proxy app's (isProxyAddress), so where the server really is can't be told; otherwise it is on a private network. */
   viaProxy: boolean;
+  /** The name only means something inside a private network (isInternalName). */
+  internalName: boolean;
 }
 
 /** Whether the person allows a server at a private address on this Mac. */
@@ -109,12 +116,13 @@ export async function checkServer(raw: string, permit: Permit | null, options: R
   }
   if (!found.length) throw new ConnectorCallError('UNSAFE_REQUEST_HOST_NO_ADDRESSES', { host });
   if (options.allowLoopbackHttp && found.every(isLoopbackAddress)) return checked(found);
-  if (!isInternalName(host) && found.every(isPublicAddress)) return checked(found);
+  const internalName = isInternalName(host);
+  if (!internalName && found.every((address) => isPublicAddress(address) || isTranslatedPublicAddress(address))) return checked(found);
   const proxied = net.isIP(host) ? [] : found.filter(isProxyAddress);
   const viaProxy = proxied.length > 0;
   const addresses = viaProxy ? proxied : found.filter(isPrivateNetworkAddress);
   if (!addresses.length || !permit) throw new ConnectorCallError(ADDRESS_REFUSED, { host });
-  if (!(await permit({ origin: url.origin, addresses, viaProxy }))) throw new ConnectorCallError(ADDRESS_NOT_ALLOWED, { address: url.origin });
+  if (!(await permit({ origin: url.origin, addresses, viaProxy, internalName }))) throw new ConnectorCallError(ADDRESS_NOT_ALLOWED, { address: url.origin });
   return checked(addresses);
 }
 
@@ -146,16 +154,28 @@ export function renderHeaders(templates: Record<string, string>, credentials: Cr
 /**
  * A connection to a checked server, its headers sent with every request. Every request it makes,
  * reconnections and same-origin redirects included, goes through pinnedFetch; a redirect to another
- * origin isn't followed.
+ * origin isn't followed. One deadline holds for all of connecting, the SDK's own only for the first
+ * answer; `signal` closes the connection at any time, one that is still being made too.
  */
 export async function connectRemote(server: CheckedServer, headers: Record<string, string>, options: RemoteOptions = {}): Promise<Client> {
+  const { signal, timeoutMs = MCP_TIMEOUT_MS, ca, dial, userAgent } = options;
+  signal?.throwIfAborted();
   const client = new Client({ name: 'unbiase-code', version: '0.1.0' });
-  const transport = new StreamableHTTPClientTransport(server.url, { requestInit: { headers }, redirectPolicy: 'same-origin', fetch: pinnedFetch(server, options) });
+  const fetch = pinnedFetch(server, { ca, dial, userAgent, answerWithinMs: timeoutMs, maxBytes: MAX_ANSWER_BYTES });
+  const transport = new StreamableHTTPClientTransport(server.url, { requestInit: { headers }, redirectPolicy: 'same-origin', fetch });
+  const close = () => void client.close().catch(() => undefined);
+  signal?.addEventListener('abort', close, { once: true });
+  client.onclose = () => signal?.removeEventListener('abort', close);
+  let timer: NodeJS.Timeout | undefined;
   try {
-    await client.connect(transport, { timeout: options.timeoutMs ?? MCP_TIMEOUT_MS });
+    const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('The server timed out.')), timeoutMs); });
+    await Promise.race([client.connect(transport, { timeout: timeoutMs }), late]);
+    signal?.throwIfAborted();
   } catch (error) {
     await client.close().catch(() => undefined);
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
   return client;
 }

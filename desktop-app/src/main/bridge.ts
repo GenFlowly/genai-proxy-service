@@ -184,7 +184,7 @@ export interface SettingsBridgeDeps {
   confirm(request: ConfirmRequest): Promise<boolean>;
   test(server: LocalServer): Promise<TestOutcome>;
   /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
-  approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): string[] };
+  approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): void };
   /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes. */
   addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): void };
   workspaces: Workspaces;
@@ -336,6 +336,9 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     deps.log(yes ? `${event} confirmed` : `${event} not confirmed`, fields);
     if (!yes) throw new Error(NOT_CONFIRMED);
   };
+  const pruneServerApprovals = async (): Promise<void> => {
+    if (deps.approvals) deps.approvals.prune(new Set((await deps.localServers()).map((server) => server.id)));
+  };
 
   return {
     localSecrets: async () => {
@@ -381,8 +384,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     // What is allowed always is only ever a server the account still has: the rest is forgotten as it is listed.
     localServerApprovals: async () => {
       if (!deps.approvals) return [];
-      const servers = await deps.localServers();
-      deps.approvals.prune(new Set(servers.map((server) => server.id)));
+      await pruneServerApprovals();
       return deps.approvals.list();
     },
     forgetLocalServerApproval: async (serverId) => {
@@ -617,6 +619,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       }
       await deps.sync.removeAccountData(id);
       deps.addresses?.forgetPartition(id);
+      await pruneServerApprovals().catch(() => undefined);
     },
     partitions: async () => deps.sync.partitions(),
     searchStatus: async () => search().status(),

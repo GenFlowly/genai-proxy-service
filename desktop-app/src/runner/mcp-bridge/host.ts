@@ -232,6 +232,8 @@ export class McpHost {
   readonly skipped: LeftOut[] = [];
   private readonly served: Served[] = [];
   private readonly clients: Client[] = [];
+  /** Aborted as the host closes: a connection to a connector that is open, or still being made, ends, and a question about one closes. */
+  private readonly closing = new AbortController();
   /** The calls this run made to the connectors it holds, for the bridge's limit. */
   private connectorCalls = 0;
   /** Questions waiting on the person; closing answers them with a refusal. */
@@ -381,7 +383,9 @@ export class McpHost {
    * most once a run.
    */
   private async heldConnector(name: string, connector: StoredConnector) {
-    const { held, remote, fetch, addressGate, partition } = this.options.connectors!;
+    const { held, fetch, addressGate, partition } = this.options.connectors!;
+    const remote: RemoteOptions = { ...this.options.connectors!.remote, signal: this.closing.signal };
+    const ended = this.options.signal ? AbortSignal.any([this.options.signal, this.closing.signal]) : this.closing.signal;
     const { log } = this.options;
     if (connector.kind === 'openapi' && !fetch) {
       this.skipped.push({ name: connector.label, reason: "this Mac app can't call it yet" });
@@ -392,7 +396,7 @@ export class McpHost {
     const permit: Permit = (server) => {
       const question = `${server.origin} ${server.viaProxy}`;
       const answer = answers.get(question)
-        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', this.options.signal)
+        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', ended)
         ?? Promise.resolve(false);
       answers.set(question, answer);
       return answer;
@@ -408,7 +412,7 @@ export class McpHost {
         return null;
       }
     }
-    const timeoutMs = remote?.timeoutMs ?? MCP_TIMEOUT_MS;
+    const timeoutMs = remote.timeoutMs ?? MCP_TIMEOUT_MS;
     // The operations the cloud would offer: one it would drop is left out here too.
     const operations = connector.kind === 'openapi' ? connector.operations.filter((op): op is OperationRow => {
       try {
@@ -423,9 +427,7 @@ export class McpHost {
       opening ??= (async () => {
         const credentials = await held.credentials(connector);
         if (credentials === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
-        const client = await connectRemote(await checkServer(connector.ref, permit, remote), renderHeaders(connector.headers, credentials), remote);
-        this.clients.push(client);
-        return client;
+        return connectRemote(await checkServer(connector.ref, permit, remote), renderHeaders(connector.headers, credentials), remote);
       })().catch((error: unknown) => {
         opening = null;
         throw error;
@@ -592,6 +594,7 @@ export class McpHost {
 
   /** Stops the local servers and the sockets, and deletes the job's folder with the CLI's setup in it. */
   async close(): Promise<void> {
+    this.closing.abort();
     // A question still waiting is refused, and the refusal reaches the CLI before its socket goes.
     if (this.pendingAsks.size) {
       for (const answer of this.pendingAsks) answer(UNANSWERED);

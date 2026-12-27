@@ -43,7 +43,7 @@ describe('a dialog takes a yes only once what it asks about was seen (UA-803)', 
   });
 
   const server = { serverId: 's', name: 'S', command: 'sh', args: ['-c', 'x'], secretNames: [], changed: false, purpose: 'run' as const };
-  const address = { name: 'N', origin: 'https://nas.local', addresses: ['192.168.1.2'], credentialRef: '', viaProxy: false, changed: false, purpose: 'run' as const };
+  const address = { name: 'N', origin: 'https://nas.local', addresses: ['192.168.1.2'], credentialRef: '', viaProxy: false, internalName: false, changed: false, purpose: 'run' as const };
   const cases: [string, () => Promise<unknown>, string, unknown, keyof typeof DIALOG_SIZES][] = [
     ['a local server', () => dialogs.approveLocalServer(server), `${LOCAL_SERVER_URL}answer?answer=always`, 'always', 'localServer'],
     ['a private address', () => dialogs.approveConnectorAddress(address), `${CONNECTOR_ADDRESS_URL}answer?answer=once`, 'once', 'connectorAddress'],

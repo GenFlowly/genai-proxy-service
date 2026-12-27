@@ -2,7 +2,8 @@ import type { PrivateServer } from '../../connectors/mcpRemote';
 import type { Partition, StoredConnector } from '../../store/buildStore';
 import { JsonFile } from '../jsonFile';
 import type { LogFields } from '../log';
-import { askPerson, LOCAL_SERVER_ASK_MS, LocalServerAnswer } from './localApproval';
+import { type LocalServerAnswer, REFUSALS } from './localApproval';
+import { Questions, type QuestionsOptions } from './questions';
 
 /**
  * An MCP connector's address can come from the account, so one that leads to a private address (the
@@ -143,80 +144,109 @@ export interface AddressApprovalRequest {
   credentialRef: string;
   /** A proxy app answered for the name (PrivateServer). */
   viaProxy: boolean;
+  /** The name only means something inside a private network (PrivateServer). */
+  internalName: boolean;
   /** The address, the key or where the address leads has changed since it was allowed. */
   changed: boolean;
   purpose: AddressPurpose;
 }
 
-export interface AddressGateOptions {
+export interface AddressGateOptions extends QuestionsOptions {
   approvals: ConnectorAddressApprovals;
   ask(request: AddressApprovalRequest, signal: AbortSignal): Promise<LocalServerAnswer | null>;
   log(event: string, fields?: LogFields): void;
-  askMs?: number;
-  /** Whether someone is at this Mac to answer; when nobody is, an address not allowed always is refused at once. */
-  attended?: () => boolean;
+}
+
+/** Whom something was allowed or refused for: the connector, null while it is being added, at the address it had. */
+interface AddressSubject {
+  partition: Partition;
+  connectorId: string | null;
+  address: ApprovedAddress;
 }
 
 /**
  * Decides whether a connector may reach a server at a private address, the way LocalServerGate
  * decides whether a local server may start. It is asked only where the connector is used or added
  * on this Mac (checkServer's `permit`), never by sync. Allow once holds for the run or the discovery
- * that asked; for an agent the engine runs, until the app quits.
+ * that asked; for an agent the engine runs, until the app quits, as a refusal holds for
+ * REFUSED_FOR_MS.
  */
 export class ConnectorAddressGate {
-  private readonly pending = new Map<string, Promise<boolean>>();
-  private readonly forSession = new Set<string>();
+  private readonly questions: Questions<AddressSubject>;
+  /** What was allowed for this session: once for an agent, or always for a connector that has no id yet. */
+  private readonly forSession = new Map<string, AddressSubject>();
 
-  constructor(private readonly options: AddressGateOptions) {}
+  constructor(private readonly options: AddressGateOptions) {
+    this.questions = new Questions(options);
+  }
 
   async allow(asked: AddressAsked, purpose: AddressPurpose, signal?: AbortSignal): Promise<boolean> {
     const { approvals, log } = this.options;
-    const { partition, connectorId, viaProxy } = asked;
+    const { partition, connectorId, viaProxy, internalName } = asked;
     const address: ApprovedAddress = { origin: asked.origin, credentialRef: asked.credentialRef };
-    const fields = { connector: connectorId ?? '', purpose };
-    const state = connectorId === null ? 'new' : approvals.state(partition, connectorId, address, viaProxy);
-    if (state === 'approved') return true;
+    const subject: AddressSubject = { partition, connectorId, address };
+    const state = () => (connectorId === null ? 'new' : approvals.state(partition, connectorId, address, viaProxy));
+    const changed = state() === 'changed';
     // An address that changed is no longer allowed, whatever the answer now.
-    if (state === 'changed') approvals.forget(partition, connectorId!);
-    const key = sessionKey(purpose, partition, connectorId, address, viaProxy);
-    if ([true, false].some((allowed) => holds(allowed, viaProxy) && this.forSession.has(sessionKey(purpose, partition, connectorId, address, allowed)))) return true;
-    if (signal?.aborted) return false;
-    if (this.options.attended && !this.options.attended()) {
-      log('connector address refused', { ...fields, answer: 'nobody here' });
-      return false;
-    }
-    const open = this.pending.get(key);
-    if (open) return open;
-    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], viaProxy, changed: state === 'changed', purpose };
-    const asking = askPerson((ended) => this.options.ask(request, ended), this.options.askMs ?? LOCAL_SERVER_ASK_MS, signal)
-      .then((answer) => {
-        if (answer !== 'always' && answer !== 'once') {
-          log('connector address refused', { ...fields, answer: answer ?? 'none' });
-          return false;
-        }
+    if (changed) approvals.forget(partition, connectorId!);
+    const key = sessionKey(purpose, subject, viaProxy);
+    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], viaProxy, internalName, changed, purpose };
+    const outcome = await this.questions.put({
+      key: JSON.stringify(subject), refusalKey: purpose === 'agent' ? key : null, subject,
+      allowed: () => state() === 'approved' || [true, false].some((allowed) => holds(allowed, viaProxy) && this.forSession.has(sessionKey(purpose, subject, allowed))),
+      allow: (answer) => {
         if (answer === 'always' && connectorId !== null) approvals.approve(partition, connectorId, address, viaProxy);
         // Always, for one being added, waits for the id it gets (connected).
-        else if (purpose === 'agent' || answer === 'always') this.forSession.add(key);
-        log('connector address allowed', { ...fields, always: answer === 'always' });
-        return true;
-      })
-      .finally(() => this.pending.delete(key));
-    this.pending.set(key, asking);
-    return asking;
+        else if (purpose === 'agent' || answer === 'always') this.forSession.set(key, subject);
+      },
+      ask: (ended) => this.options.ask(request, ended),
+    }, signal);
+    if (outcome === 'already') return true;
+    const fields = { connector: connectorId ?? '', purpose };
+    if (outcome !== 'always' && outcome !== 'once') {
+      log('connector address refused', { ...fields, answer: REFUSALS[outcome ?? 'none'] });
+      return false;
+    }
+    log('connector address allowed', { ...fields, always: outcome === 'always' });
+    return true;
   }
 
   /** The person added a connector here: what they always allowed while adding it is now this connector's. */
   connected(partition: Partition, connector: Pick<StoredConnector, 'id' | 'ref' | 'credentialRef'>): void {
     const address = addressOf(connector);
     if (!address) return;
-    const allowed = [false, true].filter((viaProxy) => this.forSession.delete(sessionKey('connect', partition, null, address, viaProxy)));
+    const allowed = [false, true].filter((viaProxy) => this.forSession.delete(sessionKey('connect', { partition, connectorId: null, address }, viaProxy)));
     if (allowed.length) this.options.approvals.approve(partition, connector.id, address, allowed[0]);
   }
 
-  forget(partition: Partition, connectorId: string): void {
-    this.options.approvals.forget(partition, connectorId);
+  /** The connector is gone, or the person took "Always allow" back: nothing of what was allowed or refused for it holds, and its dialog closes. */
+  forget(partition: Partition, connectorId: string): boolean {
+    this.drop((subject) => subject.partition === partition && subject.connectorId === connectorId);
+    return this.options.approvals.forget(partition, connectorId);
+  }
+
+  /** The account's data left this Mac. */
+  forgetPartition(partition: Partition): void {
+    this.drop((subject) => subject.partition === partition);
+    this.options.approvals.forgetPartition(partition);
+  }
+
+  /** The partition's connectors were written by a sync: what holds for one that is gone, or whose address or key changed, is forgotten. One that comes back is asked about again. */
+  prune(partition: Partition, connector: (id: string) => Pick<StoredConnector, 'ref' | 'credentialRef'> | null): void {
+    this.drop((subject) => {
+      if (subject.partition !== partition || subject.connectorId === null) return false;
+      const now = connector(subject.connectorId);
+      const address = now && addressOf(now);
+      return !address || !same(address, subject.address);
+    });
+    this.options.approvals.prune(partition, connector);
+  }
+
+  private drop(gone: (subject: AddressSubject) => boolean): void {
+    this.questions.forget(gone);
+    for (const [key, subject] of this.forSession) if (gone(subject)) this.forSession.delete(key);
   }
 }
 
-const sessionKey = (purpose: AddressPurpose, partition: Partition, connectorId: string | null, address: ApprovedAddress, viaProxy: boolean) =>
+const sessionKey = (purpose: AddressPurpose, { partition, connectorId, address }: AddressSubject, viaProxy: boolean) =>
   JSON.stringify([purpose, partition, connectorId, address.origin, address.credentialRef, viaProxy]);

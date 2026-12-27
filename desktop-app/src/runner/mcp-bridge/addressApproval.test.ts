@@ -3,9 +3,10 @@ import os from 'os';
 import path from 'path';
 import { AddressApprovalRequest, AddressAsked, ConnectorAddressApprovals, ConnectorAddressGate } from './addressApproval';
 import type { LocalServerAnswer } from './localApproval';
+import { REFUSED_FOR_MS } from './questions';
 
 const ORIGIN = 'https://nas.local:8443';
-const NAS: AddressAsked = { partition: 'local', connectorId: 'nas', name: 'NAS', origin: ORIGIN, addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', viaProxy: false };
+const NAS: AddressAsked = { partition: 'local', connectorId: 'nas', name: 'NAS', origin: ORIGIN, addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', viaProxy: false, internalName: false };
 const ADDRESS = { origin: ORIGIN, credentialRef: 'NAS_KEY' };
 
 function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = true) {
@@ -15,8 +16,9 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
   const asked: AddressApprovalRequest[] = [];
   const signals: AbortSignal[] = [];
   const log = jest.fn();
+  const clock = { now: 0 };
   const gate = new ConnectorAddressGate({
-    approvals, log, askMs: 200, attended: () => attended,
+    approvals, log, askMs: 200, attended: () => attended, now: () => clock.now,
     ask: (request, signal) => {
       asked.push(request);
       signals.push(signal);
@@ -24,8 +26,11 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
       return answer === 'hang' ? new Promise(() => undefined) : Promise.resolve(answer);
     },
   });
-  return { file, approvals, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { clock, file, approvals, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
+
+type Setup = ReturnType<typeof setup>;
+const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('the private addresses allowed on this Mac (UA-801)', () => {
   let t: ReturnType<typeof setup>;
@@ -80,7 +85,7 @@ describe('the connector address gate (UA-801)', () => {
   it('asks with the exact address, where it leads and the key; Deny, no answer and a closed job are refusals', async () => {
     t = setup(['deny', 'hang', 'hang']);
     expect(await t.gate.allow(NAS, 'run')).toBe(false);
-    expect(t.asked).toEqual([{ name: 'NAS', origin: ORIGIN, addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', viaProxy: false, changed: false, purpose: 'run' }]);
+    expect(t.asked).toEqual([{ name: 'NAS', origin: ORIGIN, addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', viaProxy: false, internalName: false, changed: false, purpose: 'run' }]);
     expect(await t.gate.allow(NAS, 'run')).toBe(false);
     expect(t.signals[1].aborted).toBe(true);
     const ended = new AbortController();
@@ -182,9 +187,118 @@ describe('the connector address gate (UA-801)', () => {
     expect([t.approvals.state('local', 'nas', ADDRESS, true), t.approvals.state('local', 'nas', ADDRESS)]).toEqual(['approved', 'changed']);
   });
 
-  it('two uses at once share one dialog', async () => {
-    t = setup(['always']);
-    expect(await Promise.all([t.gate.allow(NAS, 'agent'), t.gate.allow(NAS, 'agent')])).toEqual([true, true]);
+  it('uses at once wait for each other: an Always, or an agent allowed once, is asked about once', async () => {
+    t = setup(['always', 'once', 'deny']);
+    expect(await Promise.all([t.gate.allow(NAS, 'agent'), t.gate.allow(NAS, 'run'), t.gate.allow(NAS, 'agent')])).toEqual([true, true, true]);
     expect(t.asked).toHaveLength(1);
+    const other = { ...NAS, connectorId: 'other' };
+    expect(await Promise.all([t.gate.allow(other, 'agent'), t.gate.allow(other, 'agent')])).toEqual([true, true]);
+    expect(t.asked).toHaveLength(2);
+    const third = { ...NAS, connectorId: 'third' };
+    expect(await Promise.all([t.gate.allow(third, 'agent'), t.gate.allow(third, 'agent')])).toEqual([false, false]);
+    expect(t.asked).toHaveLength(3);
+  });
+
+  it('each run has a dialog and an answer of its own: stopping one refuses only that one, and Allow once is not for the other', async () => {
+    t = setup(['hang', 'once', 'deny']);
+    const stopped = new AbortController();
+    const first = t.gate.allow(NAS, 'run', stopped.signal);
+    const others = [t.gate.allow(NAS, 'run', new AbortController().signal), t.gate.allow(NAS, 'run')];
+    await turn();
+    expect(t.asked).toHaveLength(1);
+    stopped.abort();
+    expect([await first, await others[0], await others[1]]).toEqual([false, true, false]);
+    expect(t.signals.map((signal) => signal.aborted)).toEqual([true, false, false]);
+  });
+
+  it("an agent that was allowed or refused has its answer at once, whatever dialog a run has open", async () => {
+    t = setup(['once', 'deny', 'hang', 'hang']);
+    const other = { ...NAS, connectorId: 'other' };
+    expect([await t.gate.allow(NAS, 'agent'), await t.gate.allow(other, 'agent')]).toEqual([true, false]);
+    const stopped = new AbortController();
+    const runs = [t.gate.allow(NAS, 'run', stopped.signal), t.gate.allow(other, 'run', stopped.signal)];
+    await turn();
+    let answered: boolean[] = [];
+    void Promise.all([t.gate.allow(NAS, 'agent'), t.gate.allow(other, 'agent')]).then((all) => { answered = all; });
+    await turn();
+    expect(answered).toEqual([true, false]);
+    expect(t.asked).toHaveLength(4);
+    stopped.abort();
+    expect(await Promise.all(runs)).toEqual([false, false]);
+  });
+
+  it("an agent's refusal holds for a while, for that connector at that address; a run, and the person adding it, ask for themselves", async () => {
+    t = setup(['deny', 'once', 'deny', 'once']);
+    expect(await t.gate.allow(NAS, 'agent')).toBe(false);
+    t.clock.now = REFUSED_FOR_MS - 1;
+    for (let i = 0; i < 3; i++) expect(await t.gate.allow(NAS, 'agent')).toBe(false);
+    expect(t.asked).toHaveLength(1);
+    expect(t.log).toHaveBeenLastCalledWith('connector address refused', { connector: 'nas', purpose: 'agent', answer: 'refused before' });
+    expect(await t.gate.allow(NAS, 'run')).toBe(true);
+    expect(await t.gate.allow({ ...NAS, connectorId: 'other' }, 'agent')).toBe(false);
+    expect(t.asked).toHaveLength(3);
+    t.clock.now = REFUSED_FOR_MS;
+    expect(await t.gate.allow(NAS, 'agent')).toBe(true);
+  });
+
+  it.each([
+    ['the connector is removed', (t: Setup) => void t.gate.forget('local', 'nas')],
+    ['the account it is of leaves this Mac', (t: Setup) => t.gate.forgetPartition('local')],
+    ['a sync no longer has it', (t: Setup) => t.gate.prune('local', () => null)],
+    ['a sync leads it elsewhere', (t: Setup) => t.gate.prune('local', () => ({ ref: 'https://10.0.0.9/mcp', credentialRef: 'NAS_KEY' }))],
+    ['a sync gives it another key', (t: Setup) => t.gate.prune('local', () => ({ ref: `${ORIGIN}/mcp`, credentialRef: 'STRIPE_KEY' }))],
+  ])('what an agent was allowed or refused, and an open question, end when %s', async (_what, end) => {
+    t = setup(['once', 'deny', 'hang', 'deny']);
+    expect(await t.gate.allow(NAS, 'agent')).toBe(true);
+    end(t);
+    expect(await t.gate.allow(NAS, 'agent')).toBe(false);
+    end(t);
+    const asking = [t.gate.allow(NAS, 'agent'), t.gate.allow(NAS, 'run')];
+    await turn();
+    expect(t.asked).toHaveLength(3);
+    end(t);
+    expect(await Promise.all(asking)).toEqual([false, false]);
+    expect(t.asked[2].purpose).toBe('agent');
+    expect(t.signals[2].aborted).toBe(true);
+    expect(t.asked).toHaveLength(3);
+    expect(t.approvals.list('local')).toEqual([]);
+  });
+
+  it('those of any other connector or account, and of one a sync left as it was, stay', async () => {
+    t = setup(['once', 'once', 'once', 'deny']);
+    const all = [NAS, { ...NAS, connectorId: 'other' }, { ...NAS, partition: 'cus_1' }];
+    for (const one of all) expect(await t.gate.allow(one, 'agent')).toBe(true);
+    t.gate.prune('local', (id) => (id === 'nas' ? { ref: `${ORIGIN}/mcp`, credentialRef: 'NAS_KEY' } : null));
+    t.gate.forget('local', 'third');
+    t.gate.forgetPartition('cus_2');
+    expect([await t.gate.allow(all[0], 'agent'), await t.gate.allow(all[2], 'agent')]).toEqual([true, true]);
+    expect(t.asked).toHaveLength(3);
+    expect(await t.gate.allow(all[1], 'agent')).toBe(false);
+  });
+
+  it('a dialog answered as its connector is removed leaves nothing allowed, however close the two are', async () => {
+    let answer: (given: LocalServerAnswer) => void = () => undefined;
+    t = setup();
+    const gate = new ConnectorAddressGate({ approvals: t.approvals, log: t.log, ask: () => new Promise((resolve) => (answer = resolve)) });
+    for (let ticks = 0; ticks < 12; ticks++) {
+      const asking = gate.allow(NAS, 'agent');
+      await turn();
+      answer('always');
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      gate.forget('local', 'nas');
+      await asking;
+      expect([ticks, t.approvals.list('local')]).toEqual([ticks, []]);
+    }
+  });
+
+  it('the log says which connector and what was answered, never the address, its IP addresses, the key or the name', async () => {
+    t = setup(['always', 'deny', 'once', 'deny']);
+    await t.gate.allow(NAS, 'run');
+    await t.gate.allow({ ...NAS, origin: 'https://nas2.local' }, 'agent');
+    await t.gate.allow({ ...NAS, origin: 'https://nas2.local' }, 'agent');
+    await t.gate.allow({ ...NAS, connectorId: null }, 'connect');
+    await t.gate.allow({ ...NAS, connectorId: null, viaProxy: true, addresses: ['198.18.0.5'] }, 'connect');
+    expect(t.log).toHaveBeenCalledTimes(5);
+    expect(JSON.stringify(t.log.mock.calls)).not.toMatch(/local|192\.168|198\.18|https|NAS/);
   });
 });

@@ -1,8 +1,9 @@
 import http from 'http';
 import https from 'https';
 import type net from 'net';
-import { ConnectorCallError } from '../connectors/mcpRemote';
-import { pinnedLookup } from '../connectors/pinned';
+import type { Readable } from 'stream';
+import { ConnectorCallError, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
+import { pinnedLookup, readAnswer } from '../connectors/pinned';
 import type { LogFields } from '../runner/log';
 import { type CredentialMap, STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
@@ -210,6 +211,8 @@ export class VendorGateway {
   /** `/vendor/...` on the host socket. */
   async handle(req: http.IncomingMessage, res: http.ServerResponse, partition: string, vendor: string, rest: string, query: string): Promise<void> {
     const started = Date.now();
+    let gone = false;
+    res.once('close', () => { gone = true; });
     let routed: Routed;
     try {
       routed = await this.route(req, partition, vendor, rest, query);
@@ -218,6 +221,8 @@ export class VendorGateway {
       req.resume();
       return;
     }
+    // Finding the key, or the person's answer to a question, can take longer than the sidecar waits: a call nobody waits for isn't made.
+    if (gone) return;
     const { url, headers, secrets, addresses } = routed;
     let sent = 0;
     let received = 0;
@@ -226,22 +231,35 @@ export class VendorGateway {
     const upstream = transport.request(url, {
       method: req.method,
       headers,
-      ...(url.protocol === 'https:' && { agent: this.agent }),
-      ...(addresses && { lookup: pinnedLookup(addresses, this.options.dial) }),
+      // A connector's call has a connection of its own: a pooled one may lead to an address that was checked for another connector.
+      ...(addresses ? { agent: false, lookup: pinnedLookup(addresses, this.options.dial), ...(this.options.ca && { ca: this.options.ca }) } : url.protocol === 'https:' && { agent: this.agent }),
       timeout: this.options.timeoutMs ?? 10 * 60_000,
     }, (answer) => {
       const status = answer.statusCode ?? 502;
       const outHeaders = this.answerHeaders(answer.headers);
+      let body: Readable = answer;
+      if (addresses) {
+        // A connector's server is not one of ours to trust: its answer has a size limit, compressed or not.
+        try {
+          const read = readAnswer(answer, MAX_ANSWER_BYTES);
+          body = read.body;
+          if (read.decoded) for (const name of ['content-encoding', 'content-length']) delete outHeaders[name];
+        } catch (error) {
+          answer.destroy();
+          this.refuse(res, vendor, req.method ?? '', error, started);
+          return;
+        }
+      }
       const done = () => this.logCall(routed, req.method ?? '', status, started, sent, received);
       if (status >= 400) {
         const chunks: Buffer[] = [];
         let size = 0;
-        answer.on('data', (chunk: Buffer) => {
+        body.on('data', (chunk: Buffer) => {
           received += chunk.length;
           size += chunk.length;
           if (size <= MAX_ERROR_BODY) chunks.push(chunk);
         });
-        answer.on('end', () => {
+        body.on('end', () => {
           const text = size <= MAX_ERROR_BODY ? scrubbed(Buffer.concat(chunks).toString('utf8'), secrets) : JSON.stringify({ error: { message: 'The vendor\'s error was too long to pass on.' } });
           delete outHeaders['content-length'];
           delete outHeaders['content-encoding'];
@@ -249,15 +267,15 @@ export class VendorGateway {
           res.end(text);
           done();
         });
-        answer.on('error', () => res.destroy());
+        body.on('error', () => res.destroy());
         return;
       }
       res.writeHead(status, outHeaders);
       res.flushHeaders();
-      answer.on('data', (chunk: Buffer) => { received += chunk.length; });
-      answer.pipe(res);
-      answer.on('end', done);
-      answer.on('error', () => res.destroy());
+      body.on('data', (chunk: Buffer) => { received += chunk.length; });
+      body.pipe(res);
+      body.on('end', done);
+      body.on('error', () => res.destroy());
     });
     upstream.on('timeout', () => upstream.destroy(new Error('the vendor timed out')));
     upstream.on('error', (error: NodeJS.ErrnoException) => {

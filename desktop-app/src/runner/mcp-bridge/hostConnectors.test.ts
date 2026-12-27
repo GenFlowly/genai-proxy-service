@@ -18,6 +18,7 @@ import type { JobMcpServer } from '../job';
 import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
 import { importOperations, previewSpec } from '../../connectors/openapi';
 import { fakeFetch, lookup } from '../../../test/connectors/fakeNetwork';
+import { ConnectorAddressGate } from './addressApproval';
 import { leftOutText, McpHost, McpHostOptions } from './host';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -181,11 +182,24 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
   const hosts: McpHost[] = [];
   const clients: Client[] = [];
   let dropping = false;
+  /** While `stalling`, the server takes a request and never answers; its connections are in `stalled` until they close. */
+  let stalling = false;
+  const stalled = new Set<object>();
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 300 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(check()).toBe(true);
+  };
   beforeEach(async () => {
     dropping = false;
+    stalling = false;
     nas = await startPrivateMcp({ token: decoys.token, intercept: (req) => {
       if (dropping) req.socket.destroy();
-      return dropping;
+      if (stalling) {
+        const { socket } = req;
+        stalled.add(socket);
+        socket.on('close', () => stalled.delete(socket));
+      }
+      return dropping || stalling;
     } });
   });
   afterEach(async () => {
@@ -222,7 +236,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     const gate = addressGate(['always', 'deny']);
     await withNas(gate);
     const host = await start();
-    expect(gate.asked).toEqual([{ name: 'NAS', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, changed: false, purpose: 'run' }]);
+    expect(gate.asked).toEqual([{ name: 'NAS', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, internalName: true, changed: false, purpose: 'run' }]);
     expect(nas.headers).toEqual([]);
     expect(await call(host, 'hello')).toEqual([false, 'hello']);
     expect(await call(await start(), 'again')).toEqual([false, 'again']);
@@ -259,6 +273,74 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     expect(gate.asked).toHaveLength(1);
     expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
     expect(gate.asked).toHaveLength(2);
+  });
+
+  it('a run that stops, or its host closing, closes its dialog and refuses no other run', async () => {
+    const gate = addressGate(['once']);
+    await withNas(gate);
+    const signals: AbortSignal[] = [];
+    const answers: ((answer: 'once') => void)[] = [];
+    const slow = new ConnectorAddressGate({ approvals: gate.approvals, log: () => undefined, ask: (_request, signal) => new Promise((resolve) => { signals.push(signal); answers.push(resolve); }) });
+    t.options.connectors!.addressGate = slow;
+    const stopped = new AbortController();
+    const first = McpHost.start({ ...t.options, signal: stopped.signal });
+    const second = start();
+    await until(() => answers.length === 1);
+    stopped.abort();
+    const left = await first;
+    hosts.push(left);
+    expect([left.servers, signals[0].aborted]).toEqual([[], true]);
+    await until(() => answers.length === 2);
+    answers[1]('once');
+    expect(await call(await second, 'mine')).toEqual([false, 'mine']);
+  });
+
+  it('closing the host ends a call to a server that stalls', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate);
+    const host = await start();
+    stalling = true;
+    const calling = call(host, 'x').catch(() => 'gone');
+    await until(() => stalled.size > 0);
+    await host.close();
+    await calling;
+    await until(() => stalled.size === 0);
+  });
+
+  it('opens nothing after an approval that came when the host had closed', async () => {
+    await withNas(null);
+    const waiting: ((allowed: boolean) => void)[] = [];
+    let first = true;
+    // Allowed as the run starts through a proxy app; the name then leads into the network, which is asked about anew.
+    t.options.connectors!.addressGate = { allow: () => (first ? Promise.resolve(!(first = false)) : new Promise((resolve) => waiting.push(resolve))) };
+    nas.resolvesTo(['198.18.0.5']);
+    const host = await start();
+    nas.resolvesTo([NAS_ADDRESS]);
+    const calling = call(host, 'x').catch(() => 'gone');
+    await until(() => waiting.length === 1);
+    await host.close();
+    waiting[0](true);
+    await calling;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('says in no log line where the server is, whatever went wrong there', async () => {
+    const lines: string[] = [];
+    const gate = addressGate(['always']);
+    await withNas(gate);
+    t.options.log = (event, fields) => void lines.push(`${event} ${JSON.stringify(fields ?? {})}`);
+    const host = await start();
+    await call(host, 'x');
+    dropping = true;
+    await call(host, 'lost');
+    dropping = false;
+    nas.resolvesTo(['169.254.169.254']);
+    await call(host, 'y');
+    await call(host, 'z');
+    await start();
+    expect(lines.length).toBeGreaterThan(3);
+    expect(lines.join('\n')).not.toMatch(/arpa|192\.168|169\.254|https|NAS_KEY/);
   });
 
   it('asks again when the address changed since, saying so, and what was allowed before is gone', async () => {
@@ -301,7 +383,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     // The proxy off and the name on the person's own network: that was not what they allowed.
     nas.resolvesTo([NAS_ADDRESS]);
     expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
-    expect(gate.asked[1]).toMatchObject({ addresses: [NAS_ADDRESS], viaProxy: false, changed: true });
+    expect(gate.asked[1]).toMatchObject({ addresses: [NAS_ADDRESS], viaProxy: false, internalName: true, changed: true });
   });
 
   it('allowed once through a proxy app, a run asks again when the name then leads into the network', async () => {

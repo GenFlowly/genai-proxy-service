@@ -274,7 +274,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       const calls: unknown[] = [];
       const half = vaultHalf({
         keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
-        addressGate: { connected: (partition, connector) => calls.push(['connected', partition, connector]), forget: (partition, id) => calls.push(['forget', partition, id]) },
+        addressGate: { connected: (partition, connector) => calls.push(['connected', partition, connector]), forget: (partition, id) => calls.push(['forget', partition, id]) > 0 },
       });
       const request = (method: string, target: string) => ({ method, path: target, headers: new Headers(), partition: 'cus_1' }) as unknown as Parameters<typeof half.before>[0];
       const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
