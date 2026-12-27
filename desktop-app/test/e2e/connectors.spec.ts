@@ -227,7 +227,7 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     expect([remote.headers, remote.calls]).toEqual([[], []]);
 
     expect(await turn(async (dialog) => {
-      await screenshot(app, path.join(screenshotsDir(test.info()), 'mac-e2e-connector-key-dialog.png'));
+      await dialog.screenshot({ path: path.join(screenshotsDir(test.info()), 'mac-e2e-connector-key-dialog.png') });
       await readToEnd(dialog);
       await dialog.getByRole('button', { name: 'Always allow' }).click();
     })).not.toContain('left out');
