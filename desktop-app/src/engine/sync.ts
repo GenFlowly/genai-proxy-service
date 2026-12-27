@@ -3,7 +3,7 @@ import type { LogFields } from '../runner/log';
 import type { Account, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { AttachableVendorKeys } from '../runner/secrets';
-import { type AttachKey, type AttachOffer, confirmedReplacements, type PartitionInfo, type SyncStatus, vendorKeysToAttach } from '../sync/syncEngine';
+import { type AttachConnectors, type AttachKey, type AttachOffer, confirmedConnectorKeys, confirmedReplacements, type PartitionInfo, type SyncStatus, vendorKeysToAttach } from '../sync/syncEngine';
 import type { EngineCounts, EnginePartitions } from './partitions';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
@@ -46,8 +46,10 @@ export interface EngineSyncDeps {
   store?: Pick<import('../store/buildStore').BuildStore, 'upsertAccount' | 'account' | 'accounts' | 'attachPartition' | 'removePartition'>;
   /** Signs the account in use out before its data goes. */
   signOut?(): Promise<unknown>;
-  /** The keys this Mac holds for the local partition's connectors, for the attach offer. */
-  attachKeys?(): Promise<AttachKey[]>;
+  /** The keys this Mac holds for the local partition's connectors, for the attach offer to that account. */
+  attachKeys?(account: Partition): Promise<AttachKey[]>;
+  /** Moves them, with what they and their connectors were allowed (main/forgetting.ts). */
+  attachConnectors?: AttachConnectors;
   /** The vault's vendor keys, named in the offer after the connectors' and moved with the sidecar's rows (UA-666). */
   vendorKeys?: AttachableVendorKeys;
 }
@@ -203,10 +205,11 @@ export class EngineSync {
     const moved = await this.deps.partitions.attach(LOCAL_PARTITION, partition);
     // The sidecar moved the keys' name rows; the values follow at once (UA-666), else the account's turns find none and no key goes up.
     const keys = await this.deps.vendorKeys?.move(LOCAL_PARTITION, partition, confirmedReplacements(this.offer));
+    const connectorKeys = await this.deps.attachConnectors?.(LOCAL_PARTITION, partition, confirmedConnectorKeys(this.offer));
     this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
     const store = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
     this.offer = null;
-    this.deps.log('local data attached', { account: partition, rows: moved.rows + store.rows, ...(keys && { keys: keys.moved }) });
+    this.deps.log('local data attached', { account: partition, rows: moved.rows + store.rows, ...(keys && { keys: keys.moved }), ...(connectorKeys && { connectorKeys: connectorKeys.moved }) });
     this.emit();
     return { rows: moved.rows + store.rows };
   }
@@ -268,7 +271,7 @@ export class EngineSync {
     if (identity.mode !== 'signedIn' || identity.user.id !== user.id) return;
     const { conversations, agents, jobs, instructions, parts, connectors } = counts;
     if (conversations + agents + jobs + instructions + parts + connectors === 0) return;
-    const keys = [...await this.deps.attachKeys?.().catch(() => []) ?? [], ...vendorKeysToAttach(this.deps.vendorKeys, LOCAL_PARTITION, user.id)];
+    const keys = [...await this.deps.attachKeys?.(user.id).catch(() => []) ?? [], ...vendorKeysToAttach(this.deps.vendorKeys, LOCAL_PARTITION, user.id)];
     this.offer = { account: user, conversations, agents, jobs, instructions, parts, connectors, keys };
     this.deps.log('attach offered', { conversations, agents, jobs, instructions, parts, connectors, from: 'engine' });
     for (const listener of this.offerListeners) listener(this.offer);

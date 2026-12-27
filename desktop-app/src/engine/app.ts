@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import { ADDRESS_DENIED, checkServer, ConnectorCallError, MCP_TIMEOUT_MS, type Permit, type RemoteOptions, renderHeaders } from '../connectors/mcpRemote';
+import { ADDRESS_DENIED, ADDRESS_REFUSED, checkServer, ConnectorCallError, KEY_DENIED, MCP_TIMEOUT_MS, type Permit, type RemoteOptions, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
+import { operationOrigins } from '../connectors/origins';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -12,16 +13,16 @@ import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
-import { snapshotBuildStoreOnce } from './buildImport';
+import { buildStoreImported, snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
-import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
+import { ConnectorTarget, VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { AccountSession, EngineHost } from './hostServer';
 import { EnginePartitions, enginePartitions } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
-import { EngineItems, ItemSource } from './items';
+import { AfterLoad, EngineItems, ItemSource } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
@@ -69,6 +70,8 @@ export interface EngineAppDeps {
   stopJob(jobId: string): void;
   mcpSecrets: SecretStore;
   connectors: HeldConnectors;
+  /** Done with a partition's connectors each time they were read, once the engine has the Build store's. */
+  connectorsLoaded?: AfterLoad;
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
@@ -176,7 +179,8 @@ function testKeys(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): Secrets | nu
  * A connector the partition holds, as the gateway calls it: an MCP server at its address with its
  * headers, or an OpenAPI connector's origins. The connectors are the engine's (`items`, loaded first).
  * An MCP server may be on a private network the person allowed here; an API connector's never is, as
- * in a coding run (httpTool.ts).
+ * in a coding run (httpTool.ts). Neither gets its key sent anywhere the person didn't allow it to go,
+ * nor a key that changed since the call began (UA-663).
  */
 export async function connectorTarget(
   deps: { connectors: HeldConnectors; items: Pick<ItemSource, 'load'>; addressGate: Pick<ConnectorAddressGate, 'allow'>; remote?: RemoteOptions },
@@ -186,18 +190,22 @@ export async function connectorTarget(
   await items.load(partition);
   const held = connectors.held(partition, id);
   if (!held) return null;
-  const credentials = await connectors.credentials(held);
-  if (credentials === null) return null;
-  const permit: Permit | null = held.kind === 'mcp'
-    ? async (server) => {
-      let until = '';
-      const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
-      const allowed = await addressGate.allow(asked, 'agent', { refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
-      if (until) throw new ConnectorCallError(ADDRESS_DENIED, { address: server.origin, until });
-      return allowed;
-    }
-    : null;
-  const reach = async (origin: URL) => (await checkServer(origin.origin, permit, remote)).addresses;
+  const key = await connectors.key(held);
+  if (key === null) return null;
+  const { credentials } = key;
+  const permit: Permit = async (server) => {
+    if (held.kind !== 'mcp' && !server.isPublic) throw new ConnectorCallError(ADDRESS_REFUSED, { host: new URL(server.origin).hostname });
+    let until = '';
+    const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
+    const allowed = await addressGate.allow(asked, 'agent', { refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
+    if (until) throw new ConnectorCallError(server.isPublic ? KEY_DENIED : ADDRESS_DENIED, { address: server.origin, until });
+    return allowed;
+  };
+  const reach = async (origin: URL) => {
+    const { addresses } = await checkServer(origin.origin, permit, remote);
+    if (!key.unchanged()) throw new ConnectorCallError('MCP_NOT_CONNECTED');
+    return addresses;
+  };
   try {
     if (held.kind === 'mcp') {
       const base = new URL(held.ref);
@@ -235,6 +243,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const items = new EngineItems((request) => {
     if (!holder.supervisor) return Promise.reject(new Error('The engine is not running.'));
     return holder.supervisor.request(request);
+  }, async (partition, connectors) => {
+    // Without the Build store's rows, a partition that lists none may have some.
+    if (connectors.length || buildStoreImported(dataDir)) await deps.connectorsLoaded?.(partition, connectors);
   });
   const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
   const vault = testKeys(deps) ?? deps.vault;

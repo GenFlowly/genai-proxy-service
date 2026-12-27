@@ -2,7 +2,7 @@ import http from 'http';
 import https from 'https';
 import type net from 'net';
 import type { Readable } from 'stream';
-import { ADDRESS_DENIED, ConnectorCallError, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
+import { ADDRESS_DENIED, ConnectorCallError, KEY_DENIED, KEY_NOT_ALLOWED, keyNotAllowedText, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
 import { pinnedLookup, readAnswer } from '../connectors/pinned';
 import type { LogFields } from '../runner/log';
 import { deniedText } from '../runner/mcp-bridge/questions';
@@ -85,7 +85,7 @@ export interface ConnectorTarget {
   headers: Record<string, string>;
   /** Its credentials, for `{{credential.x}}` the sidecar leaves in a header or the query. */
   credentials: CredentialMap;
-  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801). */
+  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801) or may not get the key (UA-663). */
   reach(origin: URL): Promise<readonly string[]>;
 }
 
@@ -104,6 +104,13 @@ export interface GatewayOptions {
   dial?: (address: string) => string;
   timeoutMs?: number;
 }
+
+/** What the agent is told of a refusal it can do something about, or pass on. */
+const REFUSAL_WORDS: Readonly<Record<string, (params: Record<string, string>) => string>> = {
+  [ADDRESS_DENIED]: ({ address, until }) => deniedText(address, new Date(until)),
+  [KEY_DENIED]: ({ address, until }) => deniedText(`sending this connector's key to ${address}`, new Date(until)),
+  [KEY_NOT_ALLOWED]: ({ address }) => keyNotAllowedText(address),
+};
 
 /** The header that sends a call on the staged key (`staged`) instead of the one in use. */
 export const KEY_SLOT_HEADER = 'x-engine-key-slot';
@@ -378,7 +385,7 @@ export class VendorGateway {
       this.checkScheme(base);
       const addresses = await connector.reach(base).catch((error: unknown) => {
         if (!(error instanceof ConnectorCallError)) throw error;
-        throw new GatewayError(403, error.code, error.code === ADDRESS_DENIED ? deniedText(error.params.address, new Date(error.params.until)) : undefined);
+        throw new GatewayError(403, error.code, REFUSAL_WORDS[error.code]?.(error.params));
       });
       const url = targetUrl(base, rest, query ? `?${fillCredentials(query.replace(/^\?/, ''), connector.credentials)}` : '');
       for (const [name, value] of Object.entries(headers)) headers[name] = fillCredentials(value, connector.credentials);
@@ -440,29 +447,4 @@ export class VendorGateway {
   private logCall(routed: Routed, method: string, status: number, started: number, sent: number, received: number, code?: string): void {
     this.options.log('gateway', { vendor: this.vendorLabel(routed.vendor), method, status, ms: Date.now() - started, sent, received, ...(code && { code }) });
   }
-}
-
-/** The origins an OpenAPI connector's operations call, from each operation's request URL template. */
-export function operationOrigins(operations: readonly unknown[]): string[] {
-  const origins = new Set<string>();
-  for (const operation of operations) {
-    let request: unknown = (operation as { request?: unknown } | null)?.request;
-    if (typeof request === 'string') {
-      try {
-        request = JSON.parse(request);
-      } catch {
-        continue;
-      }
-    }
-    const template = (request as { url?: unknown } | null)?.url;
-    if (typeof template !== 'string') continue;
-    const head = template.split('{{')[0];
-    try {
-      const url = new URL(head);
-      if (url.protocol === 'https:') origins.add(url.origin);
-    } catch {
-      // A template whose origin is itself templated: not callable through the gateway.
-    }
-  }
-  return [...origins].sort();
 }

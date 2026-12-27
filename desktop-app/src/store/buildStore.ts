@@ -1741,9 +1741,9 @@ export class BuildStore {
     return row ? String(row.ref) : null;
   }
 
-  /** Whether a live connector of any partition uses the key: the vault keeps one per credentialRef for them all. */
-  credentialRefInUse(credentialRef: string): boolean {
-    return !!this.db.prepare('select 1 from build_connectors where credential_ref = ? and deleted_at is null limit 1').get(credentialRef);
+  /** Whether a live connector of the partition uses the key. */
+  credentialRefInUse(partition: Partition, credentialRef: string): boolean {
+    return !!this.db.prepare('select 1 from build_connectors where account_id = ? and credential_ref = ? and deleted_at is null limit 1').get(partition, credentialRef);
   }
 
   /** The partition's connectors the server has and whose key it hasn't: live, pushed, not refused, needing a key. */

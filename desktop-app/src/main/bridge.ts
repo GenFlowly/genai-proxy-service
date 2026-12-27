@@ -40,6 +40,8 @@ export const BRIDGE_CHANNELS = {
   agentDenials: 'unbiase:agent-denials',
   askAgain: 'unbiase:ask-again',
   forgetConnectorAddressApproval: 'unbiase:forget-connector-address-approval',
+  oldConnectorKeys: 'unbiase:old-connector-keys',
+  removeOldConnectorKeys: 'unbiase:remove-old-connector-keys',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
@@ -172,9 +174,9 @@ export interface SyncBridge {
   partitions(): PartitionInfo[] | Promise<PartitionInfo[]>;
 }
 
-/** A local server or an MCP connector no agent may use until then, since the person chose Deny for one. */
+/** A local server or a connector no agent may use until then, since the person chose Deny for one. */
 export interface AgentDenial {
-  kind: 'local' | 'mcp';
+  kind: 'local' | 'mcp' | 'openapi';
   id: string;
   until: Date;
 }
@@ -194,8 +196,10 @@ export interface SettingsBridgeDeps {
   test(server: LocalServer): Promise<TestOutcome>;
   /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
   approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): void };
-  /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes. */
-  addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): void };
+  /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes, its connector keys with it. */
+  addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): Promise<void> };
+  /** The connector keys an earlier version kept that no connector uses (UA-663), by name; a value is never read. */
+  oldKeys?: { list(): string[]; remove(name: string): Promise<boolean> };
   /** The local servers and connectors the person chose Deny for when an agent wanted one: refused unasked `until` then, or until they are asked again. */
   denials?: { list(): AgentDenial[]; askAgain(kind: AgentDenial['kind'], id: string): boolean };
   workspaces: Workspaces;
@@ -407,7 +411,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     connectorAddressApprovals: async () => deps.addresses?.list() ?? [],
     agentDenials: async () => (deps.denials?.list() ?? []).map(({ kind, id, until }) => ({ kind, id, until: until.toISOString() })),
     askAgain: async (kind, given) => {
-      if (kind !== 'local' && kind !== 'mcp') throw new Error('Not a kind of connector.');
+      if (kind !== 'local' && kind !== 'mcp' && kind !== 'openapi') throw new Error('Not a kind of connector.');
       const id = idArg(given, 'a connector');
       const dropped = deps.denials?.askAgain(kind, id) ?? false;
       deps.log('denial taken back', { kind, connector: id, dropped });
@@ -418,6 +422,24 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const forgotten = deps.addresses?.forget(id) ?? false;
       deps.log('connector address approval removed', { connector: id, forgotten });
       return forgotten;
+    },
+    oldConnectorKeys: async () => deps.oldKeys?.list() ?? [],
+    // The ones the page showed and no other: one that came up since is not what the person said yes to.
+    removeOldConnectorKeys: async (given) => {
+      if (!Array.isArray(given) || !given.length || !given.every((name): name is string => typeof name === 'string')) throw new Error('Not a list of keys.');
+      const kept = new Set(deps.oldKeys?.list() ?? []);
+      const names = [...new Set(given)].filter((name) => kept.has(name));
+      if (!names.length) return 0;
+      await confirmed({
+        title: 'Remove the old connector keys from this Mac?',
+        message: "An earlier version of this app kept them, and no connector on this Mac uses them. They are deleted from this Mac's Keychain and can't be brought back.",
+        details: names,
+        action: 'Remove',
+      }, 'old connector keys removal', { keys: names.length });
+      let removed = 0;
+      for (const name of names) if (await deps.oldKeys!.remove(name)) removed += 1;
+      deps.log('old connector keys removed', { keys: removed });
+      return removed;
     },
     folders: async () => deps.workspaces.list().map((w) => ({ ...w, exists: deps.folderExists(w.folder) })),
     changeFolder: async (workspaceName) => {
@@ -637,7 +659,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
         }, 'account data removal', { account: id });
       }
       await deps.sync.removeAccountData(id);
-      deps.addresses?.forgetPartition(id);
+      await deps.addresses?.forgetPartition(id);
       await pruneServerApprovals().catch(() => undefined);
     },
     partitions: async () => deps.sync.partitions(),
@@ -796,6 +818,8 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   localServerApprovals: [SETTINGS_ROUTE],
   forgetConnectorAddressApproval: [SETTINGS_ROUTE],
   connectorAddressApprovals: [SETTINGS_ROUTE],
+  oldConnectorKeys: [SETTINGS_ROUTE],
+  removeOldConnectorKeys: [SETTINGS_ROUTE],
   agentDenials: [SETTINGS_ROUTE],
   askAgain: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],

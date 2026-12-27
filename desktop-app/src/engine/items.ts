@@ -25,6 +25,8 @@ export type SavedPreference = Pick<CodingPreference, 'scope' | 'id' | 'level' | 
 export interface ItemSource {
   load(partition: Partition): Promise<void>;
   connector(partition: Partition, id: string): StoredConnector | null;
+  /** The partition's remote connectors. */
+  connectors(partition: Partition): StoredConnector[];
   localServer(partition: Partition, id: string): LocalMcpServer | null;
   localServers(partition: Partition): LocalMcpServer[];
   preference(partition: Partition, scope: CodingScope, id: string): Pick<CodingPreference, 'level' | 'mcpServers'> | null;
@@ -35,13 +37,17 @@ export interface ItemSource {
   memory(partition: Partition, id: string): Promise<RecalledMemory | null>;
 }
 
+/** What is done with a partition's connectors as they were read, before whoever loaded them goes on. */
+export type AfterLoad = (partition: Partition, connectors: readonly StoredConnector[]) => Promise<void>;
+
 /** The Build store as an item source: nothing to load, and no memories. */
-export function storeItems(store: BuildStore): ItemSource {
+export function storeItems(store: BuildStore, afterLoad?: AfterLoad): ItemSource {
   return {
     memories: async () => [],
     memory: async () => null,
-    load: async () => undefined,
+    load: async (partition) => { await afterLoad?.(partition, store.connectors(partition)); },
     connector: (partition, id) => store.connector(partition, id),
+    connectors: (partition) => store.connectors(partition),
     localServer: (partition, id) => store.localServer(partition, id),
     localServers: (partition) => store.localServers(partition),
     preference: (partition, scope, id) => store.preference(partition, scope, id),
@@ -60,6 +66,7 @@ export class SwitchedItems implements ItemSource {
 
   load(partition: Partition): Promise<void> { return this.current.load(partition); }
   connector(partition: Partition, id: string): StoredConnector | null { return this.current.connector(partition, id); }
+  connectors(partition: Partition): StoredConnector[] { return this.current.connectors(partition); }
   localServer(partition: Partition, id: string): LocalMcpServer | null { return this.current.localServer(partition, id); }
   localServers(partition: Partition): LocalMcpServer[] { return this.current.localServers(partition); }
   preference(partition: Partition, scope: CodingScope, id: string) { return this.current.preference(partition, scope, id); }
@@ -158,7 +165,7 @@ export class EngineItems implements ItemSource {
   private readonly snapshots = new Map<Partition, Snapshot>();
   private readonly loading = new Map<Partition, Promise<void>>();
 
-  constructor(private readonly request: (request: EngineRequest) => Promise<EngineReply>) {}
+  constructor(private readonly request: (request: EngineRequest) => Promise<EngineReply>, private readonly afterLoad?: AfterLoad) {}
 
   private headers(partition: Partition, json = false): Record<string, string> {
     const identity = partition === LOCAL_PARTITION ? { mode: 'local', partition, user: null } : { mode: 'cached', partition, user: null };
@@ -186,6 +193,7 @@ export class EngineItems implements ItemSource {
           preferences: new Map(rows(preferences.preferences).filter((p) => isString(p.scope) && isString(p.id) && isString(p.level))
             .map((p) => [`${p.scope}#${p.id}`, { level: p.level as string, mcpServers: refsOf(p.mcpServers) }])),
         });
+        await this.afterLoad?.(partition, this.connectors(partition));
       } catch {
         // The sidecar is restarting: the runs read what was loaded last.
       } finally {
@@ -209,7 +217,7 @@ export class EngineItems implements ItemSource {
     return this.snapshots.has(partition);
   }
 
-  /** The partition's remote connectors as last loaded, for the connector keys' upload. */
+  /** The partition's remote connectors as last loaded. */
   connectors(partition: Partition): StoredConnector[] {
     return [...this.snapshot(partition).connectors.values()];
   }

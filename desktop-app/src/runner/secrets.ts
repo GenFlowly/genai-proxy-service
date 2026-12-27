@@ -23,13 +23,15 @@ export function keychainOnly(encryptor: Encryptor, mockKeychain: boolean): Encry
 
 /**
  * Who a secret belongs to (UA-463): `mcp` for local MCP servers' secrets, keyed "<server id>/<NAME>";
- * `app` for the app's own, keyed by name (appSecrets.ts); `connector` for remote connectors' keys,
- * keyed by credentialRef, each the JSON credential map (P-UA-41); `llm`, `embedding`, `vectordb` and
- * `search` for the vendor keys the engine's gateway injects (I-9 rule 2), keyed "<partition>/<vendor>".
+ * `app` for the app's own, keyed by name (appSecrets.ts); `connector-key` for remote connectors' keys,
+ * keyed "<partition>/<credentialRef>", each the JSON credential map (connectors/keys.ts); `connector`
+ * for the same by credentialRef alone, as versions before UA-663 kept them for every account at once,
+ * and for a built-in tool's key; `llm`, `embedding`, `vectordb` and `search` for the vendor keys the
+ * engine's gateway injects (I-9 rule 2), keyed "<partition>/<vendor>".
  */
-export type SecretNamespace = 'mcp' | 'app' | 'connector' | VendorKeyNamespace;
+export type SecretNamespace = 'mcp' | 'app' | 'connector' | 'connector-key' | VendorKeyNamespace;
 export type VendorKeyNamespace = 'llm' | 'embedding' | 'vectordb' | 'search';
-export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector', 'llm', 'embedding', 'vectordb', 'search'];
+export const SECRET_NAMESPACES: readonly SecretNamespace[] = ['mcp', 'app', 'connector', 'connector-key', 'llm', 'embedding', 'vectordb', 'search'];
 
 /** The one file every secret the app keeps lives in, in its profile. */
 export const SECRETS_FILE = 'secrets.json';
@@ -215,43 +217,6 @@ export function mcpSecretNames(vault: Secrets): SecretNames {
 
 /** A remote connector's credential map: key name to value, as `{{credential.<key>}}` reads it. */
 export type CredentialMap = Record<string, string>;
-
-/**
- * The `connector` namespace (P-UA-41): a remote connector's key, by its credentialRef, kept as the
- * JSON credential map. Only the facade's tool-credential routes write one and only the app's own
- * connector calls read one; neither a page nor a CLI ever gets a value.
- */
-export interface ConnectorKeys {
-  /** The map, or null when none is kept or it can't be read. */
-  get(credentialRef: string): Promise<CredentialMap | null>;
-  /** Whether one is kept, without reading it. */
-  has(credentialRef: string): boolean;
-  /** The credentialRefs kept. */
-  refs(): string[];
-  set(credentialRef: string, credentials: CredentialMap): Promise<void>;
-  delete(credentialRef: string): Promise<void>;
-}
-
-/** The `connector` namespace of a vault. */
-export function connectorKeys(vault: Secrets): ConnectorKeys {
-  return {
-    get: async (credentialRef) => {
-      const text = await vault.get('connector', credentialRef);
-      if (text === null) return null;
-      try {
-        const parsed: unknown = JSON.parse(text);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-        return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'));
-      } catch {
-        return null;
-      }
-    },
-    has: (credentialRef) => vault.names('connector').includes(credentialRef),
-    refs: () => vault.names('connector'),
-    set: (credentialRef, credentials) => vault.set('connector', credentialRef, JSON.stringify(credentials)),
-    delete: (credentialRef) => vault.delete('connector', credentialRef),
-  };
-}
 
 /**
  * The vendor keys (I-9 rule 2): one per partition and vendor in each namespace. Only the engine's

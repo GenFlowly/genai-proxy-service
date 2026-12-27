@@ -1,8 +1,7 @@
-import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type KeyUser, mayLeave } from '../connectors/keys';
 import { isSealingKey, seal, type SealingKey } from '../connectors/sealing';
 import type { ApiReply } from '../runner/api';
 import type { LogFields } from '../runner/log';
-import type { ConnectorKeys } from '../runner/secrets';
 import type { SyncClient } from './syncClient';
 import { SYNC_CODES, SyncError } from './syncError';
 
@@ -11,16 +10,15 @@ const KEY_AUTH_TYPE = 'api_key';
 /** The cloud's answer to a key sealed with a sealing key that isn't the current one: seal it again with the new one. */
 const KEY_SEALING_KEY_CHANGED = 'KEY_SEALING_KEY_CHANGED';
 
-/** A connector of the account as the uploader needs it: the key it uses, and whether the cloud already holds that key. */
-export interface KeyedConnector {
-  credentialRef: string;
-  inCloud: boolean;
+/** A connector of the account as the uploader needs it: the key it uses and where it takes it, and whether the key is due (the server has the connector, and no key for it). */
+export interface KeyedConnector extends KeyUser {
+  due: boolean;
 }
 
 export interface KeyUploaderDeps {
   client: Pick<SyncClient, 'sealingKey' | 'storeSealed'>;
-  keys: Pick<ConnectorKeys, 'get' | 'has'>;
-  /** The account's connectors that are up on the server: the Build store's, or the sidecar's while the engine runs. */
+  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo'>;
+  /** All the account's connectors: the Build store's, or the sidecar's while the engine runs. */
   connectors(partition: string): Promise<KeyedConnector[]>;
   /** The cloud took the key: the connector keeps that (the store's `inCloud`), so it isn't sent again. */
   uploaded?(partition: string, credentialRef: string): void;
@@ -36,8 +34,10 @@ const codeOf = (reply: ApiReply): string | null => (!!reply.body && typeof reply
  * connectors the cloud holds without one go up sealed here with the cloud's sealing key, bound to
  * the account and the key's name; this Mac keeps its copy. A key sealed with a key that changed is
  * sealed again once; one the cloud can't store isn't tried again this session; one the cloud can't
- * take now waits for the next run. Only the account's own connectors are looked at, so nothing of
- * a partition kept apart ("Not now") leaves, and never a built-in tool's key. The sidecar never
+ * take now waits for the next run. Only the account's own connectors and keys are looked at, so
+ * nothing of a partition kept apart ("Not now") leaves, nor a key the person didn't allow on this Mac
+ * for every address the account's connectors would take it to (UA-663), and never a built-in tool's
+ * key. The sidecar never
  * sees a key value: with the engine on this runs in Electron, after each sync run that moved the
  * settings and whenever the vault changes.
  */
@@ -57,8 +57,8 @@ export class KeyUploader {
   /** The names of the keys this Mac holds for the partition's connectors the cloud lacks one for. */
   async due(partition: string): Promise<string[]> {
     const connectors = await this.deps.connectors(partition);
-    const refs = new Set(connectors.filter((c) => !c.inCloud).map((c) => c.credentialRef));
-    return [...refs].filter((ref) => ref && !BUILT_IN_TOOL_TYPES.has(ref) && this.deps.keys.has(ref)
+    const refs = new Set(connectors.filter((c) => c.due).map((c) => c.credentialRef));
+    return [...refs].filter((ref) => ref && !BUILT_IN_TOOL_TYPES.has(ref) && this.deps.keys.has(partition, ref) && mayLeave(this.deps.keys, partition, ref, connectors)
       && !this.refused.has(`${partition}\n${ref}`) && !this.sent.has(`${partition}\n${ref}`));
   }
 
@@ -69,14 +69,18 @@ export class KeyUploader {
     if (!sealing) return;
     let uploaded = 0;
     for (const ref of due) {
-      const credentials = await this.deps.keys.get(ref);
-      if (!credentials || !Object.keys(credentials).length) continue;
+      const held = await this.deps.keys.read(partition, ref);
+      if (!held || !Object.keys(held.credentials).length) continue;
+      const { credentials } = held;
+      // What the others took while this one waited: another key, or an address taken back.
+      if (!mayLeave(this.deps.keys, partition, ref, await this.deps.connectors(partition)) || !held.unchanged()) continue;
       const send = (key: SealingKey) => this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref) });
       let reply = await send(sealing);
       if (reply.status === 409 && codeOf(reply) === KEY_SEALING_KEY_CHANGED) {
         const fresh = await this.sealingKey();
         if (!fresh) return;
         sealing = fresh;
+        if (!held.unchanged()) continue;
         reply = await send(sealing);
       }
       if (reply.status === 200) {

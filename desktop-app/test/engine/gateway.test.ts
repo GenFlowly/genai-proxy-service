@@ -7,7 +7,8 @@ import os from 'os';
 import path from 'path';
 import { authHeaders, newToken } from '../../src/engine/auth';
 import { ConnectorCallError } from '../../src/connectors/mcpRemote';
-import { ConnectorTarget, namespaceFor, operationOrigins, targetUrl, VendorGateway, VENDORS, vendorBases } from '../../src/engine/gateway';
+import { ConnectorTarget, namespaceFor, targetUrl, VendorGateway, VENDORS, vendorBases } from '../../src/engine/gateway';
+import { operationOrigins } from '../../src/connectors/origins';
 import { CodingPort, EngineHost, McpPort, vendorRoute } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 

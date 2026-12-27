@@ -292,7 +292,8 @@ const ADDRESS_PURPOSES: Record<AddressApprovalRequest['purpose'], string> = {
 };
 
 /** The dialog's title: like the local server's, without the connector's name. */
-export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'viaProxy'>): string {
+export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'isPublic' | 'viaProxy'>): string {
+  if (request.isPublic) return "Send this connector's key to this address?";
   return `Let this connector connect ${request.viaProxy ? 'through your network or proxy app' : 'to your private network'}?`;
 }
 
@@ -300,10 +301,21 @@ export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'via
  * Asks before a connector reaches a server at a private address (UA-801): its address can come from
  * the account, so the page shows the exact one, in a monospace block, where it leads, and that the
  * connector's key is sent there. Where a proxy app answered for the name, it says so, and claims
- * nothing about where the server is. Deny has the focus.
+ * nothing about where the server is. Of a server on the internet it asks about the key alone, by its
+ * name, before the key first goes to that address (UA-663). Deny has the focus.
  */
 export function connectorAddressPage(request: AddressApprovalRequest): string {
   const title = connectorAddressTitle(request);
+  if (request.isPublic) {
+    return dataPage(page(title, `<form class="ask" method="get" action="${CONNECTOR_ADDRESS_URL}answer">
+<h1>${escapeText(title)}</h1>
+${mustRead(`${askedBy(request.by)}
+<p>${escapeText(ADDRESS_PURPOSES[request.purpose])} The key wasn't allowed to go to this address on this Mac yet. Whoever runs the server there can read it, so allow it only if you know this address.</p>
+<h2>Address</h2><pre class="command exact" data-testid="address">${escapeText(shellWord(request.origin))}</pre>
+<dl><dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd><dt>Connector</dt><dd>${nameHtml(request.name)}</dd></dl>`, 'Scroll to the end to allow it.')}
+${allowFooter(CONNECTOR_ADDRESS_URL)}
+</form>`, CONNECTOR_ADDRESS_URL));
+  }
   const key = request.credentialRef ? " The connector's key is sent there." : '';
   const where = request.viaProxy
     ? `${request.internalName ? 'This name belongs to a private network, such as your home network, your office or a VPN. ' : ''}This Mac's network, or a proxy app on it, gives a private address for ${request.internalName ? 'it' : 'this name'}, so Unbiase Code can't tell where the server really is.`

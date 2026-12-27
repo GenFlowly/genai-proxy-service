@@ -1,11 +1,11 @@
-import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys } from '../connectors/keys';
 import type { EngineItems } from '../engine/items';
 import type { SyncKeysPosted } from '../engine/sync';
 import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
-import type { ConnectorKeys, SecretStore } from '../runner/secrets';
-import type { BuildStore } from '../store/buildStore';
-import type { ThisMac } from '../sync/syncEngine';
+import type { SecretStore } from '../runner/secrets';
+import type { BuildStore, Partition } from '../store/buildStore';
+import type { AttachConnectors, ThisMac } from '../sync/syncEngine';
 
 /** What this Mac keeps beside the account's connectors and local servers: nothing of it outlives them. */
 export interface KeptHere {
@@ -31,13 +31,31 @@ export function afterPull(kept: KeptHere, store: Pick<BuildStore, 'connector'>):
 
 /** The sidecar's sync: what it left to do here after a run that moved the settings (`POST /host/sync-keys`), then the keys' `upload`. */
 export async function afterSidecarSync(
-  posted: SyncKeysPosted, kept: KeptHere, items: Pick<EngineItems, 'load' | 'loaded' | 'connector'>, upload: (account: string) => Promise<unknown>,
+  posted: SyncKeysPosted, kept: KeptHere, items: Pick<EngineItems, 'load' | 'loaded' | 'connector' | 'connectors'>, upload: (account: string) => Promise<unknown>,
 ): Promise<void> {
   const { account, removedKeys, removedServers } = posted;
   for (const server of removedServers) await forgetServer(kept, server.id, server.secretNames);
   await items.load(account);
   // Before the first load every connector looks gone.
-  if (items.loaded(account)) kept.addresses.prune(account, (id) => items.connector(account, id));
-  for (const ref of removedKeys) if (!BUILT_IN_TOOL_TYPES.has(ref) && kept.keys.has(ref)) await kept.keys.delete(ref);
+  if (items.loaded(account)) {
+    kept.addresses.prune(account, (id) => items.connector(account, id));
+    const used = new Set(items.connectors(account).map((connector) => connector.credentialRef));
+    for (const ref of removedKeys) if (!BUILT_IN_TOOL_TYPES.has(ref) && !used.has(ref) && kept.keys.has(account, ref)) await kept.keys.delete(account, ref);
+  }
   await upload(account);
+}
+
+/** Sync this Mac (UA-663): the connector keys, the addresses each may go to, and the private addresses allowed for the connectors themselves move together. */
+export function attachConnectors(keys: Pick<ConnectorKeys, 'move'>, addresses: Pick<ConnectorAddressGate, 'movePartition'>): AttachConnectors {
+  return async (from, to, replace) => {
+    const moved = await keys.move(from, to, replace);
+    addresses.movePartition(from, to);
+    return moved;
+  };
+}
+
+/** The account's data left this Mac: its connector keys and everything allowed for them go too. */
+export async function forgetPartition(partition: Partition, keys: Pick<ConnectorKeys, 'removePartition'>, addresses: Pick<ConnectorAddressGate, 'forgetPartition'>): Promise<void> {
+  addresses.forgetPartition(partition);
+  await keys.removePartition(partition);
 }

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Device } from '../connectors/device';
 import type { HostUser } from '../facade/types';
+import type { ConnectorKeys } from '../connectors/keys';
 import type { LogFields } from '../runner/log';
 import { Secrets, VendorKeyNamespace } from '../runner/secrets';
 import { updateRequired } from '../runner/api';
@@ -60,22 +61,29 @@ export function publicKeyOf(privateKeyPem: string): string | null {
   }
 }
 
-/** How many vendor keys the vault holds for the account: what removeAccountKeys would delete. */
-export function countAccountKeys(vault: Pick<Secrets, 'names'>, partition: string): number {
+/** Where an account's keys are on this Mac: the vault's vendor keys, and its connectors' (UA-663). */
+export interface AccountKeys {
+  vault: Secrets;
+  connectorKeys: Pick<ConnectorKeys, 'count' | 'removePartition'>;
+}
+
+/** How many keys this Mac holds for the account: what removeAccountKeys would delete. */
+export function countAccountKeys({ vault, connectorKeys }: { vault: Pick<Secrets, 'names'>; connectorKeys: Pick<ConnectorKeys, 'count'> }, partition: string): number {
   const prefix = `${partition}/`;
   return VENDOR_KEY_NAMESPACES.reduce((count, namespace) => count + vault.names(namespace).filter((name) => {
     const vendor = name.startsWith(prefix) ? name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '') : '';
     return vendor !== '' && !vendor.includes('/');
-  }).length, 0);
+  }).length, connectorKeys.count(partition));
 }
 
 /**
- * Deletes every vendor key the vault holds for the account (`<partition>/<vendor>` and the staged
- * one in each namespace); nothing else of the vault, and nothing of the Build data. How many went.
+ * Deletes every key this Mac holds for the account: its connectors', with the addresses they were
+ * allowed to go to, and its vendor keys (`<partition>/<vendor>` and the staged one in each
+ * namespace); nothing else of the vault, and nothing of the Build data. How many went.
  */
-export async function removeAccountKeys(vault: Secrets, partition: string): Promise<number> {
+export async function removeAccountKeys({ vault, connectorKeys }: AccountKeys, partition: string): Promise<number> {
   const prefix = `${partition}/`;
-  let removed = 0;
+  let removed = await connectorKeys.removePartition(partition);
   for (const namespace of VENDOR_KEY_NAMESPACES) {
     for (const name of vault.names(namespace)) {
       if (!name.startsWith(prefix)) continue;
@@ -89,14 +97,14 @@ export async function removeAccountKeys(vault: Secrets, partition: string): Prom
 }
 
 /**
- * The account was deleted on the server (identity.accountGone): its vendor keys leave the vault,
+ * The account was deleted on the server (identity.accountGone): its keys leave the vault,
  * its Build data stays on this Mac as a detached partition, and the page is told once. How many keys went.
  */
 export async function accountDeleted(
-  deps: { vault: Secrets; notice(code: string, params: Record<string, string>): void; log(event: string, fields?: LogFields): void },
+  deps: AccountKeys & { notice(code: string, params: Record<string, string>): void; log(event: string, fields?: LogFields): void },
   user: HostUser,
 ): Promise<{ keysRemoved: number }> {
-  const keysRemoved = await removeAccountKeys(deps.vault, user.id);
+  const keysRemoved = await removeAccountKeys(deps, user.id);
   deps.log('account deleted on the server: its keys left this Mac', { account: user.id, keysRemoved });
   deps.notice(ACCOUNT_DELETED_CODE, { account: user.name });
   return { keysRemoved };
@@ -113,8 +121,8 @@ export interface DeviceRegistrarDeps {
   userAgent: string;
   /** The app's own secrets: the device key's private half lives there. */
   secrets: AppSecretStore;
-  /** The vault the account's vendor keys live in, for a revoked Mac. */
-  vault: Secrets;
+  /** The account's keys on this Mac, for a revoked one. */
+  keys: AccountKeys;
   device: Device;
   appVersion: string;
   /** The account revoked this Mac: its keys for the account are gone, and the page is told. */
@@ -191,7 +199,7 @@ export class DeviceRegistrar {
     }
     const code = (reply.body as { code?: unknown } | null)?.code;
     if (reply.status === 403 && code === DEVICE_REVOKED_CODE) {
-      const removed = await removeAccountKeys(this.deps.vault, user.id);
+      const removed = await removeAccountKeys(this.deps.keys, user.id);
       this.deps.log('device revoked: the account’s keys left this Mac', { account: user.id, keysRemoved: removed });
       this.deps.revoked(user, removed);
       return 'revoked';
