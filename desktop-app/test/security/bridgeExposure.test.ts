@@ -28,7 +28,7 @@ const GUARDED: BridgeCall[] = [
   'setLocalSecret', 'forgetLocalSecret', 'testLocalServer', 'changeFolder', 'forgetFolder', 'chooseFolder',
   'agentDataSources', 'importAgentData', 'agentDataSummary', 'importedConversations', 'importedConversation', 'mcpProposals', 'folderNotes',
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
-  'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
+  'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'offerAttach', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
   'localServerApprovals', 'forgetConnectorAddressApproval', 'connectorAddressApprovals', 'agentDenials', 'askAgain',
   'oldConnectorKeys', 'removeOldConnectorKeys',
 ];
@@ -122,7 +122,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       workspaces: new Workspaces(path.join(dir, 'workspaces.json')),
       agentData,
       sync,
-      keysLeaving: jest.fn(async () => ({ keys: 3, onlyHere: ['GITHUB'], unclear: [] })),
+      keysLeaving: jest.fn(async () => ['GITHUB', 'LINEAR', 'OpenAI'].map((name) => ({ id: name, name, inCloud: name !== 'GITHUB' }))),
       confirm: jest.fn(async (request: ConfirmRequest) => {
         asked.push(request);
         if (answer instanceof Error) throw answer;
@@ -169,6 +169,24 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
     }
   });
 
+  it('removing an account counts its keys again after the yes, with no "Sync this Mac" in between, and asks about one that came since', async () => {
+    const t = setup(true);
+    try {
+      const order: string[] = [];
+      const leaving = [{ id: 'a', name: 'GITHUB', inCloud: false }];
+      Object.assign(t.deps, {
+        keysLeaving: jest.fn(async () => [...leaving]),
+        confirm: jest.fn(async (request: ConfirmRequest) => { t.asked.push(request); if (t.asked.length === 1) leaving.push({ id: 'b', name: 'LINEAR', inCloud: false }); return true; }),
+        apart: async (step: () => Promise<unknown>) => { order.push('apart'); await step(); order.push('over'); },
+      });
+      t.sync.removeAccountData.mockImplementation(async () => { order.push('removed'); });
+      await t.bridge.removeAccountData('cus_1');
+      expect([t.asked.map((request) => request.details), order]).toEqual([[['GITHUB'], ['GITHUB', 'LINEAR']], ['apart', 'removed', 'over']]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it.each([['the person says no', false], ['the window fails', new Error('window gone')]] as const)('when %s, nothing happens and the page hears it was cancelled', async (_case, answer) => {
     const t = setup(answer);
     try {
@@ -207,7 +225,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
     const confirm = jest.fn(async (request: ConfirmRequest) => { asked.push(request); return answer; });
     const signedOut = jest.fn(async () => ({ keysRemoved: keys }));
     const signOut = new AskedSignOut({
-      identity: () => identity as HostIdentity, finishAttach: async () => undefined, keysLeaving: async () => ({ keys, onlyHere: ['GITHUB', 'OpenAI'].slice(0, keys), unclear: [] }), confirm, signOut: signedOut, log: jest.fn(),
+      identity: () => identity as HostIdentity, apart: (step) => step(), keysLeaving: async () => ['GITHUB', 'OpenAI', 'LINEAR'].slice(0, keys).map((name) => ({ id: name, name, inCloud: name === 'LINEAR' })), confirm, signOut: signedOut, log: jest.fn(),
     });
     const deps = {
       agentData: { deleteNote: jest.fn(() => true), removeImported: jest.fn(() => ({ files: 7, conversations: 3 })) },
@@ -327,13 +345,13 @@ describe('Settings says what no agent may use since a Deny, and takes it back (U
   });
 });
 
-describe('the connector keys an earlier version kept and no connector uses (UA-663)', () => {
+describe('the connector keys on this Mac that no connector uses (UA-663)', () => {
   function setup(answer: boolean, unclear: string[] = []) {
     const kept = ['LINEAR', 'STRIPE', 'since\u202Ethen'];
     const asked: ConfirmRequest[] = [];
     const log = jest.fn();
     const remove = jest.fn(async (name: string) => kept.includes(name) && kept.splice(kept.indexOf(name), 1).length > 0);
-    const bridge = settingsBridge({ log, oldKeys: { list: () => [...kept], unclear: (name: string) => unclear.includes(name), remove }, confirm: async (request: ConfirmRequest) => { asked.push(request); return answer; } } as unknown as SettingsBridgeDeps);
+    const bridge = settingsBridge({ log, oldKeys: { list: async () => [...kept], unclear: (name: string) => unclear.includes(name), remove }, confirm: async (request: ConfirmRequest) => { asked.push(request); return answer; } } as unknown as SettingsBridgeDeps);
     return { bridge, kept, asked, log, remove };
   }
 
@@ -342,7 +360,7 @@ describe('the connector keys an earlier version kept and no connector uses (UA-6
     expect(await t.bridge.oldConnectorKeys()).toEqual(['LINEAR', 'STRIPE', 'since\u202Ethen']);
     expect(await t.bridge.removeOldConnectorKeys(['LINEAR', 'STRIPE', 'LINEAR', 'NEVER_HERE'])).toBe(2);
     expect(t.asked).toEqual([expect.objectContaining({ title: 'Remove the old connector keys from this Mac?', details: ['LINEAR', 'STRIPE'], action: 'Remove' })]);
-    expect(t.asked[0].message).toBe("An earlier version of this app kept them, and no connector on this Mac uses them. They are deleted from this Mac's Keychain and can't be brought back.");
+    expect(t.asked[0].message).toBe("No connector on this Mac uses them. They are deleted from this Mac's Keychain and can't be brought back.");
     // One that came up since the page was drawn stays.
     expect(await t.bridge.oldConnectorKeys()).toEqual(['since\u202Ethen']);
     expect(JSON.stringify(t.log.mock.calls)).not.toMatch(/LINEAR|STRIPE/);
@@ -353,8 +371,8 @@ describe('the connector keys an earlier version kept and no connector uses (UA-6
     await t.bridge.removeOldConnectorKeys(['LINEAR']);
     await t.bridge.removeOldConnectorKeys(['STRIPE']);
     expect(t.asked.map(({ title, message }) => [title, message])).toEqual([
-      ['Remove the old connector key from this Mac?', "An earlier version of this app kept it. This Mac can't tell whether a connector uses it. It is deleted from this Mac's Keychain and can't be brought back."],
-      ['Remove the old connector key from this Mac?', "An earlier version of this app kept it, and no connector on this Mac uses it. It is deleted from this Mac's Keychain and can't be brought back."],
+      ['Remove the old connector key from this Mac?', "This Mac can't tell whether a connector uses it. It is deleted from this Mac's Keychain and can't be brought back."],
+      ['Remove the old connector key from this Mac?', "No connector on this Mac uses it. It is deleted from this Mac's Keychain and can't be brought back."],
     ]);
   });
 

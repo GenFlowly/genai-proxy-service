@@ -2,12 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import { EngineItems } from '../../src/engine/items';
 import { EngineSync } from '../../src/engine/sync';
-import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachConnectors, forgetPartition, type KeptHere } from '../../src/main/forgetting';
+import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachableAddresses, forgetPartition, type KeptHere } from '../../src/main/forgetting';
 import type { AddressAsked } from '../../src/runner/mcp-bridge/addressApproval';
 import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import type { LocalServer } from '../../src/runner/mcpServers';
 import { addressGate } from '../helpers/addressGate';
-import { noted } from '../helpers/attachNotes';
 import { connectorKeys } from '../helpers/connectorKeys';
 import { answeringGate } from '../helpers/localServerGate';
 import { Harness, harness, settle, synced, USER } from '../sync/harness';
@@ -97,30 +96,26 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(uploaded).toEqual([P, P, P]);
   });
 
-  it("This Mac's connectors became an account's: their keys, where each may go, and the private addresses allowed for them go along, and one the account has of its own stays without a yes (UA-663)", async () => {
-    const vault = new MemoryVault();
-    const keys = connectorKeys(vault);
+  it("This Mac's connectors become an account's: the private addresses allowed for them go along, not one that was left of another connector, and a refused Sync takes back only what it brought (UA-663)", async () => {
+    const keys = connectorKeys(new MemoryVault());
     const { gate, approvals } = addressGate(['deny'], true, keys);
-    const nas = { origin: 'https://nas.local', credentialRef: 'NAS_KEY' };
-    const setUp = async () => {
-      await keys.set('local', 'NAS_KEY', { token: 'mine' }, ['https://nas.local']);
-      await keys.set('local', 'WIKI', { token: 'mine' }, ['https://wiki.example']);
-      await keys.set(P, 'WIKI', { token: 'theirs' }, ['https://elsewhere.example']);
-      approvals.approve('local', 'nas', nas, false);
-    };
-    const sync = (replace?: (ref: string) => boolean) => {
-      const moves = attachConnectors(keys, gate);
-      const found = moves.present('local', P);
-      return moves.move('local', P, { ...found, keys: noted(found.keys, replace) });
-    };
-    await setUp();
-    expect(await sync()).toEqual({ moved: 1, kept: 1 });
-    expect([keys.refs('local'), keys.refs(P).sort(), keys.addressesOf(P, 'NAS_KEY'), keys.addressesOf(P, 'WIKI')]).toEqual([['WIKI'], ['NAS_KEY', 'WIKI'], ['https://nas.local'], ['https://elsewhere.example']]);
-    expect((await keys.read(P, 'WIKI'))?.credentials).toEqual({ token: 'theirs' });
-    expect([approvals.list('local'), approvals.state(P, 'nas', nas)]).toEqual([[], 'approved']);
-    await setUp();
-    expect(await sync((ref) => ref === 'WIKI')).toEqual({ moved: 2, kept: 0 });
-    expect([(await keys.read(P, 'WIKI'))?.credentials, keys.addressesOf(P, 'WIKI')]).toEqual([{ token: 'mine' }, ['https://wiki.example']]);
+    const at = (host: string) => ({ origin: `https://${host}.local`, credentialRef: 'KEY' });
+    for (const id of ['nas', 'both', 'left']) approvals.approve('local', id, at(id), false);
+    approvals.approve(P, 'both', at('elsewhere'), false);
+    await keys.set(P, 'KEY', { token: 'x' }, ['https://nas.local']);
+    const connectors: { id: string; label: string; ref: string; credentialRef: string }[] = ['nas', 'both'].map((id) => ({ id, label: id, ref: `https://${id}.local/mcp`, credentialRef: 'KEY' }));
+    let known: typeof connectors | null = null;
+    const addresses = attachableAddresses(approvals, gate, async () => known, { connector: (_partition, id) => (connectors.find((c) => c.id === id) ?? null) as never });
+    // While it can't be told whose they are, nothing is forgotten, nor copied: the Sync ends there.
+    await expect(addresses.prune('local')).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    expect(approvals.list('local')).toHaveLength(3);
+    known = connectors;
+    await addresses.prune('local');
+    expect(addresses.copy('local', P)).toEqual(['nas']);
+    expect([approvals.list('local').map((a) => a.connectorId), approvals.state(P, 'nas', at('nas')), approvals.state(P, 'both', at('elsewhere')), approvals.state(P, 'left', at('left'))]).toEqual([['nas', 'both'], 'approved', 'approved', 'new']);
+    addresses.forget(P, ['nas']);
+    // The account's own key keeps where it went.
+    expect([approvals.list(P).map((a) => a.connectorId), keys.addressesOf(P, 'KEY')]).toEqual([['both'], ['https://nas.local']]);
   });
 
   it("an account's data removed from this Mac takes its connector keys and everything allowed for them, and nobody else's nor a built-in tool's (UA-663)", async () => {
@@ -143,24 +138,23 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(keys.addressesOf(P, 'NAS_KEY')).toEqual([]);
   });
 
-  it("an account that was signed out, or is gone from the server, has its keys deleted only after the last one on its way to it arrived (UA-663)", async () => {
+  it('an account that was signed out, or is gone from the server, has its keys deleted only after a "Sync this Mac" to it ended (UA-663)', async () => {
     const vault = new MemoryVault();
     const keys = connectorKeys(vault);
     const calls: string[] = [];
     let arrive!: () => void;
     const attach = {
-      forget: (account: string) => void calls.push(`forgotten ${account}`),
-      keysAtRest: () => new Promise<void>((resolve) => { arrive = () => void keys.set(P, 'WIKI', { token: 'x' }).then(resolve); }),
+      idle: () => new Promise<void>((resolve) => { arrive = () => void keys.set(P, 'WIKI', { token: 'x' }).then(resolve); }),
     };
     const out = accountSignedOut(P, { vault, connectorKeys: keys }, attach);
     await settle();
     arrive();
     expect([await out, keys.own(P)]).toEqual([{ keysRemoved: 1 }, []]);
-    const gone = accountGone(P, attach, async () => { calls.push(`deleted with ${keys.own(P).length}`); });
+    const gone = accountGone(attach, async () => { calls.push(`deleted with ${keys.own(P).length}`); });
     await settle();
     arrive();
     await gone;
-    expect(calls).toEqual([`forgotten ${P}`, 'deleted with 1']);
+    expect(calls).toEqual(['deleted with 1']);
     expect(await accountSignedOut(P, { vault, connectorKeys: keys }, null)).toEqual({ keysRemoved: 1 });
   });
 
@@ -169,23 +163,28 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toContain('const kept: KeptHere = { keys, secrets, servers: localServerGate, addresses: addressGate };');
     expect(main).toContain('...afterPull(kept, store),');
     expect(main).toMatch(/sidecarSync\.onKeys\(\(posted\) => \{\s+void afterSidecarSync\(posted, kept, engine\.items,/);
-    // The app's own sync and the sidecar's.
-    expect(main.split('attachConnectors: attachConnectors(keys, addressGate),')).toHaveLength(3);
+    // The app's own sync and the sidecar's take the same along.
+    expect(main.match(/^ {4}attachable,$/gm)).toHaveLength(2);
+    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
     expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),');
-    // An attach is noted in one place for both, read before an earlier version's keys are handed out, and finished first.
-    expect(main).toContain('const connectorsLoaded: AfterLoad = handOut(oldKeys, attachNotes);');
+    // What a key is used by is read afresh, and never while a Sync is halfway.
+    expect(main).toContain('if (engine) return engine.connectorsNow(partition);');
+    expect(main).toMatch(/await localAttach\(\)\?\.idle\(\);\s+return connectorKind\.inUse\(LOCAL_PARTITION\);/);
+    expect(main).toContain('remove: (name) => apart(() => unusedKeys.remove(name)) },');
+    // A copied key goes up once the Sync ended, not before.
+    expect(main).toContain('held: async (partition, ref) => (await localAttach()?.holds(partition, ref)) ?? false,');
+    expect(main).toContain('attachEnded: (account) => void uploadKeys(account),');
     expect(main).toMatch(/if \(state\.kind === 'ready'\) void sidecarSync\.engineReady\(\)\.finally\(readOldKeys\);/);
     expect(main).toContain('void sidecarSync?.identityChanged();');
     // A key that changed takes what was answered about it along, a sign-out the account's keys, and only the account in use has a key uploaded.
     expect(main).toMatch(/keys\.onChange\(\(\{ partition, credentialRef, what \}\) => \{\s+if \(what === 'changed'\) addressGate\.forgetKey\(partition, credentialRef\);/);
     expect(main).toContain('signedOut: (user) => accountSignedOut(user.id, accountKeys(), localAttach()),');
-    expect(main).toMatch(/accountGone: \(user\) => accountGone\(user\.id, localAttach\(\), \(\) => accountDeleted\(\{ \.\.\.accountKeys\(\),/);
+    expect(main).toMatch(/accountGone: \(user\) => accountGone\(localAttach\(\), \(\) => accountDeleted\(\{ \.\.\.accountKeys\(\),/);
     expect(main).toContain('localAttach = () => (sidecarSync ?? sync).attach;');
-    expect(main).toContain('finishAttach: () => (sidecarSync ?? sync).finishAttach(),');
     expect(main).toContain('detached: () => identityService.detached,');
     expect(main).toContain("if (identity.mode === 'signedIn' && identity.user.id === partition) void uploadKeys(partition);");
     // The offer, the approval dialog, the sign-out question and the upload go by one rule about the cloud's copy.
-    expect(main).toContain('LOCAL_PARTITION, account, (ref) => keyUploader()?.cloudHasOne(account, ref) ?? false);');
+    expect(main).toContain('attachableConnectorKeys(keys, connectorsNow, (account, ref) => keyUploader()?.cloudHasOne(account, ref) ?? false);');
     expect(main).toContain('goesUp: (partition, credentialRef, origin) => keyUploader()?.followsLeave(partition, credentialRef, origin) ?? false,');
     expect(main).toMatch(/keyUploader = \(\) => sync\.keyUploader;[\s\S]*keyUploader = \(\) => uploader;/);
   });

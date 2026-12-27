@@ -59,6 +59,7 @@ export const PRELOAD_CHANNELS = {
   signOut: 'unbiase:sign-out',
   syncStatus: 'unbiase:sync-status',
   syncNow: 'unbiase:sync-now',
+  offerAttach: 'unbiase:offer-attach',
   attachLocalData: 'unbiase:attach-local-data',
   dismissAttachOffer: 'unbiase:dismiss-attach-offer',
   removeAccountData: 'unbiase:remove-account-data',

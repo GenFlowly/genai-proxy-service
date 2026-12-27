@@ -1,9 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { after, attachableVendorKeys, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault, STAGED_KEY_SUFFIX, vendorKeyLabel } from './secrets';
+import { after, Encryptor, keychainOnly, LEGACY_KEYCHAIN_SERVICE, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, MemoryVault, moveLegacySecrets, SecretStore, SECRETS_FILE, SecretVault, vendorKeyLabel } from './secrets';
 import { plant, scan } from '../../test/helpers/secretScan';
-import { noted } from '../../test/helpers/attachNotes';
 
 /**
  * A stand-in for safeStorage: "locks" by reversing and tagging with its key, and can be switched
@@ -378,73 +377,7 @@ describe('the in-memory stores', () => {
   });
 });
 
-describe('the vendor keys an attach moves to the account (UA-666)', () => {
-  async function vaultWith(): Promise<MemoryVault> {
-    const vault = new MemoryVault();
-    await vault.set('llm', 'local/openai', 'sk-local-openai');
-    await vault.set('llm', `local/openai${STAGED_KEY_SUFFIX}`, 'sk-local-staged');
-    await vault.set('llm', 'local/anthropic', 'sk-local-anthropic');
-    await vault.set('embedding', 'local/voyage', 'pa-local');
-    await vault.set('vectordb', 'local/zilliz', 'zilliz-local');
-    await vault.set('search', 'local/tavily', 'tvly-local');
-    await vault.set('llm', 'cus_1/anthropic', 'sk-account-anthropic');
-    await vault.set('llm', 'cus_2/openai', 'sk-other-account');
-    await vault.set('connector', 'GITHUB', '{"token":"gh"}');
-    return vault;
-  }
-
-  it('lists the local keys in every vendor namespace, not their staged twins, flagging a vendor the account already has', async () => {
-    const vault = await vaultWith();
-    expect(attachableVendorKeys(vault).list('local', 'cus_1')).toEqual([
-      { namespace: 'llm', vendor: 'openai', replaces: false },
-      { namespace: 'llm', vendor: 'anthropic', replaces: true },
-      { namespace: 'embedding', vendor: 'voyage', replaces: false },
-      { namespace: 'vectordb', vendor: 'zilliz', replaces: false },
-      { namespace: 'search', vendor: 'tavily', replaces: false },
-    ]);
-    expect(attachableVendorKeys(new MemoryVault()).list('local', 'cus_1')).toEqual([]);
-  });
-
-  it("moves every key and staged twin under the account; a vendor the account holds is replaced only when confirmed, else the account's stays and the local one goes", async () => {
-    const vault = await vaultWith();
-    const sync = (its: MemoryVault, replace?: (id: string) => boolean) => attachableVendorKeys(its).move('local', 'cus_1', noted(attachableVendorKeys(its).present('local', 'cus_1'), replace));
-    expect(await sync(vault)).toEqual({ moved: 5, dropped: 1 });
-    expect(vault.names('llm').sort()).toEqual(['cus_1/anthropic', 'cus_1/openai', `cus_1/openai${STAGED_KEY_SUFFIX}`, 'cus_2/openai']);
-    expect(await vault.get('llm', 'cus_1/openai')).toBe('sk-local-openai');
-    expect(await vault.get('llm', `cus_1/openai${STAGED_KEY_SUFFIX}`)).toBe('sk-local-staged');
-    expect(await vault.get('llm', 'cus_1/anthropic')).toBe('sk-account-anthropic');
-    expect(await vault.get('embedding', 'cus_1/voyage')).toBe('pa-local');
-    expect(await vault.get('vectordb', 'cus_1/zilliz')).toBe('zilliz-local');
-    expect(await vault.get('search', 'cus_1/tavily')).toBe('tvly-local');
-    expect(vault.names('connector')).toEqual(['GITHUB']);
-    expect([...vault.values.keys()].filter((k) => k.includes(':local/'))).toEqual([]);
-
-    const confirmed = await vaultWith();
-    expect(await sync(confirmed, (id) => id === 'llm/anthropic')).toEqual({ moved: 6, dropped: 0 });
-    expect(await confirmed.get('llm', 'cus_1/anthropic')).toBe('sk-local-anthropic');
-    expect(await confirmed.get('llm', 'cus_2/openai')).toBe('sk-other-account');
-  });
-
-  it('moves only the keys it was told of, and those only while they are as they were found, on either side; one it can\'t open stays (UA-663)', async () => {
-    const vault = await vaultWith();
-    const keys = attachableVendorKeys(vault);
-    const found = noted(keys.present('local', 'cus_1'), () => true);
-    expect(Object.keys(found).sort()).toEqual(['embedding/voyage', 'llm/anthropic', 'llm/openai', `llm/openai${STAGED_KEY_SUFFIX}`, 'search/tavily', 'vectordb/zilliz']);
-    expect(JSON.stringify(found)).not.toMatch(/sk-|pa-local|zilliz-local|tvly/);
-    // Typed later as This Mac, another one since, typed for the account since, and removed from it since.
-    await vault.set('llm', 'local/mistral', 'mi-later');
-    await vault.set('llm', 'local/openai', 'sk-later');
-    await vault.set('embedding', 'cus_1/voyage', 'pa-of-the-account');
-    await vault.delete('llm', 'cus_1/anthropic');
-    const get = vault.get.bind(vault);
-    vault.get = async (namespace, key) => (key === 'local/tavily' ? null : get(namespace, key));
-    expect(await keys.move('local', 'cus_1', found)).toEqual({ moved: 2, dropped: 0 });
-    expect(Object.fromEntries([...vault.values].filter(([name]) => !/connector|cus_2/.test(name)))).toEqual({
-      'llm:local/mistral': 'mi-later', 'llm:local/openai': 'sk-later', 'llm:local/anthropic': 'sk-local-anthropic', 'embedding:local/voyage': 'pa-local', 'search:local/tavily': 'tvly-local',
-      [`llm:cus_1/openai${STAGED_KEY_SUFFIX}`]: 'sk-local-staged', 'embedding:cus_1/voyage': 'pa-of-the-account', 'vectordb:cus_1/zilliz': 'zilliz-local',
-    });
-  });
-
+describe('vendorKeyLabel', () => {
   it('names a vendor as the sidecar does: the LLM providers by their labels, the embedding vendors by theirs, the rest capitalised', () => {
     expect(['openai', 'anthropic', 'google', 'xai', 'together_ai', 'ollama'].map((v) => vendorKeyLabel('llm', v))).toEqual(['OpenAI', 'Anthropic', 'Google', 'xAI', 'Together AI', 'Ollama']);
     expect(vendorKeyLabel('embedding', 'huggingface')).toBe('Hugging Face');

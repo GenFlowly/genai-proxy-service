@@ -27,6 +27,8 @@ export interface KeyUploaderDeps {
   load?(partition: string): Promise<void>;
   /** All the partition's connectors as they were last read. */
   connectors(partition: string): readonly KeyedConnector[];
+  /** Whether the key waits for a "Sync this Mac" to end (LocalAttach.holds). */
+  held?(partition: string, credentialRef: string): Promise<boolean>;
   /** The cloud took the key: the connector keeps that (the store's `inCloud`), so it isn't sent again. */
   uploaded?(partition: string, credentialRef: string): void;
   /** Our API refused the token. */
@@ -69,9 +71,11 @@ export class KeyUploader {
     return this.sent.has(keyOf(partition, credentialRef)) || this.deps.connectors(partition).some((c) => c.credentialRef === credentialRef && c.inCloud);
   }
 
-  /** Whether the cloud has this Mac's key. A key goes up sealed and never comes back down, so one that changed here since is only here. */
-  cloudHasThis(partition: string, credentialRef: string): boolean {
-    return this.cloudHasOne(partition, credentialRef) && this.deps.keys.changedHere(partition, credentialRef) === null;
+  /** Whether the cloud has this Mac's key, or null where that can't be told. A key goes up sealed and never comes back down, so one that changed here since is only here. */
+  cloudHasThis(partition: string, credentialRef: string): boolean | null {
+    if (!this.cloudHasOne(partition, credentialRef)) return false;
+    const changed = this.deps.keys.changedHere(partition, credentialRef);
+    return changed === 'old' ? null : changed === null;
   }
 
   /** Whether the account's key goes up once the person always allows a connector of the account to take it to `origin`. One that is still being added counts as the account's. */
@@ -111,6 +115,7 @@ export class KeyUploader {
     if (!sealing) return;
     let uploaded = 0;
     for (const ref of due) {
+      if (await this.deps.held?.(partition, ref)) continue;
       const held = await this.deps.keys.read(partition, ref);
       if (!held || !Object.keys(held.credentials).length) continue;
       const { credentials } = held;
@@ -140,7 +145,7 @@ export class KeyUploader {
       }
       this.deps.log('connector key waits', { status: reply.status, code: codeOf(reply) ?? '' });
       if (reply.status >= 400 && reply.status < 500) {
-        this.refused.set(keyOf(partition, ref), held.unchanged);
+        this.refused.set(keyOf(partition, ref), held.same);
         continue;
       }
       break;

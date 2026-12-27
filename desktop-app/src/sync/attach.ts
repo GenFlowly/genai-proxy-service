@@ -1,224 +1,202 @@
 import type { EnginePartitions } from '../engine/partitions';
 import type { HostIdentity } from '../facade/types';
-import { JsonFile } from '../runner/jsonFile';
 import type { LogFields } from '../runner/log';
-import { type AttachableVendorKeys, type FoundKey, type NotedKey, STAGED_KEY_SUFFIX, vendorKeyId, type VendorKeyName } from '../runner/secrets';
 import { type BuildStore, LOCAL_PARTITION, type Partition } from '../store/buildStore';
-import { SyncError, UnsureError } from './syncError';
+import type { AttachableKeys, AttachKey } from './attachKeys';
+import { KeysRefused, SyncError, UnsureError } from './syncError';
 
-/** The attach under way, in the app's profile: written before its first step, gone after its last. */
-export const ATTACH_NOTE_FILE = 'attach-under-way.json';
-
-/** A key the attach would send up: the connector or vendor it is for, and whether it replaces one the account holds. */
-export interface AttachKey {
-  name: string;
-  /** True when the account already holds a key of that name: Sync replaces it with this Mac's. */
-  replaces: boolean;
-  /** A vendor key's place in the vault (UA-666). */
-  vendorKey?: VendorKeyName;
-  /** A connector key's name (its credentialRef). */
-  connectorKey?: string;
+/** The private addresses the person allowed for This Mac's connectors, which keep their ids in the account. */
+export interface AttachableAddresses {
+  /** Forgets what is allowed for connectors the partition doesn't have; throws while that can't be told. */
+  prune(partition: Partition): Promise<void>;
+  /** What is allowed under `from` is allowed to `to`'s connectors by the same ids too, where nothing is yet: to which ones. */
+  copy(from: Partition, to: Partition): string[];
+  forget(partition: Partition, connectorIds: readonly string[]): void;
 }
 
-/** The connectors' keys as "Sync this Mac" moves them, and the private addresses allowed for the connectors with when each was, by connector id. */
-export interface AttachableConnectors {
-  present(from: Partition, to: Partition): { keys: Record<string, FoundKey>; addresses: Record<string, string> };
-  /** Moves the noted ones that are as they were found, and no other. */
-  move(from: Partition, to: Partition, noted: { keys: Record<string, NotedKey>; addresses: Record<string, string> }): Promise<{ moved: number }>;
-}
-
-/** An attach under way. It names what was under `from` when the person pressed Sync: what comes there later is somebody's later word, and stays. */
-export interface AttachNote {
-  version: 1;
-  from: Partition;
-  to: Partition;
-  /** The rows are the account's: only the keys below are left to move. */
-  rowsMoved: boolean;
-  /** By credentialRef. */
-  connectorKeys: Record<string, NotedKey>;
-  /** By vendorKeyId, the staged ones too. */
-  vendorKeys: Record<string, NotedKey>;
-  /** The private addresses allowed for connectors, by connector id: when each was. */
-  addresses: Record<string, string>;
-}
-
-const isRecordOf = <T>(value: unknown, is: (entry: unknown) => entry is T): value is Record<string, T> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(is);
-const isString = (value: unknown): value is string => typeof value === 'string';
-const isNotedKey = (value: unknown): value is NotedKey => {
-  const key = value as Partial<NotedKey> | null;
-  return !!key && typeof key === 'object' && isString(key.from) && (key.to === null || isString(key.to)) && typeof key.replace === 'boolean';
-};
-
-export class AttachNotes {
-  private readonly file: JsonFile<AttachNote | null>;
-
-  constructor(filePath: string) {
-    this.file = new JsonFile<AttachNote | null>(filePath, () => null);
-  }
-
-  read(): AttachNote | null {
-    const note = this.file.read() as Partial<AttachNote> | null;
-    const whole = !!note && typeof note === 'object' && note.version === 1 && isString(note.from) && isString(note.to) && typeof note.rowsMoved === 'boolean'
-      && isRecordOf(note.connectorKeys, isNotedKey) && isRecordOf(note.vendorKeys, isNotedKey) && isRecordOf(note.addresses, isString);
-    return whole ? note as AttachNote : null;
-  }
-
-  write(note: AttachNote): void {
-    this.file.write(note);
-  }
-
-  clear(): void {
-    this.file.remove();
-  }
+/** What goes with the rows. */
+export interface Attachable {
+  keys: readonly AttachableKeys[];
+  addresses: AttachableAddresses;
 }
 
 export interface LocalAttachDeps {
-  notes: AttachNotes;
   /** The sidecar's side, null without one. */
   engine(): Pick<EnginePartitions, 'attach'> | null;
   store: Pick<BuildStore, 'upsertAccount' | 'attachPartition'>;
-  vendorKeys?: Pick<AttachableVendorKeys, 'present' | 'move'>;
-  attachConnectors?: AttachableConnectors;
+  /** Without it the rows go alone. */
+  attachable?: Attachable;
   identity(): HostIdentity;
   /** The account in use is gone from the server. */
   detached?(): boolean;
   log(event: string, fields?: LogFields): void;
 }
 
+/** A key of This Mac's as it was when Sync was pressed. */
+interface TakenKey {
+  kind: AttachableKeys;
+  id: string;
+  name: string;
+  text: string;
+  /** What the account had by that name: undefined for none, null for one that can't be read. */
+  theirs: string | null | undefined;
+  /** The person confirmed that it replaces the account's. */
+  replaces: boolean;
+}
+
+const FROM = LOCAL_PARTITION;
+
 /**
- * "Sync this Mac": This Mac's data becomes the account's (design rule 2). The sidecar's rows go first,
- * as it can refuse (PARTITION_BUSY), which leaves everything as it was, and the Build store's with
- * them. The keys follow at once, else the account's turns find none and no key goes up (UA-666,
- * UA-663). Every step ends the same when it is repeated, so an attach that stopped halfway is
- * finished later, for its own account only and while that one is signed in. Rows don't say when they
- * came, so one that stopped before they had moved is over when its account signs out.
+ * "Sync this Mac": This Mac's data becomes the account's (design rule 2). It copies the keys to the
+ * account, has the sidecar move the rows, then deletes This Mac's copies (UA-663, UA-666). Nothing is
+ * kept about one that stopped, and none is finished later: stopped before the rows moved, This Mac is
+ * as it was and the next Sync is a new one; stopped after, a copy is left under This Mac that no
+ * connector uses.
+ *
+ * It takes a connector's key only where a connector under This Mac uses it at that moment or the
+ * dialog named it, and a vendor's only where the dialog did: a copy that was left is neither, so it
+ * never reaches the next account.
  */
 export class LocalAttach {
   private last: Promise<unknown> = Promise.resolve();
-  private keysMoving: Promise<unknown> = Promise.resolve();
+  private running: Promise<{ rows: number }> | null = null;
+  /** The copies of the last one, where no answer came whether the rows moved. */
+  private unsure: { to: Partition; keys: readonly TakenKey[] } | null = null;
 
   constructor(private readonly deps: LocalAttachDeps) {}
 
-  /** Whether one is under way, or stopped before its end. */
-  get pending(): boolean {
-    return this.deps.notes.read() !== null;
-  }
-
-  /** Whether one to the account in use has only its keys left to move. */
-  get keysWait(): boolean {
-    const note = this.deps.notes.read();
-    return !!note?.rowsMoved && note.to === this.account();
+  /** This Mac's keys as the dialog names them. */
+  async offer(to: Partition): Promise<AttachKey[]> {
+    return (await Promise.all((this.deps.attachable?.keys ?? []).map((kind) => kind.offer(FROM, to)))).flat();
   }
 
   /** `offered` are the keys the person was shown before they pressed Sync, those that replace the account's among them. */
   run(to: Partition, offered: readonly AttachKey[]): Promise<{ rows: number }> {
-    return this.inTurn(async () => {
-      const { notes } = this.deps;
-      let before = notes.read();
-      if (before?.to === to) {
-        await this.steps(before);
-        before = null;
-      }
-      this.mustBeIn(to);
-      const note = this.begin(to, offered, before);
-      notes.write(note);
-      try {
-        return await this.steps(note);
-      } catch (error) {
-        if (error instanceof SyncError && !(error instanceof UnsureError) && !notes.read()?.rowsMoved) notes.clear();
-        throw error;
-      }
+    return this.apart(() => {
+      this.running = this.steps(to, offered).finally(() => { this.running = null; });
+      return this.running;
     });
   }
 
-  /** Finishes one that stopped, once its account is in use; before the sidecar is up (`engineUp`) only one whose rows had moved. Whether there was one to finish. */
-  finish(engineUp: boolean): Promise<boolean> {
-    return this.inTurn(async () => {
-      const { notes, identity, log } = this.deps;
-      const note = notes.read();
-      if (!note) return false;
-      if (note.to !== this.account()) {
-        if (!note.rowsMoved && identity().mode !== 'none') {
-          notes.clear();
-          log('attach given up: its account is not in use', { account: note.to });
-        }
-        return false;
-      }
-      if (!note.rowsMoved && !engineUp) return false;
-      try {
-        await this.steps(note);
-        return true;
-      } catch (error) {
-        log('attach waits', { account: note.to, message: String((error as Error).message).slice(0, 200) });
-        return false;
-      }
-    });
-  }
-
-  /** Nothing is attached to the account any more: its data left this Mac, or it is gone from the server. */
-  forget(account: Partition): void {
-    if (this.deps.notes.read()?.to === account) this.deps.notes.clear();
-  }
-
-  /** Once no key is on its way: the keys of an account that is no longer in use can be deleted then, as none follows. */
-  async keysAtRest(): Promise<void> {
-    await this.keysMoving;
-  }
-
-  private account(): Partition | null {
-    const who = this.deps.identity();
-    return (who.mode === 'signedIn' || who.mode === 'cached') && !this.deps.detached?.() ? who.user.id : null;
-  }
-
-  private mustBeIn(account: Partition): void {
-    if (this.account() !== account) throw new Error('Not signed in.');
-  }
-
-  /** What This Mac has now. What another account's attach left (`other`) goes along only where the person was shown it. */
-  private begin(to: Partition, offered: readonly AttachKey[], other: AttachNote | null): AttachNote {
-    const from = LOCAL_PARTITION;
-    const { vendorKeys, attachConnectors } = this.deps;
-    const found = attachConnectors?.present(from, to) ?? { keys: {}, addresses: {} };
-    const noted = (keys: Record<string, FoundKey>, left: Record<string, NotedKey> | undefined, shown: (name: string) => AttachKey | undefined): Record<string, NotedKey> =>
-      Object.fromEntries(Object.entries(keys).filter(([name, key]) => shown(name) || left?.[name]?.from !== key.from).map(([name, key]) => [name, { ...key, replace: shown(name)?.replaces ?? false }]));
-    return {
-      version: 1, from, to, rowsMoved: false,
-      connectorKeys: noted(found.keys, other?.connectorKeys, (ref) => offered.find((key) => key.connectorKey === ref)),
-      vendorKeys: noted(vendorKeys?.present(from, to) ?? {}, other?.vendorKeys, (id) => offered.find((key) => key.vendorKey && [vendorKeyId(key.vendorKey), `${vendorKeyId(key.vendorKey)}${STAGED_KEY_SUFFIX}`].includes(id))),
-      addresses: Object.fromEntries(Object.entries(found.addresses).filter(([id, at]) => other?.addresses[id] !== at)),
-    };
-  }
-
-  private async steps(note: AttachNote): Promise<{ rows: number }> {
-    const { notes, engine, store, log } = this.deps;
-    const { from, to } = note;
-    let rows = 0;
-    if (!note.rowsMoved) {
-      rows = (await engine()?.attach(from, to))?.rows ?? 0;
-      store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
-      rows += store.attachPartition(from, to).rows;
-      if (this.pending) notes.write({ ...note, rowsMoved: true });
-    }
-    // Signed out, or forgotten, while the sidecar was at it.
-    this.mustBeIn(to);
-    if (!this.pending) throw new Error('The attach was given up.');
-    const moving = this.moveKeys(note);
-    this.keysMoving = moving.catch(() => undefined);
-    const moved = await moving;
-    notes.clear();
-    log('local data attached', { account: to, rows, ...moved });
-    return { rows };
-  }
-
-  private async moveKeys({ from, to, vendorKeys, connectorKeys, addresses }: AttachNote): Promise<{ keys?: number; connectorKeys?: number }> {
-    const vendor = await this.deps.vendorKeys?.move(from, to, vendorKeys);
-    const connectors = await this.deps.attachConnectors?.move(from, to, { keys: connectorKeys, addresses });
-    return { ...(vendor && { keys: vendor.moved }), ...(connectors && { connectorKeys: connectors.moved }) };
-  }
-
-  private inTurn<T>(step: () => Promise<T>): Promise<T> {
+  /** Runs `step` while no Sync does, and none begins before it ended. Not from within a Sync or another such step. */
+  apart<T>(step: () => Promise<T>): Promise<T> {
     const next = this.last.then(step);
     this.last = next.catch(() => undefined);
     return next;
+  }
+
+  /** Once no Sync runs: one that began for an account that is no longer in use copies nothing to it afterwards. */
+  async idle(): Promise<void> {
+    await this.running?.catch(() => undefined);
+  }
+
+  /**
+   * Whether the account's connector key may not go up yet: a Sync runs, or the key is a copy and the
+   * rows may still be This Mac's. A vendor's needs no such rule: the sidecar asks for it by the account's own row.
+   */
+  async holds(account: Partition, credentialRef: string): Promise<boolean> {
+    if (this.running) return true;
+    const copy = this.unsure?.to === account ? this.unsure.keys.find(({ id }) => id === credentialRef) : undefined;
+    return !!copy && (await copy.kind.text(account, copy.id)) === copy.text && (await copy.kind.inUse(FROM))?.has(copy.id) !== false;
+  }
+
+  private inUse(account: Partition): boolean {
+    const who = this.deps.identity();
+    return (who.mode === 'signedIn' || who.mode === 'cached') && who.user.id === account && !this.deps.detached?.();
+  }
+
+  private mustBeInUse(account: Partition): void {
+    if (!this.inUse(account)) throw new Error('Not signed in.');
+  }
+
+  private async steps(to: Partition, offered: readonly AttachKey[]): Promise<{ rows: number }> {
+    const { engine, store, attachable, log } = this.deps;
+    this.mustBeInUse(to);
+    const taken = await this.taken(to, offered);
+    // Of an earlier one whose rows may have moved: a refusal of this one says nothing of them.
+    const before = this.unsure?.to === to ? this.unsure.keys : [];
+    const copied: TakenKey[] = [];
+    let allowed: readonly string[] = [];
+    let rows = 0;
+    // Whether they are the account's by now; null while that isn't known.
+    let moved: boolean | null = false;
+    try {
+      for (const key of taken) {
+        if (key.theirs !== undefined || key.replaces) continue;
+        this.mustBeInUse(to);
+        copied.push(key);
+        await key.kind.copy(FROM, to, key.id, key.text, undefined, false);
+      }
+      await attachable?.addresses.prune(FROM);
+      allowed = attachable?.addresses.copy(FROM, to) ?? [];
+      this.mustBeInUse(to);
+      const sidecar = engine();
+      if (sidecar) {
+        moved = null;
+        rows = (await sidecar.attach(FROM, to)).rows;
+        moved = true;
+      }
+      store.upsertAccount({ id: FROM, kind: 'local', displayName: 'This Mac' });
+      rows += store.attachPartition(FROM, to).rows;
+    } catch (error) {
+      if (moved === null && error instanceof SyncError && !(error instanceof UnsureError)) moved = false;
+      this.unsure = moved === true ? null : { to, keys: moved === null ? [...before, ...copied] : before };
+      if (moved === false) {
+        for (const { kind, id, text } of copied) await kind.delete(to, id, text).catch(() => undefined);
+        attachable?.addresses.forget(to, allowed);
+      }
+      throw error;
+    }
+    this.unsure = null;
+    const keys = await this.giveUp(to, taken);
+    log('local data attached', { account: to, rows, ...(attachable && { keys }) });
+    return { rows };
+  }
+
+  /** The keys that go along, all of them read before anything changes. */
+  private async taken(to: Partition, offered: readonly AttachKey[]): Promise<TakenKey[]> {
+    const taken: (Omit<TakenKey, 'text'> & { text: string | null })[] = [];
+    for (const kind of this.deps.attachable?.keys ?? []) {
+      const used = await kind.inUse(FROM);
+      if (!used) throw new SyncError('ENGINE_STARTING');
+      const shown = new Map(offered.flatMap((key) => kind.named(key).map((id): [string, AttachKey] => [id, key])));
+      for (const id of new Set([...shown.keys(), ...used])) {
+        const text = await kind.text(FROM, id);
+        if (text !== undefined) taken.push({ kind, id, name: shown.get(id)?.name ?? id, text, theirs: await kind.text(to, id), replaces: shown.get(id)?.replaces ?? false });
+      }
+    }
+    const refuse = (code: ConstructorParameters<typeof KeysRefused>[0], keys: { name: string }[]) => {
+      if (keys.length) throw new KeysRefused(code, [...new Set(keys.map(({ name }) => name))]);
+    };
+    refuse('ATTACH_KEYS_UNREADABLE', taken.filter(({ text }) => text === null));
+    refuse('ATTACH_KEYS_CHANGED', taken.filter(({ theirs, text, replaces }) => theirs !== undefined && theirs !== text && !replaces));
+    return taken as TakenKey[];
+  }
+
+  /**
+   * The rows are the account's: This Mac's copy of each key goes, once the account has the same key and
+   * no connector under This Mac uses it any more. A confirmed replacement is written only now, so that
+   * the account has its own key until its connectors change. Signed out meanwhile, the account's copies
+   * went with that and This Mac's stay. How many went.
+   */
+  private async giveUp(to: Partition, taken: readonly TakenKey[]): Promise<number> {
+    let gone = 0;
+    for (const kind of this.deps.attachable?.keys ?? []) {
+      const used = await kind.inUse(FROM);
+      if (!used) throw new SyncError('ENGINE_STARTING');
+      for (const { id, text, theirs, replaces } of taken.filter((key) => key.kind === kind)) {
+        const now = await kind.text(to, id);
+        if ((await kind.text(FROM, id)) === null || (now === null && theirs !== null)) throw new Error("A key can't be read now.");
+        // The account's own sync deletes a key no connector of it uses.
+        const mayWrite = replaces && theirs !== text ? now === theirs : now === undefined && !!(await kind.inUse(to))?.has(id);
+        if (now !== text && !mayWrite) continue;
+        if (!(await kind.copy(FROM, to, id, text, now, replaces)) || used.has(id)) continue;
+        this.mustBeInUse(to);
+        await kind.delete(FROM, id, text);
+        gone += 1;
+      }
+    }
+    await this.deps.attachable?.addresses.prune(FROM);
+    return gone;
   }
 }

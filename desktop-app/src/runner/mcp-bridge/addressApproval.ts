@@ -135,20 +135,13 @@ export class ConnectorAddressApprovals {
     return gone;
   }
 
-  /** The connectors of the partition something is allowed for, each with when it was. */
-  allowedAt(partition: Partition): Record<string, string> {
-    return Object.fromEntries([...(this.read().get(partition) ?? [])].map(([connectorId, entry]) => [connectorId, entry.approvedAt]));
-  }
-
-  /** The `noted` connectors of `from` are `to`'s now, with what was allowed for each at that time. What is kept for one of `to`'s own by the same id stays. */
-  move(from: Partition, to: Partition, noted: Record<string, string>): void {
+  /** What `from`'s connectors are allowed is allowed to `to`'s by the same ids too, where nothing is yet: to which ones. */
+  copy(from: Partition, to: Partition): string[] {
     const partitions = this.read();
-    const held = partitions.get(from) ?? new Map<string, AddressEntry>();
-    const moving = [...held].filter(([id, entry]) => noted[id] === entry.approvedAt);
-    if (!moving.length) return;
-    partitions.set(to, new Map([...moving, ...(partitions.get(to) ?? [])]));
-    for (const [id] of moving) held.delete(id);
-    this.write(partitions);
+    const held = partitions.get(to) ?? new Map<string, AddressEntry>();
+    const more = [...(partitions.get(from) ?? [])].filter(([id]) => !held.has(id));
+    if (more.length) this.write(partitions.set(to, new Map([...held, ...more])));
+    return more.map(([id]) => id);
   }
 
   /** The origins a connector that uses the key is always allowed to reach, so that the key was allowed there too. */
@@ -298,17 +291,6 @@ export class ConnectorAddressGate {
   /** The person took a Deny back. */
   askAgain(partition: Partition, connectorId: string): boolean {
     return this.questions.askAgain((subject) => subject.partition === partition && subject.connectorId === connectorId);
-  }
-
-  /** The connectors of the partition whose address the person always allows, each with when they said so. */
-  allowedAt(partition: Partition): Record<string, string> {
-    return this.options.approvals.allowedAt(partition);
-  }
-
-  /** This Mac's connectors became an account's: the addresses `noted` for them stay allowed, and what is open or holds for the session only is asked again. */
-  move(from: Partition, to: Partition, noted: Record<string, string>): void {
-    this.drop((subject) => subject.partition === from);
-    this.options.approvals.move(from, to, noted);
   }
 
   /** The account's data left this Mac. */

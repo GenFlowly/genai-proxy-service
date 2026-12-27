@@ -1,5 +1,4 @@
 import { spawn } from 'child_process';
-import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { JsonFile } from './jsonFile';
@@ -56,11 +55,7 @@ export interface Secrets {
   set(namespace: SecretNamespace, key: string, value: string): Promise<void>;
   delete(namespace: SecretNamespace, key: string): Promise<void>;
   names(namespace: SecretNamespace): string[];
-  /** Tells a secret from another one kept in its place, without opening either; null without one. */
-  stamp(namespace: SecretNamespace, key: string): string | null;
 }
-
-const stampOf = (kept: string): string => createHash('sha256').update(kept).digest('hex');
 
 const LAYOUT_VERSION = 1;
 
@@ -107,12 +102,6 @@ export class SecretVault implements Secrets {
 
   names(namespace: SecretNamespace): string[] {
     return Object.keys(this.read().namespaces[namespace] ?? {});
-  }
-
-  /** Of the ciphertext: it says nothing of the value to someone who has this file. */
-  stamp(namespace: SecretNamespace, key: string): string | null {
-    const locked = this.read().namespaces[namespace]?.[key];
-    return typeof locked === 'string' ? stampOf(locked) : null;
   }
 
   async get(namespace: SecretNamespace, key: string): Promise<string | null> {
@@ -188,11 +177,6 @@ export class MemoryVault implements Secrets {
   names(namespace: SecretNamespace): string[] {
     const prefix = `${namespace}:`;
     return [...this.values.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
-  }
-
-  stamp(namespace: SecretNamespace, key: string): string | null {
-    const value = this.values.get(`${namespace}:${key}`);
-    return value === undefined ? null : stampOf(value);
   }
 }
 
@@ -380,88 +364,14 @@ export interface VendorKeyName {
   vendor: string;
 }
 
-/** A vendor key This Mac holds that an attach would move to the account (UA-666). */
-export interface AttachableVendorKey extends VendorKeyName {
-  /** True when the account already holds a key for that vendor on this Mac, so moving this one replaces it. */
-  replaces: boolean;
-}
+/** The vault namespaces a partition's vendor keys live in, keyed `<partition>/<vendor>` (I-9 rule 2). */
+export const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
 
-/** A key as "Sync this Mac" finds it when it begins: the stamps of `from`'s and of the one `to` has by the same name, null without one. */
-export interface FoundKey {
-  from: string;
-  to: string | null;
-}
-
-/** One it is to move, and whether the person confirmed that it replaces `to`'s. */
-export interface NotedKey extends FoundKey {
-  replace: boolean;
-}
-
-/**
- * The local partition's vendor keys as "Sync this Mac" moves them (I-9 rule 9, UA-666): the sidecar's
- * partition attach moves the `VendorKeys` name rows, this moves the values beside them, else the
- * account's turns find no key and nothing goes up. The account's keys here (set as the account or
- * pulled from the cloud) stand for the cloud's: the offer flags such a vendor and the person
- * confirms the replacement explicitly before the move.
- */
-export interface AttachableVendorKeys {
-  /** Every key under `from`, flagged where `to` already has that vendor's. */
-  list(from: string, to: string): AttachableVendorKey[];
-  /** Every key under `from` and its staged twin, by vendorKeyId. */
-  present(from: string, to: string): Record<string, FoundKey>;
-  /**
-   * Moves the `noted` keys to `to`, each only while it is as it was found on both sides (UA-663). One
-   * `to` held is replaced when the person confirmed it; otherwise the account's stays and the local
-   * one goes. Repeated after a stop, it ends the same.
-   */
-  move(from: string, to: string, noted: Record<string, NotedKey>): Promise<{ moved: number; dropped: number }>;
-}
-
-const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
-
-/** A vendor key's one name across the namespaces; its staged twin's ends in STAGED_KEY_SUFFIX. */
-export const vendorKeyId = ({ namespace, vendor }: VendorKeyName): string => `${namespace}/${vendor}`;
-
-export function attachableVendorKeys(vault: Secrets): AttachableVendorKeys {
-  const entries = (namespace: VendorKeyNamespace, partition: string) => {
-    const prefix = `${partition}/`;
-    return vault.names(namespace).filter((name) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/')).map((name) => name.slice(prefix.length));
-  };
-  return {
-    list: (from, to) => VENDOR_KEY_NAMESPACES.flatMap((namespace) => {
-      const held = new Set(entries(namespace, to));
-      return entries(namespace, from).filter((rest) => !rest.endsWith(STAGED_KEY_SUFFIX)).map((vendor) => ({ namespace, vendor, replaces: held.has(vendor) }));
-    }),
-    present: (from, to) => Object.fromEntries(VENDOR_KEY_NAMESPACES.flatMap((namespace) => entries(namespace, from)
-      .map((vendor): [string, FoundKey] => [vendorKeyId({ namespace, vendor }), { from: vault.stamp(namespace, `${from}/${vendor}`)!, to: vault.stamp(namespace, `${to}/${vendor}`) }]))),
-    async move(from, to, noted) {
-      let moved = 0;
-      let dropped = 0;
-      for (const namespace of VENDOR_KEY_NAMESPACES) {
-        for (const vendor of entries(namespace, from)) {
-          const key = noted[vendorKeyId({ namespace, vendor })];
-          const [here, there] = [`${from}/${vendor}`, `${to}/${vendor}`];
-          if (!key || vault.stamp(namespace, here) !== key.from) continue;
-          const asFound = vault.stamp(namespace, there) === key.to;
-          const value = await vault.get(namespace, here);
-          if (value === null) continue;
-          // The same one on both sides is a move that a stop cut off before its last step.
-          if (value !== await vault.get(namespace, there)) {
-            if (!asFound) continue;
-            if (key.to !== null && !key.replace) {
-              await vault.delete(namespace, here);
-              dropped += 1;
-              continue;
-            }
-            await vault.set(namespace, there, value);
-          }
-          await vault.delete(namespace, here);
-          moved += 1;
-        }
-      }
-      return { moved, dropped };
-    },
-  };
+/** The vendor keys this Mac holds for the partition, one that is only staged among them. */
+export function vendorKeysOf(vault: Pick<Secrets, 'names'>, partition: string): VendorKeyName[] {
+  const prefix = `${partition}/`;
+  return VENDOR_KEY_NAMESPACES.flatMap((namespace) => [...new Set(vault.names(namespace).filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '')))]
+    .filter((vendor) => vendor !== '' && !vendor.includes('/')).map((vendor) => ({ namespace, vendor })));
 }
 
 /** The LLM vendors' names to the person, as the sidecar's keys sync labels them (engine/graph/credentials.py). */

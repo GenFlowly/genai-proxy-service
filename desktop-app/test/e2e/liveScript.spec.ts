@@ -367,9 +367,16 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.');
     expect((await syncStatus(app())).offer?.keys).toEqual([{ name: 'OpenAI', replaces: false, vendorKey: { namespace: 'llm', vendor: 'openai' } }]);
     await shot('07-attach-offer');
+    // Not now, and later Sync on the Account page: the same question.
+    await page().getByTestId('attach-local-data-keep').click();
+    await expect(dialog).toBeHidden();
+    await page().goto(ACCOUNT_PAGE);
+    await page().getByTestId('mac-account-attach').click();
+    await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.', { timeout: 15_000 });
+    expect([sync.conversations.size, vaultNames(profile, 'llm')]).toEqual([0, ['local/openai']]);
     await page().getByTestId('attach-local-data-attach').click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
-    // The vault's value moved with the sidecar's rows: the account's turns have their key, This Mac keeps none.
+    // The key went with the sidecar's rows: the account's turns have it, This Mac keeps none.
     expect(vaultNames(profile, 'llm')).toEqual([`${USER.id}/openai`]);
     await expect.poll(() => sync.conversations.size, { timeout: 60_000 }).toBe(2);
     expect(sync.conversations.has(chatId)).toBe(true);

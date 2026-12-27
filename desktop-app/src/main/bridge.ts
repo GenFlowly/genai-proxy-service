@@ -20,7 +20,7 @@ import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine'
 import type { ConfirmRequest } from './jobDialogs';
 import { named } from './page';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
-import { type AskedSignOut, type KeysLeaving, NOT_CONFIRMED, theKeys, toTypeAgain } from './signOut';
+import { askedAboutKeys, type AskedSignOut, type KeyLeaving, NOT_CONFIRMED, theKeys, toTypeAgain } from './signOut';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
 
@@ -83,6 +83,7 @@ export const BRIDGE_CHANNELS = {
   signOut: 'unbiase:sign-out',
   syncStatus: 'unbiase:sync-status',
   syncNow: 'unbiase:sync-now',
+  offerAttach: 'unbiase:offer-attach',
   attachLocalData: 'unbiase:attach-local-data',
   dismissAttachOffer: 'unbiase:dismiss-attach-offer',
   removeAccountData: 'unbiase:remove-account-data',
@@ -168,6 +169,7 @@ export function mainWindowPreferences(preload: string, appOrigins: readonly stri
 export interface SyncBridge {
   status(): SyncStatus;
   syncNow(): Promise<SyncStatus>;
+  offerAttach(): Promise<void>;
   attachLocalData(): Promise<{ rows: number }>;
   dismissAttachOffer(): void;
   removeAccountData(accountId: string): Promise<void>;
@@ -198,8 +200,8 @@ export interface SettingsBridgeDeps {
   approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): void };
   /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes, its connector keys with it. */
   addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): Promise<void> };
-  /** The connector keys an earlier version kept that no connector uses (UA-663), by name; a value is never read. */
-  oldKeys?: { list(): string[]; unclear(name: string): boolean; remove(name: string): Promise<boolean> };
+  /** The connector keys on this Mac that no connector uses (UA-663), by name; a value is never read. */
+  oldKeys?: { list(): Promise<string[]>; unclear(name: string): boolean; remove(name: string): Promise<boolean> };
   /** The local servers and connectors the person chose Deny for when an agent wanted one: refused unasked `until` then, or until they are asked again. */
   denials?: { list(): AgentDenial[]; askAgain(kind: AgentDenial['kind'], id: string): boolean };
   workspaces: Workspaces;
@@ -218,7 +220,9 @@ export interface SettingsBridgeDeps {
    */
   identity: { current(): HostIdentity; signIn(): Promise<void>; signOut: Pick<AskedSignOut, 'run'> };
   /** The keys an account's data takes with it when it is removed from this Mac. */
-  keysLeaving?(account: string): Promise<KeysLeaving>;
+  keysLeaving?(account: string): Promise<KeyLeaving[]>;
+  /** Runs the step while no "Sync this Mac" does (LocalAttach.apart). */
+  apart?<T>(step: () => Promise<T>): Promise<T>;
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461): the TypeScript engine's, or the sidecar's while the engine runs (UA-630). */
   sync: SyncBridge;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
@@ -428,14 +432,14 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     // The ones the page showed and no other: one that came up since is not what the person said yes to.
     removeOldConnectorKeys: async (given) => {
       if (!Array.isArray(given) || !given.length || !given.every((name): name is string => typeof name === 'string')) throw new Error('Not a list of keys.');
-      const kept = new Set(deps.oldKeys?.list() ?? []);
+      const kept = new Set(await deps.oldKeys?.list() ?? []);
       const names = [...new Set(given)].filter((name) => kept.has(name));
       if (!names.length) return 0;
       const [one, clear] = [names.length === 1, !names.some((name) => deps.oldKeys!.unclear(name))];
       const [them, They] = one ? ['it', 'It is'] : ['them', 'They are'];
       await confirmed({
         title: `Remove the old connector ${one ? 'key' : 'keys'} from this Mac?`,
-        message: `An earlier version of this app kept ${them}${clear ? `, and no connector on this Mac uses ${them}` : `. This Mac can't tell whether a connector uses ${them}`}. ${They} deleted from this Mac's Keychain and can't be brought back.`,
+        message: `${clear ? 'No connector on this Mac uses' : "This Mac can't tell whether a connector uses"} ${them}. ${They} deleted from this Mac's Keychain and can't be brought back.`,
         details: names,
         action: 'Remove',
       }, 'old connector keys removal', { keys: names.length });
@@ -632,6 +636,10 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('sync now asked', {});
       return deps.sync.syncNow();
     },
+    offerAttach: async () => {
+      deps.log('attach offer asked', {});
+      await deps.sync.offerAttach();
+    },
     attachLocalData: async () => {
       deps.log('attach asked', {});
       return deps.sync.attachLocalData();
@@ -640,21 +648,24 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     removeAccountData: async (accountId) => {
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
-      const partition = (await deps.sync.partitions()).find((p) => p.id === id);
-      if (partition) {
-        const { counts } = partition;
-        const leaving = await deps.keysLeaving?.(id) ?? { keys: 0, onlyHere: [], unclear: [] };
-        const { message, details } = toTypeAgain(leaving);
-        const keys = leaving.keys ? `, and ${theKeys(leaving.keys)} this Mac keeps for the account too` : '';
-        await confirmed({
-          title: `Remove ${partition.displayName ? named(partition.displayName) : 'this account'}'s data from this Mac?`,
-          message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted${keys}.${message} What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
-          ...(details && { details }),
-          action: 'Remove',
-        }, 'account data removal', { account: id, keys: leaving.keys });
-      }
-      await deps.sync.removeAccountData(id);
-      await deps.addresses?.forgetPartition(id);
+      await (deps.apart ?? ((step) => step()))(async () => {
+        const partition = (await deps.sync.partitions()).find((p) => p.id === id);
+        if (partition) {
+          const { counts } = partition;
+          await askedAboutKeys(async () => await deps.keysLeaving?.(id) ?? [], null, async (leaving) => {
+            const { message, details } = toTypeAgain(leaving);
+            const keys = leaving.length ? `, and ${theKeys(leaving.length)} this Mac keeps for the account too` : '';
+            await confirmed({
+              title: `Remove ${partition.displayName ? named(partition.displayName) : 'this account'}'s data from this Mac?`,
+              message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted${keys}.${message} What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
+              ...(details && { details }),
+              action: 'Remove',
+            }, 'account data removal', { account: id, keys: leaving.length });
+          });
+        }
+        await deps.sync.removeAccountData(id);
+        await deps.addresses?.forgetPartition(id);
+      });
       await pruneServerApprovals().catch(() => undefined);
     },
     partitions: async () => deps.sync.partitions(),
@@ -838,6 +849,7 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   addTerminalSwitchToShell: [SETTINGS_ROUTE],
   removeTerminalSwitchFromShell: [SETTINGS_ROUTE],
   continueInBuild: [SETTINGS_ROUTE],
+  offerAttach: [SETTINGS_ROUTE],
   attachLocalData: [SETTINGS_ROUTE],
   removeAccountData: [SETTINGS_ROUTE],
 };

@@ -1,5 +1,5 @@
 import { JsonFile } from '../runner/jsonFile';
-import type { CredentialMap, FoundKey, NotedKey, Secrets } from '../runner/secrets';
+import type { CredentialMap, Secrets } from '../runner/secrets';
 import type { Partition, StoredConnector } from '../store/buildStore';
 import { connectorOrigins, originsOf } from './origins';
 
@@ -17,11 +17,13 @@ export const BUILT_IN_TOOL_TYPES: ReadonlySet<string> = new Set(['WEB_SEARCH']);
 export const CONNECTOR_KEY_ADDRESSES_FILE = 'connector-key-addresses.json';
 
 /**
- * A key that isn't the one the cloud took last. `typed`: the person's own later word, so it goes up in
- * the place of the cloud's. `moved`: it came with "Sync this Mac" and nobody was asked about one the
- * cloud may have, so it goes up only where the cloud has none.
+ * A key that isn't known to be the one the cloud has. `typed`: the person's own later word, so it goes
+ * up in the place of the cloud's. The others go up only where the cloud has none. `moved`: it came with
+ * "Sync this Mac" and nobody was asked about one the cloud may have. `old`: an earlier version kept it,
+ * and that one never sent up a key typed again, so the cloud's may be this one or an older one.
  */
-export type ChangedHere = 'typed' | 'moved';
+export type ChangedHere = 'typed' | 'moved' | 'old';
+const CHANGED_HERE: ReadonlySet<unknown> = new Set<ChangedHere>(['typed', 'moved', 'old']);
 
 interface AddressesFile {
   version: 1;
@@ -36,6 +38,8 @@ export interface HeldKey {
   credentials: CredentialMap;
   /** Whether it is still the key that is kept and nothing it goes to was taken back: asked just before it is sent. */
   unchanged(): boolean;
+  /** Whether it is still the key that is kept, wherever that may go by now. */
+  same(): boolean;
 }
 
 /** What happened to a key: another value, none any more or an address taken back (`changed`), or one more address (`allowed`). */
@@ -44,7 +48,7 @@ export type KeyChange = { partition: Partition; credentialRef: string; what: 'ch
 /** The earlier versions' keys still to be handed out (oldKeys.ts): a partition that is given its own key, or loses it, doesn't get the old one afterwards. */
 export interface OldKeysWaiting {
   settled(partition: Partition, credentialRef: string | null): void;
-  attached(from: Partition, to: Partition): void;
+  isWaiting(credentialRef: string, partition: Partition): boolean;
 }
 
 /** The JSON credential map, or null for anything else. */
@@ -89,7 +93,7 @@ class KeyAddresses {
     const known = value && typeof value === 'object' && value.version === 1 ? value : null;
     return {
       origins: byKey(known?.partitions, (origins) => (Array.isArray(origins) ? origins.filter((o): o is string => typeof o === 'string') : [])),
-      changed: byKey(known?.changed, (how) => (how === 'typed' || how === 'moved' ? how : null)),
+      changed: byKey(known?.changed, (how) => (CHANGED_HERE.has(how) ? how as ChangedHere : null)),
     };
   }
 
@@ -178,6 +182,8 @@ export class ConnectorKeys {
   private readonly listeners: ((change: KeyChange) => void)[] = [];
   /** Counts what `unchanged` compares: up when a change of a key begins, and again when it ended. */
   private readonly revisions = new Map<string, number>();
+  /** The same for `same`: the changes of the key itself. */
+  private readonly values = new Map<string, number>();
   private last: Promise<unknown> = Promise.resolve();
 
   constructor(options: ConnectorKeysOptions) {
@@ -194,9 +200,16 @@ export class ConnectorKeys {
   /** The partition's key for its own use, or null when it has none or it can't be read. A built-in tool's is no connector's. */
   async read(partition: Partition, credentialRef: string): Promise<HeldKey | null> {
     if (BUILT_IN_TOOL_TYPES.has(credentialRef)) return null;
-    const revision = this.revision(partition, credentialRef);
-    const credentials = credentialMap(await this.vault.get('connector-key', keyName(partition, credentialRef)));
-    return credentials && { credentials, unchanged: () => this.revision(partition, credentialRef) === revision };
+    const name = keyName(partition, credentialRef);
+    const [revision, value] = [this.revisions.get(name), this.values.get(name)];
+    const credentials = credentialMap(await this.vault.get('connector-key', name));
+    return credentials && { credentials, unchanged: () => this.revisions.get(name) === revision, same: () => this.values.get(name) === value };
+  }
+
+  /** The partition's own key as it is kept: undefined without one, null when there is one that can't be read, an earlier version's that waits for the partition among them. */
+  async text(partition: Partition, credentialRef: string): Promise<string | null | undefined> {
+    if (this.own(partition).includes(credentialRef)) return this.vault.get('connector-key', keyName(partition, credentialRef));
+    return this.old?.isWaiting(credentialRef, partition) ? null : undefined;
   }
 
   /** Whether the partition has one, without reading it. */
@@ -228,20 +241,36 @@ export class ConnectorKeys {
     });
   }
 
-  /**
-   * Keeps an earlier version's key as the partition's, unless it was `settled` before its turn came
-   * (oldKeys.ts). That version sent its keys up itself; one in the place of another key here was typed later.
-   */
+  /** Keeps an earlier version's key as the partition's, unless it was `settled` before its turn came (oldKeys.ts). One in the place of another key here was typed later. */
   adopt(partition: Partition, credentialRef: string, text: string, origins: readonly string[], waiting: () => boolean): Promise<void> {
     return this.inTurn(async () => {
       if (!waiting()) return;
-      const another = this.has(partition, credentialRef) && (await this.vault.get('connector-key', keyName(partition, credentialRef))) !== text;
-      await this.write(partition, credentialRef, text, origins, another ? 'typed' : null);
+      const has = this.has(partition, credentialRef);
+      const same = has && (await this.vault.get('connector-key', keyName(partition, credentialRef))) === text;
+      await this.write(partition, credentialRef, text, origins, same ? null : has ? 'typed' : 'old');
     });
   }
 
-  delete(partition: Partition, credentialRef: string): Promise<void> {
+  /**
+   * Keeps `text` as `to`'s too, with the addresses it goes to, while it is `from`'s key; not in the
+   * place of another key than `was` (undefined for none). Whether `to` has it now.
+   */
+  copy(from: Partition, to: Partition, credentialRef: string, text: string, was: string | null | undefined, how: ChangedHere): Promise<boolean> {
     return this.inTurn(async () => {
+      const now = await this.text(to, credentialRef);
+      if ((now !== text && now !== was) || (await this.text(from, credentialRef)) !== text) return false;
+      const origins = this.addresses.of(from, credentialRef);
+      this.old?.settled(to, credentialRef);
+      if (now !== text) await this.write(to, credentialRef, text, origins, how);
+      else if (this.addresses.put(to, credentialRef, [...this.addresses.of(to, credentialRef), ...origins])) this.tell({ partition: to, credentialRef, what: 'allowed' });
+      return true;
+    });
+  }
+
+  /** Deletes the partition's key; one that isn't `only` stays, where that is given. */
+  delete(partition: Partition, credentialRef: string, only?: string): Promise<void> {
+    return this.inTurn(async () => {
+      if (only !== undefined && (await this.text(partition, credentialRef)) !== only) return undefined;
       if (BUILT_IN_TOOL_TYPES.has(credentialRef)) {
         await this.vault.delete('connector', credentialRef);
         return this.changed(partition, credentialRef);
@@ -256,7 +285,7 @@ export class ConnectorKeys {
     return !BUILT_IN_TOOL_TYPES.has(credentialRef) && this.has(partition, credentialRef) && this.addresses.of(partition, credentialRef).includes(origin);
   }
 
-  /** Whether the partition's key changed here since the cloud took one, and how. */
+  /** How the partition's key came to be another one than the cloud is known to have, or null where it is that one. */
   changedHere(partition: Partition, credentialRef: string): ChangedHere | null {
     return this.has(partition, credentialRef) ? this.addresses.changed(partition, credentialRef) : null;
   }
@@ -282,7 +311,7 @@ export class ConnectorKeys {
     const now = this.addresses.of(partition, credentialRef);
     if (!now.includes(origin)) return;
     this.addresses.put(partition, credentialRef, now.filter((o) => o !== origin));
-    this.bump(partition, credentialRef);
+    bump(this.revisions, partition, credentialRef);
     this.changed(partition, credentialRef);
   }
 
@@ -297,44 +326,6 @@ export class ConnectorKeys {
     });
   }
 
-  /** `from`'s own keys as "Sync this Mac" finds them, by name. */
-  present(from: Partition, to: Partition): Record<string, FoundKey> {
-    return Object.fromEntries(this.own(from).map((ref) => [ref, { from: this.vault.stamp('connector-key', keyName(from, ref))!, to: this.vault.stamp('connector-key', keyName(to, ref)) }]));
-  }
-
-  /**
-   * Moves the `noted` keys from `from` to `to`, each with the addresses it went to. One that isn't on
-   * both sides as it was found stays, and so does one that would replace `to`'s where the person
-   * didn't confirm it. Repeated after a stop, it ends the same.
-   */
-  move(from: Partition, to: Partition, noted: Record<string, NotedKey>): Promise<{ moved: number; kept: number }> {
-    return this.inTurn(async () => {
-      this.old?.attached(from, to);
-      for (const ref of this.own(to)) this.old?.settled(to, ref);
-      let moved = 0;
-      let kept = 0;
-      for (const ref of this.own(from)) {
-        const key = noted[ref];
-        const [here, there] = [keyName(from, ref), keyName(to, ref)];
-        if (!key || this.vault.stamp('connector-key', here) !== key.from) continue;
-        const mayReplace = this.vault.stamp('connector-key', there) === key.to && (key.to === null || key.replace);
-        const text = await this.vault.get('connector-key', here);
-        const same = text !== null && text === await this.vault.get('connector-key', there);
-        if (text === null || (!same && !mayReplace)) {
-          kept += 1;
-          continue;
-        }
-        this.old?.settled(to, ref);
-        if (!same) await this.write(to, ref, text, this.addresses.of(from, ref), key.replace ? 'typed' : 'moved');
-        // A move that a stop cut off before its last step: the key is there, its addresses may not be.
-        else if (this.addresses.put(to, ref, [...this.addresses.of(to, ref), ...this.addresses.of(from, ref)])) this.tell({ partition: to, credentialRef: ref, what: 'allowed' });
-        await this.remove(from, ref);
-        moved += 1;
-      }
-      return { moved, kept };
-    });
-  }
-
   /** The names of the partition's own keys: what removePartition deletes. */
   own(partition: Partition): string[] {
     const prefix = keyName(partition, '');
@@ -343,20 +334,20 @@ export class ConnectorKeys {
 
   /** The addresses go before the key changes and come back after it, so a key is never kept beside another one's; that it `changed` is kept before it does. */
   private async write(partition: Partition, credentialRef: string, text: string, origins: readonly string[], changed: ChangedHere | null): Promise<void> {
-    this.bump(partition, credentialRef);
+    this.changing(partition, credentialRef);
     this.addresses.put(partition, credentialRef, []);
     if (changed) this.addresses.mark(partition, credentialRef, changed);
     try {
       await this.vault.set('connector-key', keyName(partition, credentialRef), text);
       this.addresses.put(partition, credentialRef, origins);
     } finally {
-      this.bump(partition, credentialRef);
+      this.changing(partition, credentialRef);
       this.changed(partition, credentialRef);
     }
   }
 
   private async remove(partition: Partition, credentialRef: string): Promise<void> {
-    this.bump(partition, credentialRef);
+    this.changing(partition, credentialRef);
     this.addresses.put(partition, credentialRef, []);
     try {
       await this.vault.delete('connector-key', keyName(partition, credentialRef));
@@ -368,8 +359,10 @@ export class ConnectorKeys {
     }
   }
 
-  private bump(partition: Partition, credentialRef: string): void {
-    this.revisions.set(keyName(partition, credentialRef), this.revision(partition, credentialRef) + 1);
+  /** The key itself becomes another one, or none. */
+  private changing(partition: Partition, credentialRef: string): void {
+    bump(this.revisions, partition, credentialRef);
+    bump(this.values, partition, credentialRef);
   }
 
   private changed(partition: Partition, credentialRef: string): void {
@@ -390,3 +383,5 @@ export class ConnectorKeys {
 
 /** A partition's name has no slash in it, so a name in the vault is one partition's only. */
 const keyName = (partition: Partition, credentialRef: string) => `${partition}/${credentialRef}`;
+
+const bump = (counts: Map<string, number>, partition: Partition, credentialRef: string) => void counts.set(keyName(partition, credentialRef), (counts.get(keyName(partition, credentialRef)) ?? 0) + 1);

@@ -1,9 +1,7 @@
-import path from 'path';
 import { LOCAL_PARTITION, PUSHED_TABLES } from '../store/buildStore';
-import { attachableVendorKeys, STAGED_KEY_SUFFIX } from '../runner/secrets';
-import { attachNotes, noted } from '../../test/helpers/attachNotes';
+import { STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { connectorKeys } from '../../test/helpers/connectorKeys';
-import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER, waitFor } from '../../test/sync/harness';
+import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER } from '../../test/sync/harness';
 import type { EngineCounts, EnginePartitions } from '../engine/partitions';
 import { AttachOffer, SyncError } from './syncEngine';
 
@@ -153,18 +151,19 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ account: P, keys: 4 }));
     });
 
-    it("a key the account got after the offer was raised is not replaced: the account's stays and the local one goes", async () => {
+    it("a key the account got after the offer was raised isn't replaced unasked: nothing moves, and the question comes again with that said", async () => {
       h = await withKeys();
       h.engine.start();
       h.identity.set(SIGNED_IN);
       await synced(h);
       expect(h.engine.status().offer?.keys.map((key) => key.replaces)).toEqual([false, false, false]);
       await h.vault.set('llm', `${P}/openai`, 'sk-account-openai');
+      await expect(h.engine.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED', message: '{"keys":"OpenAI"} ATTACH_KEYS_CHANGED' });
+      expect([await h.vault.get('llm', `${P}/openai`), await h.vault.get('llm', 'local/openai'), h.store.counts(LOCAL_PARTITION).conversations]).toEqual(['sk-account-openai', 'sk-local-openai', 1]);
+      expect(h.engine.status().offer?.keys.map((key) => key.replaces)).toEqual([true, false, false]);
       await h.engine.attachLocalData();
       await synced(h);
-      expect(await h.vault.get('llm', `${P}/openai`)).toBe('sk-account-openai');
-      expect(h.vault.names('llm').sort()).toEqual([`${P}/openai`, `${P}/openai${STAGED_KEY_SUFFIX}`]);
-      expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ keys: 3 }));
+      expect(await h.vault.get('llm', `${P}/openai`)).toBe('sk-local-openai');
     });
 
     it('Not now moves no key', async () => {
@@ -218,31 +217,40 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       expect([h.server.openKey(P, 'WIKI'), connectorKeys(h.vault).changedHere(P, 'WIKI')]).toEqual([{ token: 'of This Mac' }, null]);
     });
 
-    it('one the account got after the offer was raised is not replaced, nor does it get an address of the other', async () => {
+    it("one the account got after the offer was raised isn't replaced unasked, nor does it get an address of the other", async () => {
       h = await withKey();
       h.engine.start();
       h.identity.set(SIGNED_IN);
       await synced(h);
       expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: false, connectorKey: 'WIKI' }]);
       await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
-      await h.engine.attachLocalData();
+      await expect(h.engine.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED' });
       await synced(h);
       expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of the account', [THEIRS]], ['of This Mac', [MINE]]]);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]);
     });
-  });
 
-  it('one that stopped is finished when the app starts, and its rows go up (UA-663)', async () => {
-    h = await harness({ identity: SIGNED_IN, mac: true });
-    const notes = attachNotes(path.dirname(h.store.file));
-    const { id } = h.store.createConversation(LOCAL_PARTITION, { title: 'Mine' });
-    await connectorKeys(h.vault).set(LOCAL_PARTITION, 'WIKI', { token: 'of This Mac' }, ['https://wiki.example']);
-    await h.vault.set('llm', 'local/openai', 'sk');
-    const keys = { connectorKeys: noted(connectorKeys(h.vault).present(LOCAL_PARTITION, P)), vendorKeys: noted(attachableVendorKeys(h.vault).present(LOCAL_PARTITION, P)) };
-    notes.write({ version: 1, from: LOCAL_PARTITION, to: P, rowsMoved: false, ...keys, addresses: {} });
-    h.engine.start();
-    await synced(h);
-    expect([h.store.conversation(P, id)?.title, connectorKeys(h.vault).own(P), connectorKeys(h.vault).own(LOCAL_PARTITION), h.vault.names('llm'), notes.read()]).toEqual(['Mine', ['WIKI'], [], [`${P}/openai`], null]);
-    await waitFor(() => h.store.pendingCount(P, PUSHED_TABLES) === 0, 'the moved rows to go up');
+    it("the Account page's Sync asks the question again, for what is there now; Sync needs one that was asked for the account in use", async () => {
+      h = await withKey();
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      h.engine.dismissAttachOffer();
+      await expect(h.engine.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+      const offers: AttachOffer[] = [];
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
+      await h.engine.offerAttach();
+      expect(offers.map((offer) => [offer.account.id, offer.connectors, offer.keys])).toEqual([[P, 1, [{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]]]);
+      h.identity.set({ mode: 'signedIn', user: OTHER });
+      await expect(h.engine.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+      expect(await kept(LOCAL_PARTITION)).toEqual(['of This Mac', [MINE]]);
+      await synced(h);
+      h.identity.set(LOCAL);
+      await synced(h);
+      await h.engine.offerAttach();
+      expect([h.engine.status().offer, offers.length]).toEqual([null, 1]);
+    });
   });
 
   it('Keep apart changes nothing, and the question comes back on the next sign-in', async () => {

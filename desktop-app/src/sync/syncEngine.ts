@@ -4,7 +4,6 @@ import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, keyUser } from '../connectors/
 import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
-import { type AttachableVendorKeys, vendorKeyLabel } from '../runner/secrets';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
 import { shownActivity } from '../facade/orchestrator/activity';
 import {
@@ -16,9 +15,10 @@ import {
   Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushConnector, PushJob, PushLocalServer, PushMacKeys, PushPreference, PushReply, PushTombstone, Rejection,
   SyncClient,
 } from './syncClient';
-import { type AttachableConnectors, type AttachKey, type AttachNotes, LocalAttach } from './attach';
+import { type Attachable, LocalAttach } from './attach';
+import type { AttachKey } from './attachKeys';
 import { KeyUploader } from './keyUpload';
-import { SYNC_CODES, SyncError } from './syncError';
+import { KeysRefused, SYNC_CODES, SyncError } from './syncError';
 
 export { SYNC_CODES, SyncError };
 
@@ -47,26 +47,6 @@ export interface AttachOffer {
   connectors: number;
   /** The keys this Mac holds for those connectors, which go up sealed once it syncs (I-9 rule 9). */
   keys: AttachKey[];
-}
-
-/**
- * The keys of `from`'s connectors as the offer names them, one per key, each by the first connector
- * that uses it. One replaces the account's where this Mac has that one, or `inCloud` says the cloud has.
- */
-export function connectorKeysToAttach(
-  keys: Pick<ConnectorKeys, 'has'>, connectors: readonly Pick<StoredConnector, 'label' | 'credentialRef'>[], from: Partition, to: Partition, inCloud: (credentialRef: string) => boolean,
-): AttachKey[] {
-  const named = new Map<string, AttachKey>();
-  for (const { label, credentialRef } of connectors) {
-    if (!credentialRef || BUILT_IN_TOOL_TYPES.has(credentialRef) || named.has(credentialRef) || !keys.has(from, credentialRef)) continue;
-    named.set(credentialRef, { name: label || credentialRef, replaces: keys.has(to, credentialRef) || inCloud(credentialRef), connectorKey: credentialRef });
-  }
-  return [...named.values()];
-}
-
-/** The local partition's vendor keys as the offer names them, after the connector keys. */
-export function vendorKeysToAttach(keys: Pick<AttachableVendorKeys, 'list'> | undefined, from: string, to: string): AttachKey[] {
-  return (keys?.list(from, to) ?? []).map(({ namespace, vendor, replaces }) => ({ name: vendorKeyLabel(namespace, vendor), replaces, vendorKey: { namespace, vendor } }));
 }
 
 export interface SyncStatus {
@@ -114,10 +94,8 @@ export interface ThisMac {
   /** The partition's connectors were written by a pull: what the person allowed for one that is gone or leads elsewhere now is forgotten (UA-801). */
   connectorsPulled?(partition: Partition): void;
   keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'changedHere' | 'uploaded' | 'delete'>;
-  /** Moves one partition's connector keys to another, with what they and their connectors were allowed (main/forgetting.ts). */
-  attachConnectors?: AttachableConnectors;
-  /** The vault's vendor keys, named in the attach offer and moved to the account with Sync (UA-666); without it none moves. */
-  vendorKeys?: AttachableVendorKeys;
+  /** The keys an attach takes along, and what its connectors are allowed here. */
+  attachable?: Attachable;
 }
 
 export interface SyncEngineDeps {
@@ -126,8 +104,6 @@ export interface SyncEngineDeps {
   mac?: ThisMac;
   /** The engine sidecar's side of attach, removal and the offer's counts while it runs (UA-630); `useEngine` sets it later. */
   engine?: EnginePartitions;
-  /** Where an attach is noted until its last step. */
-  attachNotes: AttachNotes;
   identity: {
     state(): HostIdentity;
     onChange(listener: (identity: HostIdentity) => void): () => void;
@@ -279,8 +255,8 @@ export class SyncEngine {
     this.pushBytes = deps.pushBytes ?? MAX_PUSH_BYTES;
     this.engine = deps.engine ?? null;
     this.attach = new LocalAttach({
-      notes: deps.attachNotes, engine: () => this.engine, store: deps.store, identity: () => deps.identity.state(), detached: () => deps.identity.detached(), log: deps.log,
-      ...(deps.mac?.vendorKeys && { vendorKeys: deps.mac.vendorKeys }), ...(deps.mac?.attachConnectors && { attachConnectors: deps.mac.attachConnectors }),
+      engine: () => this.engine, store: deps.store, identity: () => deps.identity.state(), detached: () => deps.identity.detached(), log: deps.log,
+      ...(deps.mac?.attachable && { attachable: deps.mac.attachable }),
     });
     const keys = deps.mac?.keys;
     this.keyUploader = keys ? new KeyUploader({
@@ -291,6 +267,7 @@ export class SyncEngine {
         const synced = new Set(deps.store.syncedConnectors(partition));
         return deps.store.connectors(partition).map((c) => ({ ...keyUser(c), synced: synced.has(c.id), inCloud: c.inCloud }));
       },
+      held: (partition, ref) => this.attach.holds(partition, ref),
       uploaded: (partition, ref) => deps.store.markKeyInCloud(partition, ref),
       tokenRejected: () => deps.identity.tokenRejected(),
       log: deps.log,
@@ -359,7 +336,7 @@ export class SyncEngine {
     };
   }
 
-  /** Hears the attach offer the moment a sign-in raises it. */
+  /** Hears the attach offer the moment a sign-in raises it, or the person asks for it again. */
   onAttachOffer(listener: (offer: AttachOffer) => void): () => void {
     this.offerListeners.push(listener);
     return () => {
@@ -386,30 +363,28 @@ export class SyncEngine {
     await this.run('turn');
   }
 
-  /** Attaches the `local` partition to the account (attach.ts); everything moved is pending, agents first. A refusal leaves the offer; anything else that stops it is finished later. */
+  /** Attaches the `local` partition to the account as the offer said (attach.ts); everything moved is pending, agents first. Whatever stops it leaves the offer, and answering it again goes on from there. */
   async attachLocalData(): Promise<{ rows: number }> {
-    const partition = this.accountPartition();
-    if (!partition) throw new Error('Not signed in.');
+    const { offer } = this;
+    const account = this.accountPartition();
+    if (!account || offer?.account.id !== account) throw new Error('Nothing is offered to this account.');
     try {
-      const moved = await this.attach.run(partition, this.offer?.keys ?? []);
-      this.attached();
+      const moved = await this.attach.run(account, offer.keys);
+      if (this.offer === offer) this.offer = null;
+      this.emit();
       return moved;
     } catch (error) {
-      if (this.attach.pending) this.attached();
+      if (error instanceof KeysRefused) await this.offerAttach().catch(() => undefined);
       throw error;
+    } finally {
+      void this.run('attach');
     }
   }
 
-  /** Finishes an attach to the account in use that stopped (LocalAttach.finish): also before that account is signed out, as its keys go then. */
-  async finishAttach(): Promise<void> {
-    if (await this.attach.finish(true)) this.attached();
-  }
-
-  /** The offer was answered. */
-  private attached(): void {
-    this.offer = null;
-    this.emit();
-    void this.run('attach');
+  /** Asks again, with what is here now: the Account page's Sync, or an offer that is no longer true. */
+  async offerAttach(): Promise<void> {
+    const identity = this.deps.identity.state();
+    if (identity.mode === 'signedIn' || identity.mode === 'cached') await this.raiseOffer(identity.user);
   }
 
   /** Keep apart: the question goes away until the next sign-in. */
@@ -443,7 +418,6 @@ export class SyncEngine {
     if (this.engine) await this.engine.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.identity.signOut();
     this.deps.store.removePartition(accountId);
-    this.attach.forget(accountId);
     this.deps.log('account data removed', { account: accountId });
     this.emit();
   }
@@ -451,11 +425,10 @@ export class SyncEngine {
   private identityChanged(identity: HostIdentity, starting = false): void {
     const previous = this.previousMode;
     this.previousMode = identity.mode;
-    const finished = this.finishAttach();
     if (identity.mode === 'signedIn') {
       this.clear(this.probeTimer);
       this.probeTimer = null;
-      if (previous === 'local' && !starting && !this.deps.identity.detached()) void finished.then(() => this.raiseOffer(identity.user));
+      if (previous === 'local' && !starting) void this.raiseOffer(identity.user);
       if (this.phase === 'signedOut' || this.phase === 'offline') this.setPhase('idle');
       this.attempt = 0;
       void this.run('sign-in');
@@ -473,7 +446,7 @@ export class SyncEngine {
   }
 
   /**
-   * What the first sign-in offers to attach: the local partition's counts, the engine's while it runs
+   * What there is to attach: the local partition's counts, the engine's while it runs
    * (its rows are the Build data then; the store's when it can't say), jobs and keys always this side's.
    */
   private async raiseOffer(user: HostUser): Promise<void> {
@@ -482,21 +455,14 @@ export class SyncEngine {
       this.deps.log('attach counts from the store', { reason: error.message });
       return null;
     }) : null;
-    const identity = this.deps.identity.state();
-    if (identity.mode !== 'signedIn' || identity.user.id !== user.id) return;
     const { conversations, agents, instructions, parts, connectors } = engine ?? { ...store, agents: store.localAgents };
     const counts = { conversations, agents, jobs: store.jobs, instructions, parts, connectors };
     if (conversations + store.jobs + agents + instructions + parts + connectors === 0) return;
-    this.offer = { account: user, ...counts, keys: this.keysToAttach(user) };
+    const keys = await this.attach.offer(user.id);
+    if (this.accountPartition() !== user.id || this.deps.identity.detached()) return;
+    this.offer = { account: user, ...counts, keys };
     this.deps.log('attach offered', { ...counts, from: engine ? 'engine' : 'store' });
     for (const listener of this.offerListeners) listener(this.offer);
-  }
-
-  /** The keys the local partition holds on this Mac, its connectors' then its vendor keys, each flagged where the account already has one of that name (UA-663, UA-666). */
-  private keysToAttach(user: HostUser): AttachKey[] {
-    const keys = this.deps.mac?.keys;
-    if (!keys) return [];
-    return [...connectorKeysToAttach(keys, this.deps.store.connectors(LOCAL_PARTITION), LOCAL_PARTITION, user.id, (ref) => this.keyUploader?.cloudHasOne(user.id, ref) ?? false), ...vendorKeysToAttach(this.deps.mac?.vendorKeys, LOCAL_PARTITION, user.id)];
   }
 
   /** A Mac-run server's secret was kept or removed here: which servers this Mac holds every secret of may have changed. */
