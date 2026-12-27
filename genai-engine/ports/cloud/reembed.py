@@ -13,12 +13,17 @@ written to the model's collection with its metadata; the account's rows in
 the old collection go once the type is through. The collections are shared
 by every customer on the cluster, so only the account's rows ever go.
 
+Chats move only while the account indexes its chats (CustomerPreferences.indexChats),
+read here, by the run itself, because every way to start one ends here. Otherwise their
+vectors stay where they are: nothing of a chat is embedded or written, and nothing is deleted.
+
 Resumable: an item already in the new collection is skipped, so a run cut
 short picks up where it was. One run per account at a time; a second ask
 while one runs is answered with its status. The cloud never embeds without
 the account's own key: without one the run refuses (EMBEDDING_KEY_MISSING).
 """
 import logging
+import os
 import threading
 import time
 from typing import Callable, Optional
@@ -31,6 +36,9 @@ logger = logging.getLogger(__name__)
 READ_BATCH = 1000
 # Chunks per embedding call; the account's vendor takes a batch of texts at once.
 EMBED_BATCH = 64
+# The one type an account opts into.
+CHATS = "conversation"
+PREFERENCES_TABLE = os.environ.get("CUSTOMER_PREFERENCES_TABLE", "CustomerPreferences")
 _OUTPUT_FIELDS = ["id", "note_value", "title", "client", "created_at", "version", "category"]
 _runs: dict[str, dict] = {}
 _lock = threading.Lock()
@@ -78,6 +86,22 @@ def account_embedder(account_id: str, model: str):
     return engine_embedder.VendorEmbedder(model_type, model_name, api_key=key.api_key, batch=EMBED_BATCH)
 
 
+def indexes_chats(account_id: str) -> bool:
+    """Whether the account turned "Index my chats" on, as stored now. One that can't be read
+    counts as off: consent is never assumed."""
+    from graph.credentials import _shared_clients
+
+    try:
+        ddb, _ = _shared_clients()
+        item = ddb.Table(PREFERENCES_TABLE).get_item(
+            Key={"customerId": account_id}, ProjectionExpression="indexChats", ConsistentRead=True,
+        ).get("Item") or {}
+    except Exception as e:
+        logger.warning("The chat indexing preference of %s can't be read (%s): its chats are left out", account_id, type(e).__name__)
+        return False
+    return item.get("indexChats") is True
+
+
 def status(account_id: str) -> Optional[dict]:
     with _lock:
         run = _runs.get(account_id)
@@ -85,7 +109,8 @@ def status(account_id: str) -> Optional[dict]:
 
 
 def start(account_id: str, model: str, *, vectors: Optional[cloud_vectors.ZillizVectors] = None,
-          embedder_for: Callable[[str, str], object] = account_embedder, runner=None) -> dict:
+          embedder_for: Callable[[str, str], object] = account_embedder, runner=None,
+          chats_indexed: Optional[Callable[[str], bool]] = None) -> dict:
     """Starts the account's run unless one is running; the status either way.
     `runner(fn)` runs the job (a daemon thread by default; tests run it inline)."""
     with _lock:
@@ -95,7 +120,7 @@ def start(account_id: str, model: str, *, vectors: Optional[cloud_vectors.Zilliz
         run = {"state": "running", "model": model, "items": 0, "collections": 0, "startedAt": _now(), "finishedAt": None,
                "error": None}
         _runs[account_id] = run
-    job = Reembed(account_id, model, vectors or cloud_vectors.ZillizVectors(), embedder_for)
+    job = Reembed(account_id, model, vectors or cloud_vectors.ZillizVectors(), embedder_for, chats_indexed)
     (runner or _in_thread)(lambda: _finish(account_id, job))
     return status(account_id)
 
@@ -122,11 +147,13 @@ def _now() -> str:
 
 
 class Reembed:
-    def __init__(self, account_id: str, model: str, vectors: cloud_vectors.ZillizVectors, embedder_for):
+    def __init__(self, account_id: str, model: str, vectors: cloud_vectors.ZillizVectors, embedder_for,
+                 chats_indexed: Optional[Callable[[str], bool]] = None):
         self.account_id = account_id
         self.model = model
         self.vectors = vectors
         self._embedder_for = embedder_for
+        self._chats_indexed = chats_indexed or indexes_chats
         self.items = 0
         self.collections = 0
 
@@ -143,6 +170,9 @@ class Reembed:
                  or not cloud_vectors.collection_matches(c["meta"], params["model_revision"], chunker.PARAMS)]
         for collection in stale:
             if collection["type"] not in cloud_vectors.GROUP_FIELDS:
+                continue
+            if collection["type"] == CHATS and not self._chats_indexed(self.account_id):
+                logger.info("Chats of %s stay in %s: chat indexing is off", self.account_id, collection["name"])
                 continue
             self._move(client, collection, embedder, params)
 
