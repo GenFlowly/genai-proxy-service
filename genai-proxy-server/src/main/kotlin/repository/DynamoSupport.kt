@@ -8,6 +8,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import com.genflowly.models.AIVendor
 
@@ -107,4 +108,25 @@ internal suspend fun DynamoDbClient.batchGetWithRetry(
         }
     }
     return results
+}
+
+/**
+ * Every row [request] matches, in the Query's own order. A Query answers at
+ * most 1 MB per page (counted before its filter, so a page can hold no rows
+ * and still have a next one) and names the rest only in LastEvaluatedKey.
+ *
+ * A `limit` on [request] sets the page size here, not how many rows come
+ * back: a read that wants one row or one page calls `query` itself. A failed
+ * page throws, so a caller never mistakes some of the rows for all of them.
+ * Blocks like `query`: call it on Dispatchers.IO.
+ */
+internal fun DynamoDbClient.queryAll(request: QueryRequest): List<Map<String, AttributeValue>> {
+    val rows = mutableListOf<Map<String, AttributeValue>>()
+    var page = request
+    while (true) {
+        val response = query(page)
+        rows.addAll(response.items())
+        val next = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() } ?: return rows
+        page = request.toBuilder().exclusiveStartKey(next).build()
+    }
 }

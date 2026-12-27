@@ -192,10 +192,11 @@ class GraphRepository(
         }
     }
 
+    /** The customer's live (v=0) nodes that are not deleted: a Query on [CUSTOMER_GRAPH_NODES_GSI_KEY] (PK customerId); empty when the read fails. */
     suspend fun listCustomerGraphNodes(customerId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.query(
+                dynamoDbClient.queryAll(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPH_NODES_TABLE)
                         .indexName(CUSTOMER_GRAPH_NODES_GSI_KEY)
@@ -204,17 +205,18 @@ class GraphRepository(
                         .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
                         .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                         .build()
-                ).items()
+                )
             } catch (e: Exception) {
                 logger.error("Failed to list graph nodes for customer $customerId", e)
                 emptyList()
             }
         }
 
+    /** Every saved version of a node, newest first: a Query on the table key (PK nodeId, SK version); empty when the read fails. */
     suspend fun getCustomerGraphNodeVersions(nodeId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.query(
+                dynamoDbClient.queryAll(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPH_NODES_TABLE)
                         .keyConditionExpression("#nid = :nid AND #v > :zero")
@@ -225,7 +227,7 @@ class GraphRepository(
                         ))
                         .scanIndexForward(false)
                         .build()
-                ).items()
+                )
             } catch (e: Exception) {
                 logger.error("Failed to get versions for graph node $nodeId", e)
                 emptyList()
@@ -533,10 +535,11 @@ class GraphRepository(
         }
     }
 
+    /** The customer's live (v=0) graphs that are not deleted: a Query on [CUSTOMER_GRAPHS_GSI_KEY] (PK customerId); empty when the read fails. */
     suspend fun listCustomerGraphs(customerId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.query(
+                dynamoDbClient.queryAll(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPHS_TABLE)
                         .indexName(CUSTOMER_GRAPHS_GSI_KEY)
@@ -545,7 +548,7 @@ class GraphRepository(
                         .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
                         .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                         .build()
-                ).items()
+                )
             } catch (e: Exception) {
                 logger.error("Failed to list graphs for customer $customerId", e)
                 emptyList()
@@ -727,10 +730,11 @@ class GraphRepository(
         logger.info("Transferred node $nodeId ownership to $newOwner")
     }
 
+    /** Every saved version of a graph, newest first: a Query on the table key (PK graphId, SK version); empty when the read fails. */
     suspend fun getCustomerGraphVersions(graphId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.query(
+                dynamoDbClient.queryAll(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPHS_TABLE)
                         .keyConditionExpression("#gid = :gid AND #v > :zero")
@@ -741,7 +745,7 @@ class GraphRepository(
                         ))
                         .scanIndexForward(false)
                         .build()
-                ).items()
+                )
             } catch (e: Exception) {
                 logger.error("Failed to get versions for graph $graphId", e)
                 emptyList()

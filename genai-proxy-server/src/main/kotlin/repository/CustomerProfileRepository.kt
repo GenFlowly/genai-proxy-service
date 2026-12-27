@@ -675,12 +675,11 @@ class CustomerProfileRepository(
                 )
                 .build()
 
-            val response = dynamoDbClient.query(request)
             // A sub can hold one profile per app (client sort key). Sub-only
             // resolution is a legacy fallback — prefer the web-app profile so an
             // additionally-created ADMIN_PANEL row (which sorts first) can't
             // hijack web-app requests.
-            val items = response.items()
+            val items = dynamoDbClient.queryAll(request)
             return@withContext items.firstOrNull { it[CLIENT_SORT_KEY]?.s() == "REACT_APP" }
                 ?: items.firstOrNull()
         }

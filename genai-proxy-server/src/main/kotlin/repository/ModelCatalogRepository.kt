@@ -96,12 +96,14 @@ class ModelCatalogRepository(
      * catalog often carries only dated snapshot ids while the vendors accept
      * the undated alias; limits and pricing are identical, so the newest
      * variant is a faithful stand-in. YYYYMMDD suffixes sort chronologically,
-     * so the highest sort key is the newest snapshot.
+     * so the highest sort key is the newest snapshot. A Query on the table key
+     * (PK aiVendor, SK model); other suffixes share the prefix, so every page is
+     * read before a miss is reported.
      */
     suspend fun findLatestDatedVariant(aiVendor: String, model: String): ModelCatalogEntry? =
         withContext(Dispatchers.IO) {
             val prefix = "$model-"
-            val response = dynamoDbClient.query(
+            val item = dynamoDbClient.queryAll(
                 QueryRequest.builder()
                     .tableName(DynamoDBConstants.AI_MODEL_CATALOG_TABLE)
                     .keyConditionExpression("#v = :v AND begins_with(#m, :p)")
@@ -115,8 +117,7 @@ class ModelCatalogRepository(
                     ))
                     .scanIndexForward(false)
                     .build()
-            )
-            val item = response.items().firstOrNull { candidate ->
+            ).firstOrNull { candidate ->
                 candidate[DynamoDBConstants.MODEL_SORT_KEY]?.s()
                     ?.removePrefix(prefix)?.matches(Regex("\\d{8}")) == true
             } ?: return@withContext null

@@ -2,9 +2,18 @@ package com.genflowly.repository
 
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
+import io.mockk.every
+import io.mockk.mockk
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import software.amazon.awssdk.services.dynamodb.model.ReturnConsumedCapacity
+import software.amazon.awssdk.services.dynamodb.model.Select
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class DynamoSupportTest {
@@ -50,5 +59,88 @@ class DynamoSupportTest {
         assertEquals("gpt-5", parsed.model)
         assertNull(parsed.thinkingLevel)
         assertNull(parsed.maxTokens)
+    }
+
+    // ─── queryAll ─────────────────────────────────────────────────────────────
+
+    private val client = mockk<DynamoDbClient>()
+    private val requests = mutableListOf<QueryRequest>()
+
+    private fun row(id: String) = mapOf("id" to s(id))
+
+    private fun page(vararg ids: String, next: Map<String, AttributeValue>? = null): QueryResponse =
+        QueryResponse.builder().items(ids.map(::row)).apply { next?.let { lastEvaluatedKey(it) } }.build()
+
+    private val query = QueryRequest.builder()
+        .tableName("T")
+        .keyConditionExpression("#id = :id")
+        .expressionAttributeNames(mapOf("#id" to "id"))
+        .expressionAttributeValues(mapOf(":id" to s("1")))
+        .build()
+
+    @Test
+    fun `queryAll sends a one-page query once, unchanged`() {
+        every { client.query(capture(requests)) } returns page("1", "2")
+
+        assertEquals(listOf(row("1"), row("2")), client.queryAll(query))
+        assertEquals(listOf(query), requests)
+    }
+
+    @Test
+    fun `queryAll reads three pages in order, each from where the last one stopped`() {
+        every { client.query(capture(requests)) } returnsMany
+            listOf(page("1", "2", next = row("2")), page("3", next = row("3")), page("4", "5"))
+
+        assertEquals(listOf("1", "2", "3", "4", "5").map(::row), client.queryAll(query))
+        assertEquals(listOf(emptyMap(), row("2"), row("3")), requests.map { it.exclusiveStartKey() })
+    }
+
+    @Test
+    fun `queryAll reads on past a page whose rows were all filtered out`() {
+        every { client.query(capture(requests)) } returnsMany
+            listOf(page("1", next = row("1")), page(next = row("7")), page("8"))
+
+        assertEquals(listOf(row("1"), row("8")), client.queryAll(query))
+        assertEquals(row("7"), requests.last().exclusiveStartKey())
+    }
+
+    @Test
+    fun `queryAll takes an empty key as the end`() {
+        every { client.query(capture(requests)) } returns page("1", next = emptyMap())
+
+        assertEquals(listOf(row("1")), client.queryAll(query))
+        assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun `queryAll keeps every other field of the request on every page`() {
+        val full = query.toBuilder()
+            .indexName("I")
+            .filterExpression("attribute_not_exists(#d)")
+            .projectionExpression("#id, #d")
+            .expressionAttributeNames(mapOf("#id" to "id", "#d" to "deletedAt"))
+            .scanIndexForward(false)
+            .consistentRead(true)
+            .limit(2)
+            .select(Select.SPECIFIC_ATTRIBUTES)
+            .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
+            .build()
+        every { client.query(capture(requests)) } returnsMany
+            listOf(page("3", next = row("3")), page("2", next = row("2")), page("1"))
+
+        client.queryAll(full)
+
+        assertEquals(
+            listOf(full, full.toBuilder().exclusiveStartKey(row("3")).build(), full.toBuilder().exclusiveStartKey(row("2")).build()),
+            requests
+        )
+    }
+
+    @Test
+    fun `queryAll throws when a later page fails instead of answering with the first ones`() {
+        every { client.query(any<QueryRequest>()) } returns page("1", next = row("1")) andThenThrows
+            ProvisionedThroughputExceededException.builder().message("slow down").build()
+
+        assertFailsWith<ProvisionedThroughputExceededException> { client.queryAll(query) }
     }
 }

@@ -71,6 +71,7 @@ class DeveloperApiKeyRepository(
             if (response.hasItem()) response.item() else null
         }
 
+    /** Every developer key row of the customer: a Query on [DynamoDBConstants.DEVELOPER_API_KEY_CUSTOMER_GSI] (PK customerId). */
     suspend fun queryDeveloperApiKeysByCustomer(customerId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             val queryReq = QueryRequest.builder()
@@ -81,7 +82,7 @@ class DeveloperApiKeyRepository(
                     mapOf(":cid" to AttributeValue.builder().s(customerId).build())
                 )
                 .build()
-            dynamoDbClient.query(queryReq).items()
+            dynamoDbClient.queryAll(queryReq)
         }
 
     suspend fun deleteDeveloperApiKey(keyHash: String) = withContext(Dispatchers.IO) {
