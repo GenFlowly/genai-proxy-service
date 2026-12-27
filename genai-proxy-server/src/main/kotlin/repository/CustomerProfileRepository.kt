@@ -616,7 +616,14 @@ class CustomerProfileRepository(
             dynamoDbClient.getItem(request).item().takeIf { it.isNotEmpty() }
         }
 
-    /** Up to [MAX_SEARCH_RESULTS] discoverable users; [excludeCustomerIds] are dropped before their profiles are read. */
+    /**
+     * Up to [MAX_SEARCH_RESULTS] discoverable users whose username starts with
+     * [usernamePrefix], in username order; [excludeCustomerIds] are dropped
+     * before their profiles are read. A Query on [DynamoDBConstants.USERNAME_RECORD_TYPE_GSI]
+     * (PK recordType, SK username), which doesn't know who is discoverable (few
+     * are: it is off until a user turns it on), so it is read on, up to
+     * [MAX_SEARCH_PAGES] pages, until enough are found.
+     */
     suspend fun searchByUsername(
         usernamePrefix: String,
         excludeCustomerIds: Set<String> = emptySet()
@@ -629,31 +636,36 @@ class CustomerProfileRepository(
                 ":type" to AttributeValue.builder().s("USER").build(),
                 ":prefix" to AttributeValue.builder().s(usernamePrefix).build()
             ))
-            .limit(SEARCH_SCAN_LIMIT)
+            .limit(SEARCH_PAGE_SIZE)
             .build()
 
-        val response = dynamoDbClient.query(queryReq)
         val results = mutableListOf<com.genflowly.models.api.SearchCustomerResponse>()
+        var start: Map<String, AttributeValue>? = null
+        var pages = 0
+        do {
+            val response = dynamoDbClient.query(queryReq.toBuilder().apply { start?.let { exclusiveStartKey(it) } }.build())
+            for (item in response.items()) {
+                if (results.size == MAX_SEARCH_RESULTS) break
+                val customerId = item["customerId"]?.s() ?: continue
+                if (customerId in excludeCustomerIds) continue
+                val username = item["username"]?.s() ?: continue
 
-        for (item in response.items()) {
-            if (results.size == MAX_SEARCH_RESULTS) break
-            val customerId = item["customerId"]?.s() ?: continue
-            if (customerId in excludeCustomerIds) continue
-            val username = item["username"]?.s() ?: continue
+                val profileItem = getCustomerProfileByCustomerId(customerId) ?: continue
+                val isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false
+                if (!isDiscoverable) continue
 
-            val profileItem = getCustomerProfileByCustomerId(customerId) ?: continue
-            val isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false
-            if (!isDiscoverable) continue
-
-            results.add(
-                com.genflowly.models.api.SearchCustomerResponse(
-                    customerId = profileItem["customerId"]?.s() ?: "",
-                    name = profileItem["name"]?.s(),
-                    username = username,
-                    picture = shownPicture(profileItem)
+                results.add(
+                    com.genflowly.models.api.SearchCustomerResponse(
+                        customerId = profileItem["customerId"]?.s() ?: "",
+                        name = profileItem["name"]?.s(),
+                        username = username,
+                        picture = shownPicture(profileItem)
+                    )
                 )
-            )
-        }
+            }
+            start = response.nextKey()
+            pages++
+        } while (results.size < MAX_SEARCH_RESULTS && start != null && pages < MAX_SEARCH_PAGES)
 
         results
     }
@@ -1417,8 +1429,9 @@ class CustomerProfileRepository(
          */
         fun emailLowerOf(email: String?): String? =
             email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= MAX_EMAIL_LENGTH }
-        // Read past the limit so hits dropped as blocked or undiscoverable don't empty the results.
-        private const val SEARCH_SCAN_LIMIT = 10
+        private const val SEARCH_PAGE_SIZE = 10
+        // Each username read costs a profile read, so a prefix many undiscoverable users share stops here.
+        private const val MAX_SEARCH_PAGES = 10
         private const val VENDOR_ALLOWLIST_ITEM_ID = "SYSTEM#VENDOR_ALLOWLIST"
         private const val MEMORY_LEARN_FROM_CHATS = "memoryLearnFromChats"
         private const val MEMORY_LEARN_FROM_NOTES = "memoryLearnFromNotes"

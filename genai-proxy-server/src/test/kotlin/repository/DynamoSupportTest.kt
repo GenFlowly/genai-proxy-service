@@ -143,4 +143,47 @@ class DynamoSupportTest {
 
         assertFailsWith<ProvisionedThroughputExceededException> { client.queryAll(query) }
     }
+
+    // ─── queryFirst ───────────────────────────────────────────────────────────
+
+    @Test
+    fun `queryFirst asks each page for only the rows still missing and stops at the count`() {
+        every { client.query(capture(requests)) } returnsMany
+            listOf(page("1", "2", next = row("2")), page("3", next = row("3")), page("4", next = row("4")))
+
+        assertEquals(listOf("1", "2", "3", "4").map(::row), client.queryFirst(query, 4))
+        assertEquals(
+            listOf(
+                query.toBuilder().limit(4).build(),
+                query.toBuilder().limit(2).exclusiveStartKey(row("2")).build(),
+                query.toBuilder().limit(1).exclusiveStartKey(row("3")).build(),
+            ),
+            requests
+        )
+    }
+
+    @Test
+    fun `queryFirst answers with fewer rows only when no more match`() {
+        every { client.query(capture(requests)) } returnsMany listOf(page("1", next = row("1")), page(next = emptyMap()))
+
+        assertEquals(listOf(row("1")), client.queryFirst(query, 5))
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun `queryFirst sets no limit under a filter, and never answers with more rows than asked`() {
+        val filtered = query.toBuilder().filterExpression("attribute_exists(#id)").build()
+        every { client.query(capture(requests)) } returnsMany listOf(page(next = row("9")), page("10", "11", "12", next = row("12")))
+
+        assertEquals(listOf(row("10"), row("11")), client.queryFirst(filtered, 2))
+        assertEquals(listOf(filtered, filtered.toBuilder().exclusiveStartKey(row("9")).build()), requests)
+    }
+
+    @Test
+    fun `queryFirst throws when a later page fails instead of answering with the first ones`() {
+        every { client.query(any<QueryRequest>()) } returns page("1", next = row("1")) andThenThrows
+            ProvisionedThroughputExceededException.builder().message("slow down").build()
+
+        assertFailsWith<ProvisionedThroughputExceededException> { client.queryFirst(query, 2) }
+    }
 }

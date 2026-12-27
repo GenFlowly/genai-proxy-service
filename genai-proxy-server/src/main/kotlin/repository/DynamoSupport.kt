@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import com.genflowly.models.AIVendor
 
@@ -116,9 +117,10 @@ internal suspend fun DynamoDbClient.batchGetWithRetry(
  * and still have a next one) and names the rest only in LastEvaluatedKey.
  *
  * A `limit` on [request] sets the page size here, not how many rows come
- * back: a read that wants one row or one page calls `query` itself. A failed
- * page throws, so a caller never mistakes some of the rows for all of them.
- * Blocks like `query`: call it on Dispatchers.IO.
+ * back: a read that wants the first few rows calls [queryFirst], one that
+ * wants a single page `query` itself. A failed page throws, so a caller never
+ * mistakes some of the rows for all of them. Blocks like `query`: call it on
+ * Dispatchers.IO.
  */
 internal fun DynamoDbClient.queryAll(request: QueryRequest): List<Map<String, AttributeValue>> {
     val rows = mutableListOf<Map<String, AttributeValue>>()
@@ -126,7 +128,33 @@ internal fun DynamoDbClient.queryAll(request: QueryRequest): List<Map<String, At
     while (true) {
         val response = query(page)
         rows.addAll(response.items())
-        val next = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() } ?: return rows
-        page = request.toBuilder().exclusiveStartKey(next).build()
+        page = request.toBuilder().exclusiveStartKey(response.nextKey() ?: return rows).build()
     }
 }
+
+/**
+ * The first [count] rows [request] matches, fewer only when no more match.
+ * One `query` can't promise that: its `limit` counts rows before the filter,
+ * and 1 MB, measured on whole items before the projection, ends a page early.
+ *
+ * Each page asks for only the rows still missing, except under a filter,
+ * where a `limit` would cut the rows read and not the rows answered. Blocks
+ * and fails like [queryAll].
+ */
+internal fun DynamoDbClient.queryFirst(request: QueryRequest, count: Int): List<Map<String, AttributeValue>> {
+    val rows = mutableListOf<Map<String, AttributeValue>>()
+    var start: Map<String, AttributeValue>? = null
+    while (rows.size < count) {
+        val page = request.toBuilder()
+        if (request.filterExpression() == null) page.limit(count - rows.size)
+        start?.let(page::exclusiveStartKey)
+        val response = query(page.build())
+        rows.addAll(response.items())
+        start = response.nextKey() ?: break
+    }
+    return rows.take(count)
+}
+
+/** Where the page after this one starts; null when this was the last. */
+internal fun QueryResponse.nextKey(): Map<String, AttributeValue>? =
+    lastEvaluatedKey().takeIf { hasLastEvaluatedKey() && it.isNotEmpty() }

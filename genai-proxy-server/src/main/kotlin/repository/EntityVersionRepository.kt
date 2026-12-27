@@ -80,11 +80,15 @@ class EntityVersionRepository(
         ).item().isNullOrEmpty()
     }
 
-    /** Versions newest first, without their snapshots: [limit] of them, below [before] when given. */
+    /**
+     * Versions newest first, without their snapshots: [limit] of them, below
+     * [before] when given, fewer only when the item has no more. A Query on the
+     * table key (PK entityKey, SK versionKey).
+     */
     suspend fun listVersions(type: VersionedType, id: String, before: Int?, limit: Int): List<VersionRow> =
         withContext(Dispatchers.IO) {
             val upper = before?.let { versionKey(it - 1) } ?: "V#9999999999"
-            dynamoDbClient.query(
+            dynamoDbClient.queryFirst(
                 QueryRequest.builder()
                     .tableName(ENTITY_VERSIONS_TABLE)
                     .keyConditionExpression("#k = :k AND #v BETWEEN :lo AND :hi")
@@ -100,9 +104,9 @@ class EntityVersionRepository(
                     )
                     .projectionExpression("#k, #v, #c, #n, #a, #t, #r, #m, #d")
                     .scanIndexForward(false)
-                    .limit(limit)
-                    .build()
-            ).items().map(::versionRow)
+                    .build(),
+                limit
+            ).map(::versionRow)
         }
 
     /** Every version of an item with its snapshot, oldest first, read consistently. */
