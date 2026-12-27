@@ -17,9 +17,6 @@ export function escapeAttribute(text: string): string {
  */
 const HIDDEN = String.raw`[\p{C}\p{Zl}\p{Zp}\p{Me}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}|(?<=\p{M}\p{M})\p{M}`;
 const HIDDEN_CHARACTERS = new RegExp(HIDDEN, 'gu');
-/** An emoji keeps the joiners it is made of. */
-const HIDDEN_BUT_EMOJI = new RegExp(String.raw`\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?(?:\u200D\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?)*|${HIDDEN}`, 'gu');
-const EMOJI = /^\p{Extended_Pictographic}/u;
 const spell = (c: string) => `\\u{${c.codePointAt(0)!.toString(16).padStart(4, '0')}}`;
 
 /** Text with every hidden character spelled out (`\u{202e}`), for a value that has to be read exactly. */
@@ -27,9 +24,47 @@ export function spelled(text: string): string {
   return text.replace(HIDDEN_CHARACTERS, spell);
 }
 
-/** Text a person wrote, its hidden characters spelled out; its emoji, line breaks and tabs stay. */
+/** The scripts whose letters carry several marks each, or are joined and parted by U+200C and U+200D. */
+const MARKED_SCRIPTS = [
+  'Arabic', 'Syriac', 'Hebrew', 'Thaana', 'Nko', 'Mongolian', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala',
+  'Thai', 'Lao', 'Tibetan', 'Myanmar', 'Khmer', 'Tai_Tham', 'Balinese', 'Javanese', 'Sundanese', 'Cham',
+];
+/** A letter of such a script with the marks of its own script, and what joins it to the next one or parts them (U+200D also gives the last letter of a word its form). Khmer's two vowels that are never seen are none of them. */
+const MARKED = MARKED_SCRIPTS.map((script) => {
+  const mark = String.raw`[[\p{Script_Extensions=${script}}&&\p{M}]--[\u17B4\u17B5]]`;
+  const letter = String.raw`[\p{Script_Extensions=${script}}&&\p{L}]`;
+  return `${letter}(?:[\\u200C\\u200D]?${mark})*(?:\\u200D|\\u200C(?=${letter}))?`;
+}).join('|');
+const NO_ROOM = /\p{Mn}/u;
+/** The most marks that take no room of their own on one letter of ordinary writing: a Burmese or Tibetan stack has six; a Thai or Lao letter two or three, all of them above it. */
+const mostMarks = (text: string) => (/^[\u0E00-\u0EFF]/.test(text) ? 3 : 6);
+
+/** What ordinary writing makes of characters that would be spelled out elsewhere: line ends, spaces of other widths, emoji (keycaps and the three flags made of tags among them), an ideograph's variant, and MARKED. */
+const ORDINARY = [
+  String.raw`\r?\n|\t|\p{Zs}`,
+  String.raw`\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?[\uFE0E\uFE0F]?(?:\u200D\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?)*(?:(?<=\u{1F3F4})\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F})?`,
+  String.raw`[0-9#*]\uFE0F?\u20E3`,
+  String.raw`\p{Ideographic}[\uFE00-\uFE02\u{E0100}-\u{E01EF}]`,
+].join('|');
+const PROSE = new RegExp(String.raw`(?<ordinary>${ORDINARY})|(?<marked>${MARKED})|${HIDDEN}`, 'gv');
+
+/** A letter with its marks: a mark that comes twice on it, or past mostMarks, is spelled out, since enough of them cover the lines above and below. */
+function marked(text: string): string {
+  const seen = new Set<string>();
+  return Array.from(text, (c) => {
+    if (!NO_ROOM.test(c)) return c;
+    if (seen.has(c) || seen.size >= mostMarks(text)) return spell(c);
+    seen.add(c);
+    return c;
+  }).join('');
+}
+
+/** Text a person wrote, as it was written in any language: only what hides, or changes how the text reads, is spelled out. */
 export function spelledProse(text: string): string {
-  return text.replace(HIDDEN_BUT_EMOJI, (c) => (EMOJI.test(c) || c === '\n' || c === '\t' ? c : spell(c)));
+  return text.replace(PROSE, (...match) => {
+    const groups = match.at(-1) as { ordinary?: string; marked?: string };
+    return groups.ordinary ?? (groups.marked === undefined ? spell(match[0] as string) : marked(groups.marked));
+  });
 }
 
 /** The most of a name a dialog shows. */
@@ -41,7 +76,9 @@ export const SHOWN_NAME = 60;
  */
 export function shownName(name: string): string {
   // The slice only bounds the work; no name is that long by the time it is cut.
-  const pieces = name.slice(0, SHOWN_NAME * 8).replace(HIDDEN_BUT_EMOJI, (c) => (EMOJI.test(c) ? c : spell(c)));
+  const start = name.slice(0, SHOWN_NAME * 8);
+  // Blanks alone would read as no name at all; a line's end is none in a name.
+  const pieces = (start.trim() ? spelledProse(start) : spelled(start)).replace(/[\r\n\t]/g, spell);
   const characters = Array.from(pieces);
   if (characters.length <= SHOWN_NAME && name.length <= SHOWN_NAME * 8) return pieces;
   return `${characters.slice(0, SHOWN_NAME).join('')}…`;

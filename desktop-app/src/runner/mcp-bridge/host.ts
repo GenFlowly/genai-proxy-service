@@ -20,6 +20,7 @@ import type { SecretStore } from '../secrets';
 import { addressOf, type ConnectorAddressGate } from './addressApproval';
 import type { LocalServerGate } from './localApproval';
 import { connectLocal, serverEnv } from './localServer';
+import type { AskedBy } from './questions';
 import { isRecallTool, recallHandlers, Searcher } from './recall';
 
 /** The runner's calls the bridge makes for a job (RunnerApi, with the runner's id). */
@@ -62,6 +63,8 @@ export const LEFT_OUT_MESSAGES = {
   LOCAL_MCP_SERVER_KEY_READABLE: '{name} is left out of this run: at this level, commands could read its key.',
   /** UA-681: the person didn't allow the server's command line on this Mac. */
   LOCAL_MCP_SERVER_NOT_ALLOWED: "{name} is left out of this run: its command wasn't allowed on this Mac.",
+  /** UA-803: the server's command line is longer than a dialog can show, so nobody can allow it. */
+  LOCAL_MCP_SERVER_TOO_LONG: "{name} is left out of this run: its command line is too long to show, so it can't be allowed on this Mac.",
   /** UA-801: the person didn't allow the connector's server, at a private address, on this Mac. */
   CONNECTOR_LEFT_OUT_NOT_ALLOWED: "{name} is left out of this run: {address} leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
   /** UA-801: the connector leads to an address no connector here may use, such as this Mac's own. */
@@ -104,7 +107,7 @@ export interface McpHostOptions {
   api: BridgeApi;
   secrets: SecretStore;
   /** Asks the person for a local server's missing secret; null when they cancel. */
-  askSecret(request: { server: string; name: string }): Promise<string | null>;
+  askSecret(request: { server: string; name: string; by?: AskedBy }): Promise<string | null>;
   /** Answers the CLI's questions to the person; when given, the app's server with the ask tool is served too. */
   ask?: (request: AskRequest) => Promise<AskReply>;
   /** The recall tools over past work in the job's folder (UA-477); when given, the app's server offers them. */
@@ -117,6 +120,8 @@ export interface McpHostOptions {
   gate: Pick<LocalServerGate, 'allow'>;
   /** Aborts when the job ends, so a dialog the host waits on closes. */
   signal?: AbortSignal;
+  /** Whose run it is, for the dialogs. */
+  by?: AskedBy;
   log(event: string, fields?: LogFields): void;
   /** Where the job's folder goes; the system's temporary folder by default. */
   tempDir?: string;
@@ -396,7 +401,7 @@ export class McpHost {
     const permit: Permit = (server) => {
       const question = `${server.origin} ${server.viaProxy}`;
       const answer = answers.get(question)
-        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', ended)
+        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', { signal: ended, by: this.options.by })
         ?? Promise.resolve(false);
       answers.set(question, answer);
       return answer;
@@ -503,18 +508,20 @@ export class McpHost {
       log('mcp server skipped', { server: server.id, reason: 'secrets readable at this level', level });
       return null;
     }
-    const approved = await this.options.gate.allow(server, 'run', this.options.signal);
+    let tooLong = false;
+    const approved = await this.options.gate.allow(server, 'run', { signal: this.options.signal, by: this.options.by, refused: ({ why }) => { tooLong = why === 'too long'; } });
     if (!approved) {
       const params = { name: server.name };
-      this.skipped.push({ name: server.name, reason: "its command wasn't allowed on this Mac", message: { code: 'LOCAL_MCP_SERVER_NOT_ALLOWED', params, text: leftOutText('LOCAL_MCP_SERVER_NOT_ALLOWED', params) } });
-      log('mcp server skipped', { server: server.id, reason: 'not allowed on this Mac' });
+      const code = tooLong ? 'LOCAL_MCP_SERVER_TOO_LONG' : 'LOCAL_MCP_SERVER_NOT_ALLOWED';
+      this.skipped.push({ name: server.name, reason: "its command wasn't allowed on this Mac", message: { code, params, text: leftOutText(code, params) } });
+      log('mcp server skipped', { server: server.id, reason: tooLong ? 'too long to show' : 'not allowed on this Mac' });
       return null;
     }
     const env = serverEnv(this.options.env);
     for (const name of server.secretNames) {
       let value = await secrets.get(server.id, name);
       if (value === null) {
-        value = await askSecret({ server: server.name, name });
+        value = await askSecret({ server: server.name, name, ...(this.options.by && { by: this.options.by }) });
         if (value === null) {
           this.skipped.push({ name: server.name, reason: `${name} wasn't given` });
           log('mcp server skipped', { server: server.id, reason: 'secret not given' });

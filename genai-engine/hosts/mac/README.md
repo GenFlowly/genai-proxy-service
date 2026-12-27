@@ -243,7 +243,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 * `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}], "askBeforeAgentUse"}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
 * `askBeforeAgentUse` is the person's setting, with Electron's default already applied (on for a server that holds secrets). While it is on, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. A server without the field counts as on (`approvals.py`).
-* `POST /mcp/servers/{id}/call` with `{"tool", "arguments"}` returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
+* `POST /mcp/servers/{id}/call` with `{"tool", "arguments", "agentName"?}` (the agent that calls, for the question the person may get) returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
 **Keys (UA-615):** values go in, never out. The sidecar never asks for a key's value. The page's Settings save a key through the sidecar's `/store-api-key` and the other key routes; the sidecar hands the value on at once and keeps only its name.
 

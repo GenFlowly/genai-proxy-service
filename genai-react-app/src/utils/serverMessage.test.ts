@@ -169,14 +169,14 @@ describe('serverMessages in translation.json', () => {
     })
 
     it("has text for the codes a coding-only turn ends with on the Mac", () => {
-        expect(serverCodes()).toEqual(expect.arrayContaining(['CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_TIME_LIMIT', 'TURN_FAILED']))
+        expect(serverCodes()).toEqual(expect.arrayContaining(['CODING_AGENT_APPROVAL_NEEDED', 'CODING_AGENT_PROMPT_TOO_LONG', 'CODING_AGENT_TIME_LIMIT', 'TURN_FAILED']))
         expect(serverMessageText({ code: 'CODING_AGENT_APPROVAL_NEEDED' })).toBe(
             'Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.'
         )
     })
 
     it("says why a run left a connector at a private address out, and how to allow it", () => {
-        expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_ADDRESS_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', 'LOCAL_MCP_SERVER_NOT_ALLOWED']))
+        expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_ADDRESS_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', 'LOCAL_MCP_SERVER_NOT_ALLOWED', 'LOCAL_MCP_SERVER_TOO_LONG']))
         expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address: 'https://nas.local' } })).toBe(
             "NAS is left out of this run: https://nas.local leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
         )

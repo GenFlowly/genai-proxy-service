@@ -1,8 +1,10 @@
 /*
  * Loads dialog pages in Electron, in windows that are never shown, at their real size, and measures
  * them: `electron dialogProbe.js <spec.json>`, where the spec is {pages: [{id, url, width, height}],
- * readScript, releaseScript, held, out, shots?}. For each page: where the parts are when it opens,
- * whether its buttons wait, and whether they stop waiting once every part was scrolled to its end.
+ * guardScript, readScript, releaseScript, held, out, shots?}. For each page: where the parts are when
+ * it opens, whether its buttons wait, whether they stop waiting once every `.read` part was scrolled
+ * to its end, what of the page was still not seen at each step, and what it says of its servers at
+ * each level.
  */
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
@@ -24,13 +26,29 @@ const MEASURE = `(() => {
     page: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight, scrolled: scrollY },
     title: document.title,
     heading: { ...box(document.querySelector('h1')), text: document.querySelector('h1').textContent },
-    read: all('.read').map((e) => ({ ...box(e), hidden: e.scrollHeight - e.clientHeight, cut: [e, ...e.querySelectorAll('*')].filter((x) => !x.matches('bdi.name') && x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline').length, onTop: onTop(e), inOrder: getComputedStyle(e).unicodeBidi === 'bidi-override', text: e.textContent.slice(0, 200) })),
+    read: all('.read').map((e) => ({ ...box(e), hidden: e.scrollHeight - e.clientHeight, cut: [e, ...e.querySelectorAll('*')].filter((x) => !x.matches('bdi.name') && x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== 'inline').length, onTop: onTop(e) })),
+    exact: all('pre.exact').map((e) => { const style = getComputedStyle(e); return style.unicodeBidi === 'bidi-override' && style.direction === 'ltr'; }),
     names: all('bdi.name').map((e) => ({ ...box(e), text: e.textContent })),
     buttons: all('a.button, button').map((e) => ({ ...box(e), label: e.textContent, onTop: onTop(e), disabled: e.disabled === true })),
     checked: all('input:checked').map((e) => box(e)),
   };
 })()`;
 const REST = "[...document.querySelectorAll('p.rest')].map((e) => (e.hidden ? null : e.textContent))";
+/** Every element that cuts or scrolls what is in it and was not seen to its end; a name is cut on purpose, with an ellipsis. */
+const UNSEEN = `[...document.querySelectorAll('*')].filter((e) => {
+  const style = getComputedStyle(e);
+  const root = e === document.documentElement || e === document.body;
+  const cuts = (overflow) => root || overflow !== 'visible';
+  return !e.matches('bdi.name, input, select') && ((cuts(style.overflowY) && e.scrollHeight - e.clientHeight - e.scrollTop > 1) || (cuts(style.overflowX) && e.scrollWidth - e.clientWidth - e.scrollLeft > 1));
+}).map((e) => e.tagName.toLowerCase() + '.' + e.className)`;
+/** At each level, whether the line under each server that says it is left out there is shown: the first server ticked, no other. */
+const LEFT_OUT = `(() => {
+  document.querySelectorAll('input[name=server]').forEach((box, i) => { box.checked = i === 0; });
+  return Object.fromEntries([...document.querySelectorAll('input[name=level]')].map((level) => {
+    level.checked = true;
+    return [level.value, [...document.querySelectorAll('small.exposed')].map((line) => line.getClientRects().length > 0)];
+  }));
+})()`;
 const HELD = `[...document.querySelectorAll(${JSON.stringify(spec.held)})].map((e) => e.disabled)`;
 
 app.whenReady().then(async () => {
@@ -40,19 +58,21 @@ app.whenReady().then(async () => {
     window.setContentSize(page.width, page.height);
     await window.loadURL(page.url);
     const run = (script) => window.webContents.executeJavaScript(script);
+    await run(spec.guardScript);
     let read = false;
     void run(spec.readScript).then(() => { read = true; return run(spec.releaseScript); });
     const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
     await pause();
-    const opened = { ...(await run(MEASURE)), rest: await run(REST), readAtOnce: read, held: await run(HELD) };
+    const opened = { ...(await run(MEASURE)), rest: await run(REST), readAtOnce: read, held: await run(HELD), unseen: await run(UNSEEN) };
     if (spec.shots) fs.writeFileSync(path.join(spec.shots, `${page.id}.png`), (await window.webContents.capturePage()).toPNG());
     // Halfway is not the end.
     await run("document.querySelectorAll('.read').forEach((e) => { e.scrollTop = (e.scrollHeight - e.clientHeight) / 2; })");
     await pause();
-    const halfway = { read, held: await run(HELD) };
+    const halfway = { read, held: await run(HELD), unseen: await run(UNSEEN) };
     await run("document.querySelectorAll('.read').forEach((e) => { e.scrollTop = e.scrollHeight; })");
     await pause();
-    results[page.id] = { opened, halfway, end: { read, held: await run(HELD), rest: await run(REST) } };
+    if (spec.shots) fs.writeFileSync(path.join(spec.shots, `${page.id}-end.png`), (await window.webContents.capturePage()).toPNG());
+    results[page.id] = { opened, halfway, end: { read, held: await run(HELD), rest: await run(REST), unseen: await run(UNSEEN) }, leftOut: await run(LEFT_OUT) };
     window.destroy();
   }
   fs.writeFileSync(spec.out, JSON.stringify(results));

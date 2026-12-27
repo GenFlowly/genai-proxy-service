@@ -20,6 +20,7 @@ import graph.subagent as subagent_module
 import ports
 import runs
 from graph import approvals
+from graph.agent_names import AGENT_NAME_KEY
 from graph_tools.providers.host_mcp_tool import host_mcp_tools_from_record
 from graph.nodes.tool_executor import tool_executor
 from graph.state import RetrievalState
@@ -245,9 +246,11 @@ class HelperToolsTest(unittest.IsolatedAsyncioTestCase):
 class _FakeMcpHost:
     def __init__(self):
         self.calls: list = []
+        self.agents: list = []
 
-    async def call(self, server_id, tool, arguments, *, timeout=60.0):
+    async def call(self, server_id, tool, arguments, *, timeout=60.0, agent=None):
         self.calls.append((server_id, tool, arguments))
+        self.agents.append(agent)
         return {"content": [{"type": "text", "text": "the notes"}], "isError": False}
 
 
@@ -323,6 +326,14 @@ class MacRunServerApprovalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._asked(), [])
         self.assertEqual(self.host.calls, [("lms_1", "read_note", {"title": "Fence plan"})])
         self.assertNotIn("asked", _calls(out)["call-n"])
+
+    async def test_the_host_hears_which_agent_calls_and_nothing_when_the_run_has_none(self):
+        named = {"tools": {AGENT_NAME_KEY: "Site fixer"}}
+        for configs, agent in ((named, "Site fixer"), ({"each": named["tools"], "tools": {}}, "Site fixer"), ({"tools": {}}, None)):
+            self.host.agents.clear()
+            with self._tools(False):
+                await _graph().ainvoke({**self.state, "node_configs": configs}, self.cfg)
+            self.assertEqual(self.host.agents, [agent])
 
     async def test_a_record_without_the_setting_asks(self):
         with self._tools(None):

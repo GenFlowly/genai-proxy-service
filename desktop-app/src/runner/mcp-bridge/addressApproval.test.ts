@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { AddressApprovalRequest, AddressAsked, ConnectorAddressApprovals, ConnectorAddressGate } from './addressApproval';
 import type { LocalServerAnswer } from './localApproval';
-import { REFUSED_FOR_MS } from './questions';
+import { DENIED_FOR_MS } from './questions';
 
 const ORIGIN = 'https://nas.local:8443';
 const NAS: AddressAsked = { partition: 'local', connectorId: 'nas', name: 'NAS', origin: ORIGIN, addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', viaProxy: false, internalName: false };
@@ -19,8 +19,9 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
   const clock = { now: 0 };
   const gate = new ConnectorAddressGate({
     approvals, log, askMs: 200, attended: () => attended, now: () => clock.now,
-    ask: (request, signal) => {
+    ask: (request, signal, shown) => {
       asked.push(request);
+      shown();
       signals.push(signal);
       const answer = answers.length ? answers.shift()! : 'deny';
       return answer === 'hang' ? new Promise(() => undefined) : Promise.resolve(answer);
@@ -89,10 +90,10 @@ describe('the connector address gate (UA-801)', () => {
     expect(await t.gate.allow(NAS, 'run')).toBe(false);
     expect(t.signals[1].aborted).toBe(true);
     const ended = new AbortController();
-    const asking = t.gate.allow(NAS, 'run', ended.signal);
+    const asking = t.gate.allow(NAS, 'run', { signal: ended.signal });
     ended.abort();
     expect(await asking).toBe(false);
-    expect(await t.gate.allow(NAS, 'run', ended.signal)).toBe(false);
+    expect(await t.gate.allow(NAS, 'run', { signal: ended.signal })).toBe(false);
     expect(t.asked).toHaveLength(3);
     expect(t.approvals.list('local')).toEqual([]);
   });
@@ -202,8 +203,8 @@ describe('the connector address gate (UA-801)', () => {
   it('each run has a dialog and an answer of its own: stopping one refuses only that one, and Allow once is not for the other', async () => {
     t = setup(['hang', 'once', 'deny']);
     const stopped = new AbortController();
-    const first = t.gate.allow(NAS, 'run', stopped.signal);
-    const others = [t.gate.allow(NAS, 'run', new AbortController().signal), t.gate.allow(NAS, 'run')];
+    const first = t.gate.allow(NAS, 'run', { signal: stopped.signal });
+    const others = [t.gate.allow(NAS, 'run', { signal: new AbortController().signal }), t.gate.allow(NAS, 'run')];
     await turn();
     expect(t.asked).toHaveLength(1);
     stopped.abort();
@@ -216,7 +217,7 @@ describe('the connector address gate (UA-801)', () => {
     const other = { ...NAS, connectorId: 'other' };
     expect([await t.gate.allow(NAS, 'agent'), await t.gate.allow(other, 'agent')]).toEqual([true, false]);
     const stopped = new AbortController();
-    const runs = [t.gate.allow(NAS, 'run', stopped.signal), t.gate.allow(other, 'run', stopped.signal)];
+    const runs = [t.gate.allow(NAS, 'run', { signal: stopped.signal }), t.gate.allow(other, 'run', { signal: stopped.signal })];
     await turn();
     let answered: boolean[] = [];
     void Promise.all([t.gate.allow(NAS, 'agent'), t.gate.allow(other, 'agent')]).then((all) => { answered = all; });
@@ -227,18 +228,34 @@ describe('the connector address gate (UA-801)', () => {
     expect(await Promise.all(runs)).toEqual([false, false]);
   });
 
-  it("an agent's refusal holds for a while, for that connector at that address; a run, and the person adding it, ask for themselves", async () => {
+  it("a Deny for an agent holds for a while, for that connector at that address, and can be taken back; a run, and the person adding it, ask for themselves", async () => {
     t = setup(['deny', 'once', 'deny', 'once']);
     expect(await t.gate.allow(NAS, 'agent')).toBe(false);
-    t.clock.now = REFUSED_FOR_MS - 1;
+    t.clock.now = DENIED_FOR_MS - 1;
     for (let i = 0; i < 3; i++) expect(await t.gate.allow(NAS, 'agent')).toBe(false);
     expect(t.asked).toHaveLength(1);
-    expect(t.log).toHaveBeenLastCalledWith('connector address refused', { connector: 'nas', purpose: 'agent', answer: 'refused before' });
+    expect(t.log).toHaveBeenLastCalledWith('connector address refused', { connector: 'nas', purpose: 'agent', answer: 'denied before' });
     expect(await t.gate.allow(NAS, 'run')).toBe(true);
     expect(await t.gate.allow({ ...NAS, connectorId: 'other' }, 'agent')).toBe(false);
     expect(t.asked).toHaveLength(3);
-    t.clock.now = REFUSED_FOR_MS;
+    const until = new Date(DENIED_FOR_MS);
+    expect(t.gate.denials('local')).toEqual([{ connectorId: 'nas', until }, { connectorId: 'other', until: new Date(2 * DENIED_FOR_MS - 1) }]);
+    expect(t.gate.denials('cus_1')).toEqual([]);
+    expect([t.gate.askAgain('cus_1', 'nas'), t.gate.askAgain('local', 'other')]).toEqual([false, true]);
+    expect(t.gate.denials('local')).toEqual([{ connectorId: 'nas', until }]);
+    t.clock.now = DENIED_FOR_MS;
+    expect(t.gate.denials('local')).toEqual([]);
     expect(await t.gate.allow(NAS, 'agent')).toBe(true);
+  });
+
+  it('a dialog that was closed is no Deny; whose question it is, is in the dialog', async () => {
+    t = setup([null, 'once']);
+    const by = { agentName: 'Site fixer', stepName: null };
+    const refused = jest.fn();
+    expect(await t.gate.allow(NAS, 'agent', { by, refused })).toBe(false);
+    expect(await t.gate.allow(NAS, 'agent', { by, refused })).toBe(true);
+    expect(t.asked.map((asked) => asked.by)).toEqual([by, by]);
+    expect(refused).not.toHaveBeenCalled();
   });
 
   it.each([

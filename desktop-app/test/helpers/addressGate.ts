@@ -12,8 +12,9 @@ export function addressGate(answers: (LocalServerAnswer | null)[] = ['deny'], at
   const gate = new ConnectorAddressGate({
     approvals,
     attended: () => attended,
-    ask: async (request) => {
+    ask: async (request, _signal, shown) => {
       asked.push(request);
+      shown();
       return answers.length > 1 ? answers.shift()! : answers[0];
     },
     log: () => undefined,

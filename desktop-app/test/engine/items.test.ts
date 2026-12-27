@@ -1,6 +1,8 @@
 import { HeldConnectors } from '../../src/connectors/held';
 import { EngineItems, storeItems, SwitchedItems } from '../../src/engine/items';
-import { jobFrom, localMcpPort, notAllowedResult } from '../../src/engine/ports';
+import { jobFrom, localMcpPort } from '../../src/engine/ports';
+import { LocalServerGate } from '../../src/runner/mcp-bridge/localApproval';
+import { TooLongToShow } from '../../src/runner/mcp-bridge/questions';
 import { answeringGate } from '../helpers/localServerGate';
 import type { EngineReply, EngineRequest } from '../../src/engine/unixHttp';
 import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
@@ -86,7 +88,7 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     // Allowed, but by then the sidecar no longer waited: the tool isn't run.
     const left = new AbortController();
     left.abort();
-    await expect(port.call('local', 'files', 'read_file', {}, left.signal)).rejects.toThrow();
+    await expect(port.call('local', 'files', 'read_file', {}, { caller: left.signal })).rejects.toThrow();
     expect(called).toHaveLength(1);
   });
 
@@ -101,10 +103,25 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
       env: async () => ({}), gate: refusing.gate,
       call: async (approved, _env, tool) => { called.push(`${approved.server.id}:${tool}`); return { content: [], isError: false }; },
     });
-    expect(await port.call('local', 'files', 'read_file', {})).toEqual(notAllowedResult('files'));
-    expect(refusing.asked).toEqual([expect.objectContaining({ serverId: 'files', purpose: 'agent' })]);
+    const by = { agentName: 'Site fixer', stepName: null };
+    const text = /^The person at this Mac chose Deny for files, so they aren't asked about it again until \d{1,2}[:.]\d{2}.*\. They can choose "Ask again" in Settings › Connectors on this Mac before then\.$/;
+    expect(await port.call('local', 'files', 'read_file', {}, { by })).toEqual({ isError: true, content: [{ type: 'text', text: expect.stringMatching(text) }] });
+    expect(await port.call('local', 'files', 'read_file', {})).toEqual({ isError: true, content: [{ type: 'text', text: expect.stringMatching(text) }] });
+    expect(refusing.asked).toEqual([expect.objectContaining({ serverId: 'files', purpose: 'agent', by })]);
     expect(called).toEqual([]);
     expect(read).toEqual([]);
+  });
+
+  it("an agent's call hears why it was refused: nobody answered, or a command line too long to show", async () => {
+    const answers: (() => Promise<null>)[] = [async () => null, async () => { throw new TooLongToShow(); }];
+    const gate = new LocalServerGate({ approvals: answeringGate().approvals, ask: () => answers.shift()!(), log: () => undefined });
+    const port = localMcpPort({
+      items: new EngineItems(fakeEngine().request), secrets: { get: async () => 'tok' } as never, env: async () => ({}), gate,
+      call: async () => ({ content: [], isError: false }),
+    });
+    const said = async () => ((await port.call('local', 'files', 'read_file', {}))!.content[0] as { text: string }).text;
+    expect([await said(), await said()]).toEqual(["files wasn't allowed to start on this Mac.", "The command line of files is too long to show, so it can't be allowed on this Mac."]);
+    expect(answers).toHaveLength(0);
   });
 
   it('reads the partition\'s learned memories as asked, as the Build store has none (UA-619)', async () => {

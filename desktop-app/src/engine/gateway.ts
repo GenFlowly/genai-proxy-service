@@ -2,9 +2,10 @@ import http from 'http';
 import https from 'https';
 import type net from 'net';
 import type { Readable } from 'stream';
-import { ConnectorCallError, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
+import { ADDRESS_DENIED, ConnectorCallError, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
 import { pinnedLookup, readAnswer } from '../connectors/pinned';
 import type { LogFields } from '../runner/log';
+import { deniedText } from '../runner/mcp-bridge/questions';
 import { type CredentialMap, STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
 
@@ -134,7 +135,8 @@ const UPGRADE_TIMEOUT_MS = 30_000;
 const MAX_ERROR_BODY = 256 * 1024;
 
 class GatewayError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  /** `words`: the refusal for whoever called, where the code alone doesn't say what to do. */
+  constructor(readonly status: number, readonly code: string, readonly words?: string) {
     super(code);
   }
 }
@@ -375,7 +377,8 @@ export class VendorGateway {
       const base = origin ? new URL(origin) : connector.base;
       this.checkScheme(base);
       const addresses = await connector.reach(base).catch((error: unknown) => {
-        throw error instanceof ConnectorCallError ? new GatewayError(403, error.code) : error;
+        if (!(error instanceof ConnectorCallError)) throw error;
+        throw new GatewayError(403, error.code, error.code === ADDRESS_DENIED ? deniedText(error.params.address, new Date(error.params.until)) : undefined);
       });
       const url = targetUrl(base, rest, query ? `?${fillCredentials(query.replace(/^\?/, ''), connector.credentials)}` : '');
       for (const [name, value] of Object.entries(headers)) headers[name] = fillCredentials(value, connector.credentials);
@@ -431,7 +434,7 @@ export class VendorGateway {
       return;
     }
     res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: code, code }));
+    res.end(JSON.stringify({ error: code, code, ...(error instanceof GatewayError && error.words && { message: error.words }) }));
   }
 
   private logCall(routed: Routed, method: string, status: number, started: number, sent: number, received: number, code?: string): void {

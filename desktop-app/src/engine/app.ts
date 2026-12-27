@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { checkServer, MCP_TIMEOUT_MS, type Permit, type RemoteOptions, renderHeaders } from '../connectors/mcpRemote';
+import { ADDRESS_DENIED, checkServer, ConnectorCallError, MCP_TIMEOUT_MS, type Permit, type RemoteOptions, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
@@ -189,7 +189,13 @@ export async function connectorTarget(
   const credentials = await connectors.credentials(held);
   if (credentials === null) return null;
   const permit: Permit | null = held.kind === 'mcp'
-    ? (server) => addressGate.allow({ ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef }, 'agent')
+    ? async (server) => {
+      let until = '';
+      const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
+      const allowed = await addressGate.allow(asked, 'agent', { refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
+      if (until) throw new ConnectorCallError(ADDRESS_DENIED, { address: server.origin, until });
+      return allowed;
+    }
     : null;
   const reach = async (origin: URL) => (await checkServer(origin.origin, permit, remote)).addresses;
   try {

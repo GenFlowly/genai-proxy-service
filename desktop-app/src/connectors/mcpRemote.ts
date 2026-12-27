@@ -50,6 +50,8 @@ const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** The person didn't allow a server whose name leads to a private address (UA-801). Params: `address`, its origin. */
 export const ADDRESS_NOT_ALLOWED = 'CONNECTOR_ADDRESS_NOT_ALLOWED';
+/** The person chose Deny for an agent's use of that server, and are not asked again for a while. Params: `address`, and `until`, in ISO 8601. */
+export const ADDRESS_DENIED = 'CONNECTOR_ADDRESS_DENIED';
 /** An address no connector on this Mac may use, allowed or not: the cloud's code for one that isn't public. */
 export const ADDRESS_REFUSED = 'UNSAFE_REQUEST_HOST_NOT_PUBLIC';
 

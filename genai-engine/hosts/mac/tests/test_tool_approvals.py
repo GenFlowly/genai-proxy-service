@@ -69,7 +69,8 @@ class ToolApprovalOnTheMacTest(_Durable):
         end = self.done(run, timeout=60)
         self.assertEqual(end["event"]["status"], "completed", end)
         self.assertEqual(end["event"]["generated_response"], "It says hello.")
-        self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file", "arguments": CALL_ARGS}])
+        self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file", "arguments": CALL_ARGS,
+                                                  "agentName": "Files"}])
         activity = [r["event"]["activity"] for r in self.events(run) if "activity" in r["event"]]
         self.assertTrue(any("files_read_file" in json.dumps(a) and '"approve"' in json.dumps(a) for a in activity),
                         activity)

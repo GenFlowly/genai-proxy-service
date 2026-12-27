@@ -11,6 +11,7 @@ import type { LocalLevelRecord } from './localLevels';
 import { guardedWorkspace, judgePaths, PathScope } from './pathPolicy';
 import { LogFields } from './log';
 import type { AskReply, AskRequest, LeftOut } from './mcp-bridge/host';
+import { type AskedBy, TooLongToShow } from './mcp-bridge/questions';
 import { McpServerOption, serverKey } from './mcpServers';
 import { REVIEW_MAX_TURNS, reviewPrompt } from './reviewRun';
 import { folderExists, Workspaces } from './workspaces';
@@ -19,8 +20,6 @@ import { folderExists, Workspaces } from './workspaces';
 export const NEXT_JOB_WAIT_SEC = 25;
 /** Waits between polls after the server couldn't be reached or answered with an error. */
 export const POLL_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
-/** How much of the Prompt the run dialog shows. */
-export const PROMPT_PREVIEW_CHARS = 400;
 /** How long one poll for a question's answer waits on the server (its most is 25 s). */
 export const ANSWER_WAIT_SEC = 25;
 /** A question's arguments shown to the person, at most. */
@@ -36,6 +35,7 @@ export interface ApprovalRequest {
   /** The coding agent: Claude Code, Codex or OpenCode. */
   cli: string;
   folder: string;
+  /** The whole prompt: the person allows what they can read. */
   prompt: string;
   /** The levels the step allows and the coding agent can run, lowest first. */
   levels: PermissionLevel[];
@@ -65,13 +65,15 @@ export interface Approval {
 
 /**
  * The native dialogs a job may need. Each resolves null when the person cancels, and when `signal`
- * aborts: the job ended (a Stop from the server, or the app quitting) while it waited.
+ * aborts: the job ended (a Stop from the server, or the app quitting) while it waited. `shown` is
+ * called once the dialog is up: it may wait for another one first. One whose text is longer than a
+ * dialog can show rejects with TooLongToShow.
  */
 export interface JobDialogs {
   chooseFolder(request: { workspace: string; agentName: string | null; stepName: string | null }, signal?: AbortSignal): Promise<string | null>;
-  approve(request: ApprovalRequest, signal?: AbortSignal): Promise<Approval | null>;
+  approve(request: ApprovalRequest, signal?: AbortSignal, shown?: () => void): Promise<Approval | null>;
   /** Whether the coding agent may read or change this one path outside the job's folder (UA-681); null when nobody answers. */
-  allowPath(request: PathRequest, signal: AbortSignal): Promise<'allow' | 'deny' | null>;
+  allowPath(request: PathRequest, signal: AbortSignal, shown?: () => void): Promise<'allow' | 'deny' | null>;
 }
 
 /** A coding agent's request for one path outside the job's folder, as this Mac's dialog shows it. */
@@ -81,6 +83,7 @@ export interface PathRequest {
   access: 'read' | 'write';
   path: string;
   folder: string;
+  by?: AskedBy;
 }
 
 /** How long this Mac's dialog for a path outside the folder waits before the request is refused. */
@@ -94,6 +97,9 @@ export const APPROVAL_ASK_MS = 5 * 60_000;
  * there (UA-689): no level from the cloud is carried in for them, so they open the run once here.
  */
 export const APPROVAL_NEEDED_CODE = 'CODING_AGENT_APPROVAL_NEEDED';
+
+/** What a job ends with when its run needs the person's leave and its prompt is too long to show them. */
+export const PROMPT_TOO_LONG_CODE = 'CODING_AGENT_PROMPT_TOO_LONG';
 
 /** The run dialog's note when only the MCP servers are asked: the level runs here without asking. */
 export const SERVERS_ONLY_NOTE = 'It runs at this level without asking. Choose the MCP servers it may use on this Mac.';
@@ -402,6 +408,7 @@ export class JobLoop {
     const approved = await this.levelFor(job, adapter, folder, current.ended.signal);
     if (current.ending) return;
     if (approved === 'needed here') return this.fail(job, APPROVAL_NEEDED_CODE, {});
+    if (approved === 'too long') return this.fail(job, PROMPT_TOO_LONG_CODE, {});
     if (!approved) return this.fail(job, 'CODING_AGENT_NOT_APPROVED', {});
     const { level, approval } = approved;
     const ticked = approved.servers ?? [];
@@ -564,7 +571,7 @@ export class JobLoop {
    * servers when there is one; a remembered answer is kept on this Mac and saved in our app.
    */
   private async levelFor(job: Job, adapter: Adapter, folder: string, signal: AbortSignal):
-    Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | 'needed here' | null> {
+    Promise<{ level: PermissionLevel; approval: object; servers?: Approval['servers'] } | 'needed here' | 'too long' | null> {
     const stepLevels = allowedLevels(job.settings.maxLevel);
     const levels = allowedLevels(job.settings.maxLevel, adapter.levels);
     if (!levels.length) return null;
@@ -608,16 +615,20 @@ export class JobLoop {
     const onEnd = () => asking.abort();
     signal.addEventListener('abort', onEnd, { once: true });
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      asking.abort();
-    }, this.options.approvalAskMs ?? APPROVAL_ASK_MS);
+    let tooLong = false;
+    let timer: NodeJS.Timeout | undefined;
+    const shown = () => {
+      timer ??= setTimeout(() => {
+        timedOut = true;
+        asking.abort();
+      }, this.options.approvalAskMs ?? APPROVAL_ASK_MS);
+    };
     const answer = await untilAborted(this.options.dialogs.approve({
       agentName: job.settings.agentName ?? null,
       stepName: job.settings.stepName ?? null,
       cli: adapter.name,
       folder,
-      prompt: job.prompt.length > PROMPT_PREVIEW_CHARS ? `${job.prompt.slice(0, PROMPT_PREVIEW_CHARS)}…` : job.prompt,
+      prompt: job.prompt,
       ...(serversUnchosen && saved ? { levels: [saved.level], suggested: saved.level, note: SERVERS_ONLY_NOTE } : {
         levels,
         ...(levels.length < stepLevels.length && adapter.levelsNote && { note: adapter.levelsNote }),
@@ -629,10 +640,18 @@ export class JobLoop {
       ...(adapter.serverSecretsReadableAt && { serverSecretsReadableAt: adapter.serverSecretsReadableAt }),
       remember,
       servers,
-    }, asking.signal), asking.signal).finally(() => {
+    }, asking.signal, shown).catch((error: unknown) => {
+      if (!(error instanceof TooLongToShow)) throw error;
+      tooLong = true;
+      return null;
+    }), asking.signal).finally(() => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onEnd);
     });
+    if (tooLong) {
+      this.options.log('prompt too long to show', { jobId: job.jobId, characters: job.prompt.length });
+      return 'too long';
+    }
     if (timedOut && !signal.aborted) {
       this.options.log('run dialog not answered in time', { jobId: job.jobId });
       return 'needed here';
@@ -803,7 +822,7 @@ export class JobLoop {
       return Promise.resolve({ behavior: 'deny', message: PATH_REFUSALS[paths.why] });
     }
     if (paths?.kind === 'outside') {
-      const asked: PathRequest = { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder };
+      const asked: PathRequest = { cli, tool: request.toolName, access: paths.access, path: paths.path, folder: scope.folder, by: { agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null } };
       return this.askPathHere(job, signal, asked).then((reply) => (reply.behavior === 'allow' ? this.stillAllowed(job, signal, cli, request, scope, asked) : reply));
     }
     return null;
@@ -837,9 +856,10 @@ export class JobLoop {
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), this.options.pathAskMs ?? PATH_ASK_MS);
+    let timer: NodeJS.Timeout | undefined;
+    const shown = () => { timer ??= setTimeout(() => controller.abort(), this.options.pathAskMs ?? PATH_ASK_MS); };
     try {
-      const answer = await untilAborted(this.options.dialogs.allowPath(request, controller.signal).catch(() => null), controller.signal);
+      const answer = await untilAborted(this.options.dialogs.allowPath(request, controller.signal, shown).catch(() => null), controller.signal);
       this.options.log('path outside the folder', { jobId: job.jobId, tool: request.tool, access: request.access, answer: answer ?? 'none' });
       return answer === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: PATH_REFUSALS.outside };
     } finally {

@@ -16,6 +16,7 @@ _HOST: dict[str, str] = {
     "CODING_AGENT_NOT_APPROVED": "The coding agent's run wasn't approved on the Mac.",
     # Nobody answered the run's dialog on the Mac (or the Mac is unattended), so nothing ran.
     "CODING_AGENT_APPROVAL_NEEDED": "Nobody answered on the Mac. Open this run once on the Mac and choose what the coding agent may do there.",
+    "CODING_AGENT_PROMPT_TOO_LONG": "The prompt is too long to show on the Mac, so nobody there can allow this run. Make it shorter.",
     "CODING_AGENT_WORKSPACE_MISSING": "This Mac has no folder for the workspace '{workspace}'.",
     "CODING_AGENT_WORKSPACE_REFUSED": "The folder for the workspace '{workspace}' holds the app's own data or saved credentials, so no coding agent runs there. Choose the project's own folder in Settings.",
     "CODING_AGENT_FAILED": "The coding agent stopped with an error.",

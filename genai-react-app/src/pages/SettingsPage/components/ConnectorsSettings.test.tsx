@@ -1286,6 +1286,67 @@ describe('ConnectorsSettings', () => {
             })
         })
 
+        describe('what agents may not use for a while, since a Deny on this Mac (UA-803)', () => {
+            const soon = () => new Date(Date.now() + 9 * 60_000).toISOString()
+            const timeOf = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+
+            test('its card says so and until when, and Ask again takes the Deny back', async () => {
+                const until = soon()
+                const bridge = installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    agentDenials: jest.fn().mockResolvedValueOnce([{ kind: 'local', id: 'lms_github', until }]).mockResolvedValue([]),
+                    askAgain: jest.fn().mockResolvedValue(true),
+                    device: device(),
+                })
+                await renderLocal()
+
+                expect(await screen.findByTestId('connector-denied-lms_github')).toHaveTextContent(`You chose Deny, so agents can't use it on this Mac until ${timeOf(until)}.`)
+                expect(screen.queryByTestId('connector-denied-lms_playwright')).not.toBeInTheDocument()
+
+                await userEvent.click(screen.getByTestId('ask-again-lms_github'))
+
+                expect(bridge.askAgain).toHaveBeenCalledWith('local', 'lms_github')
+                await waitFor(() => expect(screen.queryByTestId('connector-denied-lms_github')).not.toBeInTheDocument())
+            })
+
+            test('a Deny chosen while the page is open shows once the person is back on it; one that ended does not', async () => {
+                const until = soon()
+                installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    agentDenials: jest.fn()
+                        .mockResolvedValueOnce([{ kind: 'local', id: 'lms_github', until: new Date(Date.now() - 1).toISOString() }, { kind: 'mcp', id: 'lms_playwright', until }])
+                        .mockResolvedValue([{ kind: 'local', id: 'lms_playwright', until }]),
+                    askAgain: jest.fn().mockResolvedValue(true),
+                    device: device(),
+                })
+                await renderLocal()
+                await screen.findByTestId('test-local-lms_github')
+                expect(screen.queryByTestId(/^connector-denied-/)).not.toBeInTheDocument()
+
+                window.dispatchEvent(new Event('focus'))
+
+                expect(await screen.findByTestId('connector-denied-lms_playwright')).toBeInTheDocument()
+                expect(screen.queryByTestId('connector-denied-lms_github')).not.toBeInTheDocument()
+            })
+
+            test('a failed Ask again says so and reads them again', async () => {
+                const until = soon()
+                const bridge = installMacBridge({
+                    localSecrets: jest.fn().mockResolvedValue(secrets(true)),
+                    agentDenials: jest.fn().mockResolvedValue([{ kind: 'local', id: 'lms_github', until }]),
+                    askAgain: jest.fn().mockRejectedValue(new Error('Not allowed here.')),
+                    device: device(),
+                })
+                await renderLocal()
+
+                await userEvent.click(await screen.findByTestId('ask-again-lms_github'))
+
+                await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+                await waitFor(() => expect(bridge.agentDenials).toHaveBeenCalledTimes(2))
+                expect(screen.getByTestId('connector-denied-lms_github')).toBeInTheDocument()
+            })
+        })
+
         test('the Test button shows the tools it found on the card, then reloads the list', async () => {
             const bridge = installMacBridge({
                 localSecrets: jest.fn().mockResolvedValue(secrets(true)),

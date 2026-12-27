@@ -5,11 +5,12 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
-import { MAX_ANSWER_BYTES } from '../../src/connectors/mcpRemote';
+import { ADDRESS_DENIED, ConnectorCallError, MAX_ANSWER_BYTES } from '../../src/connectors/mcpRemote';
 import { newToken } from '../../src/engine/auth';
 import { ConnectorTarget, VendorGateway } from '../../src/engine/gateway';
 import { CodingPort, EngineHost, McpPort } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
+import { deniedText } from '../../src/runner/mcp-bridge/questions';
 import { certificateFor } from '../helpers/privateServer';
 
 const KEY = `ck-connector-${'c'.repeat(20)}`;
@@ -140,6 +141,41 @@ describe("a connector's calls through the gateway, over TLS to addresses that we
       res.end(Buffer.alloc(MAX_ANSWER_BYTES, 'x'));
     };
     expect((await call('nas')).text).toHaveLength(MAX_ANSWER_BYTES);
+  });
+
+  it.each(['gzip', 'deflate', 'br', 'zstd'])('an empty answer that says it is compressed (%s) is passed on, and leaves the next call alone', async (coding) => {
+    for (const status of [202, 204]) {
+      answer = (_req, res) => {
+        res.writeHead(status, { 'content-encoding': coding, ...(coding === 'zstd' && status === 202 && { 'content-length': '0' }) });
+        res.flushHeaders();
+        res.end();
+      };
+      const read = await call('nas');
+      expect([read.status, read.text, read.headers['content-encoding']]).toEqual([status, '', undefined]);
+    }
+    answer = (_req, res) => res.end('ok');
+    expect((await call('nas')).text).toBe('ok');
+  });
+
+  it('an error that is a stream of events without end is cut off', async () => {
+    answer = (_req, res) => {
+      res.writeHead(500, { 'content-type': 'text/event-stream' });
+      const event = `data: ${'x'.repeat(60_000)}\n\n`;
+      const more = () => { while (!res.destroyed && res.write(event)); };
+      res.on('drain', more);
+      more();
+    };
+    await expect(call('nas')).rejects.toThrow();
+  });
+
+  it('a server the person chose Deny for is refused in words: that they did, until when, and where they take it back', async () => {
+    const until = new Date(Date.now() + 9 * 60_000);
+    target('nas', [], async () => { throw new ConnectorCallError(ADDRESS_DENIED, { address: origin, until: until.toISOString() }); });
+    const refused = await call('nas');
+    expect([refused.status, JSON.parse(refused.text)]).toEqual([403, { error: ADDRESS_DENIED, code: ADDRESS_DENIED, message: deniedText(origin, until) }]);
+    target('nas', [], async () => { throw new ConnectorCallError('CONNECTOR_ADDRESS_NOT_ALLOWED', { address: origin }); });
+    expect(JSON.parse((await call('nas')).text)).toEqual({ error: 'CONNECTOR_ADDRESS_NOT_ALLOWED', code: 'CONNECTOR_ADDRESS_NOT_ALLOWED' });
+    expect(taken).toEqual([]);
   });
 
   it('the log says neither where a connector is nor its key', async () => {

@@ -2,8 +2,7 @@ import type { PrivateServer } from '../../connectors/mcpRemote';
 import type { Partition, StoredConnector } from '../../store/buildStore';
 import { JsonFile } from '../jsonFile';
 import type { LogFields } from '../log';
-import { type LocalServerAnswer, REFUSALS } from './localApproval';
-import { Questions, type QuestionsOptions } from './questions';
+import { type Ask, type AskedBy, type AskOptions, Questions, type QuestionsOptions, refusal } from './questions';
 
 /**
  * An MCP connector's address can come from the account, so one that leads to a private address (the
@@ -149,11 +148,12 @@ export interface AddressApprovalRequest {
   /** The address, the key or where the address leads has changed since it was allowed. */
   changed: boolean;
   purpose: AddressPurpose;
+  by?: AskedBy;
 }
 
 export interface AddressGateOptions extends QuestionsOptions {
   approvals: ConnectorAddressApprovals;
-  ask(request: AddressApprovalRequest, signal: AbortSignal): Promise<LocalServerAnswer | null>;
+  ask: Ask<AddressApprovalRequest>;
   log(event: string, fields?: LogFields): void;
 }
 
@@ -168,8 +168,8 @@ interface AddressSubject {
  * Decides whether a connector may reach a server at a private address, the way LocalServerGate
  * decides whether a local server may start. It is asked only where the connector is used or added
  * on this Mac (checkServer's `permit`), never by sync. Allow once holds for the run or the discovery
- * that asked; for an agent the engine runs, until the app quits, as a refusal holds for
- * REFUSED_FOR_MS.
+ * that asked; for an agent the engine runs, until the app quits, as a Deny holds for
+ * DENIED_FOR_MS.
  */
 export class ConnectorAddressGate {
   private readonly questions: Questions<AddressSubject>;
@@ -180,7 +180,7 @@ export class ConnectorAddressGate {
     this.questions = new Questions(options);
   }
 
-  async allow(asked: AddressAsked, purpose: AddressPurpose, signal?: AbortSignal): Promise<boolean> {
+  async allow(asked: AddressAsked, purpose: AddressPurpose, { signal, by, refused }: AskOptions = {}): Promise<boolean> {
     const { approvals, log } = this.options;
     const { partition, connectorId, viaProxy, internalName } = asked;
     const address: ApprovedAddress = { origin: asked.origin, credentialRef: asked.credentialRef };
@@ -190,21 +190,22 @@ export class ConnectorAddressGate {
     // An address that changed is no longer allowed, whatever the answer now.
     if (changed) approvals.forget(partition, connectorId!);
     const key = sessionKey(purpose, subject, viaProxy);
-    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], viaProxy, internalName, changed, purpose };
+    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], viaProxy, internalName, changed, purpose, ...(by && { by }) };
     const outcome = await this.questions.put({
-      key: JSON.stringify(subject), refusalKey: purpose === 'agent' ? key : null, subject,
+      key: JSON.stringify(subject), denialKey: purpose === 'agent' ? key : null, subject,
       allowed: () => state() === 'approved' || [true, false].some((allowed) => holds(allowed, viaProxy) && this.forSession.has(sessionKey(purpose, subject, allowed))),
       allow: (answer) => {
         if (answer === 'always' && connectorId !== null) approvals.approve(partition, connectorId, address, viaProxy);
         // Always, for one being added, waits for the id it gets (connected).
         else if (purpose === 'agent' || answer === 'always') this.forSession.set(key, subject);
       },
-      ask: (ended) => this.options.ask(request, ended),
+      ask: (ended, shown) => this.options.ask(request, ended, shown),
+      refused,
     }, signal);
     if (outcome === 'already') return true;
     const fields = { connector: connectorId ?? '', purpose };
     if (outcome !== 'always' && outcome !== 'once') {
-      log('connector address refused', { ...fields, answer: REFUSALS[outcome ?? 'none'] });
+      log('connector address refused', { ...fields, answer: refusal(outcome) });
       return false;
     }
     log('connector address allowed', { ...fields, always: outcome === 'always' });
@@ -223,6 +224,16 @@ export class ConnectorAddressGate {
   forget(partition: Partition, connectorId: string): boolean {
     this.drop((subject) => subject.partition === partition && subject.connectorId === connectorId);
     return this.options.approvals.forget(partition, connectorId);
+  }
+
+  /** The partition's connectors a Deny holds for, so that no agent's question about them opens a dialog, and until when. */
+  denials(partition: Partition): { connectorId: string; until: Date }[] {
+    return this.questions.denials().flatMap(({ subject, until }) => (subject.partition === partition && subject.connectorId !== null ? [{ connectorId: subject.connectorId, until }] : []));
+  }
+
+  /** The person took a Deny back. */
+  askAgain(partition: Partition, connectorId: string): boolean {
+    return this.questions.askAgain((subject) => subject.partition === partition && subject.connectorId === connectorId);
   }
 
   /** The account's data left this Mac. */

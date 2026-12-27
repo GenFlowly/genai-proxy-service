@@ -40,6 +40,11 @@ function runningJob(app: ElectronApplication): Promise<string | null> {
   return app.evaluate(() => (globalThis as unknown as JobProbe).__unbiaseRunner!.job());
 }
 
+/** Scrolls what a dialog asks about to its end, as the person has to before they can allow it (UA-803). */
+async function readToEnd(dialog: Page): Promise<void> {
+  await dialog.locator('.read').evaluate((part) => { part.scrollTop = part.scrollHeight; });
+}
+
 /** Screenshots for the issue, when E2E_SHOT_DIR names a folder. */
 async function keepScreenshot(page: Page, name: string): Promise<void> {
   if (process.env.E2E_SHOT_DIR) await page.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, `${name}.png`) });
@@ -148,6 +153,7 @@ test.describe('Coding jobs, CI mode', () => {
     await expect(exposed).toBeVisible();
     await dialog.locator('input[name=server][value="local:lms_fake"]').uncheck();
     await expect(exposed).toBeHidden();
+    await readToEnd(dialog);
     await dialog.getByRole('button', { name: 'Run' }).click();
 
     await jobEnded(job, 'finished', Date.now());
@@ -219,7 +225,10 @@ test.describe('Coding jobs, CI mode', () => {
     launched = await launchApp({ startUrl: `${server.url}/`, env: { FAKE_CLI_FIXTURE: fixturePath('claude-code', 'outside-folder'), GENFLOWLY_TEST_FOLDER: repo } });
     const dialog = await windowTitled(launched.app, 'Let Claude Code read a file outside the folder?', await sinceClaim(job, DIALOG_MS));
     await expect(dialog.getByTestId('path')).toHaveText('/private/etc/hosts');
+    await expect(dialog.getByTestId('asked-by')).toHaveText('AgentSite fixerStepFix the build');
     await keepScreenshot(dialog, 'ua681-3-outside-folder-path-dialog');
+    // UA-803: a Deny before the dialog could be read closes it, but is logged as no answer.
+    await expect(dialog.getByRole('button', { name: 'Allow' })).toBeEnabled();
     await dialog.getByRole('link', { name: 'Deny' }).click();
     await jobEnded(job, 'finished', Date.now());
     // Nothing went to the chat: the cloud never answers for a path on this Mac.
@@ -432,6 +441,7 @@ test.describe('Coding jobs, CI mode', () => {
     await keepScreenshot(dialog, 'run-dialog-secrets-exposed');
     await dialog.locator('input[name=level][value=edit]').check();
     await expect(exposed).toBeHidden();
+    await readToEnd(dialog);
     await dialog.getByRole('button', { name: 'Run' }).click();
     await (await localServerDialog(launched.app, 'Fake local')).getByRole('button', { name: 'Allow once' }).click();
 

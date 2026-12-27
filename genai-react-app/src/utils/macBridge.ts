@@ -34,6 +34,13 @@ export interface MacConnectorAddressApproval {
     approvedAt: string
 }
 
+/** A local server or an MCP connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
+export interface MacAgentDenial {
+    kind: 'local' | 'mcp'
+    id: string
+    until: string
+}
+
 /** Which folder on this Mac a workspace is, and whether that folder is still there. */
 export interface MacFolder {
     name: string
@@ -283,6 +290,10 @@ export interface MacBridge {
     connectorAddressApprovals?(): Promise<MacConnectorAddressApproval[]>
     /** Forgets a connector's "Always allow", so the Mac app asks again before it connects; true when there was one. Settings only. */
     forgetConnectorAddressApproval?(connectorId: string): Promise<boolean>
+    /** What agents may not use for a while, since a Deny. Absent in a Mac app older than that. */
+    agentDenials?(): Promise<MacAgentDenial[]>
+    /** Takes a Deny back, so the Mac app asks again the next time an agent wants it; true when there was one. Settings only. */
+    askAgain?(kind: MacAgentDenial['kind'], id: string): Promise<boolean>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { JsonFile } from '../jsonFile';
 import type { LogFields } from '../log';
 import type { LocalServer } from '../mcpServers';
-import { type Answer, Questions, type QuestionsOptions } from './questions';
+import { type Answer, type Ask, type AskedBy, type AskOptions, Questions, type QuestionsOptions, refusal } from './questions';
 
 /**
  * A local MCP server definition comes from the cloud (the account's Mac-run servers, a job's
@@ -119,6 +119,7 @@ export interface LocalServerApprovalRequest {
   /** A definition allowed before has changed since. */
   changed: boolean;
   purpose: LocalServerPurpose;
+  by?: AskedBy;
 }
 
 declare const approvedBrand: unique symbol;
@@ -132,7 +133,7 @@ export interface ApprovedServer {
 
 export interface LocalServerGateOptions extends QuestionsOptions {
   approvals: LocalServerApprovals;
-  ask(request: LocalServerApprovalRequest, signal: AbortSignal): Promise<LocalServerAnswer | null>;
+  ask: Ask<LocalServerApprovalRequest>;
   log(event: string, fields?: LogFields): void;
 }
 
@@ -141,7 +142,7 @@ export interface LocalServerGateOptions extends QuestionsOptions {
  * put to the person with its full command line: Allow once, Always allow, or Deny. Deny, no answer
  * or the job ending first means it doesn't start. Allow once holds for the run or the Test that
  * asked; for an agent the engine runs it lasts until the app quits, since each of its tool calls
- * starts the server again, and a refusal holds for REFUSED_FOR_MS.
+ * starts the server again, and a Deny holds for DENIED_FOR_MS.
  */
 export class LocalServerGate {
   private readonly questions: Questions<string>;
@@ -152,7 +153,7 @@ export class LocalServerGate {
     this.questions = new Questions(options);
   }
 
-  async allow(server: LocalServer, purpose: LocalServerPurpose, signal?: AbortSignal): Promise<ApprovedServer | null> {
+  async allow(server: LocalServer, purpose: LocalServerPurpose, { signal, by, refused }: AskOptions = {}): Promise<ApprovedServer | null> {
     const frozen: LocalServer = Object.freeze({ ...server, args: Object.freeze([...server.args]) as string[], secretNames: Object.freeze([...server.secretNames]) as string[] });
     const hash = definitionHash(frozen);
     const approved = { server: frozen, hash } as ApprovedServer;
@@ -161,20 +162,21 @@ export class LocalServerGate {
     // A definition that changed in the account is no longer allowed, whatever the answer now.
     if (changed) this.options.approvals.forget(frozen.id);
     const outcome = await this.questions.put({
-      key, refusalKey: purpose === 'agent' ? key : null, subject: frozen.id,
+      key, denialKey: purpose === 'agent' ? key : null, subject: frozen.id,
       allowed: () => this.options.approvals.state(frozen.id, hash) === 'approved' || (purpose === 'agent' && this.forSession.has(key)),
       allow: (answer) => {
         if (answer === 'always') this.options.approvals.approve(frozen.id, hash, frozen);
         else if (purpose === 'agent') this.forSession.set(key, frozen.id);
       },
-      ask: (ended) => this.options.ask({ serverId: frozen.id, name: frozen.name, command: frozen.command, args: [...frozen.args], secretNames: [...frozen.secretNames], changed, purpose }, ended),
+      ask: (ended, shown) => this.options.ask({ serverId: frozen.id, name: frozen.name, command: frozen.command, args: [...frozen.args], secretNames: [...frozen.secretNames], changed, purpose, ...(by && { by }) }, ended, shown),
+      refused,
     }, signal);
     if (outcome === 'already') return approved;
     if (outcome === 'always' || outcome === 'once') {
       this.options.log('local server allowed', { server: frozen.id, always: outcome === 'always', purpose });
       return approved;
     }
-    this.options.log('local server refused', { server: frozen.id, answer: REFUSALS[outcome ?? 'none'], purpose, changed });
+    this.options.log('local server refused', { server: frozen.id, answer: refusal(outcome), purpose, changed });
     return null;
   }
 
@@ -182,6 +184,16 @@ export class LocalServerGate {
   forget(serverId: string): boolean {
     this.drop((id) => id === serverId);
     return this.options.approvals.forget(serverId);
+  }
+
+  /** The servers a Deny holds for, so that no agent's question about them opens a dialog, and until when. */
+  denials(): { serverId: string; until: Date }[] {
+    return this.questions.denials().map(({ subject, until }) => ({ serverId: subject, until }));
+  }
+
+  /** The person took a Deny back. */
+  askAgain(serverId: string): boolean {
+    return this.questions.askAgain((id) => id === serverId);
   }
 
   /** The same for every server that isn't among `existing`. */
@@ -195,6 +207,3 @@ export class LocalServerGate {
     for (const [key, id] of this.forSession) if (gone(id)) this.forSession.delete(key);
   }
 }
-
-/** How the log says a question ended without a yes. */
-export const REFUSALS = { deny: 'deny', none: 'none', away: 'nobody here', before: 'refused before' } as const;

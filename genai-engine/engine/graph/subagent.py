@@ -39,6 +39,7 @@ from ports import durability
 from content_logging import redact
 
 from encoding_library.utils.paygo import PaygoRefusal
+from graph.agent_names import AGENT_NAME_KEY, agent_name_of
 from graph.credentials import provider_for_vendor, provider_label, resolve_credentials
 from graph.entitlements import entitled_tools
 from graph.model_capabilities import max_output_tokens
@@ -191,6 +192,8 @@ async def run_subagent(
             )
 
     max_rounds = int(profile.get("max_iterations") or _DEFAULT_CHILD_MAX_ITERATIONS)
+    # A helper asks in the name of the agent that started it.
+    agent_name = agent_name_of(parent_state.get("node_configs"))
     child_configs = {
         _GENERATOR_ID: {
             "output_key": "generated_response",
@@ -203,7 +206,7 @@ async def run_subagent(
             ),
             "max_rounds": max_rounds,
         },
-        _EXECUTOR_ID: {"tools": tools},
+        _EXECUTOR_ID: {"tools": tools, **({AGENT_NAME_KEY: agent_name} if agent_name else {})},
     }
 
     parent_scratch = parent_state.get("scratch") or {}

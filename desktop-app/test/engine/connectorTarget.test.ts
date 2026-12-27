@@ -2,6 +2,7 @@ import { HeldConnectors } from '../../src/connectors/held';
 import { connectorTarget } from '../../src/engine/app';
 import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
 import type { LocalServerAnswer } from '../../src/runner/mcp-bridge/localApproval';
+import { DENIED_FOR_MS } from '../../src/runner/mcp-bridge/questions';
 import { tempStore } from '../facade/handlers/fakeRequest';
 import { addressGate } from '../helpers/addressGate';
 
@@ -14,7 +15,7 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
   });
   afterEach(() => temp.cleanup());
 
-  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: LocalServerAnswer[] = ['deny'], attended = true) {
+  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: (LocalServerAnswer | null)[] = ['deny'], attended = true) {
     const gate = addressGate(answers, attended);
     const keys = connectorKeys(new MemoryVault());
     await keys.set('KEY', { token: 'x' });
@@ -26,7 +27,7 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
       const target = (await connectorTarget(deps, 'local', 'c'))!;
       return target.reach(target.base).then((addresses) => [...addresses], (error: { code?: string }) => error.code);
     };
-    return { gate, go };
+    return { gate, go, target: async () => (await connectorTarget(deps, 'local', 'c'))! };
   }
 
   it('a public server needs no leave', async () => {
@@ -40,10 +41,29 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
     expect(await allowed.go()).toEqual(['192.168.1.20']);
     expect(await allowed.go()).toEqual(['192.168.1.20']);
     expect(allowed.gate.asked).toEqual([{ name: 'C', origin: 'https://nas.local', addresses: ['192.168.1.20'], credentialRef: 'KEY', viaProxy: false, internalName: true, changed: false, purpose: 'agent' }]);
-    expect(await (await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['deny'])).go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
+    // Closed, or not answered: no, but not a Deny.
+    const closed = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, [null]);
+    expect([await closed.go(), await closed.go(), closed.gate.asked.length]).toEqual(['CONNECTOR_ADDRESS_NOT_ALLOWED', 'CONNECTOR_ADDRESS_NOT_ALLOWED', 2]);
     const away = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['always'], false);
     expect(await away.go()).toBe('CONNECTOR_ADDRESS_NOT_ALLOWED');
     expect(away.gate.asked).toEqual([]);
+  });
+
+  it('a Deny is said as one, with when it ends, and asked about again once the person takes it back', async () => {
+    const { gate, go, target } = await reach({ kind: 'mcp', ref: 'https://nas.local/mcp' }, ['deny', 'once']);
+    const first = await target();
+    const refused = first.reach(first.base);
+    await expect(refused).rejects.toMatchObject({ code: 'CONNECTOR_ADDRESS_DENIED', params: { address: 'https://nas.local' } });
+    const { until } = await refused.then(() => ({ until: '' }), (error: { params: { until: string } }) => error.params);
+    expect(Date.parse(until) - Date.now()).toBeGreaterThan(DENIED_FOR_MS - 60_000);
+    expect(Date.parse(until) - Date.now()).toBeLessThanOrEqual(DENIED_FOR_MS);
+    // The model tries again: no dialog, and the same end.
+    expect(await go()).toBe('CONNECTOR_ADDRESS_DENIED');
+    expect(gate.asked).toHaveLength(1);
+    expect(gate.gate.denials('local')).toEqual([{ connectorId: 'c', until: new Date(until) }]);
+    expect(gate.gate.askAgain('local', 'c')).toBe(true);
+    expect(await go()).toEqual(['192.168.1.20']);
+    expect(gate.asked).toHaveLength(2);
   });
 
   it("an API connector's private address, and any connector's never-allowed one, is refused unasked", async () => {

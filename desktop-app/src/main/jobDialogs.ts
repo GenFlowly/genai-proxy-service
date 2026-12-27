@@ -4,6 +4,7 @@ import { PERMISSION_LEVELS, PermissionLevel } from '../adapters/types';
 import { Approval, ApprovalRequest, PathRequest, Remember } from '../runner/jobLoop';
 import type { AddressApprovalRequest } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
+import type { AskedBy } from '../runner/mcp-bridge/questions';
 import { dataPage, escapeAttribute, escapeText, nameHtml, sentence, shownName, spelled, spelledProse } from './page';
 
 /** Where our local pages send their answers; the window catches the navigation, nothing loads. */
@@ -35,7 +36,7 @@ const STYLE = `:root{color-scheme:light dark;--fg:#1f2328;--muted:#656d76;--bg:#
 main{padding:20px 24px 16px}h1{font-size:17px;margin:0 0 12px}h2{font-size:13px;margin:16px 0 6px}h3{font-size:12px;margin:14px 0 2px;color:var(--muted);font-weight:600}
 section+section{margin-top:22px;padding-top:6px;border-top:1px solid var(--line)}td.actions form{display:inline-flex;gap:6px;align-items:center}select{font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
-blockquote{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;max-height:120px;overflow:auto;font-size:13px}
+blockquote{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow:hidden;font-size:13px}
 fieldset{border:0;margin:0;padding:0}label{display:flex;gap:8px;align-items:flex-start;padding:4px 0}label small{display:block;color:var(--muted)}
 footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}p.note{color:var(--muted);font-size:12px;margin:6px 0 0}
 progress.download{display:block;width:100%;height:6px;margin:8px 0 0;accent-color:var(--accent)}
@@ -47,18 +48,18 @@ td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{c
 td ul{list-style:none;margin:6px 0 0;padding:0}td ul li{padding:2px 0}td ul a,td small+a{margin-left:8px;color:var(--accent);text-decoration:none}
 small.exposed{display:none;color:var(--warn)}form:has(input[name=level][data-exposes]:checked) label:has(input[name=server]:checked) small.exposed{display:block}
 label.field{display:block}label.field input{display:block;width:100%;margin-top:6px;font:inherit;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg)}
-pre.command{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+pre.command{margin:0;padding:8px 10px;background:var(--well);border:1px solid var(--line);border-radius:6px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 p.warn{color:var(--warn);font-weight:600;margin:0 0 10px}code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
 bdi.name{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
-.ask{display:flex;flex-direction:column;height:calc(100vh - 36px);overflow-wrap:anywhere}.ask>*{flex:none;min-width:0}.ask>p{max-height:8.7em;overflow:auto;margin:0}.ask>p.warn{margin:0 0 10px}.ask dl{grid-template-columns:auto minmax(0,1fr);margin-top:10px}.ask dd{max-height:4.35em;overflow:auto}
-.ask .read{flex:0 1 auto;min-height:0;overflow:auto;max-height:none}.ask .line{display:flex;flex-wrap:wrap;column-gap:18px}.ask .line label{padding:2px 0}.ask label>span,.ask fieldset{min-width:0}.ask>p+pre{margin-top:12px}.ask .server small{display:inline;margin-left:6px}.ask .read:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ask{display:flex;flex-direction:column;height:calc(100vh - 36px);overflow-wrap:anywhere}.ask>*{flex:none;min-width:0}.ask h2{margin-top:14px}.ask p{margin:0}.ask p.warn{margin:0 0 10px}.ask p.note{margin-top:6px}.ask dl{grid-template-columns:auto minmax(0,1fr)}.ask *+dl,.ask dl+p,.ask p+pre{margin-top:10px}
+.ask .read{flex:0 1 auto;min-height:0;overflow:auto}.ask .read:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.ask .value{margin-top:12px}.ask .line{display:flex;flex-wrap:wrap;column-gap:18px}.ask .line label{padding:2px 0}.ask label>span,.ask fieldset{min-width:0}.ask .server small:not(.exposed){display:inline;margin-left:6px}
 pre.exact{direction:ltr;unicode-bidi:bidi-override}
-p.rest,.ask>p.rest{color:var(--warn);font-size:12px;margin:6px 0 0}p.rest[hidden]{display:none}`;
+p.rest,.ask p.rest{color:var(--warn);font-size:12px;margin:6px 0 0}p.rest[hidden]{display:none}`;
 
 /** The size of each dialog's page: everything it asks about and its buttons fit in it, whatever it is given (test/main/dialogRender.test.ts). */
 export const DIALOG_SIZES = {
-  run: { width: 520, height: 700 },
-  secret: { width: 480, height: 320 },
+  run: { width: 680, height: 700 },
+  secret: { width: 480, height: 400 },
   path: { width: 540, height: 420 },
   confirm: { width: 520, height: 420 },
   localServer: { width: 560, height: 500 },
@@ -66,16 +67,24 @@ export const DIALOG_SIZES = {
 } as const;
 
 /**
- * A part of a page (`.read`) that scrolls when it is longer than the room there is, with a line under it that
- * says how much is not shown. The buttons marked `data-hold` stay disabled until its end was seen:
- * the app runs READ_SCRIPT in the page, and RELEASE_SCRIPT once it answers. What is allowed to the
- * letter is also `.exact`: its characters stand in the order they are in, right-to-left ones too.
+ * What a dialog asks about: the one part of its page that scrolls when it is longer than the room
+ * there is, with a line under it that says how much is not shown. The buttons marked `data-hold`
+ * stay disabled until its end was seen (READ_SCRIPT) and HOLD_MS passed. Nothing in it scrolls on
+ * its own, so nothing of it can stay unseen. What is allowed to the letter is `.exact`: its
+ * characters stand in the order they are in, right-to-left ones too.
  */
 function mustRead(html: string, then: string): string {
-  return `${html}<p class="rest" role="status" data-rest="${escapeAttribute(then)}" hidden></p>`;
+  return `<div class="read" tabindex="0">${html}</div><p class="rest" role="status" data-rest="${escapeAttribute(then)}" hidden></p>`;
 }
 
-/** The buttons that wait until what they are for was read. */
+/**
+ * How long a button that allows something stays disabled once its dialog is in front and painted,
+ * and again each time it comes back to the front, so a press aimed at what was there before allows
+ * nothing.
+ */
+export const HOLD_MS = 1000;
+
+/** The buttons that allow something: they wait until what they are for was read, and for HOLD_MS. */
 export const HELD_BUTTONS = 'button[data-hold]';
 
 /** Resolves once every `.read` part of the page was seen to its end; until then the line under each says how many lines are left. */
@@ -98,8 +107,46 @@ export const READ_SCRIPT = `new Promise((resolve) => {
   if (!waiting.size) resolve(true);
 })`;
 
-/** Enables the buttons that wait. */
-export const RELEASE_SCRIPT = `document.querySelectorAll(${JSON.stringify(HELD_BUTTONS)}).forEach((button) => { button.disabled = false; })`;
+/**
+ * Lets the app hold and release the buttons that allow something (HOLD_SCRIPT, RELEASE_SCRIPT), and
+ * drops a press of one that began while they were held, or in another window: a second click, a key
+ * still down. A press with no beginning at all is an assistive app's, and counts once they are free.
+ */
+export const GUARD_SCRIPT = `(() => {
+  const held = ${JSON.stringify(HELD_BUTTONS)};
+  let free = false;
+  let begunFree = null;
+  const begin = () => { begunFree = free; };
+  const end = () => { setTimeout(() => { begunFree = null; }); };
+  addEventListener('pointerdown', begin, true);
+  addEventListener('keydown', (event) => { if (!event.repeat) begin(); else if (begunFree === null) begunFree = false; }, true);
+  for (const type of ['pointerup', 'pointercancel', 'keyup']) addEventListener(type, end, true);
+  addEventListener('click', (event) => {
+    if (!event.target.closest(held) || (free && begunFree !== false)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  globalThis.holdButtons = (hold) => {
+    free = !hold;
+    for (const button of document.querySelectorAll(held)) button.disabled = hold;
+  };
+})()`;
+export const HOLD_SCRIPT = 'holdButtons(true)';
+export const RELEASE_SCRIPT = 'holdButtons(false)';
+
+/** Resolves once the page was painted. */
+export const PAINTED_SCRIPT = 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))';
+
+/** The rows that say whose question it is, so that several in a row don't look like one that came back; '' when the app doesn't know. `cli` for the run dialog's own row. */
+function askedBy(by: AskedBy | undefined, cli?: string): string {
+  const rows = [
+    by?.agentName && ['Agent', nameHtml(by.agentName)],
+    by?.stepName && ['Step', nameHtml(by.stepName)],
+    cli && ['Coding agent', escapeText(cli)],
+    by?.folder && ['Folder', escapeText(spelled(by.folder))],
+  ].filter((row): row is string[] => !!row);
+  return rows.length ? `<dl data-testid="asked-by">${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join('')}</dl>` : '';
+}
 
 /** A local page with the app's dialog styles and a CSP that lets its forms answer only to `formAction`. */
 export function page(title: string, body: string, formAction: string): string {
@@ -109,24 +156,11 @@ export function page(title: string, body: string, formAction: string): string {
 }
 
 /**
- * How long the run dialog's Run button stays disabled once the page has loaded, so a key press or a
- * click aimed at what was there before can't start a run. The page has no script: ElectronJobDialogs
- * enables it after this, and ignores a Run that comes sooner.
- */
-export const RUN_HOLD_MS = 1000;
-
-/**
- * The dialog that asks how far the coding agent may go before it starts. Cancel has the focus, Run is
- * disabled for RUN_HOLD_MS and until all of what it allows was seen, and the lowest level is chosen:
- * a level saved in the account is only said (savedElsewhere), never chosen for the person.
+ * The dialog that asks how far the coding agent may go before it starts, with the whole prompt. Cancel
+ * has the focus, and the lowest level is chosen: a level saved in the account is only said
+ * (savedElsewhere), never chosen for the person.
  */
 export function approvalPage(request: ApprovalRequest): string {
-  const facts = [
-    request.agentName && ['Agent', nameHtml(request.agentName)],
-    request.stepName && ['Step', nameHtml(request.stepName)],
-    ['Coding agent', escapeText(request.cli)],
-    ['Folder', escapeText(spelled(request.folder))],
-  ].filter((fact): fact is string[] => !!fact);
   // A local server's secrets go into its environment, which commands at some levels can read (UA-233), so the
   // run leaves it out at those (UA-571): a line under a ticked server with secrets says so while such a level is chosen (CSS only).
   const exposes = new Set(request.serverSecretsReadableAt ?? []);
@@ -140,14 +174,12 @@ export function approvalPage(request: ApprovalRequest): string {
   const title = `Run ${request.cli}?`;
   return dataPage(page(title, `<form class="ask" method="get" action="${APPROVE_URL}run">
 <h1>${escapeText(title)}</h1>
-${mustRead(`<div class="read" tabindex="0">
-${request.saved ? `<p class="warn" data-testid="saved-elsewhere">${escapeText(savedElsewhere(request.saved))}</p>` : ''}
-<dl>${facts.map(([name, value]) => `<dt>${escapeText(name)}</dt><dd>${value}</dd>`).join('')}</dl>
+${mustRead(`${request.saved ? `<p class="warn" data-testid="saved-elsewhere">${escapeText(savedElsewhere(request.saved))}</p>` : ''}
+${askedBy(request, request.cli)}
 <h2>Prompt</h2><blockquote dir="auto">${escapeText(spelledProse(request.prompt))}</blockquote>
 <h2>What it may do</h2><fieldset>${levels}</fieldset>${request.note ? `<p class="note">${escapeText(request.note)}</p>` : ''}
 ${servers ? `<h2>MCP servers it may use</h2><fieldset class="server">${servers}</fieldset>` : ''}
-<h2>Remember this choice</h2><fieldset class="line">${remember}</fieldset>
-</div>`, 'Scroll to the end to run it.')}
+<h2>Remember this choice</h2><fieldset class="line">${remember}</fieldset>`, 'Scroll to the end to run it.')}
 <footer><a class="button" href="${APPROVE_URL}cancel" autofocus>Cancel</a><button class="primary" type="submit" data-hold disabled>Run</button></footer>
 </form>`, APPROVE_URL));
 }
@@ -172,17 +204,18 @@ export const SECRET_TITLE = 'A local MCP server needs a secret';
 /**
  * Asks for a local MCP server's secret, once: it is kept on this Mac, locked with a key in the
  * Keychain that only Unbiase Code can use. The field has no name, so submitting puts nothing in the
- * address; the app reads the field itself.
+ * address; the app reads the field itself. It stands under what is read, not in it: it has the
+ * focus, which would scroll that part past its beginning.
  */
-export function secretPage(request: { server: string; name: string }, cancelLabel = 'Leave it out of this run'): string {
+export function secretPage(request: { server: string; name: string; by?: AskedBy }, cancelLabel = 'Leave it out of this run'): string {
   return dataPage(page(SECRET_TITLE, `<form class="ask" method="get" action="${SECRET_URL}save">
 <h1>${escapeText(SECRET_TITLE)}</h1>
-<p>The local MCP server <strong>${nameHtml(request.server)}</strong> needs <strong>${nameHtml(request.name)}</strong> to start. Unbiase Code keeps it on this Mac, locked with a key in the Keychain that only Unbiase Code can use, and gives it only to that server. It never leaves this Mac.</p>
-<fieldset style="margin-top:12px"><label class="field">Its value<input id="secret" type="password" autocomplete="off" spellcheck="false" autofocus></label></fieldset>
-<footer><a class="button" href="${SECRET_URL}cancel">${escapeText(cancelLabel)}</a><button class="primary" type="submit">Save</button></footer>
+${mustRead(`${askedBy(request.by)}
+<p>The local MCP server <strong>${nameHtml(request.server)}</strong> needs <strong>${nameHtml(request.name)}</strong> to start. Unbiase Code keeps it on this Mac, locked with a key in the Keychain that only Unbiase Code can use, and gives it only to that server. It never leaves this Mac.</p>`, 'Scroll to the end to save it.')}
+<fieldset class="value"><label class="field">Its value<input id="secret" type="password" autocomplete="off" spellcheck="false" autofocus></label></fieldset>
+<footer><a class="button" href="${SECRET_URL}cancel">${escapeText(cancelLabel)}</a><button class="primary" type="submit" data-hold disabled>Save</button></footer>
 </form>`, SECRET_URL));
 }
-
 
 /** Where the local server dialog's answers go; the window catches them. */
 export const LOCAL_SERVER_URL = 'https://local-server.unbiase.invalid/';
@@ -216,8 +249,7 @@ export const LOCAL_SERVER_TITLE = 'Allow this local MCP server to run on this Ma
 /**
  * Asks before a local MCP server's command line runs on this Mac (UA-681): the definition comes
  * from the account, so the page shows exactly what will run, in a monospace block, every argument
- * quoted and every hidden character spelled out, and the names of the secrets it gets. A command
- * line longer than the block has to be scrolled to its end before it can be allowed. Deny has the
+ * quoted and every hidden character spelled out, and the names of the secrets it gets. Deny has the
  * focus.
  */
 export function localServerPage(request: LocalServerApprovalRequest): string {
@@ -225,10 +257,11 @@ export function localServerPage(request: LocalServerApprovalRequest): string {
     ? `<dt>Secrets it gets</dt><dd>${request.secretNames.length > 1 ? `${request.secretNames.length}: ` : ''}${request.secretNames.map((name) => `<code>${nameHtml(name)}</code>`).join(', ')}</dd>` : '';
   return dataPage(page(LOCAL_SERVER_TITLE, `<form class="ask" method="get" action="${LOCAL_SERVER_URL}answer">
 <h1>${escapeText(LOCAL_SERVER_TITLE)}</h1>
-${request.changed ? '<p class="warn" data-testid="command-changed">Its command line changed since you allowed it.</p>' : ''}
+${mustRead(`${request.changed ? '<p class="warn" data-testid="command-changed">Its command line changed since you allowed it.</p>' : ''}
+${askedBy(request.by)}
 <p>${escapeText(PURPOSES[request.purpose])} It is defined in your Unbiase AI account. It runs as you, with access to your files and the network, so allow it only if you know this command.</p>
-<h2>Command line</h2>${mustRead(`<pre class="command exact read" tabindex="0" data-testid="command-line">${escapeText(commandLine(request.command, request.args))}</pre>`, 'Scroll to the end to allow it.')}
-<dl><dt>Server</dt><dd>${nameHtml(request.name)}</dd><dt>Arguments</dt><dd>${request.args.length}</dd>${secrets}</dl>
+<h2>Command line</h2><pre class="command exact" data-testid="command-line">${escapeText(commandLine(request.command, request.args))}</pre>
+<dl><dt>Server</dt><dd>${nameHtml(request.name)}</dd><dt>Arguments</dt><dd>${request.args.length}</dd>${secrets}</dl>`, 'Scroll to the end to allow it.')}
 ${allowFooter(LOCAL_SERVER_URL)}
 </form>`, LOCAL_SERVER_URL));
 }
@@ -280,10 +313,11 @@ export function connectorAddressPage(request: AddressApprovalRequest): string {
   const leadsTo = `${request.addresses.slice(0, SHOWN_ADDRESSES).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
   return dataPage(page(title, `<form class="ask" method="get" action="${CONNECTOR_ADDRESS_URL}answer">
 <h1>${escapeText(title)}</h1>
-${request.changed ? '<p class="warn" data-testid="address-changed">Its address, its key or where it leads changed since you allowed it.</p>' : ''}
+${mustRead(`${request.changed ? '<p class="warn" data-testid="address-changed">Its address, its key or where it leads changed since you allowed it.</p>' : ''}
+${askedBy(request.by)}
 <p>${escapeText(ADDRESS_PURPOSES[request.purpose])} ${where}${key} ${when}</p>
-<h2>Address</h2>${mustRead(`<pre class="command exact read" tabindex="0" data-testid="address">${escapeText(shellWord(request.origin))}</pre>`, 'Scroll to the end to allow it.')}
-<dl><dt>Connector</dt><dd>${nameHtml(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(leadsTo)}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd>` : ''}</dl>
+<h2>Address</h2><pre class="command exact" data-testid="address">${escapeText(shellWord(request.origin))}</pre>
+<dl><dt>Connector</dt><dd>${nameHtml(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(leadsTo)}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd>` : ''}</dl>`, 'Scroll to the end to allow it.')}
 ${allowFooter(CONNECTOR_ADDRESS_URL)}
 </form>`, CONNECTOR_ADDRESS_URL));
 }
@@ -315,11 +349,11 @@ export function confirmPage(request: ConfirmRequest): string {
   const shown = details.slice(0, CONFIRM_DETAILS);
   const more = details.length - shown.length;
   const block = shown.length
-    ? mustRead(`<pre class="command read" tabindex="0" data-testid="confirm-details">${escapeText(shown.map(spelled).join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>`, 'Scroll to the end to go on.') : '';
+    ? `<pre class="command" data-testid="confirm-details">${escapeText(shown.map(spelled).join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>` : '';
   return dataPage(page(request.title, `<form class="ask" method="get" action="${CONFIRM_URL}yes">
 <h1>${sentence(request.title)}</h1>
-<p data-testid="confirm-message">${sentence(request.message)}</p>
-${block}
+${mustRead(`<p data-testid="confirm-message">${sentence(request.message)}</p>
+${block}`, 'Scroll to the end to go on.')}
 <footer><a class="button" href="${CONFIRM_URL}cancel" autofocus>Cancel</a><button class="primary" type="submit" data-hold disabled>${escapeText(request.action)}</button></footer>
 </form>`, CONFIRM_URL));
 }
@@ -345,9 +379,10 @@ export function pathPage(request: PathRequest): string {
   const title = pathTitle(request);
   return dataPage(page(title, `<form class="ask" method="get" action="${PATH_URL}allow">
 <h1>${escapeText(title)}</h1>
+${mustRead(`${askedBy(request.by)}
 <p>${escapeText(request.cli)} wants to ${request.access === 'read' ? 'read' : 'change'} this path, which is outside the folder it works in. Allow it only if the task needs it.</p>
-<h2>Path</h2>${mustRead(`<pre class="command exact read" tabindex="0" data-testid="path">${escapeText(shellWord(request.path))}</pre>`, 'Scroll to the end to allow it.')}
-<dl><dt>Tool</dt><dd>${nameHtml(request.tool)}</dd><dt>Folder</dt><dd>${escapeText(spelled(request.folder))}</dd></dl>
+<h2>Path</h2><pre class="command exact" data-testid="path">${escapeText(shellWord(request.path))}</pre>
+<dl><dt>Tool</dt><dd>${nameHtml(request.tool)}</dd><dt>Folder</dt><dd>${escapeText(spelled(request.folder))}</dd></dl>`, 'Scroll to the end to allow it.')}
 <footer><a class="button" href="${PATH_URL}deny" autofocus>Deny</a><button type="submit" data-hold disabled>Allow</button></footer>
 </form>`, PATH_URL));
 }

@@ -37,6 +37,8 @@ export const BRIDGE_CHANNELS = {
   localServerApprovals: 'unbiase:local-server-approvals',
   forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
   connectorAddressApprovals: 'unbiase:connector-address-approvals',
+  agentDenials: 'unbiase:agent-denials',
+  askAgain: 'unbiase:ask-again',
   forgetConnectorAddressApproval: 'unbiase:forget-connector-address-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
@@ -170,6 +172,13 @@ export interface SyncBridge {
   partitions(): PartitionInfo[] | Promise<PartitionInfo[]>;
 }
 
+/** A local server or an MCP connector no agent may use until then, since the person chose Deny for one. */
+export interface AgentDenial {
+  kind: 'local' | 'mcp';
+  id: string;
+  until: Date;
+}
+
 export interface SettingsBridgeDeps {
   /** The account's local servers, from our app. */
   localServers(): Promise<LocalServer[]>;
@@ -187,6 +196,8 @@ export interface SettingsBridgeDeps {
   approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): void };
   /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes. */
   addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): void };
+  /** The local servers and connectors the person chose Deny for when an agent wanted one: refused unasked `until` then, or until they are asked again. */
+  denials?: { list(): AgentDenial[]; askAgain(kind: AgentDenial['kind'], id: string): boolean };
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
@@ -394,6 +405,14 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       return forgotten;
     },
     connectorAddressApprovals: async () => deps.addresses?.list() ?? [],
+    agentDenials: async () => (deps.denials?.list() ?? []).map(({ kind, id, until }) => ({ kind, id, until: until.toISOString() })),
+    askAgain: async (kind, given) => {
+      if (kind !== 'local' && kind !== 'mcp') throw new Error('Not a kind of connector.');
+      const id = idArg(given, 'a connector');
+      const dropped = deps.denials?.askAgain(kind, id) ?? false;
+      deps.log('denial taken back', { kind, connector: id, dropped });
+      return dropped;
+    },
     forgetConnectorAddressApproval: async (connectorId) => {
       const id = idArg(connectorId, 'a connector');
       const forgotten = deps.addresses?.forget(id) ?? false;
@@ -777,6 +796,8 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   localServerApprovals: [SETTINGS_ROUTE],
   forgetConnectorAddressApproval: [SETTINGS_ROUTE],
   connectorAddressApprovals: [SETTINGS_ROUTE],
+  agentDenials: [SETTINGS_ROUTE],
+  askAgain: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
   forgetFolder: [SETTINGS_ROUTE],
   chooseFolder: [AGENT_EDITOR_ROUTE],

@@ -1,5 +1,5 @@
 """Mac-run MCP servers through Electron's MCP host:
-GET /mcp/servers and POST /mcp/servers/{id}/call {"tool", "arguments"}."""
+GET /mcp/servers and POST /mcp/servers/{id}/call {"tool", "arguments", "agentName"?}."""
 import logging
 import time
 
@@ -33,9 +33,10 @@ class HostMcp:
     def forget(self):
         self._servers.clear()
 
-    async def call(self, server_id, tool, arguments, *, timeout=60.0):
+    async def call(self, server_id, tool, arguments, *, timeout=60.0, agent=None):
+        body = {"tool": tool, "arguments": arguments or {}, **({"agentName": agent} if agent else {})}
         response = await self.host.shared().post(f"/mcp/servers/{server_id}/call",
-                                                 json={"tool": tool, "arguments": arguments or {}},
+                                                 json=body,
                                                  timeout=timeout)
         response.raise_for_status()
         return response.json()

@@ -632,7 +632,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const serverApprovals = new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE));
   const localServerGate = new LocalServerGate({
     approvals: serverApprovals,
-    ask: (request, signal) => dialogs.approveLocalServer(request, signal),
+    ask: (request, signal, shown) => dialogs.approveLocalServer(request, signal, shown),
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
     ...(dialogMs && { askMs: dialogMs }),
@@ -641,7 +641,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const addressApprovals = new ConnectorAddressApprovals(path.join(app.getPath('userData'), CONNECTOR_ADDRESS_APPROVALS_FILE));
   const addressGate = new ConnectorAddressGate({
     approvals: addressApprovals,
-    ask: (request, signal) => dialogs.approveConnectorAddress(request, signal),
+    ask: (request, signal, shown) => dialogs.approveConnectorAddress(request, signal, shown),
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
     ...(dialogMs && { askMs: dialogMs }),
@@ -751,6 +751,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       env: cliEnv(await loginShellPath(), []),
       gate: localServerGate,
       signal: ended,
+      by: { agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null, folder: run.folder },
       log: (event, fields) => log.write(event, fields),
     }),
   });
@@ -968,6 +969,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       list: () => addressApprovals.list(partitionOf(identityService.state) ?? LOCAL_PARTITION),
       forget: (connectorId) => addressGate.forget(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId),
       forgetPartition: (partition) => addressGate.forgetPartition(partition),
+    },
+    denials: {
+      list: () => [
+        ...localServerGate.denials().map(({ serverId, until }) => ({ kind: 'local' as const, id: serverId, until })),
+        ...addressGate.denials(partitionOf(identityService.state) ?? LOCAL_PARTITION).map(({ connectorId, until }) => ({ kind: 'mcp' as const, id: connectorId, until })),
+      ],
+      askAgain: (kind, id) => (kind === 'local' ? localServerGate.askAgain(id) : addressGate.askAgain(partitionOf(identityService.state) ?? LOCAL_PARTITION, id)),
     },
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),

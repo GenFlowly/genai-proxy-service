@@ -13,8 +13,9 @@ export function answeringGate(answer: LocalServerAnswer | null = 'once'): { gate
   const approvals = new LocalServerApprovals(file);
   const gate = new LocalServerGate({
     approvals,
-    ask: async (request) => {
+    ask: async (request, _signal, shown) => {
       asked.push(request);
+      shown();
       return answer;
     },
     log: () => undefined,

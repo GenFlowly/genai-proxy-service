@@ -27,7 +27,7 @@ const GUARDED: BridgeCall[] = [
   'agentDataSources', 'importAgentData', 'agentDataSummary', 'importedConversations', 'importedConversation', 'mcpProposals', 'folderNotes',
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
   'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
-  'localServerApprovals', 'forgetConnectorAddressApproval', 'connectorAddressApprovals',
+  'localServerApprovals', 'forgetConnectorAddressApproval', 'connectorAddressApprovals', 'agentDenials', 'askAgain',
 ];
 /** Calls every page of our site makes or may make: who the app is, the update toast, the sync status, read-only listings. */
 const OPEN: BridgeCall[] = ['identity', 'signIn', 'signOut', 'updateState', 'updateAction', 'syncStatus', 'engineState', 'connectivity', 'codingModels', 'device', 'takeHandoff', 'exportDiagnostics', 'sendCrashReport', 'localSecrets', 'folders'];
@@ -293,5 +293,23 @@ describe('Settings lists and takes back the private addresses connectors may rea
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Settings says what no agent may use since a Deny, and takes it back (UA-803)', () => {
+  it('lists each with when it ends, and asks again only about one it names', async () => {
+    const until = new Date('2026-12-27T10:42:00Z');
+    const askAgain = jest.fn((kind: string, id: string) => kind === 'mcp' && id === 'nas');
+    const log = jest.fn();
+    const bridge = settingsBridge({
+      log, denials: { list: () => [{ kind: 'local', id: 'lms_1', until }, { kind: 'mcp', id: 'nas', until }], askAgain },
+    } as unknown as SettingsBridgeDeps);
+    expect(await bridge.agentDenials()).toEqual([{ kind: 'local', id: 'lms_1', until: '2026-12-27T10:42:00.000Z' }, { kind: 'mcp', id: 'nas', until: '2026-12-27T10:42:00.000Z' }]);
+    expect([await bridge.askAgain('mcp', 'nas'), await bridge.askAgain('local', 'nas')]).toEqual([true, false]);
+    expect(log).toHaveBeenCalledWith('denial taken back', { kind: 'mcp', connector: 'nas', dropped: true });
+    await expect(bridge.askAgain('openapi', 'nas')).rejects.toThrow('Not a kind of connector');
+    await expect(bridge.askAgain('mcp', { id: 'nas' })).rejects.toThrow('Not a connector');
+    expect(askAgain).toHaveBeenCalledTimes(2);
+    expect(await settingsBridge({ log } as unknown as SettingsBridgeDeps).agentDenials()).toEqual([]);
   });
 });
