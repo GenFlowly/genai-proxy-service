@@ -1,5 +1,6 @@
 package com.genflowly.repository
 
+import com.genflowly.utils.mapConcurrently
 import com.genflowly.DynamoDBConstants
 import com.genflowly.config.AppConfig
 import com.genflowly.messages.AccountMessage
@@ -622,7 +623,9 @@ class CustomerProfileRepository(
      * before their profiles are read. A Query on [DynamoDBConstants.USERNAME_RECORD_TYPE_GSI]
      * (PK recordType, SK username), which doesn't know who is discoverable (few
      * are: it is off until a user turns it on), so it is read on, up to
-     * [MAX_SEARCH_PAGES] pages, until enough are found.
+     * [MAX_SEARCH_PAGES] pages, until enough are found. A page's profiles are
+     * read at once: they are found by customerId, an index, which a
+     * BatchGetItem can't read.
      */
     suspend fun searchByUsername(
         usernamePrefix: String,
@@ -644,13 +647,15 @@ class CustomerProfileRepository(
         var pages = 0
         do {
             val response = dynamoDbClient.query(queryReq.toBuilder().apply { start?.let { exclusiveStartKey(it) } }.build())
-            for (item in response.items()) {
+            val candidates = response.items().mapNotNull { item ->
+                val customerId = item["customerId"]?.s()?.takeIf { it !in excludeCustomerIds } ?: return@mapNotNull null
+                item["username"]?.s()?.let { username -> username to customerId }
+            }
+            val profiles = candidates.mapConcurrently(SEARCH_PAGE_SIZE) { (_, customerId) -> getCustomerProfileByCustomerId(customerId) }
+            for ((candidate, profileItem) in candidates.zip(profiles)) {
                 if (results.size == MAX_SEARCH_RESULTS) break
-                val customerId = item["customerId"]?.s() ?: continue
-                if (customerId in excludeCustomerIds) continue
-                val username = item["username"]?.s() ?: continue
-
-                val profileItem = getCustomerProfileByCustomerId(customerId) ?: continue
+                val username = candidate.first
+                if (profileItem == null) continue
                 val isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false
                 if (!isDiscoverable) continue
 
@@ -905,6 +910,23 @@ class CustomerProfileRepository(
                 throw EmbeddingModelLockedException(chosenEmbeddingModel(e.item().orEmpty()))
             }
         }
+
+    /**
+     * Whether the customer turned chat indexing on: GetItem on the table key (PK customerId),
+     * projected to that attribute and read consistently, since it decides what leaves for their
+     * vector database. Throws when it can't be read: that is not an answer.
+     */
+    suspend fun indexesChats(customerId: String): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_PREFERENCES_TABLE)
+                .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
+                .projectionExpression("#ic")
+                .expressionAttributeNames(mapOf("#ic" to INDEX_CHATS))
+                .consistentRead(true)
+                .build()
+        ).item()?.get(INDEX_CHATS)?.bool() == true
+    }
 
     suspend fun getAIConfigPreferences(customerId: String): AIConfigPreferences? =
         withContext(Dispatchers.IO) {

@@ -15,10 +15,12 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteItemResponse
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Reads that promise every row (UA-794), or the first few that match
@@ -30,7 +32,7 @@ class QueryPagingTest {
 
     private val client = mockk<DynamoDbClient>()
     private val logger = mockk<KLogger>(relaxed = true)
-    private val queries = mutableListOf<QueryRequest>()
+    private val queries: MutableList<QueryRequest> = java.util.Collections.synchronizedList(mutableListOf())
     private val deletes = mutableListOf<DeleteItemRequest>()
 
     private val firstPageEnd = mapOf("page" to s("1"))
@@ -394,5 +396,25 @@ class QueryPagingTest {
 
         assertEquals(emptyList(), search())
         assertEquals(10, usernamePages())
+    }
+
+    @Test
+    fun `searchByUsername reads a page's profiles at once`() = runTest {
+        val reading = AtomicInteger()
+        val most = AtomicInteger()
+        every { client.query(any<QueryRequest>()) } answers {
+            val request = firstArg<QueryRequest>()
+            if (request.tableName() == DynamoDBConstants.USERNAME_LOOKUP_TABLE) {
+                QueryResponse.builder().items((0 until 10).map { mapOf("username" to s("ada-$it"), "customerId" to s("CU-$it")) }).build()
+            } else {
+                most.accumulateAndGet(reading.incrementAndGet(), ::maxOf)
+                Thread.sleep(50)
+                reading.decrementAndGet()
+                QueryResponse.builder().items(listOf(mapOf("customerId" to request.expressionAttributeValues().getValue(":cid"), "username" to s("ada")))).build()
+            }
+        }
+
+        assertEquals(emptyList(), search())
+        assertTrue(most.get() > 1, "${most.get()} at once")
     }
 }

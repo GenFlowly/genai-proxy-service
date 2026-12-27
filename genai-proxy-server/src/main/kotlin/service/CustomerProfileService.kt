@@ -90,6 +90,9 @@ class CustomerProfileService(
     suspend fun replaceUnusableEmbeddingModel(customerId: String, from: String, to: String) =
         customerProfileRepository.replaceUnusableEmbeddingModel(customerId, from, to)
 
+    /** Whether the customer's chats may go to their vector database, as stored now; throws when it can't be read. */
+    suspend fun indexesChats(customerId: String): Boolean = customerProfileRepository.indexesChats(customerId)
+
     suspend fun getAIConfigPreferences(customerId: String): AIConfigPreferences? {
         return customerProfileRepository.getAIConfigPreferences(customerId)
     }

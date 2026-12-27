@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -45,5 +46,19 @@ class IndexChatsPreferenceTest {
 
         assertEquals(true, repo.getAIConfigPreferences("CU1")?.indexChats)
         assertNull(repo.getAIConfigPreferences("CU1")?.indexChats)
+    }
+
+    @Test
+    fun `whether chats may leave is read as stored now, on only when true, and a failed read throws (UA-799)`() = runTest {
+        val reads = mutableListOf<GetItemRequest>()
+        fun stored(item: Map<String, AttributeValue>) = GetItemResponse.builder().item(item).build()
+        every { ddb.getItem(capture(reads)) } returnsMany listOf(
+            stored(mapOf("indexChats" to AttributeValue.fromBool(true))), stored(mapOf("indexChats" to AttributeValue.fromBool(false))),
+            stored(mapOf("indexChats" to AttributeValue.fromS("true"))), stored(emptyMap()),
+        ) andThenThrows IllegalStateException("throttled")
+
+        assertEquals(listOf(true, false, false, false), List(4) { repo.indexesChats("CU1") })
+        assertFailsWith<IllegalStateException> { repo.indexesChats("CU1") }
+        assertTrue(reads.all { it.consistentRead() })
     }
 }
