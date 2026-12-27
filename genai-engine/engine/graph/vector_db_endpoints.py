@@ -31,6 +31,13 @@ class VectorDbEndpointRefused(CodedMessage, ValueError):
     """The customer's vector-DB endpoint isn't one the engine connects to."""
 
 
+class VectorDbConnectionIncomplete(RuntimeError):
+    """The customer's row names a cluster of their own but holds no token for it."""
+
+    def __init__(self):
+        super().__init__("the stored vector DB connection has no token")
+
+
 def check_endpoint(endpoint) -> None:
     """Raise VectorDbEndpointRefused unless `endpoint` is an https URL on an
     allowed port whose host safe_client accepts, resolving the name now."""
@@ -76,27 +83,34 @@ def install() -> None:
 def clients_for_delete(customer_id: str) -> list:
     """Every cluster that may hold the customer's vectors, for deleting them:
     their own when its endpoint passes check_endpoint, and the platform cluster
-    their row is assigned to. Raises the refusal when the own endpoint is
-    refused and there is no platform cluster (a purge then fails rather than
-    report vectors it couldn't reach as gone), VectorDBNotConfigured when there
-    is neither."""
-    from encoding_library.utils import platform_vector_db, vector_db
+    their row is assigned to. A connection sealed on the device is one value
+    under `endpoint`, with no `token` on the row. Raises the refusal when the
+    own endpoint is refused and there is no platform cluster (a purge then
+    fails rather than report vectors it couldn't reach as gone), and
+    VectorDbConnectionIncomplete for a row whose connection can't be read.
+    VectorDBNotConfigured, which callers report as nothing to delete, only for
+    a row with no connection of their own and no platform cluster."""
+    from encoding_library.utils import platform_vector_db, sealed_keys, vector_db
 
     install()
     item = vector_db._config_item(customer_id)
     clients = []
-    refused = None
-    if item.get("endpoint") and item.get("token"):
+    unreachable = None
+    stored = item.get("endpoint")
+    if stored and not sealed_keys.is_sealed(stored) and not item.get("token"):
+        logger.warning("The vector DB connection of customer=%s has no token", customer_id)
+        unreachable = VectorDbConnectionIncomplete()
+    elif stored:
         endpoint, token = vector_db._own_credentials(customer_id, item)
         try:
             clients.append(vector_db._own_client(customer_id, endpoint, token, record_usage=True))
         except VectorDbEndpointRefused as e:
-            refused = e
+            unreachable = e
     cluster = platform_vector_db.deletable_cluster(customer_id, item.get(vector_db.PLATFORM_CLUSTER_ATTRIBUTE))
     if cluster is not None:
         clients.append(vector_db._platform_client(customer_id, cluster, record_usage=True))
     if not clients:
-        if refused is not None:
-            raise refused
+        if unreachable is not None:
+            raise unreachable
         raise vector_db.VectorDBNotConfigured(customer_id)
     return clients
