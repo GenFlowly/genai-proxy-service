@@ -1,4 +1,5 @@
 import type { ConnectorKeys } from '../connectors/keys';
+import type { OldKeysList } from '../connectors/oldKeys';
 import type { HostIdentity } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import { type Secrets, type VendorKeyName, vendorKeyLabel } from '../runner/secrets';
@@ -22,6 +23,8 @@ export interface KeysLeaving {
 
 export interface KeysLeavingDeps {
   keys: { vault: Pick<Secrets, 'names'>; connectorKeys: Pick<ConnectorKeys, 'own'> };
+  /** An earlier version's keys: one that waits for the account is never its own once it is signed out. */
+  oldKeys: Pick<OldKeysList, 'waitingFor'>;
   /** Whether the cloud has the partition's connector key, once its connectors were read; null when they can't be. */
   connectorKeysInCloud(partition: Partition): Promise<((credentialRef: string) => boolean) | null>;
   /** The partition's vendor keys the cloud has a copy of; null when that can't be told. */
@@ -38,11 +41,12 @@ const within = <T>(ms: number, asked: Promise<T | null>): Promise<T | null> => {
 };
 
 export async function keysLeaving(deps: KeysLeavingDeps, partition: Partition, waitMs = KEYS_LEAVING_WAIT_MS): Promise<KeysLeaving> {
-  const { vault, connectorKeys } = deps.keys;
-  const [refs, vendorKeys] = [connectorKeys.own(partition), vendorKeysOf(vault, partition)];
-  const keys = refs.length + vendorKeys.length;
-  if (!keys) return { keys, onlyHere: [], unclear: [] };
+  const { keys: { vault, connectorKeys }, oldKeys } = deps;
+  const refsOf = () => [...new Set([...connectorKeys.own(partition), ...oldKeys.waitingFor(partition)])];
+  if (!refsOf().length && !vendorKeysOf(vault, partition).length) return { keys: 0, onlyHere: [], unclear: [] };
   const [connectors, vendors] = await Promise.all([within(waitMs, deps.connectorKeysInCloud(partition)), within(waitMs, deps.vendorKeysInCloud(partition))]);
+  // Listed only now: the read gives the account the earlier version's keys that its connectors use.
+  const [refs, vendorKeys] = [refsOf(), vendorKeysOf(vault, partition)];
   const known = vendors && new Set(vendors.map(({ namespace, vendor }) => `${namespace}/${vendor}`));
   const onlyHere: string[] = [];
   const unclear: string[] = [];
@@ -54,7 +58,7 @@ export async function keysLeaving(deps: KeysLeavingDeps, partition: Partition, w
     if (!known) unclear.push(vendorKeyLabel(namespace, vendor));
     else if (!known.has(`${namespace}/${vendor}`)) onlyHere.push(vendorKeyLabel(namespace, vendor));
   }
-  return { keys, onlyHere, unclear };
+  return { keys: refs.length + vendorKeys.length, onlyHere, unclear };
 }
 
 /** What a question that deletes the keys ends with: how many have to be typed again, and their names for its `details`. */

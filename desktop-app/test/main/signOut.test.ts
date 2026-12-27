@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { HostIdentity } from '../../src/facade/types';
 import { removeAccountKeys } from '../../src/main/devices';
@@ -7,6 +8,8 @@ import { named } from '../../src/main/page';
 import { AskedSignOut, KEYS_LEAVING_WAIT_MS, type KeysLeaving, keysLeaving, NOT_CONFIRMED, toTypeAgain } from '../../src/main/signOut';
 import { MemoryVault } from '../../src/runner/secrets';
 import { connectorKeys } from '../helpers/connectorKeys';
+import { OldConnectorKeys, oldKeyNames, OldKeysList } from '../../src/connectors/oldKeys';
+import type { StoredConnector } from '../../src/store/buildStore';
 
 const ACCOUNT: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel K' } };
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
@@ -22,6 +25,7 @@ async function mac(identity: HostIdentity = ACCOUNT, answer: boolean | Error | P
   await vault.set('llm', 'cus_2/openai', 'sk');
   const deps = {
     keys: { vault, connectorKeys: keys },
+    oldKeys: { waitingFor: (_partition: string): string[] => [] },
     connectorKeysInCloud: jest.fn(async (): Promise<((ref: string) => boolean) | null> => (ref) => CLOUD_REFS.includes(ref)),
     vendorKeysInCloud: jest.fn(async (): Promise<typeof CLOUD_VENDORS | null> => CLOUD_VENDORS),
   };
@@ -124,6 +128,25 @@ describe('every sign-out the person starts (UA-663)', () => {
     expect(await keysLeaving(t.deps, 'cus_1', 20)).toEqual({ keys: 4, onlyHere: ['GITHUB'], unclear: ['OpenAI', 'Anthropic'] });
   });
 
+  it("counts an earlier version's keys too: those the account gets while its connectors are read, and those it still waits for", async () => {
+    const vault = new MemoryVault();
+    for (const ref of ['GITHUB', 'WIKI', 'NOTION']) await vault.set('connector', ref, JSON.stringify({ token: ref }));
+    const list = new OldKeysList(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sign-out-')), 'old.json'), oldKeyNames(vault), ['local', 'cus_1']);
+    const keys = connectorKeys(vault, list);
+    const old = new OldConnectorKeys({ vault, keys, list, local: 'local', allowed: () => [], log: () => undefined });
+    const connectors = [{ id: 'github', kind: 'mcp', ref: 'https://api.github.com/mcp', credentialRef: 'GITHUB', operations: [] }, { id: 'wiki', kind: 'mcp', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', operations: [] }] as unknown as StoredConnector[];
+    const deps = (read: () => Promise<((ref: string) => boolean) | null>) => ({ keys: { vault, connectorKeys: keys }, oldKeys: list, connectorKeysInCloud: read, vendorKeysInCloud: async () => [] });
+    // The account's connectors can't be read: whether it uses any of the three isn't known.
+    expect(await keysLeaving(deps(async () => null), 'cus_1', 20)).toEqual({ keys: 3, onlyHere: [], unclear: ['GITHUB', 'WIKI', 'NOTION'] });
+    // They can: two of the keys are the account's now, and one is no key of it.
+    const read = async () => {
+      await old.take('cus_1', connectors);
+      return (ref: string) => ref === 'WIKI';
+    };
+    expect(await keysLeaving(deps(read), 'cus_1', 1_000)).toEqual({ keys: 2, onlyHere: ['GITHUB'], unclear: [] });
+    expect(await keysLeaving(deps(read), 'cus_2', 1_000)).toEqual({ keys: 0, onlyHere: [], unclear: [] });
+  });
+
   it.each<[number, number, number, string]>([
     [1, 0, 0, ''],
     [1, 1, 0, ' It is only on this Mac, so you have to type it again.'],
@@ -148,6 +171,7 @@ describe('every sign-out the person starts (UA-663)', () => {
       'signOut: () => identityService.signOut(),',
       'signedOut: () => void identityService.signOut(),',
     ]);
+    expect(main).toMatch(/const accountKeysLeaving = \(account: string\) => keysLeaving\(\{\s+keys: accountKeys\(\),\s+oldKeys: oldKeysList,/);
     expect(main).toMatch(/const signOut = new AskedSignOut\(\{[^}]*confirm: \(request\) => dialogs\.confirm\(request\),\s+signOut: \(\) => identityService\.signOut\(\),/);
   });
 });

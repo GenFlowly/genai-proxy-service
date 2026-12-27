@@ -899,6 +899,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   }
   const accountKeysLeaving = (account: string) => keysLeaving({
     keys: accountKeys(),
+    oldKeys: oldKeysList,
     connectorKeysInCloud: async (partition) => {
       await items.load(partition);
       return engine && !engine.items.loaded(partition) ? null : (credentialRef) => cloudCopies.has(partition, credentialRef);
