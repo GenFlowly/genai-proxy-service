@@ -254,6 +254,8 @@ function operationRecord(spec: PyDict, path: PyValue, pathItem: PyDict, method: 
   if (typeof path !== 'string') throw new PyError('expected string or bytes-like object');
   const templated = new Set([...path.matchAll(/\{([^{}]+)\}/g)].map((m) => m[1]));
   const leftover = [...templated].filter((n) => !params.inPath.has(n)).sort(compareStr);
+  // Appended to the server's address, anything else before the first slash would be part of its host.
+  if (!path.startsWith('/')) throw new Unimportable("the path does not start with '/'");
   if (leftover.length) throw new Unimportable(`the path needs ${leftover.join(', ')}, which the spec does not declare as parameters`);
   let urlPath = path;
   for (const [rawName, key] of params.inPath) urlPath = urlPath.split(`{${rawName}}`).join(`{{args.${str(key)}}}`);
