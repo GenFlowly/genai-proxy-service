@@ -4030,6 +4030,8 @@
         "CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED": "{{name}} is left out of this run: sending its key to {{address}} wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
         "CONNECTOR_LEFT_OUT_REFUSED": "{{name}} is left out of this run: {{address}} leads to an address a connector on this Mac may not use.",
         "PARTITION_BUSY": "Runs are still going on this Mac. Let them finish or stop them, then try again.",
+        "ATTACH_KEYS_UNREADABLE": "Nothing was synced, because this Mac can't read the key for {{keys}}. Try again. If that doesn't help, sign out, then type the key again or remove it.",
+        "ATTACH_KEYS_CHANGED": "Nothing was synced: the account now has its own key for {{keys}}. Look at the question again, then choose Sync.",
         "ACCOUNT_NOT_SIGNED_IN": "This Mac isn't signed in to that account.",
         "RUN_PAUSED_FOR_SLEEP": "Paused while this Mac slept",
         "RUN_RESUMED_AFTER_SLEEP": "Picking up where it left off.",

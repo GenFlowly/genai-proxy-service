@@ -151,7 +151,22 @@ describe('MacAccountSettings', () => {
         expect(screen.getByTestId('mac-account-sign-out')).toBeInTheDocument()
     })
 
-    test('Sync moves what is on this Mac to the account and says so', async () => {
+    test('Sync asks the question that names the keys, and moves nothing itself', async () => {
+        const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
+        const offerAttach = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error("Error invoking remote method 'unbiase:offer-attach': Error: ENGINE_STARTING"))
+        ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.offerAttach = offerAttach
+        renderSettingsPage(<MacAccountSettings />)
+
+        await userEvent.click(await screen.findByTestId('mac-account-attach'))
+        expect(offerAttach).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(screen.getByTestId('mac-account-attach')).toBeEnabled())
+        expect(showToast).not.toHaveBeenCalled()
+        await userEvent.click(screen.getByTestId('mac-account-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Starting the engine…'))
+        expect(sync.attachLocalData).not.toHaveBeenCalled()
+    })
+
+    test('in a Mac app that only syncs, Sync moves what is on this Mac to the account and says so', async () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
         sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } }).mockResolvedValue(IDLE)
         ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.syncStatus = sync.syncStatus

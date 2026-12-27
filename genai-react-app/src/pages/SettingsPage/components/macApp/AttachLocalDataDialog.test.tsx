@@ -150,6 +150,17 @@ describe('AttachLocalDataDialog', () => {
         expect(screen.getByTestId('attach-local-data-dialog')).toBeInTheDocument()
     })
 
+    test('a refusal over keys names them', async () => {
+        const { sync, offer } = install()
+        sync.attachLocalData.mockRejectedValue(new Error('Error invoking remote method \'unbiase:attach-local-data\': Error: {"keys":"Jira, OpenAI"} ATTACH_KEYS_UNREADABLE'))
+        render(<AttachLocalDataDialog />)
+        offer(OFFER)
+        await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
+
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("this Mac can't read the key for Jira, OpenAI")))
+        expect(screen.getByTestId('attach-local-data-dialog')).toBeInTheDocument()
+    })
+
     test('renders nothing outside the Mac app or in one older than the sync', () => {
         const { container } = render(<AttachLocalDataDialog />)
         expect(container).toBeEmptyDOMElement()
