@@ -7,6 +7,7 @@ import { attachableVendorKeys, mcpSecrets, MemoryVault } from '../../src/runner/
 import { BuildStore } from '../../src/store/buildStore';
 import { SyncClient } from '../../src/sync/syncClient';
 import { SyncEngine, SyncEngineDeps, SyncStatus, ThisMac } from '../../src/sync/syncEngine';
+import { attachNotes } from '../helpers/attachNotes';
 import { connectorKeys } from '../helpers/connectorKeys';
 import { FakeSyncServer } from './fakeSyncServer';
 
@@ -161,6 +162,7 @@ export async function harness(options: { identity?: HostIdentity; version?: stri
   });
   const engine = new SyncEngine({
     store,
+    attachNotes: attachNotes(dir),
     client,
     identity,
     isOnline: () => online.value,

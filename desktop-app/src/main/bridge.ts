@@ -5,7 +5,6 @@ import { ConversationVendor, isConversationVendor, isVendor, Vendor, VENDOR_NAME
 import type { Device } from '../connectors/device';
 import type { EngineState } from '../engine/supervisor';
 import type { HostIdentity } from '../facade/types';
-import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
@@ -21,6 +20,7 @@ import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine'
 import type { ConfirmRequest } from './jobDialogs';
 import { named } from './page';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
+import { type AskedSignOut, type KeysLeaving, NOT_CONFIRMED, theKeys, toTypeAgain } from './signOut';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
 
@@ -199,7 +199,7 @@ export interface SettingsBridgeDeps {
   /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes, its connector keys with it. */
   addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): Promise<void> };
   /** The connector keys an earlier version kept that no connector uses (UA-663), by name; a value is never read. */
-  oldKeys?: { list(): string[]; remove(name: string): Promise<boolean> };
+  oldKeys?: { list(): string[]; unclear(name: string): boolean; remove(name: string): Promise<boolean> };
   /** The local servers and connectors the person chose Deny for when an agent wanted one: refused unasked `until` then, or until they are asked again. */
   denials?: { list(): AgentDenial[]; askAgain(kind: AgentDenial['kind'], id: string): boolean };
   workspaces: Workspaces;
@@ -214,10 +214,11 @@ export interface SettingsBridgeDeps {
   updates: Pick<Updater, 'state' | 'action'>;
   /**
    * Who the app is, and the sign-in and sign-out the page asks for (UA-446); a sign-out says what
-   * keys left this Mac (UA-636). `keysOnSignOut` is how many of the account's keys a sign-out would
-   * delete from this Mac, so the person confirms that first (UA-719).
+   * keys left this Mac (UA-636). It is the menus' too, which asks first where keys go (signOut.ts).
    */
-  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut(): Promise<SignOutEffects | void>; keysOnSignOut?(): number };
+  identity: { current(): HostIdentity; signIn(): Promise<void>; signOut: Pick<AskedSignOut, 'run'> };
+  /** The keys an account's data takes with it when it is removed from this Mac. */
+  keysLeaving?(account: string): Promise<KeysLeaving>;
   /** The Build store's sync with the account, and the local data's attach (UA-458, UA-459, UA-461): the TypeScript engine's, or the sidecar's while the engine runs (UA-630). */
   sync: SyncBridge;
   /** The local search index and its background indexer (UA-472): the Settings › Mac app › Search page. Its calls refuse until the app wires one. */
@@ -301,7 +302,7 @@ function modelArg(value: unknown): string {
 }
 
 /** What a destructive call throws when the person said no on this Mac (UA-719). */
-export const NOT_CONFIRMED = 'Not done: it was cancelled on this Mac.';
+export { NOT_CONFIRMED };
 
 function bytesText(bytes: number): string {
   if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
@@ -430,9 +431,11 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const kept = new Set(deps.oldKeys?.list() ?? []);
       const names = [...new Set(given)].filter((name) => kept.has(name));
       if (!names.length) return 0;
+      const [one, clear] = [names.length === 1, !names.some((name) => deps.oldKeys!.unclear(name))];
+      const [them, They] = one ? ['it', 'It is'] : ['them', 'They are'];
       await confirmed({
-        title: 'Remove the old connector keys from this Mac?',
-        message: "An earlier version of this app kept them, and no connector on this Mac uses them. They are deleted from this Mac's Keychain and can't be brought back.",
+        title: `Remove the old connector ${one ? 'key' : 'keys'} from this Mac?`,
+        message: `An earlier version of this app kept ${them}${clear ? `, and no connector on this Mac uses ${them}` : `. This Mac can't tell whether a connector uses ${them}`}. ${They} deleted from this Mac's Keychain and can't be brought back.`,
         details: names,
         action: 'Remove',
       }, 'old connector keys removal', { keys: names.length });
@@ -623,19 +626,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       deps.log('sign-in asked', {});
       await deps.identity.signIn();
     },
-    signOut: async () => {
-      deps.log('sign-out asked', {});
-      const identity = deps.identity.current();
-      const keys = identity.mode === 'signedIn' || identity.mode === 'cached' ? deps.identity.keysOnSignOut?.() ?? 0 : 0;
-      if (keys > 0) {
-        await confirmed({
-          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? named(identity.user.name) : 'the account'}?`,
-          message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. The account's data on this Mac stays.`,
-          action: 'Sign Out',
-        }, 'sign-out', { keys });
-      }
-      return deps.identity.signOut();
-    },
+    signOut: () => deps.identity.signOut.run(),
     syncStatus: async () => deps.sync.status(),
     syncNow: async () => {
       deps.log('sync now asked', {});
@@ -652,11 +643,15 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const partition = (await deps.sync.partitions()).find((p) => p.id === id);
       if (partition) {
         const { counts } = partition;
+        const leaving = await deps.keysLeaving?.(id) ?? { keys: 0, onlyHere: [], unclear: [] };
+        const { message, details } = toTypeAgain(leaving);
+        const keys = leaving.keys ? `, and ${theKeys(leaving.keys)} this Mac keeps for the account too` : '';
         await confirmed({
           title: `Remove ${partition.displayName ? named(partition.displayName) : 'this account'}'s data from this Mac?`,
-          message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
+          message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted${keys}.${message} What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
+          ...(details && { details }),
           action: 'Remove',
-        }, 'account data removal', { account: id });
+        }, 'account data removal', { account: id, keys: leaving.keys });
       }
       await deps.sync.removeAccountData(id);
       await deps.addresses?.forgetPartition(id);

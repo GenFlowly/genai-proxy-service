@@ -13,3 +13,6 @@ export class SyncError extends Error {
     super(code);
   }
 }
+
+/** One without an answer that says so: what was asked for may have been done all the same. */
+export class UnsureError extends SyncError {}

@@ -275,7 +275,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     await withNas(gate);
     const signals: AbortSignal[] = [];
     const answers: ((answer: 'once') => void)[] = [];
-    const slow = new ConnectorAddressGate({ approvals: gate.approvals, keys: keyAddresses(), log: () => undefined, ask: (_request, signal) => new Promise((resolve) => { signals.push(signal); answers.push(resolve); }) });
+    const slow = new ConnectorAddressGate({ approvals: gate.approvals, keys: keyAddresses(), log: () => undefined, goesUp: () => false, ask: (_request, signal) => new Promise((resolve) => { signals.push(signal); answers.push(resolve); }) });
     t.options.connectors!.addressGate = slow;
     const stopped = new AbortController();
     const first = McpHost.start({ ...t.options, signal: stopped.signal });

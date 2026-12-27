@@ -5,8 +5,10 @@ import {
   BRIDGE_CHANNELS, BridgeCall, bridgeCallAllowed, BridgeEvent, CALL_ROUTES, NOT_CONFIRMED, onCallRoute, registerSettingsBridge, settingsBridge, SettingsBridgeDeps,
 } from '../../src/main/bridge';
 import { APP_SCHEME_ORIGIN, resolveConfig } from '../../src/main/config';
+import type { HostIdentity } from '../../src/facade/types';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
 import { named } from '../../src/main/page';
+import { AskedSignOut } from '../../src/main/signOut';
 import { ConnectorAddressApprovals } from '../../src/runner/mcp-bridge/addressApproval';
 import { definitionHash, LocalServerApprovals } from '../../src/runner/mcp-bridge/localApproval';
 import { MemoryVault, mcpSecretNames, mcpSecrets } from '../../src/runner/secrets';
@@ -120,6 +122,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       workspaces: new Workspaces(path.join(dir, 'workspaces.json')),
       agentData,
       sync,
+      keysLeaving: jest.fn(async () => ({ keys: 3, onlyHere: ['GITHUB'], unclear: [] })),
       confirm: jest.fn(async (request: ConfirmRequest) => {
         asked.push(request);
         if (answer instanceof Error) throw answer;
@@ -155,7 +158,9 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       expect(t.asked[4].message).toContain('GitHub tools');
       expect(t.asked[5].title).toBe(`Remove ${named('Neel K')}'s data from this Mac?`);
       expect(t.asked[5].message).toContain('12 conversations, 3 agents, 4 coding jobs, 3 instructions and 5 connectors');
+      expect(t.asked[5].message).toContain('are deleted, and the 3 keys this Mac keeps for the account too. 1 of them is only on this Mac, so you have to type it again.');
       expect(t.asked[5].message).toContain('You are signed out.');
+      expect(t.asked[5].details).toEqual(['GITHUB']);
       expect(t.agentData.removeOriginals).toHaveBeenCalledWith('claude-code', 'plan-1');
       expect(await mcpSecrets(t.vault).get('lms_1', 'GITHUB_TOKEN')).toBeNull();
       expect(t.sync.removeAccountData).toHaveBeenCalledWith('cus_1');
@@ -199,25 +204,31 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
 describe('more destructive calls ask on this Mac first (UA-719)', () => {
   function setup(answer: boolean, identity: { mode: string; user?: { id: string; name: string } } = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel K' } }, keys = 3) {
     const asked: ConfirmRequest[] = [];
+    const confirm = jest.fn(async (request: ConfirmRequest) => { asked.push(request); return answer; });
+    const signedOut = jest.fn(async () => ({ keysRemoved: keys }));
+    const signOut = new AskedSignOut({
+      identity: () => identity as HostIdentity, keysLeaving: async () => ({ keys, onlyHere: ['GITHUB', 'OpenAI'].slice(0, keys), unclear: [] }), confirm, signOut: signedOut, log: jest.fn(),
+    });
     const deps = {
       agentData: { deleteNote: jest.fn(() => true), removeImported: jest.fn(() => ({ files: 7, conversations: 3 })) },
       models: { remove: jest.fn(async () => undefined) },
-      identity: { current: () => identity, signIn: jest.fn(), signOut: jest.fn(async () => ({ keysRemoved: keys })), keysOnSignOut: () => keys },
-      confirm: jest.fn(async (request: ConfirmRequest) => { asked.push(request); return answer; }),
+      identity: { current: () => identity, signIn: jest.fn(), signOut },
+      confirm,
       log: jest.fn(),
     } as unknown as SettingsBridgeDeps;
-    return { bridge: settingsBridge(deps), deps: deps as unknown as { agentData: Record<string, jest.Mock>; models: Record<string, jest.Mock>; identity: { signOut: jest.Mock } }, asked };
+    return { bridge: settingsBridge(deps), deps: deps as unknown as { agentData: Record<string, jest.Mock>; models: Record<string, jest.Mock> }, signedOut, asked };
   }
 
   it("a sign-out that would delete the account's keys from this Mac says so and waits for yes; No keeps them and the session", async () => {
     const yes = setup(true);
     await yes.bridge.signOut();
     expect(yes.asked).toEqual([expect.objectContaining({ title: `Sign out of ${named('Neel K')}?`, action: 'Sign Out' })]);
-    expect(yes.asked[0].message).toContain('The 3 keys this Mac keeps for the account are deleted from it.');
-    expect(yes.deps.identity.signOut).toHaveBeenCalledTimes(1);
+    expect(yes.asked[0].message).toBe("The account's data stays on this Mac, but the 3 keys this Mac keeps for the account are deleted from it. 2 of them are only on this Mac, so you have to type them again.");
+    expect(yes.asked[0].details).toEqual(['GITHUB', 'OpenAI']);
+    expect(yes.signedOut).toHaveBeenCalledTimes(1);
     const no = setup(false);
     await expect(no.bridge.signOut()).rejects.toThrow(NOT_CONFIRMED);
-    expect(no.deps.identity.signOut).not.toHaveBeenCalled();
+    expect(no.signedOut).not.toHaveBeenCalled();
     // Nothing to delete, or no account (This Mac): no question.
     const none = setup(false, undefined, 0);
     await none.bridge.signOut();
@@ -317,12 +328,12 @@ describe('Settings says what no agent may use since a Deny, and takes it back (U
 });
 
 describe('the connector keys an earlier version kept and no connector uses (UA-663)', () => {
-  function setup(answer: boolean) {
+  function setup(answer: boolean, unclear: string[] = []) {
     const kept = ['LINEAR', 'STRIPE', 'since\u202Ethen'];
     const asked: ConfirmRequest[] = [];
     const log = jest.fn();
     const remove = jest.fn(async (name: string) => kept.includes(name) && kept.splice(kept.indexOf(name), 1).length > 0);
-    const bridge = settingsBridge({ log, oldKeys: { list: () => [...kept], remove }, confirm: async (request: ConfirmRequest) => { asked.push(request); return answer; } } as unknown as SettingsBridgeDeps);
+    const bridge = settingsBridge({ log, oldKeys: { list: () => [...kept], unclear: (name: string) => unclear.includes(name), remove }, confirm: async (request: ConfirmRequest) => { asked.push(request); return answer; } } as unknown as SettingsBridgeDeps);
     return { bridge, kept, asked, log, remove };
   }
 
@@ -331,9 +342,20 @@ describe('the connector keys an earlier version kept and no connector uses (UA-6
     expect(await t.bridge.oldConnectorKeys()).toEqual(['LINEAR', 'STRIPE', 'since\u202Ethen']);
     expect(await t.bridge.removeOldConnectorKeys(['LINEAR', 'STRIPE', 'LINEAR', 'NEVER_HERE'])).toBe(2);
     expect(t.asked).toEqual([expect.objectContaining({ title: 'Remove the old connector keys from this Mac?', details: ['LINEAR', 'STRIPE'], action: 'Remove' })]);
+    expect(t.asked[0].message).toBe("An earlier version of this app kept them, and no connector on this Mac uses them. They are deleted from this Mac's Keychain and can't be brought back.");
     // One that came up since the page was drawn stays.
     expect(await t.bridge.oldConnectorKeys()).toEqual(['since\u202Ethen']);
     expect(JSON.stringify(t.log.mock.calls)).not.toMatch(/LINEAR|STRIPE/);
+  });
+
+  it("where the list of them was damaged, it doesn't claim that no connector uses one", async () => {
+    const t = setup(true, ['LINEAR']);
+    await t.bridge.removeOldConnectorKeys(['LINEAR']);
+    await t.bridge.removeOldConnectorKeys(['STRIPE']);
+    expect(t.asked.map(({ title, message }) => [title, message])).toEqual([
+      ['Remove the old connector key from this Mac?', "An earlier version of this app kept it. This Mac can't tell whether a connector uses it. It is deleted from this Mac's Keychain and can't be brought back."],
+      ['Remove the old connector key from this Mac?', "An earlier version of this app kept it, and no connector on this Mac uses it. It is deleted from this Mac's Keychain and can't be brought back."],
+    ]);
   });
 
   it('removes nothing without a yes, for a name that is none of them, or for anything but a list of names', async () => {

@@ -236,11 +236,6 @@ export class ConnectorKeys {
     this.changed(partition, credentialRef);
   }
 
-  /** How many keys the partition has: what removePartition deletes. */
-  count(partition: Partition): number {
-    return this.own(partition).length;
-  }
-
   /** Deletes the partition's keys and what they went to; a built-in tool's stays. How many went. */
   removePartition(partition: Partition): Promise<number> {
     return this.inTurn(async () => {
@@ -253,21 +248,25 @@ export class ConnectorKeys {
   }
 
   /**
-   * Moves `from`'s keys to `to`, each with the addresses it went to. One `to` has of its own is
-   * replaced where `replace` says the person confirmed it; otherwise both stay where they are.
+   * Moves `from`'s keys to `to`, each with the addresses it went to. Another one `to` has by the same
+   * name is replaced where `replace` says the person confirmed it; otherwise both stay where they are.
+   * Repeated after a stop, it ends the same.
    */
   move(from: Partition, to: Partition, replace: (credentialRef: string) => boolean): Promise<{ moved: number; kept: number }> {
     return this.inTurn(async () => {
       this.old?.attached(from, to);
+      for (const ref of this.own(to)) this.old?.settled(to, ref);
       let moved = 0;
       let kept = 0;
       for (const ref of this.own(from)) {
-        const text = this.has(to, ref) && !replace(ref) ? null : await this.vault.get('connector-key', keyName(from, ref));
-        if (text === null) {
+        const text = await this.vault.get('connector-key', keyName(from, ref));
+        const same = this.has(to, ref) && text === await this.vault.get('connector-key', keyName(to, ref));
+        if (text === null || (this.has(to, ref) && !same && !replace(ref))) {
           kept += 1;
           continue;
         }
-        await this.write(to, ref, text, this.addresses.of(from, ref));
+        this.old?.settled(to, ref);
+        await this.write(to, ref, text, [...(same ? this.addresses.of(to, ref) : []), ...this.addresses.of(from, ref)]);
         await this.remove(from, ref);
         moved += 1;
       }
@@ -275,7 +274,8 @@ export class ConnectorKeys {
     });
   }
 
-  private own(partition: Partition): string[] {
+  /** The names of the partition's own keys: what removePartition deletes. */
+  own(partition: Partition): string[] {
     const prefix = keyName(partition, '');
     return this.vault.names('connector-key').filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
   }

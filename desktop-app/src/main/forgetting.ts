@@ -1,11 +1,14 @@
 import { BUILT_IN_TOOL_TYPES, type ConnectorKeys } from '../connectors/keys';
-import type { EngineItems } from '../engine/items';
+import type { OldConnectorKeys } from '../connectors/oldKeys';
+import type { AfterLoad, EngineItems } from '../engine/items';
 import type { SyncKeysPosted } from '../engine/sync';
 import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import type { SecretStore } from '../runner/secrets';
 import type { BuildStore, Partition } from '../store/buildStore';
-import type { AttachConnectors, ThisMac } from '../sync/syncEngine';
+import type { AttachConnectors, AttachNotes } from '../sync/attach';
+import type { ThisMac } from '../sync/syncEngine';
+import { type AccountKeys, removeAccountKeys } from './devices';
 
 /** What this Mac keeps beside the account's connectors and local servers: nothing of it outlives them. */
 export interface KeptHere {
@@ -54,8 +57,15 @@ export function attachConnectors(keys: Pick<ConnectorKeys, 'move'>, addresses: P
   };
 }
 
-/** The account's data left this Mac: its connector keys and everything allowed for them go too. */
-export async function forgetPartition(partition: Partition, keys: Pick<ConnectorKeys, 'removePartition'>, addresses: Pick<ConnectorAddressGate, 'forgetPartition'>): Promise<void> {
+/** An earlier version's keys are handed out by the connectors read of a partition; not by those of one whose connectors are on their way to an account. */
+export function handOut(oldKeys: Pick<OldConnectorKeys, 'take'>, attach: Pick<AttachNotes, 'read'>): AfterLoad {
+  return async (partition, connectors) => {
+    if (attach.read()?.from !== partition) await oldKeys.take(partition, connectors);
+  };
+}
+
+/** The account's data left this Mac: its keys and everything allowed for them go too, also those of an account that isn't signed in. */
+export async function forgetPartition(partition: Partition, keys: AccountKeys, addresses: Pick<ConnectorAddressGate, 'forgetPartition'>): Promise<void> {
   addresses.forgetPartition(partition);
-  await keys.removePartition(partition);
+  await removeAccountKeys(keys, partition);
 }

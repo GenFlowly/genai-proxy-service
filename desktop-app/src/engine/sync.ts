@@ -3,7 +3,8 @@ import type { LogFields } from '../runner/log';
 import type { Account, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
 import type { AttachableVendorKeys } from '../runner/secrets';
-import { type AttachConnectors, type AttachKey, type AttachOffer, confirmedConnectorKeys, confirmedReplacements, type PartitionInfo, type SyncStatus, vendorKeysToAttach } from '../sync/syncEngine';
+import { type AttachConnectors, type AttachNotes, LocalAttach } from '../sync/attach';
+import { type AttachKey, type AttachOffer, confirmedReplacing, type PartitionInfo, type SyncStatus, vendorKeysToAttach } from '../sync/syncEngine';
 import type { EngineCounts, EnginePartitions } from './partitions';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
@@ -52,6 +53,8 @@ export interface EngineSyncDeps {
   attachConnectors?: AttachConnectors;
   /** The vault's vendor keys, named in the offer after the connectors' and moved with the sidecar's rows (UA-666). */
   vendorKeys?: AttachableVendorKeys;
+  /** Where an attach is noted until its last step. */
+  attachNotes: AttachNotes;
 }
 
 const SIGNED_OUT: SyncStatus = {
@@ -95,9 +98,17 @@ export class EngineSync {
   private readonly listeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly keysListeners: ((posted: SyncKeysPosted) => void)[] = [];
+  private readonly attach: LocalAttach | null;
 
   constructor(private readonly deps: EngineSyncDeps) {
     this.previousMode = deps.identity().mode;
+    const { partitions, store, vendorKeys, attachConnectors } = deps;
+    this.attach = partitions && store ? new LocalAttach({ notes: deps.attachNotes, engine: () => partitions, store, ...(vendorKeys && { vendorKeys }), ...(attachConnectors && { attachConnectors }), log: deps.log }) : null;
+  }
+
+  /** At launch: what is left of an attach that stopped after the sidecar's rows had moved doesn't wait for the sidecar. */
+  start(): Promise<void> {
+    return this.finishAttach(false);
   }
 
   /** The last status the sidecar gave or posted, with the offer Electron holds. */
@@ -148,9 +159,10 @@ export class EngineSync {
     if (previous === 'local' && identity.mode === 'signedIn') await this.raiseOffer(identity.user);
   }
 
-  engineReady(): Promise<void> {
+  async engineReady(): Promise<void> {
     // The sidecar restarted: no transition to read an offer from.
     this.previousMode = this.deps.identity().mode;
+    await this.finishAttach(true);
     return this.identityChanged();
   }
 
@@ -194,24 +206,28 @@ export class EngineSync {
     for (const listener of this.keysListeners) listener(message);
   }
 
-  /**
-   * Attaches This Mac's data to the account (design rule 2): the sidecar's rows first (a refusal,
-   * PARTITION_BUSY, leaves everything as it was; the sidecar syncs them itself), then the Build
-   * store's own. The offer is answered.
-   */
+  /** Attaches This Mac's data to the account (sync/attach.ts); the sidecar syncs its rows itself. A refusal leaves the offer; anything else that stops it is finished later. */
   async attachLocalData(): Promise<{ rows: number }> {
     const partition = this.accountPartition();
-    if (!partition || !this.deps.partitions || !this.deps.store) throw new Error('Not signed in.');
-    const moved = await this.deps.partitions.attach(LOCAL_PARTITION, partition);
-    // The sidecar moved the keys' name rows; the values follow at once (UA-666), else the account's turns find none and no key goes up.
-    const keys = await this.deps.vendorKeys?.move(LOCAL_PARTITION, partition, confirmedReplacements(this.offer));
-    const connectorKeys = await this.deps.attachConnectors?.(LOCAL_PARTITION, partition, confirmedConnectorKeys(this.offer));
-    this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
-    const store = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
+    if (!partition || !this.attach) throw new Error('Not signed in.');
+    try {
+      const moved = await this.attach.run(partition, confirmedReplacing(this.offer));
+      this.attached();
+      return moved;
+    } catch (error) {
+      if (this.attach.pending) this.attached();
+      throw error;
+    }
+  }
+
+  private async finishAttach(engineUp: boolean): Promise<void> {
+    if (await this.attach?.finish(engineUp)) this.attached();
+  }
+
+  /** The offer was answered. */
+  private attached(): void {
     this.offer = null;
-    this.deps.log('local data attached', { account: partition, rows: moved.rows + store.rows, ...(keys && { keys: keys.moved }), ...(connectorKeys && { connectorKeys: connectorKeys.moved }) });
     this.emit();
-    return { rows: moved.rows + store.rows };
   }
 
   /** Keep apart: the question goes away until the next sign-in. */
@@ -245,6 +261,7 @@ export class EngineSync {
     await this.deps.partitions.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.signOut?.();
     this.deps.store?.removePartition(accountId);
+    this.attach?.forget(accountId);
     this.deps.log('account data removed', { account: accountId });
     this.emit();
   }

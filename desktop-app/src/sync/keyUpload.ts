@@ -54,6 +54,11 @@ export class KeyUploader {
     for (const key of [...this.sent]) if (key.startsWith(`${partition}\n`)) this.sent.delete(key);
   }
 
+  /** Whether the cloud took the key since its last settings snapshot. */
+  took(partition: string, credentialRef: string): boolean {
+    return this.sent.has(`${partition}\n${credentialRef}`);
+  }
+
   /** The names of the keys this Mac holds for the partition's connectors the cloud lacks one for. */
   async due(partition: string): Promise<string[]> {
     const connectors = await this.deps.connectors(partition);

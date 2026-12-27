@@ -3,7 +3,7 @@ import type { Device } from '../connectors/device';
 import type { HostUser } from '../facade/types';
 import type { ConnectorKeys } from '../connectors/keys';
 import type { LogFields } from '../runner/log';
-import { Secrets, VendorKeyNamespace } from '../runner/secrets';
+import type { Secrets, VendorKeyName, VendorKeyNamespace } from '../runner/secrets';
 import { updateRequired } from '../runner/api';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, AppSecretStore } from './appSecrets';
@@ -64,16 +64,14 @@ export function publicKeyOf(privateKeyPem: string): string | null {
 /** Where an account's keys are on this Mac: the vault's vendor keys, and its connectors' (UA-663). */
 export interface AccountKeys {
   vault: Secrets;
-  connectorKeys: Pick<ConnectorKeys, 'count' | 'removePartition'>;
+  connectorKeys: Pick<ConnectorKeys, 'own' | 'removePartition'>;
 }
 
-/** How many keys this Mac holds for the account: what removeAccountKeys would delete. */
-export function countAccountKeys({ vault, connectorKeys }: { vault: Pick<Secrets, 'names'>; connectorKeys: Pick<ConnectorKeys, 'count'> }, partition: string): number {
+/** The vendor keys this Mac holds for the account, one that is only staged among them. */
+export function vendorKeysOf(vault: Pick<Secrets, 'names'>, partition: string): VendorKeyName[] {
   const prefix = `${partition}/`;
-  return VENDOR_KEY_NAMESPACES.reduce((count, namespace) => count + vault.names(namespace).filter((name) => {
-    const vendor = name.startsWith(prefix) ? name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '') : '';
-    return vendor !== '' && !vendor.includes('/');
-  }).length, connectorKeys.count(partition));
+  return VENDOR_KEY_NAMESPACES.flatMap((namespace) => [...new Set(vault.names(namespace).filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '')))]
+    .filter((vendor) => vendor !== '' && !vendor.includes('/')).map((vendor) => ({ namespace, vendor })));
 }
 
 /**

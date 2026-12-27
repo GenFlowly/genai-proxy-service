@@ -30,7 +30,7 @@ describe("a connector's key on this Mac (UA-663)", () => {
     expect((await keys.read(ME, 'GITHUB'))?.credentials).toEqual({ token: 'mine' });
     for (const partition of [OTHER, 'local', 'cus_10', 'cus_', '']) {
       expect(await keys.read(partition, 'GITHUB')).toBeNull();
-      expect([keys.has(partition, 'GITHUB'), keys.goesTo(partition, 'GITHUB', API), keys.addressesOf(partition, 'GITHUB'), keys.refs(partition), keys.count(partition)]).toEqual([false, false, [], [], 0]);
+      expect([keys.has(partition, 'GITHUB'), keys.goesTo(partition, 'GITHUB', API), keys.addressesOf(partition, 'GITHUB'), keys.refs(partition), keys.own(partition).length]).toEqual([false, false, [], [], 0]);
       keys.allow(partition, 'GITHUB', NAS);
       await keys.delete(partition, 'GITHUB');
       expect(await keys.removePartition(partition)).toBe(0);
@@ -174,7 +174,7 @@ describe("a connector's key on this Mac (UA-663)", () => {
     expect(vault.names('connector')).toEqual(['WEB_SEARCH']);
     keys.allow(ME, 'WEB_SEARCH', API);
     for (const partition of [ME, OTHER]) {
-      expect([keys.has(partition, 'WEB_SEARCH'), keys.refs(partition), keys.count(partition), keys.goesTo(partition, 'WEB_SEARCH', API)]).toEqual([true, ['WEB_SEARCH'], 0, false]);
+      expect([keys.has(partition, 'WEB_SEARCH'), keys.refs(partition), keys.own(partition).length, keys.goesTo(partition, 'WEB_SEARCH', API)]).toEqual([true, ['WEB_SEARCH'], 0, false]);
       expect(await keys.read(partition, 'WEB_SEARCH')).toBeNull();
     }
     expect(await keys.removePartition(ME)).toBe(0);
@@ -216,6 +216,11 @@ describe("a connector's key on this Mac (UA-663)", () => {
     const at = async (partition: string) => Object.fromEntries(await Promise.all(keys.refs(partition).map(async (ref) => [ref, [(await keys.read(partition, ref))!.credentials.token, keys.addressesOf(partition, ref)]] as const)));
     expect(await at(ME)).toEqual({ MOVES: ['a', [API]], KEPT: ['mine', [NAS]], REPLACES: ['c', [API]] });
     expect(await at('local')).toEqual({ KEPT: ['b', [API]] });
+    // The same key on both sides, as after a stop: one is left, with every address it was allowed.
+    await keys.set('local', 'MOVES', { token: 'a' }, [API]);
+    keys.allow(ME, 'MOVES', NAS);
+    expect(await keys.move('local', ME, () => false)).toEqual({ moved: 1, kept: 1 });
+    expect([keys.own('local'), keys.addressesOf(ME, 'MOVES')]).toEqual([['KEPT'], [API, NAS]]);
     // One that can't be read now stays where it is.
     await keys.set('local', 'LOCKED', { token: 'd' }, [API]);
     const get = vault.get.bind(vault);

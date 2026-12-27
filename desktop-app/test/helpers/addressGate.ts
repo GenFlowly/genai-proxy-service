@@ -20,7 +20,7 @@ export function keyAddresses(): AddressGateOptions['keys'] {
 }
 
 /** A real gate over a throwaway approvals file, whose dialog gives `answers` in turn (the last one again and again) and keeps what it was asked, with the signal that closes it. */
-export function addressGate(answers: Given[] = ['deny'], attended = true, keys = keyAddresses()): { gate: ConnectorAddressGate; asked: AddressApprovalRequest[]; closed: AbortSignal[]; approvals: ConnectorAddressApprovals; file: string } {
+export function addressGate(answers: Given[] = ['deny'], attended = true, keys = keyAddresses(), goesUp: AddressGateOptions['goesUp'] = () => false): { gate: ConnectorAddressGate; asked: AddressApprovalRequest[]; closed: AbortSignal[]; approvals: ConnectorAddressApprovals; file: string } {
   const asked: AddressApprovalRequest[] = [];
   const closed: AbortSignal[] = [];
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'address-approvals-')), 'approvals.json');
@@ -28,6 +28,7 @@ export function addressGate(answers: Given[] = ['deny'], attended = true, keys =
   const gate = new ConnectorAddressGate({
     approvals,
     keys,
+    goesUp,
     attended: () => attended,
     ask: async (request, signal, shown) => {
       asked.push(request);

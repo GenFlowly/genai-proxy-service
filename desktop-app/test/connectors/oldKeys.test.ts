@@ -56,6 +56,11 @@ describe('the keys of versions before UA-663', () => {
       await next.loaded();
       expect([damaged, await t.kept(next)]).toEqual([damaged, { old: ['GITHUB', 'LINEAR'], local: {}, cus_1: { GITHUB: ['typed here since', [API]] }, cus_2: {} }]);
       expect(next.oldKeys.unused().sort()).toEqual(['GITHUB', 'LINEAR']);
+      // Whether a connector uses one isn't known, at any later launch either, until it is gone.
+      for (const app of [next, t.start()]) expect([damaged, ...['GITHUB', 'LINEAR', 'NEVER_HERE'].map((ref) => app.list.unclear(ref))]).toEqual([damaged, true, true, false]);
+      const last = t.start();
+      await last.oldKeys.remove('LINEAR');
+      expect([last.list.unclear('LINEAR'), t.start().list.unclear('LINEAR'), t.start().list.unclear('GITHUB')]).toEqual([false, false, true]);
       t.cleanup();
     }
   });
@@ -252,6 +257,58 @@ describe('the keys of versions before UA-663', () => {
     await again.loaded();
     expect(await t.kept(again)).toEqual({ old: ['GONE'], local: {}, cus_1: { GITHUB: ['typed-again', []] } });
     expect(again.oldKeys.unused()).toEqual(['GONE']);
+  });
+
+  it('back to the older app and forward again with two accounts that have one each: what was entered there is nobody\'s for sure, so neither loses its own and it stays unused', async () => {
+    for (const order of [['cus_1', 'cus_2'], ['cus_2', 'cus_1']]) {
+      t = mac({}, { local: [], cus_1: [connector('GITHUB')], cus_2: [connector('GITHUB')] });
+      const app = t.start();
+      for (const partition of order) await app.keys.set(partition, 'GITHUB', { token: `of ${partition}` }, [API]);
+      t.vault.values.set('connector:GITHUB', JSON.stringify({ token: 'typed there' }));
+      const again = t.start();
+      expect(again.list.waitingFor('cus_1')).toEqual(['GITHUB']);
+      await again.loaded(...order, 'local');
+      expect(await t.kept(again)).toEqual({ old: ['GITHUB'], local: {}, cus_1: { GITHUB: ['of cus_1', [API]] }, cus_2: { GITHUB: ['of cus_2', [API]] } });
+      expect(again.oldKeys.unused()).toEqual(['GITHUB']);
+      if (order[0] === 'cus_1') t.cleanup();
+    }
+  });
+
+  it('the same where only one of them has a key of its own: it keeps that one, whichever is looked at first, and the other one gets what was entered', async () => {
+    for (const order of [['local', 'cus_1', 'cus_2'], ['cus_2', 'local', 'cus_1']]) {
+      t = mac({}, { local: [], cus_1: [connector('GITHUB')], cus_2: [connector('GITHUB')] });
+      await t.start().keys.set('cus_1', 'GITHUB', { token: 'mine' }, [API]);
+      t.vault.values.set('connector:GITHUB', JSON.stringify({ token: 'typed there' }));
+      const again = t.start();
+      await again.loaded('local', 'cus_1');
+      expect((await t.kept(again)).cus_1).toEqual({ GITHUB: ['mine', [API]] });
+      await again.loaded(...order);
+      expect(await t.kept(again)).toEqual({ old: [], local: {}, cus_1: { GITHUB: ['mine', [API]] }, cus_2: { GITHUB: ['typed there', []] } });
+      if (order[0] === 'local') t.cleanup();
+    }
+  });
+
+  it('where the other account turns out to have no connector for it, it was meant for the one that has', async () => {
+    t = mac({}, { cus_1: [connector('GITHUB')], cus_2: [connector('OTHER')] });
+    await t.start().keys.set('cus_1', 'GITHUB', { token: 'mine' }, [API]);
+    t.vault.values.set('connector:GITHUB', JSON.stringify({ token: 'typed there' }));
+    const again = t.start();
+    await again.loaded('cus_1');
+    expect((await t.kept(again)).cus_1).toEqual({ GITHUB: ['mine', [API]] });
+    await again.loaded('cus_2');
+    expect(await t.kept(again)).toEqual({ old: [], cus_1: { GITHUB: ['typed there', []] }, cus_2: {} });
+  });
+
+  it('This Mac attached to an account that waits for an old key: the newer one that moves there, or that it has, stays', async () => {
+    for (const has of ['local', 'cus_1']) {
+      t = mac({ GITHUB: 'old' }, { local: [connector('GITHUB')], cus_1: [connector('GITHUB')] });
+      const app = t.start();
+      await app.keys.set(has, 'GITHUB', { token: 'newer' }, [API]);
+      await app.keys.move('local', 'cus_1', () => false);
+      await app.oldKeys.take('cus_1', [connector('GITHUB')]);
+      expect([has, await t.kept(app), app.oldKeys.unused()]).toEqual([has, { old: ['GITHUB'], local: {}, cus_1: { GITHUB: ['newer', [API]] } }, ['GITHUB']]);
+      if (has === 'local') t.cleanup();
+    }
   });
 
   it('logs names of steps and keys, never a value', async () => {

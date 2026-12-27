@@ -23,7 +23,7 @@ function setup() {
     partitions: jest.fn(() => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 1, messages: 2, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 2 } }]),
   };
   const deps = {
-    identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
+    identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: { run: jest.fn(async () => ({ keysRemoved: 0 })) } },
     sync,
     confirm: jest.fn(async () => true),
     log,

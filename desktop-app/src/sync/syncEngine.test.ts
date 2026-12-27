@@ -1,7 +1,9 @@
 import fs from 'fs';
+import path from 'path';
 import { PUSHED_TABLES } from '../store/buildStore';
 import { codingAgentSpec, Harness, harness, LOCAL, NOW, OTHER, settle, synced, USER } from '../../test/sync/harness';
 import { offlineLine } from '../main/menu';
+import { ATTACH_NOTE_FILE } from './attach';
 import { BACKOFF_MS, DEBOUNCE_MS, PERIODIC_MS, PROBE_MS, SYNC_CODES } from './syncEngine';
 
 const SIGNED_IN = { mode: 'signedIn' as const, user: USER };
@@ -483,7 +485,7 @@ describe('SyncEngine', () => {
   });
 
   describe('what it touches', () => {
-    it('reads nothing outside the Build store: no file of the agent data folder is opened during a run', async () => {
+    it('reads nothing outside the Build store but the note of an attach under way: no file of the agent data folder is opened during a run', async () => {
       h = await harness({ identity: SIGNED_IN });
       h.store.createConversation(P, { title: 'Only the store' });
       const id = '33333333-3333-4333-8333-333333333333';
@@ -493,7 +495,8 @@ describe('SyncEngine', () => {
       try {
         h.engine.start();
         await synced(h);
-        for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+        const opened = spies.flatMap((spy) => spy.mock.calls.map(([file]) => path.basename(String(file))));
+        expect(opened.filter((file) => file !== ATTACH_NOTE_FILE)).toEqual([]);
         for (const spy of storeSpies) expect(spy).not.toHaveBeenCalled();
       } finally {
         for (const spy of [...spies, ...storeSpies]) spy.mockRestore();

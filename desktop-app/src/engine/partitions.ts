@@ -1,7 +1,8 @@
 import type { EngineLink } from '../facade/relay';
 import type { LogFields } from '../runner/log';
+import type { VendorKeyName } from '../runner/secrets';
 import type { Partition } from '../store/buildStore';
-import { SyncError } from '../sync/syncEngine';
+import { SyncError, UnsureError } from '../sync/syncError';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
 /** What the sidecar holds for a partition, as its `GET /engine/partitions/{id}/counts` says. Keys are Electron's. */
@@ -25,6 +26,9 @@ export interface EnginePartitions {
   remove(partition: Partition): Promise<void>;
   counts(partition: Partition): Promise<EngineCounts>;
 }
+
+/** The partition's vendor keys the cloud has a copy of, as the sidecar's keys sync knows; null while it can't say. */
+export type VendorKeysInCloud = (partition: Partition) => Promise<VendorKeyName[] | null>;
 
 /** How long an attach, a removal or a count waits for a sidecar that is starting. */
 export const PARTITION_READY_MS = 15_000;
@@ -58,13 +62,13 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
       reply = await deps.request({ ...request, headers: { 'content-type': 'application/json', ...request.headers }, timeoutMs: request.timeoutMs ?? 60_000 });
     } catch (error) {
       deps.log('engine partition call failed', { what, reason: (error as Error).message });
-      throw new SyncError('ENGINE_STARTING');
+      throw new UnsureError('ENGINE_STARTING');
     }
     const body = parseBody(reply);
     if (reply.status >= 200 && reply.status < 300) return body ?? {};
     const code = typeof body?.code === 'string' ? body.code : 'ENGINE_FAILED';
     deps.log('engine partition call refused', { what, status: reply.status, code });
-    throw new SyncError(code, reply.status !== 400);
+    throw new (reply.status >= 500 && code !== 'ENGINE_STARTING' ? UnsureError : SyncError)(code, reply.status !== 400);
   };
   return {
     attach: async (from, to) => {
@@ -86,5 +90,20 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
       }
       return counts;
     },
+  };
+}
+
+export function vendorKeysInCloud({ link, request, log }: EnginePartitionsDeps): VendorKeysInCloud {
+  return async (partition) => {
+    if (link.gate()) return null;
+    try {
+      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/keys-in-cloud`, timeoutMs: 10_000 });
+      const keys = reply.status === 200 ? parseBody(reply)?.keys : null;
+      if (Array.isArray(keys)) return keys.filter((k): k is VendorKeyName => !!k && typeof k === 'object' && typeof k.namespace === 'string' && typeof k.vendor === 'string');
+      log('engine keys in the cloud unknown', { status: reply.status });
+    } catch (error) {
+      log('engine keys in the cloud unknown', { reason: (error as Error).message });
+    }
+    return null;
   };
 }

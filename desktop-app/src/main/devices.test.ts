@@ -3,7 +3,7 @@ import { MemoryVault } from '../runner/secrets';
 import { connectorKeys } from '../../test/helpers/connectorKeys';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, MemoryAppSecrets } from './appSecrets';
-import { ACCOUNT_DELETED_CODE, accountDeleted, countAccountKeys, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
+import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys, vendorKeysOf } from './devices';
 
 const USER = { id: 'cus_1', name: 'Neel K' };
 const DEVICE = { id: '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f', name: 'Studio' };
@@ -175,13 +175,17 @@ describe('registering this Mac', () => {
   });
 });
 
-describe('countAccountKeys', () => {
-  it("counts what removeAccountKeys deletes: the account's connector keys and vendor keys, staged ones included, and nothing else", async () => {
+describe('vendorKeysOf', () => {
+  it("names what removeAccountKeys deletes of the account's vendor keys, a staged one once, and nothing else", async () => {
     const vault = new MemoryVault();
     await fillVault(vault);
-    const counted = countAccountKeys(keysOf(vault), 'cus_1');
-    expect(await removeAccountKeys(keysOf(vault), 'cus_1')).toBe(counted);
-    expect(countAccountKeys(keysOf(vault), 'cus_1')).toBe(0);
+    await vault.set('llm', `cus_1/openai${STAGED_KEY_SUFFIX}`, 'sk-new');
+    expect(vendorKeysOf(vault, 'cus_1')).toEqual([
+      { namespace: 'llm', vendor: 'openai' }, { namespace: 'llm', vendor: 'anthropic' }, { namespace: 'embedding', vendor: 'voyage' },
+      { namespace: 'vectordb', vendor: 'zilliz' }, { namespace: 'search', vendor: 'tavily' },
+    ]);
+    await removeAccountKeys(keysOf(vault), 'cus_1');
+    expect(vendorKeysOf(vault, 'cus_1')).toEqual([]);
   });
 });
 

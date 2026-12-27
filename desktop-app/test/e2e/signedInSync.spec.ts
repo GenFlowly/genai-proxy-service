@@ -11,8 +11,9 @@ import { FakeServer } from '../fake-server/fakeServer';
 import { plant, scan } from '../helpers/secretScan';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
-import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
+import { clickMenuItem, closeApp, goOn, launchApp, LaunchedApp, LIVE, refuse, screenshot, screenshotOnFailure, screenshotsDir, windowPresence, windowTitled } from './app';
 import { ACCOUNT_PAGE, mountApi, syncNow as syncNowOn } from './syncApi';
+import { clickTray } from './updates';
 import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP, WITH_ENGINE } from './webBuild';
 
 /*
@@ -22,7 +23,7 @@ import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncS
  * write, and catches up after the server was away. Its connectors sync too (UA-573): a remote one
  * and a Mac-run server made as This Mac go up with Sync, the key sealed and never in a push, the
  * website then showing them synced and on this Mac; a connector removed there goes from this Mac
- * with its key. Hidden throughout.
+ * with its key. Sign Out in the menus asks before the account's keys go (UA-663). Hidden throughout.
  */
 
 const USER = { id: '11111111-1111-4111-8111-111111111111', name: 'Neel K', email: 'n@example.com' };
@@ -236,6 +237,26 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     expect(sync.toolCredentials.has('E2E_REMOTE')).toBe(false);
     await page().goto(CONNECTORS);
     await expect(page().getByText('Website tool').first()).toBeVisible({ timeout: 15_000 });
+    expect(await windowPresence(app())).toEqual({ hidden: true, visible: false });
+  });
+
+  test("8. the menus' Sign Out says which keys are only on this Mac: Cancel keeps them and the account, a yes deletes them", async () => {
+    expect((await api('POST', '/v1/tool-credentials', { toolType: 'ONLY_HERE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [REMOTE_URL] })).status).toBe(200);
+    const question = `Sign out of ${USER.name}?`;
+    await clickTray(app(), 'sign-out');
+    const asked = await windowTitled(app(), question);
+    await expect(asked.getByTestId('confirm-message')).toHaveText("The account's data stays on this Mac, but the key this Mac keeps for the account is deleted from it. It is only on this Mac, so you have to type it again.");
+    await expect(asked.getByTestId('confirm-details')).toHaveText('ONLY_HERE');
+    await asked.screenshot({ path: path.join(screenshotsDir(test.info()), 'mac-e2e-sign-out-question.png') });
+    await refuse(asked, 'Cancel');
+    await expect.poll(() => asked.isClosed()).toBe(true);
+    expect((await identityOf(app())).mode).toBe('signedIn');
+    expect(vaultNames()).toEqual([`${USER.id}/ONLY_HERE`]);
+
+    await clickMenuItem(app(), 'sign-out');
+    await goOn(await windowTitled(app(), question), 'Sign Out');
+    await expect.poll(async () => (await identityOf(app())).mode).toBe('local');
+    expect(vaultNames()).toEqual([]);
     expect(await windowPresence(app())).toEqual({ hidden: true, visible: false });
   });
 });

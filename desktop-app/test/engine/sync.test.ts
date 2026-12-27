@@ -6,6 +6,8 @@ import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { accountBody, EngineSync, type EngineSyncDeps, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
 import { attachableVendorKeys, MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
+import { attachNotes } from '../helpers/attachNotes';
+import type { AttachNote } from '../../src/sync/attach';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
 import type { HostIdentity } from '../../src/facade/types';
@@ -31,14 +33,14 @@ function fakeEngine(answer: (request: EngineRequest) => { status: number; body?:
 }
 
 function sync(engine: ReturnType<typeof fakeEngine>, identity: HostIdentity, log = jest.fn()) {
-  return new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log });
+  return new EngineSync({ attachNotes: attachNotes(), request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log });
 }
 
 describe('the sync client in the sidecar, as the app drives it (UA-630)', () => {
   it('sends who the app is on every identity change, with the app version, the runner and our API origin', async () => {
     const engine = fakeEngine();
     let identity: HostIdentity = { mode: 'signedIn', user: USER };
-    const client = new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log: jest.fn() });
+    const client = new EngineSync({ attachNotes: attachNotes(), request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log: jest.fn() });
     await client.identityChanged();
     expect(engine.seen.map((r) => [r.method, r.path])).toEqual([['POST', SYNC_ACCOUNT_PATH]]);
     expect(JSON.parse(String(engine.seen[0].body))).toEqual({
@@ -122,7 +124,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const vault = new MemoryVault();
     const vendorKeys = attachableVendorKeys(vault);
     const client = new EngineSync({
-      request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
+      attachNotes: attachNotes(), request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
       partitions, store, signOut, attachKeys: async () => [{ name: 'GitHub', replaces: false }],
       vendorKeys: { list: vendorKeys.list, move: async (from, to, replace) => { calls.push(`vault move ${from} ${to}`); return vendorKeys.move(from, to, replace); } },
       ...connectorKeys,
@@ -234,6 +236,45 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const [from, to, replace] = attachConnectors.mock.calls[0] as unknown as [string, string, (credentialRef: string) => boolean];
     expect([from, to, ['WIKI', 'GITHUB', 'Wiki', 'OTHER'].map(replace)]).toEqual(['local', 'cus_1', [true, false, false, false]]);
     expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ connectorKeys: 1 }));
+  });
+
+  const NOTE: AttachNote = { version: 1, from: 'local', to: 'cus_1', rowsMoved: true, replacing: { vendorKeys: [], connectorKeys: ['WIKI'] } };
+
+  it('an attach that stopped after the rows is finished at the next launch without the sidecar; one it may not have moved waits for it, and comes before the account is told (UA-663)', async () => {
+    const notes = attachNotes();
+    const attachConnectors = jest.fn(async (_from: string, _to: string, _replace: (credentialRef: string) => boolean) => ({ moved: 1, kept: 0 }));
+    attachConnectors.mockRejectedValueOnce(new Error('the Keychain is locked'));
+    const h = fakes(LOCAL, { attachConnectors, attachNotes: notes, attachKeys: async () => [{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }] });
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    await expect(h.client.attachLocalData()).rejects.toThrow('the Keychain is locked');
+    // It is answered: what is left isn't asked again.
+    expect([notes.read(), h.client.status().offer]).toEqual([NOTE, null]);
+
+    const next = fakes({ mode: 'signedIn', user: USER }, { attachConnectors, attachNotes: notes });
+    await next.client.start();
+    expect([next.calls, notes.read()]).toEqual([['vault move local cus_1', 'store attach'], null]);
+    expect(['WIKI', 'GITHUB'].map(attachConnectors.mock.calls.at(-1)![2])).toEqual([true, false]);
+
+    notes.write({ ...NOTE, rowsMoved: false });
+    const last = fakes({ mode: 'signedIn', user: USER }, { attachConnectors, attachNotes: notes });
+    await last.client.start();
+    expect(last.calls).toEqual([]);
+    let toldAfter: string[] | null = null;
+    last.client.onStatus(() => { toldAfter ??= [...last.calls]; });
+    await last.client.engineReady();
+    expect([toldAfter, notes.read()]).toEqual([['engine attach local cus_1', 'vault move local cus_1', 'store attach'], null]);
+    expect(last.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH]);
+  });
+
+  it("the account's data removed, an attach to it that stopped is forgotten with it", async () => {
+    const notes = attachNotes();
+    const h = fakes({ mode: 'signedIn', user: USER }, { attachNotes: notes });
+    await h.client.identityChanged();
+    notes.write(NOTE);
+    await h.client.removeAccountData('cus_1');
+    expect(notes.read()).toBeNull();
   });
 
   it("the accounts with data on this Mac carry the sidecar's counts; Remove goes to the sidecar first, signs the account in use out, then clears the store", async () => {

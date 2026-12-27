@@ -20,8 +20,9 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
   const log = jest.fn();
   const clock = { now: 0 };
   const keys = keyAddresses();
+  const goesUp = jest.fn((_partition: string, _credentialRef: string, _origin: string) => false);
   const gate = new ConnectorAddressGate({
-    approvals, keys, log, askMs: 200, attended: () => attended, now: () => clock.now,
+    approvals, keys, log, goesUp, askMs: 200, attended: () => attended, now: () => clock.now,
     ask: (request, signal, shown) => {
       asked.push(request);
       shown();
@@ -30,7 +31,7 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
       return answer === 'hang' ? new Promise(() => undefined) : Promise.resolve(answer);
     },
   });
-  return { clock, file, approvals, keys, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { clock, file, approvals, keys, gate, goesUp, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 type Setup = ReturnType<typeof setup>;
@@ -300,7 +301,7 @@ describe('the connector address gate (UA-801)', () => {
   it('a dialog answered as its connector is removed leaves nothing allowed, however close the two are', async () => {
     let answer: (given: LocalServerAnswer) => void = () => undefined;
     t = setup();
-    const gate = new ConnectorAddressGate({ approvals: t.approvals, keys: t.keys, log: t.log, ask: () => new Promise((resolve) => (answer = resolve)) });
+    const gate = new ConnectorAddressGate({ approvals: t.approvals, keys: t.keys, log: t.log, goesUp: t.goesUp, ask: () => new Promise((resolve) => (answer = resolve)) });
     for (let ticks = 0; ticks < 12; ticks++) {
       const asking = gate.allow(NAS, 'agent');
       await turn();
@@ -368,6 +369,17 @@ describe("the gate and a connector's key (UA-663)", () => {
     await t.gate.allow({ ...PUBLIC, partition: 'cus_2' }, 'run');
     await t.gate.allow({ ...NAS, credentialRef: '' }, 'run');
     expect(t.asked.map((a) => a.keyGoesTo)).toEqual([['https://api.github.com', ORIGIN], ['https://api.github.com'], undefined, undefined]);
+  });
+
+  it('says that the key goes up to the account where "Always allow" would send it, looked up for that key, account and address as the question is shown', async () => {
+    t = setup(['once', 'once', 'once', 'once']);
+    t.goesUp.mockImplementation((partition, credentialRef, origin) => partition === 'local' && credentialRef === 'WIKI_KEY' && [PUBLIC.origin, ORIGIN].includes(origin));
+    await t.gate.allow(PUBLIC, 'run');
+    await t.gate.allow({ ...NAS, credentialRef: 'WIKI_KEY' }, 'run');
+    await t.gate.allow({ ...PUBLIC, partition: 'cus_2' }, 'run');
+    await t.gate.allow({ ...NAS, credentialRef: '' }, 'run');
+    expect(t.asked.map((a) => a.keyGoesUp)).toEqual([true, true, undefined, undefined]);
+    expect(t.goesUp.mock.calls).toEqual([['local', 'WIKI_KEY', PUBLIC.origin], ['local', 'WIKI_KEY', ORIGIN], ['cus_2', PUBLIC.credentialRef, PUBLIC.origin]]);
   });
 
   it('asks once about a private address and the key that goes there, and neither one alone stands for both', async () => {

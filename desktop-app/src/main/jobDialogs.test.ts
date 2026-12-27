@@ -244,6 +244,14 @@ describe('the dialog before a connector reaches a private network (UA-801)', () 
     }
   });
 
+  it('says that "Always allow" also saves the key to the account, in one sentence, only where that follows (UA-663)', () => {
+    const sentence = '<p data-testid="key-goes-up">Always allow also saves this key to your account, encrypted.</p>';
+    for (const isPublic of [true, undefined] as const) {
+      expect(html(connectorAddressPage({ ...request, isPublic, keyGoesUp: true })).split(sentence)).toHaveLength(2);
+      expect(html(connectorAddressPage({ ...request, isPublic }))).not.toMatch(/to your account|key-goes-up/);
+    }
+  });
+
   it('lets no markup or hidden character through', () => {
     const page = html(connectorAddressPage({ ...request, name: '<script>alert(1)</script>', credentialRef: 'K\u202eEY</code><b>' }));
     expect(page).not.toContain('<script>alert(1)</script>');

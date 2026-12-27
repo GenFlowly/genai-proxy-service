@@ -357,11 +357,15 @@ export class MemorySecrets implements SecretStore {
 /** The vendor name a staged key is kept under: `<partition>/<vendor>#staged` beside the one in use. */
 export const STAGED_KEY_SUFFIX = '#staged';
 
-/** A vendor key This Mac holds that an attach would move to the account (UA-666). */
-export interface AttachableVendorKey {
+/** Which vendor key of a partition one is. */
+export interface VendorKeyName {
   namespace: VendorKeyNamespace;
   /** The vault's name of the vendor: openai, anthropic, voyage, zilliz, tavily. */
   vendor: string;
+}
+
+/** A vendor key This Mac holds that an attach would move to the account (UA-666). */
+export interface AttachableVendorKey extends VendorKeyName {
   /** True when the account already holds a key for that vendor on this Mac, so moving this one replaces it. */
   replaces: boolean;
 }
@@ -380,7 +384,7 @@ export interface AttachableVendorKeys {
    * Moves every key under `from` (and its staged twin) to `to`. One `to` already holds is replaced
    * when `replace` says the person confirmed it; otherwise the account's stays and the local one goes.
    */
-  move(from: string, to: string, replace: (key: Pick<AttachableVendorKey, 'namespace' | 'vendor'>) => boolean): Promise<{ moved: number; dropped: number }>;
+  move(from: string, to: string, replace: (key: VendorKeyName) => boolean): Promise<{ moved: number; dropped: number }>;
 }
 
 const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];

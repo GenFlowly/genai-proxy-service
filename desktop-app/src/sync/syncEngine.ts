@@ -4,7 +4,7 @@ import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, keyUser } from '../connectors/
 import type { HostIdentity, HostUser } from '../facade/types';
 import { Unreachable, UpdateRequiredError } from '../runner/api';
 import type { LogFields } from '../runner/log';
-import { type AttachableVendorKeys, type VendorKeyNamespace, vendorKeyLabel } from '../runner/secrets';
+import { type AttachableVendorKeys, type VendorKeyName, vendorKeyLabel } from '../runner/secrets';
 import { publishedInstructionOf, publishedPartOf } from '../facade/handlers/items';
 import { shownActivity } from '../facade/orchestrator/activity';
 import {
@@ -16,6 +16,7 @@ import {
   Clamp, MAX_PULL_LIMIT, MAX_PUSH_BYTES, MAX_ROWS_PER_TABLE, PullPage, PushBody, PushConnector, PushJob, PushLocalServer, PushMacKeys, PushPreference, PushReply, PushTombstone, Rejection,
   SyncClient,
 } from './syncClient';
+import { type AttachConnectors, type AttachNotes, LocalAttach, type Replacing } from './attach';
 import { KeyUploader } from './keyUpload';
 import { SYNC_CODES, SyncError } from './syncError';
 
@@ -54,21 +55,15 @@ export interface AttachKey {
   /** True when the account already holds a key of that name: Sync replaces it with this Mac's. */
   replaces: boolean;
   /** A vendor key's place in the vault (UA-666). */
-  vendorKey?: { namespace: VendorKeyNamespace; vendor: string };
+  vendorKey?: VendorKeyName;
   /** A connector key's name (its credentialRef). */
   connectorKey?: string;
 }
 
-/** The vendor keys the offer flagged as replacing the account's: the person confirmed those, and only those, before Sync (I-9 rule 9). */
-export function confirmedReplacements(offer: AttachOffer | null): (key: { namespace: VendorKeyNamespace; vendor: string }) => boolean {
-  const confirmed = new Set((offer?.keys ?? []).filter((key) => key.replaces && key.vendorKey).map((key) => `${key.vendorKey!.namespace}/${key.vendorKey!.vendor}`));
-  return (key) => confirmed.has(`${key.namespace}/${key.vendor}`);
-}
-
-/** The same for the connector keys, by their name. */
-export function confirmedConnectorKeys(offer: AttachOffer | null): (credentialRef: string) => boolean {
-  const confirmed = new Set((offer?.keys ?? []).filter((key) => key.replaces && key.connectorKey !== undefined).map((key) => key.connectorKey));
-  return (credentialRef) => confirmed.has(credentialRef);
+/** The keys the offer flagged as replacing the account's: the person confirmed those, and only those, before Sync (I-9 rule 9). */
+export function confirmedReplacing(offer: AttachOffer | null): Replacing {
+  const confirmed = (offer?.keys ?? []).filter((key) => key.replaces);
+  return { vendorKeys: confirmed.flatMap((key) => key.vendorKey ?? []), connectorKeys: confirmed.flatMap((key) => key.connectorKey ?? []) };
 }
 
 /** The keys of `from`'s connectors as the offer names them, one per key, each by the first connector that uses it. */
@@ -137,15 +132,14 @@ export interface ThisMac {
   vendorKeys?: AttachableVendorKeys;
 }
 
-/** Moves `from`'s connector keys to `to`; one `to` holds too is replaced only where `replace` says so. How many moved. */
-export type AttachConnectors = (from: Partition, to: Partition, replace: (credentialRef: string) => boolean) => Promise<{ moved: number }>;
-
 export interface SyncEngineDeps {
   store: BuildStore;
   client: Pick<SyncClient, 'push' | 'pull' | 'probe' | 'sealingKey' | 'storeSealed'>;
   mac?: ThisMac;
   /** The engine sidecar's side of attach, removal and the offer's counts while it runs (UA-630); `useEngine` sets it later. */
   engine?: EnginePartitions;
+  /** Where an attach is noted until its last step. */
+  attachNotes: AttachNotes;
   identity: {
     state(): HostIdentity;
     onChange(listener: (identity: HostIdentity) => void): () => void;
@@ -282,6 +276,7 @@ export class SyncEngine {
   private readonly macKeysSaid = new Map<Partition, string>();
   /** The connector keys' way to the cloud, over the store's connectors; null without a Mac to hold keys. */
   private readonly keyUploader: KeyUploader | null;
+  private readonly attach: LocalAttach;
   private readonly statusListeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly timers: Timers;
@@ -294,6 +289,10 @@ export class SyncEngine {
     this.yieldTurn = deps.yieldTurn ?? (() => new Promise((resolve) => setImmediate(resolve)));
     this.pushBytes = deps.pushBytes ?? MAX_PUSH_BYTES;
     this.engine = deps.engine ?? null;
+    this.attach = new LocalAttach({
+      notes: deps.attachNotes, engine: () => this.engine, store: deps.store, log: deps.log,
+      ...(deps.mac?.vendorKeys && { vendorKeys: deps.mac.vendorKeys }), ...(deps.mac?.attachConnectors && { attachConnectors: deps.mac.attachConnectors }),
+    });
     const keys = deps.mac?.keys;
     this.keyUploader = keys ? new KeyUploader({
       client: deps.client,
@@ -320,6 +319,7 @@ export class SyncEngine {
     this.unsubscribe.push(this.deps.store.onChange((partition) => this.storeChanged(partition)));
     this.schedulePeriodic();
     this.identityChanged(this.deps.identity.state(), true);
+    void this.attach.finish(true).then((finished) => { if (finished) this.attached(); });
   }
 
   stop(): void {
@@ -397,24 +397,25 @@ export class SyncEngine {
     await this.run('turn');
   }
 
-  /**
-   * Attaches the `local` partition to the account (design rule 2); everything moved is pending, agents
-   * first. With the engine running, its rows go first: a refusal (PARTITION_BUSY) leaves everything as it was.
-   */
+  /** Attaches the `local` partition to the account (attach.ts); everything moved is pending, agents first. A refusal leaves the offer; anything else that stops it is finished later. */
   async attachLocalData(): Promise<{ rows: number }> {
     const partition = this.accountPartition();
     if (!partition) throw new Error('Not signed in.');
-    if (this.engine) await this.engine.attach(LOCAL_PARTITION, partition);
-    // The vendor keys follow their rows at once (UA-666), else the account's turns find none and no key goes up.
-    const keys = await this.deps.mac?.vendorKeys?.move(LOCAL_PARTITION, partition, confirmedReplacements(this.offer));
-    const connectorKeys = await this.deps.mac?.attachConnectors?.(LOCAL_PARTITION, partition, confirmedConnectorKeys(this.offer));
-    this.deps.store.upsertAccount({ id: LOCAL_PARTITION, kind: 'local', displayName: 'This Mac' });
-    const moved = this.deps.store.attachPartition(LOCAL_PARTITION, partition);
+    try {
+      const moved = await this.attach.run(partition, confirmedReplacing(this.offer));
+      this.attached();
+      return moved;
+    } catch (error) {
+      if (this.attach.pending) this.attached();
+      throw error;
+    }
+  }
+
+  /** The offer was answered. */
+  private attached(): void {
     this.offer = null;
-    this.deps.log('local data attached', { account: partition, rows: moved.rows, ...(keys && { keys: keys.moved }), ...(connectorKeys && { connectorKeys: connectorKeys.moved }) });
     this.emit();
     void this.run('attach');
-    return moved;
   }
 
   /** Keep apart: the question goes away until the next sign-in. */
@@ -448,6 +449,7 @@ export class SyncEngine {
     if (this.engine) await this.engine.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.identity.signOut();
     this.deps.store.removePartition(accountId);
+    this.attach.forget(accountId);
     this.deps.log('account data removed', { account: accountId });
     this.emit();
   }

@@ -10,7 +10,9 @@ import { connectorOrigins } from './origins';
  * Versions before UA-663 kept one connector key per name for every account on this Mac: the vault's
  * `connector` namespace, by credentialRef alone. Each is handed out once, as a copy, to every
  * partition known then that has a connector naming it, and goes away when the last one was looked at.
- * One nobody's connector names is kept, used by nothing, until the person removes it in Settings.
+ * It replaces a key the partition has only where no other partition could have been meant: whoever
+ * went back to such a version and typed a key there typed it for one account, which it doesn't say.
+ * One that nobody got is kept, used by nothing, until the person removes it in Settings.
  */
 
 /** The file that says which partitions each old key still waits for, in the app's profile; gone with the last old key. */
@@ -20,6 +22,8 @@ interface WaitingFile {
   version: 1;
   /** By the key's name: the partitions whose connectors weren't looked at yet. Empty for a key none of them uses. */
   waiting: Record<string, Partition[]>;
+  /** The names of those that were there when this file was found damaged: whether a connector uses one isn't known. */
+  unclear?: string[];
 }
 
 /**
@@ -30,13 +34,16 @@ interface WaitingFile {
 export class OldKeysList implements OldKeysWaiting {
   private readonly file: JsonFile<WaitingFile | null>;
   private readonly waiting: Map<string, Set<Partition>>;
+  private readonly unknown: Set<string>;
 
   constructor(filePath: string, old: readonly string[], partitions: readonly Partition[]) {
     const listedBefore = fs.existsSync(filePath);
     this.file = new JsonFile<WaitingFile | null>(filePath, () => null);
     const value = this.file.read() as Partial<WaitingFile> | null;
     const known = value && typeof value === 'object' && value.version === 1 && value.waiting && typeof value.waiting === 'object' ? new Map<string, unknown>(Object.entries(value.waiting)) : null;
-    const first = listedBefore && !known ? [] : partitions;
+    const damaged = listedBefore && !known;
+    const first = damaged ? [] : partitions;
+    this.unknown = new Set(old.filter((ref) => damaged || (Array.isArray(value?.unclear) && value.unclear.includes(ref)) || (known?.has(ref) && !Array.isArray(known.get(ref)))));
     this.waiting = new Map(old.map((ref) => {
       if (!known?.has(ref)) return [ref, new Set(first)];
       const listed = known.get(ref);
@@ -58,9 +65,10 @@ export class OldKeysList implements OldKeysWaiting {
     return this.waiting.get(credentialRef)?.has(partition) ?? false;
   }
 
-  /** The partitions any old key waits for. */
-  partitions(): Partition[] {
-    return [...new Set([...this.waiting.values()].flatMap((partitions) => [...partitions]))];
+  /** The partitions the old key waits for, or any does. */
+  partitions(credentialRef?: string): Partition[] {
+    const waiting = credentialRef === undefined ? [...this.waiting.values()] : [this.waiting.get(credentialRef) ?? []];
+    return [...new Set(waiting.flatMap((partitions) => [...partitions]))];
   }
 
   /** Whether every partition was looked at for this key. */
@@ -73,6 +81,11 @@ export class OldKeysList implements OldKeysWaiting {
     let changed = false;
     for (const [ref, partitions] of this.waiting) if (credentialRef === null || ref === credentialRef) changed = partitions.delete(partition) || changed;
     if (changed) this.write();
+  }
+
+  /** Whether nobody can tell any more which connectors use it. */
+  unclear(credentialRef: string): boolean {
+    return this.unknown.has(credentialRef);
   }
 
   /** `from`'s connectors are `to`'s now: so is what they wait for. */
@@ -88,11 +101,12 @@ export class OldKeysList implements OldKeysWaiting {
 
   /** The old key is gone. */
   drop(credentialRef: string): void {
+    this.unknown.delete(credentialRef);
     if (this.waiting.delete(credentialRef)) this.write();
   }
 
   private write(): void {
-    if (this.waiting.size) this.file.write({ version: 1, waiting: Object.fromEntries([...this.waiting].map(([ref, partitions]) => [ref, [...partitions]])) });
+    if (this.waiting.size) this.file.write({ version: 1, waiting: Object.fromEntries([...this.waiting].map(([ref, partitions]) => [ref, [...partitions]])), ...(this.unknown.size && { unclear: [...this.unknown] }) });
     else this.file.remove();
   }
 }
@@ -104,7 +118,7 @@ export function oldKeyNames(vault: Pick<Secrets, 'names'>): string[] {
 
 export interface OldConnectorKeysDeps {
   vault: Secrets;
-  keys: Pick<ConnectorKeys, 'adopt'>;
+  keys: Pick<ConnectorKeys, 'adopt' | 'has' | 'addressesOf'>;
   list: OldKeysList;
   /** The origins a connector of the partition that uses the key is always allowed to reach here (ConnectorAddressApprovals), so that the key was allowed there too. */
   allowed(partition: Partition, credentialRef: string): string[];
@@ -115,6 +129,8 @@ export interface OldConnectorKeysDeps {
 
 export class OldConnectorKeys {
   private last: Promise<unknown> = Promise.resolve();
+  /** The connectors of the partitions looked at since the launch. */
+  private readonly looked = new Map<Partition, readonly StoredConnector[]>();
 
   constructor(private readonly deps: OldConnectorKeysDeps) {}
 
@@ -134,17 +150,30 @@ export class OldConnectorKeys {
   take(partition: Partition, connectors: readonly StoredConnector[]): Promise<void> {
     if (!this.deps.list.waitingFor(partition).length) return Promise.resolve();
     return this.inTurn(async () => {
-      for (const ref of this.deps.list.waitingFor(partition)) {
-        try {
-          const users = connectors.filter((connector) => connector.credentialRef === ref);
-          if (users.length && !(await this.copy(partition, ref, users))) continue;
-          this.deps.list.settled(partition, ref);
-          await this.finish(ref);
-        } catch (error) {
-          this.deps.log('old connector key waits', { message: String((error as Error).message).slice(0, 200) });
-        }
+      this.looked.set(partition, connectors);
+      // One that waited for another partition may be decided now that this one was looked at.
+      for (let again = true; again;) {
+        again = false;
+        for (const [each, its] of this.looked) again = (await this.look(each, its)) || again;
       }
     });
+  }
+
+  /** Whether any of the partition's old keys was decided. */
+  private async look(partition: Partition, connectors: readonly StoredConnector[]): Promise<boolean> {
+    let decided = false;
+    for (const ref of this.deps.list.waitingFor(partition)) {
+      try {
+        const users = connectors.filter((connector) => connector.credentialRef === ref);
+        if (users.length && !(await this.copy(partition, ref, users))) continue;
+        this.deps.list.settled(partition, ref);
+        decided = true;
+        await this.finish(ref);
+      } catch (error) {
+        this.deps.log('old connector key waits', { message: String((error as Error).message).slice(0, 200) });
+      }
+    }
+    return decided;
   }
 
   /** The old keys no connector here uses, by name. */
@@ -163,13 +192,18 @@ export class OldConnectorKeys {
     });
   }
 
-  /** Whether the partition has it now; one that can't be read now is tried again the next time. */
+  /** Whether the partition has it now, or keeps its own; one that can't be read or decided now is tried again the next time. */
   private async copy(partition: Partition, ref: string, users: readonly StoredConnector[]): Promise<boolean> {
     const { vault, keys, list, allowed, local, log } = this.deps;
     const text = await vault.get('connector', ref);
     if (text === null) return false;
+    const its = keys.has(partition, ref) ? await vault.get('connector-key', `${partition}/${ref}`) : null;
+    if (keys.has(partition, ref) && its !== text) {
+      if (vault.names('connector-key').some((name) => name.slice(name.indexOf('/') + 1) === ref && name !== `${partition}/${ref}`)) return true;
+      if (list.partitions(ref).length > 1) return false;
+    }
     const origins = partition === local ? users.flatMap((connector) => connectorOrigins(connector) ?? []) : allowed(partition, ref);
-    await keys.adopt(partition, ref, text, origins, () => list.isWaiting(ref, partition));
+    await keys.adopt(partition, ref, text, its === text ? [...keys.addressesOf(partition, ref), ...origins] : origins, () => list.isWaiting(ref, partition));
     if (!list.isWaiting(ref, partition)) return true;
     if ((await vault.get('connector-key', `${partition}/${ref}`)) !== text) return false;
     log('old connector key handed out', { credentialRef: ref, addresses: origins.length });

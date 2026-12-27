@@ -113,7 +113,7 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect((await keys.read(P, 'WIKI'))?.credentials).toEqual({ token: 'theirs' });
     expect([approvals.list('local'), approvals.state(P, 'nas', nas)]).toEqual([[], 'approved']);
     await setUp();
-    expect(await attachConnectors(keys, gate)('local', P, (ref) => ref === 'WIKI')).toEqual({ moved: 1, kept: 1 });
+    expect(await attachConnectors(keys, gate)('local', P, (ref) => ref === 'WIKI')).toEqual({ moved: 2, kept: 0 });
     expect([(await keys.read(P, 'WIKI'))?.credentials, keys.addressesOf(P, 'WIKI')]).toEqual([{ token: 'mine' }, ['https://wiki.example']]);
   });
 
@@ -126,7 +126,10 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
       approvals.approve(partition, 'nas', { origin: 'https://nas.local', credentialRef: 'NAS_KEY' }, false);
     }
     await keys.set(P, 'WEB_SEARCH', { api_key: 'x' });
-    await forgetPartition(P, keys, gate);
+    // The vendor keys of an account whose sign-in ran out are here still: they go too.
+    for (const partition of [P, 'local', 'cus_2']) await vault.set('llm', `${partition}/openai`, 'sk');
+    await forgetPartition(P, { vault, connectorKeys: keys }, gate);
+    expect(vault.names('llm').sort()).toEqual(['cus_2/openai', 'local/openai']);
     expect([keys.refs(P), approvals.list(P)]).toEqual([['WEB_SEARCH'], []]);
     for (const partition of ['local', 'cus_2']) expect([partition, keys.goesTo(partition, 'NAS_KEY', 'https://nas.local'), approvals.list(partition).length]).toEqual([partition, true, 1]);
     // The key that comes back later goes nowhere unasked.
@@ -141,7 +144,10 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toMatch(/sidecarSync\.onKeys\(\(posted\) => \{\s+void afterSidecarSync\(posted, kept, engine\.items,/);
     // The app's own sync and the sidecar's.
     expect(main.split('attachConnectors: attachConnectors(keys, addressGate),')).toHaveLength(3);
-    expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, keys, addressGate),');
+    expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),');
+    // An attach is noted in one place for both, read before an earlier version's keys are handed out, and finished first.
+    expect(main).toContain('const connectorsLoaded: AfterLoad = handOut(oldKeys, attachNotes);');
+    expect(main).toMatch(/if \(state\.kind === 'ready'\) void sidecarSync\.engineReady\(\)\.finally\(readOldKeys\);\s+\}\);\s+void sidecarSync\.start\(\);/);
     // A key that changed takes what was answered about it along, a sign-out the account's keys, and only the account in use has a key uploaded.
     expect(main).toMatch(/keys\.onChange\(\(\{ partition, credentialRef, what \}\) => \{\s+if \(what === 'changed'\) addressGate\.forgetKey\(partition, credentialRef\);/);
     expect(main).toContain('signedOut: async (user) => ({ keysRemoved: await removeAccountKeys(accountKeys(), user.id) }),');

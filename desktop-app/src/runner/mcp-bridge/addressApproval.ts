@@ -175,6 +175,8 @@ export interface AddressApprovalRequest {
   credentialRef: string;
   /** The other addresses that key is always allowed to go to on this Mac: a connector that names it here may be a new one, or one whose address changed. */
   keyGoesTo?: string[];
+  /** The key goes up to the account once it is always allowed here. */
+  keyGoesUp?: true;
   /** The server is on the internet: the key is all that is asked about (FoundServer). */
   isPublic?: true;
   /** A proxy app answered for the name (FoundServer). */
@@ -191,6 +193,8 @@ export interface AddressGateOptions extends QuestionsOptions {
   approvals: ConnectorAddressApprovals;
   keys: Pick<ConnectorKeys, 'goesTo' | 'addressesOf' | 'allow' | 'takeBack'>;
   ask: Ask<AddressApprovalRequest>;
+  /** Whether the partition's key goes up to the account once it is always allowed to go to `origin` too (CloudCopies.followsLeave). */
+  goesUp(partition: Partition, credentialRef: string, origin: string): boolean;
   log(event: string, fields?: LogFields): void;
 }
 
@@ -245,7 +249,7 @@ export class ConnectorAddressGate {
         // Always, for one being added, waits for the id it gets (connected).
         if ((purpose === 'agent' && answer === 'once') || (answer === 'always' && !isPublic && connectorId === null)) this.forSession.set(key, subject);
       },
-      ask: (ended, shown) => this.options.ask(request, ended, shown),
+      ask: (ended, shown) => this.options.ask({ ...request, ...(credentialRef && this.options.goesUp(partition, credentialRef, address.origin) && { keyGoesUp: true }) }, ended, shown),
       refused,
     }, signal);
     if (outcome === 'already') return true;

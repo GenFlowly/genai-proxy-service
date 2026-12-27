@@ -87,10 +87,10 @@ const ASKER_ROWS = 2;
 const asker = (name: string) => ({ agentName: name, stepName: name, folder: `/Users/someone/${name}` });
 for (const [kind, name] of Object.entries(NAMES)) {
   pages[`local-${kind}`] = { size: 'localServer', url: localServerPage({ ...local, by: asker(name), name, secretNames: Array.from({ length: 32 }, () => name) }) };
-  pages[`address-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', addresses: Array.from({ length: 60 }, (_, i) => `fd12:3456:789a:bcde:f012:3456:789a:${i.toString(16)}`) }) };
+  pages[`address-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', keyGoesUp: true, addresses: Array.from({ length: 60 }, (_, i) => `fd12:3456:789a:bcde:f012:3456:789a:${i.toString(16)}`) }) };
   pages[`proxy-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, viaProxy: true }) };
   pages[`proxy-internal-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, name, origin: 'https://nas.home.arpa:8443', viaProxy: true, internalName: true }) };
-  pages[`key-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', keyGoesTo: LONG_ORIGINS, origin: 'https://mcp.example.com', isPublic: true }) };
+  pages[`key-${kind}`] = { size: 'connectorAddress', url: connectorAddressPage({ ...address, by: asker(name), name, credentialRef: name || 'K', keyGoesTo: LONG_ORIGINS, keyGoesUp: true, origin: 'https://mcp.example.com', isPublic: true }) };
   pages[`secret-${kind}`] = { size: 'secret', url: secretPage({ server: name, name, by: asker(name) }) };
   pages[`run-${kind}`] = { size: 'run', url: approvalPage({
     ...run, agentName: name, stepName: name, folder: `/Users/someone/${name}`, prompt: name, note: 'OpenCode can only read here.', saved: { level: 'edit', source: 'chat' }, serverSecretsReadableAt: ['edit_and_run'],

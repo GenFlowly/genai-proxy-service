@@ -1,7 +1,9 @@
+import path from 'path';
 import { LOCAL_PARTITION, PUSHED_TABLES } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from '../runner/secrets';
+import { attachNotes } from '../../test/helpers/attachNotes';
 import { connectorKeys } from '../../test/helpers/connectorKeys';
-import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER } from '../../test/sync/harness';
+import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER, waitFor } from '../../test/sync/harness';
 import type { EngineCounts, EnginePartitions } from '../engine/partitions';
 import { AttachOffer, SyncError } from './syncEngine';
 
@@ -212,6 +214,19 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       await synced(h);
       expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of the account', [THEIRS]], ['of This Mac', [MINE]]]);
     });
+  });
+
+  it('one that stopped is finished when the app starts, and its rows go up (UA-663)', async () => {
+    h = await harness({ identity: SIGNED_IN, mac: true });
+    const notes = attachNotes(path.dirname(h.store.file));
+    const { id } = h.store.createConversation(LOCAL_PARTITION, { title: 'Mine' });
+    await connectorKeys(h.vault).set(LOCAL_PARTITION, 'WIKI', { token: 'of This Mac' }, ['https://wiki.example']);
+    await h.vault.set('llm', 'local/openai', 'sk');
+    notes.write({ version: 1, from: LOCAL_PARTITION, to: P, rowsMoved: true, replacing: { vendorKeys: [], connectorKeys: [] } });
+    h.engine.start();
+    await synced(h);
+    expect([h.store.conversation(P, id)?.title, connectorKeys(h.vault).own(P), connectorKeys(h.vault).own(LOCAL_PARTITION), h.vault.names('llm'), notes.read()]).toEqual(['Mine', ['WIKI'], [], [`${P}/openai`], null]);
+    await waitFor(() => h.store.pendingCount(P, PUSHED_TABLES) === 0, 'the moved rows to go up');
   });
 
   it('Keep apart changes nothing, and the question comes back on the next sign-in', async () => {
