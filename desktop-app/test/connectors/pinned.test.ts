@@ -243,6 +243,41 @@ describe('what is sent and what is read (UA-801)', () => {
     await expect(fetch(new URL('/one', url)).then((answer) => answer.text())).rejects.toThrow('more than is read');
   });
 
+  it('an event stream that is an error has the limit as a whole, and one that never ends is cut off', async () => {
+    const { url, seen } = await serve((req, res) => {
+      res.writeHead(Number(req.url!.slice(1)), { 'content-type': 'text/event-stream' });
+      const more = () => { while (!res.destroyed && res.write(`data: ${'x'.repeat(500)}\n\n`)); };
+      res.on('drain', more);
+      more();
+    });
+    const fetch = fetchFrom(url, { maxBytes: 100_000 });
+    for (const status of [302, 400, 500]) await expect(fetch(new URL(`/${status}`, url)).then((answer) => answer.text())).rejects.toThrow('more than is read');
+    await until(() => seen.open === 0);
+    const reader = (await fetch(new URL('/200', url))).body!.getReader();
+    let read = 0;
+    while (read < 300_000) read += (await reader.read()).value!.length;
+    await reader.cancel();
+  });
+
+  it.each(['gzip', 'x-gzip', 'deflate', 'br', 'gzip, br'])('an empty answer that says it is compressed (%s) is empty, whatever its status and its length say', async (coding) => {
+    const { url } = await serve((req, res) => {
+      const [status, length] = req.url!.slice(1).split('/');
+      res.writeHead(Number(status), { 'content-encoding': coding, ...(length && { 'content-length': length }) });
+      // Sent now: without a length it goes as a body in chunks, of which there are none.
+      res.flushHeaders();
+      res.end();
+    });
+    for (const path of ['/202', '/202/0', '/204', '/200', '/200/0', '/500']) {
+      const answer = await fetchFrom(url, { maxBytes: 1_000 })(new URL(path, url));
+      expect([path, answer.status, await answer.text()]).toEqual([path, Number(path.slice(1, 4)), '']);
+    }
+  });
+
+  it('an empty answer in a coding it does not know is empty too', async () => {
+    const { url } = await serve((req, res) => res.writeHead(Number(req.url!.slice(1)), { 'content-encoding': 'zstd', ...(req.url !== '/204' && { 'content-length': '0' }) }).end());
+    for (const status of [202, 204]) expect((await fetchFrom(url)(new URL(`/${status}`, url))).status).toBe(status);
+  });
+
   it('an MCP server that answers a call with more than that fails the call', async () => {
     const { url } = await serve(initialized((_req, res, body) => {
       const { id } = JSON.parse(body || '{}') as { id?: number };

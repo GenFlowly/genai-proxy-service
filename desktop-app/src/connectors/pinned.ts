@@ -20,7 +20,7 @@ export interface PinnedTestOptions {
 export interface PinnedOptions extends PinnedTestOptions {
   /** How long the server may take until its answer begins. An answer that began has no time limit here: an event stream may be silent for hours. */
   answerWithinMs?: number;
-  /** The most of an answer that is read, once decoded; of an event stream, the most of one event. */
+  /** The most of an answer that is read, once decoded; of a successful event stream, the most of one event. */
   maxBytes?: number;
   /** The app and its version, for the server's logs. */
   userAgent?: string;
@@ -45,9 +45,11 @@ export function pinnedLookup(addresses: readonly string[], dial: (address: strin
 /** Statuses whose Response may have no body. */
 const BODYLESS = new Set([101, 204, 205, 304]);
 
-/** What undoes each content coding; a server asked for `identity` may compress all the same. */
+/** What undoes each content coding; a server asked for `identity` may compress all the same. An answer that ends early is read as far as it goes, as browsers do: an empty one may name a coding too. */
+const ZLIB = { flush: zlib.constants.Z_SYNC_FLUSH, finishFlush: zlib.constants.Z_SYNC_FLUSH };
+const BROTLI = { flush: zlib.constants.BROTLI_OPERATION_FLUSH, finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH };
 const DECODERS: Readonly<Record<string, () => Transform>> = {
-  gzip: () => zlib.createGunzip(), 'x-gzip': () => zlib.createGunzip(), deflate: () => zlib.createInflate(), br: () => zlib.createBrotliDecompress(),
+  gzip: () => zlib.createGunzip(ZLIB), 'x-gzip': () => zlib.createGunzip(ZLIB), deflate: () => zlib.createInflate(ZLIB), br: () => zlib.createBrotliDecompress(BROTLI),
 };
 
 /** A blank line, which ends an event: two line ends in a row, each CRLF, LF or CR. */
@@ -88,18 +90,22 @@ class SizeLimit extends Transform {
 /**
  * An answer's body: decoded, and ended with an error past `maxBytes` of what it decodes to. With
  * `decoded`, its content-encoding and content-length no longer describe it. Throws for a coding it
- * can't undo.
+ * can't undo, unless there is nothing to undo.
  */
 export function readAnswer(answer: http.IncomingMessage, maxBytes: number): { body: Readable; decoded: boolean } {
   const { 'content-encoding': coding = '', 'content-length': length, 'content-type': type = '' } = answer.headers;
-  const codings = length === '0' ? [] : coding.split(',').map((c) => c.trim().toLowerCase()).filter((c) => c && c !== 'identity');
-  const decoders = codings.reverse().map((name) => {
+  const status = answer.statusCode ?? 0;
+  const codings = coding.split(',').map((c) => c.trim().toLowerCase()).filter((c) => c && c !== 'identity');
+  const empty = BODYLESS.has(status) || length === '0';
+  const decoders = (empty ? [] : codings.reverse()).map((name) => {
     if (!Object.hasOwn(DECODERS, name)) throw new TypeError(`The server compressed its answer in a way that can't be read: ${name.slice(0, 40)}`);
     return DECODERS[name]();
   });
-  const limit = new SizeLimit(maxBytes, /^\s*text\/event-stream\b/i.test(type));
+  // Only an answer that is what was asked for is a stream of events, without end: an error is read whole.
+  const events = status >= 200 && status < 300 && /^\s*text\/event-stream\b/i.test(type);
+  const limit = new SizeLimit(maxBytes, events);
   pipeline([answer, ...decoders, limit], () => undefined);
-  return { body: limit, decoded: decoders.length > 0 };
+  return { body: limit, decoded: codings.length > 0 };
 }
 
 function responseOf(answer: http.IncomingMessage, maxBytes: number): Response {
