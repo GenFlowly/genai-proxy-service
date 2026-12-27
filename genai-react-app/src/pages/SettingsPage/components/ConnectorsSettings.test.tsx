@@ -419,8 +419,8 @@ describe('ConnectorsSettings', () => {
             toolType: 'EXAMPLE',
             authType: 'api_key',
             credentials: { api_key: SECRET },
-            // Those of the chosen operations, for the Mac app
-            addresses: mockImport.mock.calls[0][1].operations.map((operation: any) => operation.request.url),
+            // The address the page showed, for the Mac app: never one that only an operation has
+            addresses: ['https://api.example.com'],
         }, 'cust-123')
         const importPayload = mockImport.mock.calls[0][1]
         expect(importPayload.operations[0].request.url).toMatch(/^https:/)

@@ -234,6 +234,16 @@ describe('the dialog before a connector reaches a private network (UA-801)', () 
     expect(crafted).toContain('\\u{202e}');
   });
 
+  it('says where the key goes already, a few of many, on a private network too', () => {
+    const goesTo = (page: string) => /<dt>Its addresses so far<\/dt><dd data-testid="key-goes-to"><code>(.*?)<\/code><\/dd>/.exec(page)?.[1];
+    const hosts = Array.from({ length: 6 }, (_, i) => `https://h${i}.example`);
+    for (const isPublic of [true, undefined] as const) {
+      expect(goesTo(html(connectorAddressPage({ ...request, isPublic, keyGoesTo: ['https://api.github.com'] })))).toBe('https://api.github.com');
+      expect(goesTo(html(connectorAddressPage({ ...request, isPublic, keyGoesTo: hosts })))).toBe(`${hosts.slice(0, 4).join(', ')} and 2 more`);
+      expect(html(connectorAddressPage({ ...request, isPublic }))).not.toContain('so far');
+    }
+  });
+
   it('lets no markup or hidden character through', () => {
     const page = html(connectorAddressPage({ ...request, name: '<script>alert(1)</script>', credentialRef: 'K\u202eEY</code><b>' }));
     expect(page).not.toContain('<script>alert(1)</script>');

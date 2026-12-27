@@ -414,7 +414,8 @@ export function ConnectorsSettings(): React.ReactElement {
                     toolType: ref,
                     authType: AUTH_TYPE,
                     credentials: Object.fromEntries(names.map(key => [key, secret.trim()])),
-                    addresses: operations.map(operation => operation.request.url),
+                    // The one the page shows: a call that leads anywhere else is asked about
+                    addresses: [preview.server_url],
                 }, customerId)
                 setSecret('')
             }

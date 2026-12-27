@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { JsonFile } from '../runner/jsonFile';
 import type { LogFields } from '../runner/log';
 import type { Secrets } from '../runner/secrets';
@@ -23,19 +24,23 @@ interface WaitingFile {
 
 /**
  * Which partitions each old key waits for. A key is listed the first time it is seen, with the
- * partitions there are then: an account that signs in later never gets it.
+ * partitions there are then: an account that signs in later never gets it. With a damaged list it
+ * can't be told whose a key was, or who has another one since: each waits for nobody, and is kept.
  */
 export class OldKeysList implements OldKeysWaiting {
-  private readonly file: JsonFile<WaitingFile>;
+  private readonly file: JsonFile<WaitingFile | null>;
   private readonly waiting: Map<string, Set<Partition>>;
 
   constructor(filePath: string, old: readonly string[], partitions: readonly Partition[]) {
-    this.file = new JsonFile<WaitingFile>(filePath, () => ({ version: 1, waiting: {} }));
+    const listedBefore = fs.existsSync(filePath);
+    this.file = new JsonFile<WaitingFile | null>(filePath, () => null);
     const value = this.file.read() as Partial<WaitingFile> | null;
-    const known = new Map(value && typeof value === 'object' && value.version === 1 && value.waiting && typeof value.waiting === 'object' ? Object.entries(value.waiting) : []);
+    const known = value && typeof value === 'object' && value.version === 1 && value.waiting && typeof value.waiting === 'object' ? new Map<string, unknown>(Object.entries(value.waiting)) : null;
+    const first = listedBefore && !known ? [] : partitions;
     this.waiting = new Map(old.map((ref) => {
-      const listed: unknown = known.get(ref);
-      return [ref, new Set(Array.isArray(listed) ? listed.filter((p): p is Partition => typeof p === 'string') : partitions)];
+      if (!known?.has(ref)) return [ref, new Set(first)];
+      const listed = known.get(ref);
+      return [ref, new Set(Array.isArray(listed) ? listed.filter((p): p is Partition => typeof p === 'string') : [])];
     }));
     this.write();
   }

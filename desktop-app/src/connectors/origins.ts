@@ -45,7 +45,11 @@ export function connectorOrigins(connector: Pick<StoredConnector, 'kind' | 'ref'
   return origin ? [origin] : null;
 }
 
-/** The origins of the addresses a key was typed for; one that is no address is left out. */
+/**
+ * The origins of the addresses a key was typed for. One that is no address is left out, and so is one
+ * with a letter outside ASCII: it can look like another address on the page, and the question at its
+ * first use spells it out.
+ */
 export function originsOf(addresses: readonly unknown[]): string[] {
-  return [...new Set(addresses.map((address) => (typeof address === 'string' ? originOf(address) : null)).filter((origin): origin is string => origin !== null))];
+  return [...new Set(addresses.map((address) => (typeof address === 'string' && /^\p{ASCII}*$/u.test(address) ? originOf(address) : null)).filter((origin): origin is string => origin !== null))];
 }

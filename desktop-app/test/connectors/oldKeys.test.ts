@@ -45,6 +45,21 @@ describe('the keys of versions before UA-663', () => {
   let t: ReturnType<typeof mac>;
   afterEach(() => t.cleanup());
 
+  it('a damaged list hands out nothing: a newer key is not replaced, no other account gets one, and the old keys stay', async () => {
+    for (const damaged of ['', '{"version":1,"waiting":', '[]', '{"version":2,"waiting":{}}', '{"version":1}', '{"version":1,"waiting":{"GITHUB":"cus_1","LINEAR":null}}']) {
+      t = mac({ GITHUB: 'gh', LINEAR: 'li' }, { local: [], cus_1: [connector('GITHUB')], cus_2: [connector('GITHUB'), connector('LINEAR')] });
+      const app = t.start(['local', 'cus_1']);
+      await app.keys.set('cus_1', 'GITHUB', { token: 'typed here since' }, [API]);
+      fs.writeFileSync(path.join(t.dir, 'old.json'), damaged);
+      const next = t.start();
+      await next.oldKeys.start();
+      await next.loaded();
+      expect([damaged, await t.kept(next)]).toEqual([damaged, { old: ['GITHUB', 'LINEAR'], local: {}, cus_1: { GITHUB: ['typed here since', [API]] }, cus_2: {} }]);
+      expect(next.oldKeys.unused().sort()).toEqual(['GITHUB', 'LINEAR']);
+      t.cleanup();
+    }
+  });
+
   it('one account: it has every key its connectors name, each to be asked about once; the old ones are gone', async () => {
     t = mac({ GITHUB: 'gh', LINEAR: 'li' }, { local: [], cus_1: [connector('GITHUB'), connector('LINEAR', 'https://mcp.linear.app/mcp')] });
     const app = t.start();

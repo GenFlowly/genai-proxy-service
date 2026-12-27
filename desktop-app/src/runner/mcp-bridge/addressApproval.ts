@@ -173,6 +173,8 @@ export interface AddressApprovalRequest {
   origin: string;
   addresses: string[];
   credentialRef: string;
+  /** The other addresses that key is always allowed to go to on this Mac: a connector that names it here may be a new one, or one whose address changed. */
+  keyGoesTo?: string[];
   /** The server is on the internet: the key is all that is asked about (FoundServer). */
   isPublic?: true;
   /** A proxy app answered for the name (FoundServer). */
@@ -187,7 +189,7 @@ export interface AddressApprovalRequest {
 
 export interface AddressGateOptions extends QuestionsOptions {
   approvals: ConnectorAddressApprovals;
-  keys: Pick<ConnectorKeys, 'goesTo' | 'allow' | 'takeBack'>;
+  keys: Pick<ConnectorKeys, 'goesTo' | 'addressesOf' | 'allow' | 'takeBack'>;
   ask: Ask<AddressApprovalRequest>;
   log(event: string, fields?: LogFields): void;
 }
@@ -228,7 +230,8 @@ export class ConnectorAddressGate {
     // An address that changed is no longer allowed, whatever the answer now.
     if (changed) approvals.forget(partition, connectorId!);
     const key = sessionKey(purpose, subject, reach);
-    const request: AddressApprovalRequest = { name: asked.name, ...address, addresses: [...asked.addresses], ...(isPublic && { isPublic }), viaProxy, internalName, changed, purpose, ...(by && { by }) };
+    const keyGoesTo = credentialRef ? keys.addressesOf(partition, credentialRef).filter((origin) => origin !== address.origin) : [];
+    const request: AddressApprovalRequest = { name: asked.name, ...address, ...(keyGoesTo.length && { keyGoesTo }), addresses: [...asked.addresses], ...(isPublic && { isPublic }), viaProxy, internalName, changed, purpose, ...(by && { by }) };
     const outcome = await this.questions.put({
       // Of the key alone, the same question whichever connector asks it.
       key: JSON.stringify(isPublic ? { partition, address } : subject), denialKey: purpose === 'agent' ? key : null, subject,

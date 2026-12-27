@@ -243,4 +243,10 @@ describe('where a connector takes its key', () => {
   it('typed addresses give their origins once', () => {
     expect(originsOf([`${API}/a`, `${API}/b`, NAS, null, 'x'])).toEqual([API, NAS]);
   });
+
+  it('a typed address with a letter that can pass for another one gives none: its first use asks, spelled out', () => {
+    // A Cyrillic letter for a Latin one, or a full stop that isn't ASCII's.
+    expect(originsOf(['https://\u0430pi.example.com/mcp', 'https://api.ex\u0430mple.com', 'https://api\u3002example.com', `${API}/m\u0441p`])).toEqual([]);
+    expect(connectorOrigins({ kind: 'mcp', ref: 'https://\u0430pi.example.com/mcp', operations: [] })).toEqual(['https://xn--pi-6kc.example.com']);
+  });
 });

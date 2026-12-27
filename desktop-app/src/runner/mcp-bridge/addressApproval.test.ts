@@ -357,6 +357,19 @@ describe("the gate and a connector's key (UA-663)", () => {
     expect(t.asked).toHaveLength(1 + others.length);
   });
 
+  it('says where the key goes already, of that key of that account only: a synced connector may name one that was given to another server', async () => {
+    t = setup(['once', 'once', 'deny', 'deny']);
+    t.keys.allow('local', 'WIKI_KEY', 'https://api.github.com');
+    t.keys.allow('local', 'WIKI_KEY', ORIGIN);
+    t.keys.allow('cus_1', 'WIKI_KEY', 'https://another-account.example');
+    t.keys.allow('local', 'STRIPE_KEY', 'https://api.stripe.com');
+    await t.gate.allow(PUBLIC, 'run');
+    await t.gate.allow({ ...NAS, credentialRef: 'WIKI_KEY' }, 'run');
+    await t.gate.allow({ ...PUBLIC, partition: 'cus_2' }, 'run');
+    await t.gate.allow({ ...NAS, credentialRef: '' }, 'run');
+    expect(t.asked.map((a) => a.keyGoesTo)).toEqual([['https://api.github.com', ORIGIN], ['https://api.github.com'], undefined, undefined]);
+  });
+
   it('asks once about a private address and the key that goes there, and neither one alone stands for both', async () => {
     t = setup(['always', 'deny', 'deny']);
     expect(await t.gate.allow(NAS, 'run')).toBe(true);

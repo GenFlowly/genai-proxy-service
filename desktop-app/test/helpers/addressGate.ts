@@ -13,6 +13,7 @@ export function keyAddresses(): AddressGateOptions['keys'] {
   const entry = (...of: string[]) => JSON.stringify(of);
   return {
     goesTo: (partition, credentialRef, origin) => allowed.has(entry(partition, credentialRef, origin)),
+    addressesOf: (partition, credentialRef) => [...allowed].map((of) => JSON.parse(of) as string[]).filter(([p, ref]) => p === partition && ref === credentialRef).map(([, , origin]) => origin),
     allow: (partition, credentialRef, origin) => { allowed.add(entry(partition, credentialRef, origin)); },
     takeBack: (partition, credentialRef, origin) => { allowed.delete(entry(partition, credentialRef, origin)); },
   };
