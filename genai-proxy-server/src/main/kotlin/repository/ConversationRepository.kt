@@ -1177,6 +1177,7 @@ class ConversationRepository(
         ).mapNotNull { itemToMessage(it) }
     }
 
+    /** Every message of the conversation, in messageId order: a Query on the table key (PK conversationId). */
     suspend fun getMessagesForConversation(
         conversationId: String
     ): List<Message> = withContext(Dispatchers.IO) {
@@ -1188,8 +1189,7 @@ class ConversationRepository(
             ))
             .build()
 
-        val response = dynamoDbClient.query(request)
-        response.items().mapNotNull { itemToMessage(it) }
+        dynamoDbClient.queryAll(request).mapNotNull { itemToMessage(it) }
     }
 
     /**

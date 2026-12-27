@@ -127,7 +127,7 @@ class CustomerCredentialsRepository(
         logger.info("Saved vendor config for $customerId/$aiVendor: model=$selectedModel priority=$priority thinking=${thinkingLevel ?: "default"}")
     }
 
-    /** Raw CustomerVendorApiKeys items for one customer (encrypted keys included). */
+    /** Raw CustomerVendorApiKeys items for one customer (encrypted keys included): a Query on the table key (PK customerId). */
     suspend fun getCustomerVendorItems(customerId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             val request = QueryRequest.builder()
@@ -137,7 +137,7 @@ class CustomerCredentialsRepository(
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .build()
             // A key under validation sits in its staging item; it is no vendor row yet.
-            dynamoDbClient.query(request).items().filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
+            dynamoDbClient.queryAll(request).filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
         }
 
     /**
@@ -578,9 +578,10 @@ class CustomerCredentialsRepository(
         response.item()?.takeIf { it.isNotEmpty() }
     }
 
+    /** Every tool credential row of the customer: a Query on the table key (PK customerId). */
     suspend fun listCustomerToolCredentials(customerId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
-            val response = dynamoDbClient.query(
+            dynamoDbClient.queryAll(
                 QueryRequest.builder()
                     .tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE)
                     .keyConditionExpression("#cid = :cid")
@@ -588,7 +589,6 @@ class CustomerCredentialsRepository(
                     .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                     .build()
             )
-            response.items()
         }
 
     suspend fun deleteCustomerToolCredentials(customerId: String, toolType: String) =

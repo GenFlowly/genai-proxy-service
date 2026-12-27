@@ -71,6 +71,7 @@ class ShareRepository(
         }
     }
 
+    /** (entityId, role) of every entity shared with [customerId]: a Query on the table key (PK sharedWithCustomerId). */
     suspend fun getSharedEntityIdsForCustomer(customerId: String, prefix: String? = null): List<Pair<String, ShareRole>> = withContext(Dispatchers.IO) {
         val request = QueryRequest.builder()
             .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
@@ -80,8 +81,7 @@ class ShareRepository(
             )
             .build()
 
-        val response = dynamoDbClient.query(request)
-        response.items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val id = item[INSTRUCTION_ID_KEY]?.s()
             val role = ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
             if (id != null) id to role else null
@@ -119,7 +119,7 @@ class ShareRepository(
             )
             .build()
 
-        dynamoDbClient.query(request).items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val customerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null
             customerId to ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
         }
@@ -187,6 +187,7 @@ class ShareRepository(
         }
     }
 
+    /** Deletes every share of the conversation, read by a Query on the conversation GSI before the first delete. */
     suspend fun unshareAllConversationWithCustomer(
         conversationId: String
     ) = withContext(Dispatchers.IO) {
@@ -200,9 +201,7 @@ class ShareRepository(
                 )
                 .build()
 
-            val response = dynamoDbClient.query(request)
-
-            response.items().forEach { item ->
+            dynamoDbClient.queryAll(request).forEach { item ->
                 val sharedWithCustomerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s()
                 if (sharedWithCustomerId != null) {
                     unshareConversationWithCustomer(conversationId, sharedWithCustomerId)
@@ -228,8 +227,7 @@ class ShareRepository(
             )
             .build()
 
-        val response = dynamoDbClient.query(request)
-        response.items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val id = item[CONVERSATION_ID_KEY]?.s()
             if (id != null) id to conversationRoleOf(item) else null
         }
@@ -290,7 +288,7 @@ class ShareRepository(
             )
             .build()
 
-        dynamoDbClient.query(request).items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val customerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null
             customerId to conversationRoleOf(item)
         }

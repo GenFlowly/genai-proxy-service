@@ -46,6 +46,7 @@ class RequestAgentMapRepository(
             if (item.isNullOrEmpty()) null else itemToMapEntry(item)
         }
 
+    /** Every mapping of [scope]: a Query on the table key (PK scope). */
     suspend fun listMapEntries(scope: String): List<RequestAgentMapEntry> =
         withContext(Dispatchers.IO) {
             // "scope" is a DynamoDB reserved keyword — alias it in the expression
@@ -57,7 +58,7 @@ class RequestAgentMapRepository(
                     mapOf(":scope" to AttributeValue.builder().s(scope).build())
                 )
                 .build()
-            dynamoDbClient.query(request).items().mapNotNull { itemToMapEntry(it) }
+            dynamoDbClient.queryAll(request).mapNotNull { itemToMapEntry(it) }
         }
 
     suspend fun putMapEntry(entry: RequestAgentMapEntry) = withContext(Dispatchers.IO) {

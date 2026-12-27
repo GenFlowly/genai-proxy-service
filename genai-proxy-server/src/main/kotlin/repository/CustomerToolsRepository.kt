@@ -86,16 +86,16 @@ class CustomerToolsRepository(
         response.item()?.takeIf { it.isNotEmpty() }?.let { itemToTool(it) }
     }
 
+    /** Every tool of the customer: a Query on the table key (PK customerId). */
     suspend fun listCustomerTools(customerId: String): List<CustomerTool> = withContext(Dispatchers.IO) {
-        val response = dynamoDbClient.query(
+        dynamoDbClient.queryAll(
             QueryRequest.builder()
                 .tableName(CUSTOMER_TOOLS_TABLE)
                 .keyConditionExpression("#cid = :cid")
                 .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .build()
-        )
-        response.items().mapNotNull { itemToTool(it) }
+        ).mapNotNull { itemToTool(it) }
     }
 
     suspend fun deleteCustomerTool(customerId: String, name: String) = withContext(Dispatchers.IO) {

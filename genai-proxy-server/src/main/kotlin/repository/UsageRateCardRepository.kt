@@ -26,17 +26,16 @@ class UsageRateCardRepository(
         getRates(category)[rateKey]
     }
 
-    /** Every rateKey -> usdRate currently configured for one category. */
+    /** Every rateKey -> usdRate currently configured for one category: a Query on the table key (PK category). */
     suspend fun getRates(category: String): Map<String, Double> = withContext(Dispatchers.IO) {
-        val response = dynamoDbClient.query(
+        dynamoDbClient.queryAll(
             QueryRequest.builder()
                 .tableName(DynamoDBConstants.USAGE_RATE_CARD_TABLE)
                 .keyConditionExpression("#cat = :cat")
                 .expressionAttributeNames(mapOf("#cat" to DynamoDBConstants.USAGE_CATEGORY_KEY))
                 .expressionAttributeValues(mapOf(":cat" to AttributeValue.builder().s(category).build()))
                 .build()
-        )
-        response.items().mapNotNull { item ->
+        ).mapNotNull { item ->
             val rateKey = item[DynamoDBConstants.USAGE_RATE_KEY]?.s() ?: return@mapNotNull null
             val usdRate = item[DynamoDBConstants.USAGE_USD_RATE_KEY]?.n()?.toDoubleOrNull() ?: return@mapNotNull null
             rateKey to usdRate

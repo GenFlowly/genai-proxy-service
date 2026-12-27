@@ -67,25 +67,17 @@ class ProjectRepository(
         Project(projectId = projectId, name = name, createdAt = now, updatedAt = now, space = space)
     }
 
+    /** Every project of the customer: a Query on the table key (PK customerId). */
     suspend fun getProjects(customerId: String): List<Project> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<Map<String, AttributeValue>>()
-        var exclusiveStartKey: Map<String, AttributeValue>? = null
-        do {
-            val builder = QueryRequest.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
-                .keyConditionExpression("$CUSTOMER_ID_KEY = :cid")
-                .expressionAttributeValues(
-                    mapOf(":cid" to AttributeValue.builder().s(customerId).build())
-                )
-            if (!exclusiveStartKey.isNullOrEmpty()) {
-                builder.exclusiveStartKey(exclusiveStartKey)
-            }
-            val response = dynamoDbClient.query(builder.build())
-            items.addAll(response.items())
-            exclusiveStartKey = if (response.hasLastEvaluatedKey()) response.lastEvaluatedKey() else null
-        } while (!exclusiveStartKey.isNullOrEmpty())
+        val request = QueryRequest.builder()
+            .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+            .keyConditionExpression("$CUSTOMER_ID_KEY = :cid")
+            .expressionAttributeValues(
+                mapOf(":cid" to AttributeValue.builder().s(customerId).build())
+            )
+            .build()
 
-        items.mapNotNull { itemToProject(it) }
+        dynamoDbClient.queryAll(request).mapNotNull { itemToProject(it) }
     }
 
     /**

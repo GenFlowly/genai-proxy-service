@@ -203,6 +203,7 @@ class InstructionRepository(
         }
     }
 
+    /** Every version of every instruction [creatorId] owns: a Query on [INSTRUCTION_CREATOR_GSI_KEY] (PK creator). */
     suspend fun getInstructionsByCreator(creatorId: String): List<com.genflowly.models.Instruction> =
         withContext(Dispatchers.IO) {
             val request = QueryRequest.builder()
@@ -214,13 +215,14 @@ class InstructionRepository(
                 )
                 .build()
 
-            val response = dynamoDbClient.query(request)
-            response.items().mapNotNull { itemToInstruction(it) }
+            dynamoDbClient.queryAll(request).mapNotNull { itemToInstruction(it) }
         }
 
     /**
      * The customer's most-recently-used instruction ids ordered by lastUsedAt
      * descending, at most [limit] entries. Backs the "recently used" picker.
+     * A Query on the InstructionUsage table key (PK customerId); no index sorts
+     * by lastUsedAt, so every row is read before the newest are picked.
      */
     suspend fun getRecentlyUsedInstructionIds(customerId: String, limit: Int): List<String> =
         withContext(Dispatchers.IO) {
@@ -230,13 +232,14 @@ class InstructionRepository(
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .build()
 
-            dynamoDbClient.query(request).items()
+            dynamoDbClient.queryAll(request)
                 .sortedByDescending { it[DynamoDBConstants.INSTRUCTION_LAST_USED_KEY]?.s() ?: "" }
                 .mapNotNull { it[INSTRUCTION_ID_KEY]?.s() }
                 .distinct()
                 .take(limit)
         }
 
+    /** Deletes every version of the instruction, read by a Query on the table key (PK instructionId) before the first delete. */
     suspend fun deleteInstruction(instructionId: String) = withContext(Dispatchers.IO) {
         try {
             // Get all versions of this instruction to delete them
@@ -248,8 +251,7 @@ class InstructionRepository(
                 )
                 .build()
 
-            val response = dynamoDbClient.query(request)
-            val items = response.items()
+            val items = dynamoDbClient.queryAll(request)
 
             for (item in items) {
                 val version = item[INSTRUCTION_VERSION_KEY]?.n() ?: continue
