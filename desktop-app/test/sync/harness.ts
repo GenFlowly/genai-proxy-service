@@ -2,10 +2,12 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { HostIdentity, HostUser } from '../../src/facade/types';
-import { attachableVendorKeys, connectorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
+import { attachConnectors } from '../../src/main/forgetting';
+import { attachableVendorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
 import { SyncClient } from '../../src/sync/syncClient';
 import { SyncEngine, SyncEngineDeps, SyncStatus, ThisMac } from '../../src/sync/syncEngine';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { FakeSyncServer } from './fakeSyncServer';
 
 export const NOW = Date.parse('2026-12-22T10:00:00.000Z');
@@ -135,6 +137,7 @@ export function thisMac(vault: MemoryVault, device = DEVICE): ThisMac {
       for (const name of names) await secrets.delete(serverId, name);
     },
     keys: connectorKeys(vault),
+    attachConnectors: attachConnectors(connectorKeys(vault), { movePartition: () => undefined }),
     vendorKeys: attachableVendorKeys(vault),
   };
 }

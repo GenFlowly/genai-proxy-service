@@ -4,10 +4,12 @@ import path from 'path';
 import { AddressApprovalRequest, AddressAsked, ConnectorAddressApprovals, ConnectorAddressGate } from './addressApproval';
 import type { LocalServerAnswer } from './localApproval';
 import { DENIED_FOR_MS } from './questions';
+import { keyAddresses } from '../../../test/helpers/addressGate';
 
 const ORIGIN = 'https://nas.local:8443';
 const NAS: AddressAsked = { partition: 'local', connectorId: 'nas', name: 'NAS', origin: ORIGIN, addresses: ['192.168.1.20'], credentialRef: 'NAS_KEY', viaProxy: false, internalName: false };
 const ADDRESS = { origin: ORIGIN, credentialRef: 'NAS_KEY' };
+const MCP = { kind: 'mcp' as const, operations: [] };
 
 function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addresses-'));
@@ -17,8 +19,9 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
   const signals: AbortSignal[] = [];
   const log = jest.fn();
   const clock = { now: 0 };
+  const keys = keyAddresses();
   const gate = new ConnectorAddressGate({
-    approvals, log, askMs: 200, attended: () => attended, now: () => clock.now,
+    approvals, keys, log, askMs: 200, attended: () => attended, now: () => clock.now,
     ask: (request, signal, shown) => {
       asked.push(request);
       shown();
@@ -27,7 +30,7 @@ function setup(answers: (LocalServerAnswer | null | 'hang')[] = [], attended = t
       return answer === 'hang' ? new Promise(() => undefined) : Promise.resolve(answer);
     },
   });
-  return { clock, file, approvals, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  return { clock, file, approvals, keys, gate, asked, signals, log, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
 type Setup = ReturnType<typeof setup>;
@@ -128,6 +131,7 @@ describe('the connector address gate (UA-801)', () => {
     expect(t.asked).toEqual([]);
     expect(t.log).toHaveBeenCalledWith('connector address refused', expect.objectContaining({ connector: 'nas', answer: 'nobody here' }));
     t.approvals.approve('local', 'nas', ADDRESS, false);
+    t.keys.allow('local', 'NAS_KEY', ORIGIN);
     expect(await t.gate.allow(NAS, 'run')).toBe(true);
   });
 
@@ -234,7 +238,7 @@ describe('the connector address gate (UA-801)', () => {
     t.clock.now = DENIED_FOR_MS - 1;
     for (let i = 0; i < 3; i++) expect(await t.gate.allow(NAS, 'agent')).toBe(false);
     expect(t.asked).toHaveLength(1);
-    expect(t.log).toHaveBeenLastCalledWith('connector address refused', { connector: 'nas', purpose: 'agent', answer: 'denied before' });
+    expect(t.log).toHaveBeenLastCalledWith('connector address refused', { connector: 'nas', purpose: 'agent', about: 'address', answer: 'denied before' });
     expect(await t.gate.allow(NAS, 'run')).toBe(true);
     expect(await t.gate.allow({ ...NAS, connectorId: 'other' }, 'agent')).toBe(false);
     expect(t.asked).toHaveLength(3);
@@ -262,8 +266,8 @@ describe('the connector address gate (UA-801)', () => {
     ['the connector is removed', (t: Setup) => void t.gate.forget('local', 'nas')],
     ['the account it is of leaves this Mac', (t: Setup) => t.gate.forgetPartition('local')],
     ['a sync no longer has it', (t: Setup) => t.gate.prune('local', () => null)],
-    ['a sync leads it elsewhere', (t: Setup) => t.gate.prune('local', () => ({ ref: 'https://10.0.0.9/mcp', credentialRef: 'NAS_KEY' }))],
-    ['a sync gives it another key', (t: Setup) => t.gate.prune('local', () => ({ ref: `${ORIGIN}/mcp`, credentialRef: 'STRIPE_KEY' }))],
+    ['a sync leads it elsewhere', (t: Setup) => t.gate.prune('local', () => ({ ...MCP, ref: 'https://10.0.0.9/mcp', credentialRef: 'NAS_KEY' }))],
+    ['a sync gives it another key', (t: Setup) => t.gate.prune('local', () => ({ ...MCP, ref: `${ORIGIN}/mcp`, credentialRef: 'STRIPE_KEY' }))],
   ])('what an agent was allowed or refused, and an open question, end when %s', async (_what, end) => {
     t = setup(['once', 'deny', 'hang', 'deny']);
     expect(await t.gate.allow(NAS, 'agent')).toBe(true);
@@ -285,7 +289,7 @@ describe('the connector address gate (UA-801)', () => {
     t = setup(['once', 'once', 'once', 'deny']);
     const all = [NAS, { ...NAS, connectorId: 'other' }, { ...NAS, partition: 'cus_1' }];
     for (const one of all) expect(await t.gate.allow(one, 'agent')).toBe(true);
-    t.gate.prune('local', (id) => (id === 'nas' ? { ref: `${ORIGIN}/mcp`, credentialRef: 'NAS_KEY' } : null));
+    t.gate.prune('local', (id) => (id === 'nas' ? { ...MCP, ref: `${ORIGIN}/mcp`, credentialRef: 'NAS_KEY' } : null));
     t.gate.forget('local', 'third');
     t.gate.forgetPartition('cus_2');
     expect([await t.gate.allow(all[0], 'agent'), await t.gate.allow(all[2], 'agent')]).toEqual([true, true]);
@@ -296,7 +300,7 @@ describe('the connector address gate (UA-801)', () => {
   it('a dialog answered as its connector is removed leaves nothing allowed, however close the two are', async () => {
     let answer: (given: LocalServerAnswer) => void = () => undefined;
     t = setup();
-    const gate = new ConnectorAddressGate({ approvals: t.approvals, log: t.log, ask: () => new Promise((resolve) => (answer = resolve)) });
+    const gate = new ConnectorAddressGate({ approvals: t.approvals, keys: t.keys, log: t.log, ask: () => new Promise((resolve) => (answer = resolve)) });
     for (let ticks = 0; ticks < 12; ticks++) {
       const asking = gate.allow(NAS, 'agent');
       await turn();
@@ -317,5 +321,118 @@ describe('the connector address gate (UA-801)', () => {
     await t.gate.allow({ ...NAS, connectorId: null, viaProxy: true, addresses: ['198.18.0.5'] }, 'connect');
     expect(t.log).toHaveBeenCalledTimes(5);
     expect(JSON.stringify(t.log.mock.calls)).not.toMatch(/local|192\.168|198\.18|https|NAS/);
+  });
+});
+
+describe("the gate and a connector's key (UA-663)", () => {
+  const HOST = 'https://mcp.example.com';
+  /** A server on the internet: its key is all there is to ask about. */
+  const PUBLIC: AddressAsked = { ...NAS, connectorId: 'wiki', name: 'Wiki', origin: HOST, addresses: ['93.184.216.34'], credentialRef: 'WIKI_KEY', isPublic: true };
+  let t: ReturnType<typeof setup>;
+  afterEach(() => t.cleanup());
+
+  it('asks where a key was never allowed to go, a server on the internet too; without a key nobody is asked', async () => {
+    t = setup(['deny', 'always']);
+    expect(await t.gate.allow({ ...PUBLIC, credentialRef: '' }, 'run')).toBe(true);
+    expect(t.asked).toEqual([]);
+    expect(await t.gate.allow(PUBLIC, 'run')).toBe(false);
+    expect(t.asked).toEqual([{ name: 'Wiki', origin: HOST, addresses: ['93.184.216.34'], credentialRef: 'WIKI_KEY', isPublic: true, viaProxy: false, internalName: false, changed: false, purpose: 'run' }]);
+    expect(await t.gate.allow(PUBLIC, 'run')).toBe(true);
+    expect(await t.gate.allow(PUBLIC, 'agent')).toBe(true);
+    expect(t.asked).toHaveLength(2);
+    // It is the key that was allowed, not a private address.
+    expect(t.approvals.list('local')).toEqual([]);
+  });
+
+  it('what was allowed is one key of one account at one origin: every other asks', async () => {
+    t = setup(['always']);
+    expect(await t.gate.allow(PUBLIC, 'run')).toBe(true);
+    // Another connector with the same key at the same origin needs no question of its own.
+    expect(await t.gate.allow({ ...PUBLIC, connectorId: 'renamed', name: 'Renamed' }, 'run')).toBe(true);
+    expect(t.asked).toHaveLength(1);
+    const others: Partial<AddressAsked>[] = [
+      { partition: 'cus_1' }, { credentialRef: 'STRIPE_KEY' }, { origin: 'https://mcp.example.com:8443' }, { origin: 'http://mcp.example.com' }, { origin: 'https://example.com' }, { origin: 'https://mcp.example.com.evil.example' },
+    ];
+    for (const other of others) expect([other, await t.gate.allow({ ...PUBLIC, ...other }, 'run')]).toEqual([other, false]);
+    expect(t.asked).toHaveLength(1 + others.length);
+  });
+
+  it('asks once about a private address and the key that goes there, and neither one alone stands for both', async () => {
+    t = setup(['always', 'deny', 'deny']);
+    expect(await t.gate.allow(NAS, 'run')).toBe(true);
+    expect(t.asked).toHaveLength(1);
+    expect([t.approvals.state('local', 'nas', ADDRESS), t.keys.goesTo('local', 'NAS_KEY', ORIGIN)]).toEqual(['approved', true]);
+    expect(await t.gate.allow(NAS, 'agent')).toBe(true);
+    // The address is still allowed, the key no longer is: as after a new key.
+    t.keys.takeBack('local', 'NAS_KEY', ORIGIN);
+    expect(await t.gate.allow(NAS, 'run')).toBe(false);
+    // The key may go there, the address was never allowed for this connector.
+    t.keys.allow('local', 'NAS_KEY', ORIGIN);
+    expect(await t.gate.allow({ ...NAS, connectorId: 'other' }, 'run')).toBe(false);
+    expect(t.asked).toHaveLength(3);
+  });
+
+  it('allowed as a server on the internet is not allowed on the network the name leads to later, the other way round it is', async () => {
+    t = setup(['once', 'deny', 'once']);
+    expect(await t.gate.allow(PUBLIC, 'agent')).toBe(true);
+    expect(await t.gate.allow({ ...PUBLIC, isPublic: undefined, addresses: ['192.168.1.20'] }, 'agent')).toBe(false);
+    expect(t.asked).toHaveLength(2);
+    expect(await t.gate.allow(NAS, 'agent')).toBe(true);
+    expect(await t.gate.allow({ ...NAS, isPublic: true, addresses: ['93.184.216.34'] }, 'agent')).toBe(true);
+    expect(t.asked).toHaveLength(3);
+  });
+
+  it('with nobody at this Mac a key goes only where it was always allowed to', async () => {
+    t = setup([], false);
+    for (const purpose of ['run', 'agent', 'connect'] as const) expect(await t.gate.allow(PUBLIC, purpose)).toBe(false);
+    expect(t.asked).toEqual([]);
+    t.keys.allow('local', 'WIKI_KEY', HOST);
+    expect(await t.gate.allow(PUBLIC, 'agent')).toBe(true);
+  });
+
+  it('another key by the same name is asked about again: a question that is open closes, an Allow once and a Deny end', async () => {
+    t = setup(['once', 'deny', 'hang', 'deny', 'deny']);
+    const other = { ...PUBLIC, connectorId: 'other', origin: 'https://other.example' };
+    expect([await t.gate.allow(PUBLIC, 'agent'), await t.gate.allow(other, 'agent')]).toEqual([true, false]);
+    const asking = t.gate.allow(PUBLIC, 'run');
+    await turn();
+    t.gate.forgetKey('cus_1', 'WIKI_KEY');
+    t.gate.forgetKey('local', 'STRIPE_KEY');
+    expect([t.signals[2].aborted, t.gate.denials('local')]).toEqual([false, [expect.objectContaining({ connectorId: 'other' })]]);
+    t.gate.forgetKey('local', 'WIKI_KEY');
+    expect(await asking).toBe(false);
+    expect([t.signals[2].aborted, t.gate.denials('local')]).toEqual([true, []]);
+    expect(await t.gate.allow(PUBLIC, 'agent')).toBe(false);
+    expect(t.asked).toHaveLength(4);
+  });
+
+  it('a private address taken back in Settings, or a connector removed, takes the key back from there and from nowhere else', async () => {
+    t = setup(['always', 'always', 'deny']);
+    await t.gate.allow(NAS, 'run');
+    await t.gate.allow({ ...PUBLIC, credentialRef: 'NAS_KEY' }, 'run');
+    expect(t.gate.forget('local', 'nas')).toBe(true);
+    expect([t.keys.goesTo('local', 'NAS_KEY', ORIGIN), t.keys.goesTo('local', 'NAS_KEY', HOST)]).toEqual([false, true]);
+    expect(await t.gate.allow(NAS, 'run')).toBe(false);
+  });
+
+  it("an API connector's answer ends with the origin that no operation of it calls any more", async () => {
+    t = setup(['once', 'once', 'deny']);
+    const api = { ...PUBLIC, connectorId: 'api' };
+    const second = { ...api, origin: 'https://files.example.com' };
+    const kept = { kind: 'openapi' as const, ref: 'https://docs.example.com/openapi.json', credentialRef: 'WIKI_KEY', operations: [{ request: JSON.stringify({ method: 'GET', url: `${HOST}/items` }) }] };
+    expect([await t.gate.allow(api, 'agent'), await t.gate.allow(second, 'agent')]).toEqual([true, true]);
+    t.gate.prune('local', (id) => (id === 'api' ? kept : null));
+    expect(await t.gate.allow(api, 'agent')).toBe(true);
+    expect(await t.gate.allow(second, 'agent')).toBe(false);
+    expect(t.asked).toHaveLength(3);
+  });
+
+  it('the log says it was about the key, never which key or where', async () => {
+    t = setup(['always', 'deny']);
+    await t.gate.allow(PUBLIC, 'run');
+    await t.gate.allow({ ...PUBLIC, origin: 'https://other.example' }, 'run');
+    expect(t.log.mock.calls).toEqual([
+      ['connector address allowed', { connector: 'wiki', purpose: 'run', about: 'key', always: true }], ['connector address refused', { connector: 'wiki', purpose: 'run', about: 'key', answer: 'deny' }],
+    ]);
   });
 });

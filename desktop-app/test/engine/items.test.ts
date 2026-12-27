@@ -5,7 +5,8 @@ import { LocalServerGate } from '../../src/runner/mcp-bridge/localApproval';
 import { TooLongToShow } from '../../src/runner/mcp-bridge/questions';
 import { answeringGate } from '../helpers/localServerGate';
 import type { EngineReply, EngineRequest } from '../../src/engine/unixHttp';
-import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import { MemoryVault } from '../../src/runner/secrets';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
 /** What the item layer answers for partition `local` (routes/connectors.py, mcp_servers.py, coding_preferences.py). */
@@ -69,7 +70,7 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
       const held = new HeldConnectors(items, keys);
       const body = { runId: 'r1', nodeId: 'n1', prompt: 'Fix it.', settings: { agent: 'codex', workspace: 'site' }, preferences: { conversationId: 'c1' } };
       expect(jobFrom(body, 'local', { store: t.store, items, connectors: held })!.preferences).toMatchObject({ level: 'edit', mcpServers: [{ kind: 'local', id: 'files', command: 'npx' }] });
-      await keys.set('linear_key', { api_key: 'k' });
+      await keys.set('local', 'linear_key', { api_key: 'k' });
       expect((jobFrom(body, 'local', { store: t.store, items, connectors: held })!.preferences!.mcpServers ?? []).map((s) => s.id)).toEqual(['files', 'linear']);
       // The Build store has none of it.
       expect(jobFrom(body, 'local', { store: t.store, connectors: new HeldConnectors(t.store, keys) })!.preferences).toMatchObject({ level: null, mcpServers: [] });

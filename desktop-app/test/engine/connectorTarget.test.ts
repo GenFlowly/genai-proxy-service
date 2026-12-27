@@ -1,9 +1,10 @@
 import { HeldConnectors } from '../../src/connectors/held';
 import { connectorTarget } from '../../src/engine/app';
-import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import { MemoryVault } from '../../src/runner/secrets';
 import { DENIED_FOR_MS } from '../../src/runner/mcp-bridge/questions';
 import { tempStore } from '../facade/handlers/fakeRequest';
 import { addressGate } from '../helpers/addressGate';
+import { connectorKeys } from '../helpers/connectorKeys';
 
 const DNS: Record<string, string[]> = { 'mcp.example.com': ['93.184.216.34'], 'nas.local': ['192.168.1.20'], 'api.corp.example': ['10.0.0.5'], 'api.example.com': ['93.184.216.34'], 'meta.example.com': ['169.254.169.254'], 'fake.example.com': ['198.18.0.5'] };
 
@@ -14,10 +15,10 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
   });
   afterEach(() => temp.cleanup());
 
-  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: Parameters<typeof addressGate>[0] = ['deny'], attended = true) {
-    const gate = addressGate(answers, attended);
+  async function reach(connector: { kind: 'mcp'; ref: string } | { kind: 'openapi'; url: string }, answers: Parameters<typeof addressGate>[0] = ['deny'], attended = true, goesTo: string[] = []) {
     const keys = connectorKeys(new MemoryVault());
-    await keys.set('KEY', { token: 'x' });
+    const gate = addressGate(answers, attended, keys);
+    await keys.set('local', 'KEY', { token: 'x' }, goesTo);
     temp.store.putConnector('local', connector.kind === 'mcp'
       ? { id: 'c', kind: 'mcp', label: 'C', ref: connector.ref, credentialRef: 'KEY', tools: [{ name: 'a', description: '' }] }
       : { id: 'c', kind: 'openapi', label: 'C', ref: 'https://api.example.com/openapi.json', credentialRef: 'KEY', operations: [{ name: 'a', request: { url: connector.url } }] });
@@ -26,12 +27,64 @@ describe("where an agent's connector call may go, through the gateway (UA-801)",
       const target = (await connectorTarget(deps, 'local', 'c'))!;
       return target.reach(target.base).then((addresses) => [...addresses], (error: { code?: string }) => error.code);
     };
-    return { gate, go, target: async () => (await connectorTarget(deps, 'local', 'c'))! };
+    return { gate, keys, deps, go, target: async () => (await connectorTarget(deps, 'local', 'c'))! };
   }
 
-  it('a public server needs no leave', async () => {
-    const { gate, go } = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' });
+  it('a public server needs no leave but for its key', async () => {
+    const { gate, go } = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' }, ['deny'], true, ['https://mcp.example.com']);
     expect(await go()).toEqual(['93.184.216.34']);
+    temp.store.putConnector('local', { id: 'c', kind: 'mcp', label: 'C', ref: 'https://mcp.example.com/mcp', credentialRef: '', tools: [{ name: 'a', description: '' }] });
+    expect(await go()).toEqual(['93.184.216.34']);
+    expect(gate.asked).toEqual([]);
+  });
+
+  it.each([
+    ['an MCP server', { kind: 'mcp' as const, ref: 'https://mcp.example.com/mcp' }, 'https://mcp.example.com'],
+    ["an API connector's operation", { kind: 'openapi' as const, url: 'https://api.example.com/v1/{{args.id}}' }, 'https://api.example.com'],
+  ])('%s gets a key that was never allowed there only once the person allows it (UA-663)', async (_what, connector, origin) => {
+    const allowed = await reach(connector, ['always', 'deny']);
+    expect([await allowed.go(), await allowed.go()]).toEqual([['93.184.216.34'], ['93.184.216.34']]);
+    expect(allowed.gate.asked).toEqual([{ name: 'C', origin, addresses: ['93.184.216.34'], credentialRef: 'KEY', isPublic: true, viaProxy: false, internalName: false, changed: false, purpose: 'agent' }]);
+    expect(allowed.keys.addressesOf('local', 'KEY')).toEqual([origin]);
+    const closed = await reach(connector, [null]);
+    expect(await closed.go()).toBe('CONNECTOR_KEY_NOT_ALLOWED');
+    const away = await reach(connector, ['always'], false);
+    expect([await away.go(), away.gate.asked]).toEqual(['CONNECTOR_KEY_NOT_ALLOWED', []]);
+    const denied = await reach(connector, ['deny', 'always']);
+    expect([await denied.go(), await denied.go(), denied.gate.asked.length]).toEqual(['CONNECTOR_KEY_DENIED', 'CONNECTOR_KEY_DENIED', 1]);
+    // The key allowed elsewhere is not allowed here.
+    const elsewhere = await reach(connector, ['deny'], true, [`${origin}:8443`, `${origin}.evil.example`, origin.replace('https:', 'http:')]);
+    expect([await elsewhere.go(), elsewhere.gate.asked.length]).toEqual(['CONNECTOR_KEY_DENIED', 1]);
+  });
+
+  it("another account's connector of the same name has no key here, and nobody is asked for one (UA-663)", async () => {
+    const { gate, deps } = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' }, ['always'], true, ['https://mcp.example.com']);
+    temp.store.putConnector('cus_2', { id: 'c', kind: 'mcp', label: 'C', ref: 'https://mcp.example.com/mcp', credentialRef: 'KEY', tools: [{ name: 'a', description: '' }] });
+    expect(await connectorTarget(deps, 'cus_2', 'c')).toBeNull();
+    expect(gate.asked).toEqual([]);
+  });
+
+  it('a key that was replaced since the call read it, or as the question was open, is not sent (UA-663)', async () => {
+    const { keys, target } = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' }, ['deny'], true, ['https://mcp.example.com']);
+    const before = await target();
+    await keys.set('local', 'KEY', { token: 'y' }, ['https://mcp.example.com']);
+    await expect(before.reach(before.base)).rejects.toMatchObject({ code: 'MCP_NOT_CONNECTED' });
+
+    let give: (answer: 'once') => void = () => undefined;
+    const asking = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' }, [new Promise((resolve) => { give = resolve; })]);
+    const one = await asking.target();
+    const reached = one.reach(one.base).then(() => 'reached', (error: { code?: string }) => error.code);
+    while (!asking.gate.asked.length) await new Promise((resolve) => setImmediate(resolve));
+    await asking.keys.set('local', 'KEY', { token: 'y' }, ['https://mcp.example.com']);
+    give('once');
+    expect(await reached).toBe('MCP_NOT_CONNECTED');
+  });
+
+  it("a built-in tool's key is no connector's (UA-663)", async () => {
+    const { gate, keys, deps } = await reach({ kind: 'mcp', ref: 'https://mcp.example.com/mcp' }, ['always']);
+    await keys.set('local', 'WEB_SEARCH', { api_key: 'x' }, ['https://mcp.example.com']);
+    temp.store.putConnector('local', { id: 'c', kind: 'mcp', label: 'C', ref: 'https://mcp.example.com/mcp', credentialRef: 'WEB_SEARCH', tools: [{ name: 'a', description: '' }] });
+    expect(await connectorTarget(deps, 'local', 'c')).toBeNull();
     expect(gate.asked).toEqual([]);
   });
 

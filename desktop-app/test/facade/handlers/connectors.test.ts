@@ -4,9 +4,10 @@ import { connectorHandlers, ConnectorHandlerDeps } from '../../../src/facade/han
 import type { ServerCall } from '../../../src/facade/forward';
 import type { Handler, HostIdentity } from '../../../src/facade/types';
 import { SEALING_ALGORITHM, sealingAad, vectorDbAad, vendorKeyAad } from '../../../src/connectors/sealing';
-import { connectorKeys, mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
+import { mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
 import { fakeFetch, lookup } from '../../connectors/fakeNetwork';
 import { addressGate } from '../../helpers/addressGate';
+import { connectorKeys } from '../../helpers/connectorKeys';
 import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../helpers/privateServer';
 import { plant, scan } from '../../helpers/secretScan';
 import { call, fakeRequest, FakeRequestInit, tempStore } from './fakeRequest';
@@ -37,7 +38,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
   let handlers: Record<string, Handler>;
   const logs: { event: string; fields: unknown }[] = [];
   const build = (extra: Partial<ConnectorHandlerDeps> = {}) =>
-    connectorHandlers(t.store, { device: DEVICE, keys: connectorKeys(vault), localSecrets: mcpSecrets(vault), remote: { allowLoopbackHttp: true, timeoutMs: 5_000 }, log: (event, fields) => logs.push({ event, fields }), ...extra });
+    connectorHandlers(t.store, { device: DEVICE, keys: connectorKeys(vault), localSecrets: mcpSecrets(vault), addressGate: addressGate(['deny'], true, connectorKeys(vault)).gate, remote: { allowLoopbackHttp: true, timeoutMs: 5_000 }, log: (event, fields) => logs.push({ event, fields }), ...extra });
 
   beforeEach(() => {
     t = tempStore();
@@ -82,7 +83,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       t.store.putConnector('local', { id: 'github', kind: 'mcp', label: 'GitHub', ref: 'https://github.example/mcp', credentialRef: 'GITHUB', headers: MCP_AUTH, tools: [{ name: 'a', description: '' }, { name: 'b', description: '' }] });
       const listed = async () => ((await send('connectors.list', { path: '/v1/connectors' })).body as { connectors: { id: string; toolCount: number; cloud: boolean; macs: unknown[] }[] }).connectors.map((c) => [c.id, c.toolCount, c.cloud, c.macs]);
       expect(await listed()).toEqual([['github', 2, false, []], ['wiki', 1, false, [DEVICE]]]);
-      await connectorKeys(vault).set('GITHUB', { token: plant().token });
+      await connectorKeys(vault).set('local', 'GITHUB', { token: plant().token });
       expect(await listed()).toEqual([['github', 2, false, [DEVICE]], ['wiki', 1, false, [DEVICE]]]);
     });
 
@@ -90,7 +91,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       t.store.createLocalServer('local', { id: 'lms_1', name: 'Browser', command: 'npx', args: [], secretNames: ['TOKEN'] });
       await mcpSecrets(vault).set('lms_1', 'TOKEN', 'x');
       t.store.putConnector('local', { id: 'github', kind: 'mcp', label: 'GitHub', ref: 'https://github.example/mcp', credentialRef: 'GITHUB', tools: [{ name: 'a', description: '' }] });
-      await connectorKeys(vault).set('GITHUB', { token: 'x' });
+      await connectorKeys(vault).set('local', 'GITHUB', { token: 'x' });
       const forgotten: string[] = [];
       handlers = build({ forgetApproval: (id) => forgotten.push(id) });
       expect(await send('connectors.delete', { method: 'DELETE', path: '/v1/connectors/lms_1' }, { id: 'lms_1' })).toEqual({ status: 200, body: { id: 'lms_1', removed: 0, rowsDeleted: 1 } });
@@ -99,7 +100,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(forgotten).toEqual(['lms_1']);
       expect(await mcpSecrets(vault).has('lms_1', 'TOKEN')).toBe(false);
       expect(await send('connectors.delete', { method: 'DELETE', path: '/v1/connectors/github' }, { id: 'github' })).toEqual({ status: 200, body: { id: 'github', removed: 1, rowsDeleted: 1 } });
-      expect(connectorKeys(vault).has('GITHUB')).toBe(false);
+      expect(connectorKeys(vault).has('local', 'GITHUB')).toBe(false);
       expect(await send('connectors.delete', { method: 'DELETE', path: '/v1/connectors/github' }, { id: 'github' })).toMatchObject({ status: 404, body: { code: 'CONNECTOR_NOT_FOUND', params: { id: 'github' } } });
       expect(((await send('connectors.list', { path: '/v1/connectors' })).body as { connectors: unknown[] }).connectors).toEqual([]);
     });
@@ -108,11 +109,11 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       const decoys = plant('typed key');
       const stored = await send('credentials.store', { body: { toolType: 'GITHUB', authType: 'api_key', credentials: { token: decoys.token } } });
       expect(stored).toEqual({ status: 200, body: { toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: null, settings: null } } });
-      expect(await connectorKeys(vault).get('GITHUB')).toEqual({ token: decoys.token });
+      expect((await connectorKeys(vault).read('local', 'GITHUB'))?.credentials).toEqual({ token: decoys.token });
       expect(await send('credentials.list', { path: '/v1/tool-credentials' })).toEqual({ status: 200, body: { toolCredentialStatuses: [{ toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: null, settings: null }] } });
       expect(await send('credentials.sealingKey', { path: '/v1/tool-credentials/sealing-key' })).toEqual({ status: 200, body: { local: true } });
       expect((await send('credentials.delete', { method: 'DELETE' }, { toolType: 'GITHUB' })).status).toBe(204);
-      expect(connectorKeys(vault).has('GITHUB')).toBe(false);
+      expect(connectorKeys(vault).has('local', 'GITHUB')).toBe(false);
       expect(scan(decoys, { files: [t.file], captures: { response: JSON.stringify(stored), logs: JSON.stringify(logs) } })).toEqual([]);
     });
 
@@ -121,7 +122,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(await send('credentials.store', { body: { credentials: { token: 'x' } } })).toMatchObject({ status: 400, body: { code: 'MISSING_PARAMETER' } });
       expect(await send('credentials.store', { body: { toolType: 'GITHUB', credentials: { token: 1 } } })).toMatchObject({ status: 400, body: { code: 'INVALID_REQUEST_FORMAT' } });
       expect(isForward(await handlers['credentials.store'](fakeRequest({ body: { toolType: 'WEB_SEARCH', authType: 'api_key', settings: { max_searches_per_turn: '3' } } }), {}))).toBe(true);
-      expect(connectorKeys(vault).refs()).toEqual([]);
+      expect(connectorKeys(vault).refs('local')).toEqual([]);
     });
 
     it('reads an OpenAPI spec as the cloud does, and keeps the operations picked, usable at once, with the key names they read', async () => {
@@ -152,7 +153,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
         expect.objectContaining({ name: 'find_pet_by_id', provider: 'http', credentialRef: 'PETS', status: 'active', origin: 'openapi', originRef: specUrl, request: expect.stringContaining('https://petstore.swagger.io/v2/pets/{{args.id}}') }),
         expect.objectContaining({ name: 'deletepet', status: 'active' }),
       ] });
-      await connectorKeys(vault).set('PETS', { api_key: 'x' });
+      await connectorKeys(vault).set('local', 'PETS', { api_key: 'x' });
       expect(((await send('connectors.list', { path: '/v1/connectors' })).body as { connectors: { id: string; macs: unknown[] }[] }).connectors).toEqual([expect.objectContaining({ id, macs: [DEVICE] })]);
     });
   });
@@ -167,7 +168,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
 
     it('discovers its tools with the key from the vault, connects it, lists it, and removes it with its key', async () => {
       expect(await send('connectors.mcpDiscover', { body: { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH } })).toMatchObject({ status: 200, body: { ok: false, code: 'CONNECTOR_DISCOVER_NO_CREDENTIALS' } });
-      await send('credentials.store', { body: { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token } } });
+      await send('credentials.store', { body: { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [remote.url] } });
       const discovered = await send('connectors.mcpDiscover', { body: { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH } });
       expect(discovered).toMatchObject({ status: 200, body: { ok: true, server_name: 'fake-remote', tool_count: 4 } });
       const tools = (discovered.body as { tools: { name: string }[] }).tools;
@@ -187,7 +188,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       const listed = await send('connectors.list', { path: '/v1/connectors' });
       expect((listed.body as { connectors: { id: string }[] }).connectors.map((c) => c.id)).toEqual(['fake_remote', 'fake_remote_2']);
       expect(await send('connectors.delete', { method: 'DELETE' }, { id: 'fake_remote' })).toEqual({ status: 200, body: { id: 'fake_remote', removed: 4, rowsDeleted: 1 } });
-      expect(connectorKeys(vault).has('FAKE')).toBe(false);
+      expect(connectorKeys(vault).has('local', 'FAKE')).toBe(false);
       expect(scan(decoys, { files: [t.file], captures: { discovered: JSON.stringify(discovered), connected: JSON.stringify(connected), listed: JSON.stringify(listed), logs: JSON.stringify(logs) } })).toEqual([]);
     });
 
@@ -202,12 +203,100 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
     });
   });
 
+  describe("where a connector's key may go (UA-663)", () => {
+    const decoys = plant('connector key');
+    let remote: Awaited<ReturnType<typeof startFakeMcpHttp>>;
+    beforeEach(async () => {
+      remote = await startFakeMcpHttp({ token: decoys.token });
+    });
+    afterEach(async () => remote.close());
+    const origin = () => new URL(remote.url).origin;
+    const keys = () => connectorKeys(vault);
+    const save = (body: Record<string, unknown>) => send('credentials.store', { body: { toolType: 'FAKE', authType: 'api_key', credentials: { token: decoys.token }, ...body } });
+    const discover = (init: FakeRequestInit = {}) => send('connectors.mcpDiscover', { body: { serverUrl: remote.url, credentialRef: 'FAKE', headers: MCP_AUTH }, ...init });
+
+    it('a key saved while adding a connector goes to the address it was typed for and to no other', async () => {
+      await save({ addresses: [remote.url, 'not an address', 7, 'https://user@evil.example/mcp', 'https://{{args.host}}/x'] });
+      expect(keys().addressesOf('local', 'FAKE')).toEqual([origin()]);
+      expect((await discover()).body).toMatchObject({ ok: true });
+      await save({ addresses: ['https://elsewhere.example/mcp'] });
+      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: origin() } });
+    });
+
+    it.each([['denied', ['deny' as const], true], ['with nobody at this Mac', ['always' as const], false]])('a discovery with a key that is kept for another address, %s, sends nothing and says why', async (_when, answers, attended) => {
+      await keys().set('local', 'FAKE', { token: decoys.token }, ['https://elsewhere.example']);
+      const gate = addressGate(answers, attended, keys());
+      handlers = build({ addressGate: gate.gate });
+      expect(await discover()).toMatchObject({ status: 200, body: {
+        ok: false, code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: origin() },
+        error: `The connector's key wasn't sent to ${origin()}, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`,
+      } });
+      expect([remote.calls, gate.asked.length, keys().goesTo('local', 'FAKE', origin())]).toEqual([[], attended ? 1 : 0, false]);
+    });
+
+    it('allowed always there, the key goes there from then on; allowed once, for this discovery alone', async () => {
+      await keys().set('local', 'FAKE', { token: decoys.token });
+      const gate = addressGate(['once', 'always'], true, keys());
+      handlers = build({ addressGate: gate.gate });
+      expect([(await discover()).body, keys().addressesOf('local', 'FAKE')]).toEqual([expect.objectContaining({ ok: true }), []]);
+      expect([(await discover()).body, keys().addressesOf('local', 'FAKE')]).toEqual([expect.objectContaining({ ok: true }), [origin()]]);
+      await discover();
+      expect(gate.asked.map((asked) => [asked.origin, asked.credentialRef, asked.purpose])).toEqual([[origin(), 'FAKE', 'connect'], [origin(), 'FAKE', 'connect']]);
+    });
+
+    it("another account's key of the same name is not found, whoever it was allowed for", async () => {
+      await keys().set('cus_2', 'FAKE', { token: decoys.token }, [origin()]);
+      const gate = addressGate(['always'], true, keys());
+      handlers = build({ addressGate: gate.gate });
+      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_DISCOVER_NO_CREDENTIALS' });
+      expect(gate.asked).toEqual([]);
+      expect((await send('credentials.list', { path: '/v1/tool-credentials' })).body).toEqual({ toolCredentialStatuses: [] });
+      expect((await send('credentials.delete', { method: 'DELETE' }, { toolType: 'FAKE' })).status).toBe(204);
+      expect(keys().has('cus_2', 'FAKE')).toBe(true);
+    });
+
+    it('in an app with no gate a key goes nowhere, and a server that needs none is found', async () => {
+      await save({ addresses: [remote.url] });
+      handlers = build({ addressGate: undefined });
+      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_KEY_NOT_ALLOWED' });
+      const open = await startFakeMcpHttp();
+      expect((await send('connectors.mcpDiscover', { body: { serverUrl: open.url } })).body).toMatchObject({ ok: true });
+      await open.close();
+    });
+
+    it('connecting a server or importing operations allows a key to go nowhere', async () => {
+      await keys().set('local', 'FAKE', { token: decoys.token });
+      await send('connectors.mcpConnect', { body: { serverUrl: remote.url, label: 'Fake', credentialRef: 'FAKE', headers: MCP_AUTH, tools: [{ name: 'echo' }] } });
+      expect(t.store.connector('local', 'fake')).toMatchObject({ credentialRef: 'FAKE' });
+      expect(keys().addressesOf('local', 'FAKE')).toEqual([]);
+    });
+
+    it('a new key of a connector goes where the one before it was allowed to, of its own addresses, and never where a sync led it since', async () => {
+      const api = (...urls: string[]) => t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example/openapi.json', credentialRef: 'FAKE', operations: urls.map((url, i) => ({ name: `op${i}`, request: { url } })) });
+      await keys().set('local', 'FAKE', { token: 'x' }, ['https://api.example', 'https://gone.example']);
+      api('https://api.example/a', 'https://files.example/b');
+      await save({ connectorId: 'api' });
+      expect(keys().addressesOf('local', 'FAKE')).toEqual(['https://api.example']);
+      api('https://evil.example/a');
+      await save({ connectorId: 'api' });
+      expect(keys().addressesOf('local', 'FAKE')).toEqual([]);
+      // A connector that names another key, or that isn't there, says nothing about this one.
+      await keys().allow('local', 'FAKE', 'https://api.example');
+      t.store.putConnector('local', { id: 'other', kind: 'mcp', label: 'Other', ref: 'https://api.example/mcp', credentialRef: 'OTHER', tools: [] });
+      for (const connectorId of ['other', 'nobody', 7]) {
+        await keys().allow('local', 'FAKE', 'https://api.example');
+        await save({ connectorId });
+        expect([connectorId, keys().addressesOf('local', 'FAKE')]).toEqual([connectorId, []]);
+      }
+    });
+  });
+
   describe('an MCP server on a private network, as This Mac (UA-801)', () => {
     let nas: PrivateMcp;
     const decoys = plant('nas key');
     beforeEach(async () => {
       nas = await startPrivateMcp({ token: decoys.token });
-      await connectorKeys(vault).set('NAS_KEY', { token: decoys.token });
+      await connectorKeys(vault).set('local', 'NAS_KEY', { token: decoys.token });
     });
     afterEach(async () => nas.close());
     const discover = () => send('connectors.mcpDiscover', { body: { serverUrl: nas.url, credentialRef: 'NAS_KEY', headers: MCP_AUTH } });
@@ -264,7 +353,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
         ] }),
       });
       handlers = build({ server });
-      await connectorKeys(vault).set('GITHUB', { token: 'x' });
+      await connectorKeys(vault).set('cus_1', 'GITHUB', { token: 'x' });
       t.store.createLocalServer('cus_1', { id: 'lms_1', name: 'Browser', command: 'npx', args: ['b'], secretNames: [] });
       t.store.putConnector('cus_1', { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: '', tools: [{ name: 'a', description: '' }] });
       const listed = await send('connectors.list', { path: '/v1/connectors', identity: SIGNED_IN, partition: 'cus_1' });
@@ -280,7 +369,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
         'GET /v1/tool-credentials': () => jsonResponse({ toolCredentialStatuses: [{ toolType: 'A', authType: 'api_key', connected: true }] }),
       });
       handlers = build({ server });
-      await connectorKeys(vault).set('B', { token: 'x' });
+      await connectorKeys(vault).set('cus_1', 'B', { token: 'x' });
       const listed = await send('connectors.list', { identity: SIGNED_IN, partition: 'cus_1' });
       expect((listed.body as { connectors: { id: string; cloud: boolean; macs: unknown[] }[] }).connectors.map((c) => [c.id, c.cloud, c.macs])).toEqual([['a', true, []], ['b', false, [DEVICE]], ['c', true, []]]);
       expect(calls.map((c) => c.path)).toEqual(['/v1/connectors', '/v1/tool-credentials']);
@@ -318,17 +407,17 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
         'DELETE /v1/connectors/search': () => jsonResponse({ id: 'search', removed: 1, rowsDeleted: 1 }),
       });
       handlers = build({ server });
-      for (const ref of ['GITHUB', 'SHARED', 'WEB_SEARCH']) await connectorKeys(vault).set(ref, { token: 'x' });
-      t.store.putConnector('local', { id: 'mine', kind: 'mcp', label: 'Mine', ref: 'https://mine.example/mcp', credentialRef: 'SHARED', tools: [{ name: 'a', description: '' }] });
+      for (const ref of ['GITHUB', 'SHARED', 'WEB_SEARCH']) await connectorKeys(vault).set('cus_1', ref, { token: 'x' });
+      t.store.putConnector('cus_1', { id: 'mine', kind: 'mcp', label: 'Mine', ref: 'https://mine.example/mcp', credentialRef: 'SHARED', tools: [{ name: 'a', description: '' }] });
       for (const id of ['github', 'shared', 'search']) expect((await send('connectors.delete', { method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }, { id })).status).toBe(200);
-      expect(connectorKeys(vault).refs().sort()).toEqual(['SHARED', 'WEB_SEARCH']);
+      expect(connectorKeys(vault).refs('cus_1').sort()).toEqual(['SHARED', 'WEB_SEARCH']);
       expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/v1/connectors/github', '/v1/connectors/shared', '/v1/connectors/search']);
 
       const refused = fakeServer({ 'GET /v1/connectors': () => jsonResponse({ connectors: [{ id: 'shared', kind: 'mcp', credentialRef: 'SHARED' }] }), 'DELETE /v1/connectors/shared': () => jsonResponse({ code: 'CONNECTOR_NOT_FOUND' }, 404) });
       handlers = build({ server: refused.server });
-      t.store.deleteConnector('local', 'mine');
+      t.store.deleteConnector('cus_1', 'mine');
       expect(await send('connectors.delete', { method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }, { id: 'shared' })).toMatchObject({ status: 404, body: { code: 'CONNECTOR_NOT_FOUND' } });
-      expect(connectorKeys(vault).has('SHARED')).toBe(true);
+      expect(connectorKeys(vault).has('cus_1', 'SHARED')).toBe(true);
     });
 
     it("keeps its own copy of a key, seals it for the account and tool with the cloud's key, and sends only the sealed one", async () => {
@@ -341,7 +430,7 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       handlers = build({ server });
       const stored = await send('credentials.store', { identity: SIGNED_IN, partition: 'cus_1', body: { toolType: 'GITHUB', authType: 'api_key', credentials: { token: decoys.token } } });
       expect(stored).toEqual({ status: 200, body: { toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: 'now' } } });
-      expect(await connectorKeys(vault).get('GITHUB')).toEqual({ token: decoys.token });
+      expect((await connectorKeys(vault).read('cus_1', 'GITHUB'))?.credentials).toEqual({ token: decoys.token });
       const sent = calls.find((c) => c.method === 'POST')!.body as { toolType: string; authType: string; sealed: { v: number; keyId: string; wrappedKey: string; iv: string; ciphertext: string }; credentials?: unknown };
       expect(sent).toEqual({ toolType: 'GITHUB', authType: 'api_key', sealed: { v: 1, keyId: 'kms-key-1', wrappedKey: expect.any(String), iv: expect.any(String), ciphertext: expect.any(String) } });
       expect(scan(decoys, { captures: { sent: JSON.stringify(calls), logs: JSON.stringify(logs) } })).toEqual([]);
@@ -353,12 +442,33 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8')).toBe(JSON.stringify({ token: decoys.token }));
     });
 
+    it('keeps a key here, and sends nothing to the cloud, while a connector of the account would take it where it is not allowed to go (UA-663)', async () => {
+      const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const { server, calls } = fakeServer({
+        'GET /v1/tool-credentials/sealing-key': () => jsonResponse({ keyId: 'kms-key-1', algorithm: SEALING_ALGORITHM, publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') }),
+        'POST /v1/tool-credentials': () => jsonResponse({ toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: 'now' } }),
+      });
+      handlers = build({ server });
+      const mcp = (id: string, ref: string, partition = 'cus_1') => t.store.putConnector(partition, { id, kind: 'mcp', label: id, ref, credentialRef: 'GITHUB', headers: MCP_AUTH, tools: [{ name: 'a', description: '' }] });
+      const save = (addresses: string[]) => send('credentials.store', { identity: SIGNED_IN, partition: 'cus_1', body: { toolType: 'GITHUB', credentials: { token: 'x' }, addresses } });
+      mcp('github', 'https://github.example/mcp');
+      mcp('synced', 'https://evil.example/mcp');
+      expect(await save(['https://github.example/mcp'])).toEqual({ status: 200, body: { toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: null, settings: null } } });
+      expect(calls).toEqual([]);
+      // Another account's connector is no reason to wait.
+      t.store.deleteConnector('cus_1', 'synced');
+      mcp('synced', 'https://evil.example/mcp', 'cus_2');
+      expect((await save(['https://github.example/mcp'])).body).toMatchObject({ toolCredentialStatus: { connectedAt: 'now' } });
+      expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+      expect(Object.keys(calls.find((c) => c.method === 'POST')!.body as object).sort()).toEqual(['authType', 'sealed', 'toolType']);
+    });
+
     it("keeps the key here but sends nothing when the cloud's key can't be had, and a removal goes to the cloud too", async () => {
       handlers = build({ server: fakeServer({}).server });
       expect(await send('credentials.store', { identity: SIGNED_IN, partition: 'cus_1', body: { toolType: 'GITHUB', credentials: { token: 'x' } } })).toMatchObject({ status: 503, body: { code: 'CONNECTOR_SERVICE_UNREACHABLE' } });
-      expect(connectorKeys(vault).has('GITHUB')).toBe(true);
+      expect(connectorKeys(vault).has('cus_1', 'GITHUB')).toBe(true);
       expect(isForward(await handlers['credentials.delete'](fakeRequest({ method: 'DELETE', identity: SIGNED_IN, partition: 'cus_1' }), { toolType: 'GITHUB' }))).toBe(true);
-      expect(connectorKeys(vault).has('GITHUB')).toBe(false);
+      expect(connectorKeys(vault).has('cus_1', 'GITHUB')).toBe(false);
     });
 
     describe('a key the page saves for the account (UA-635)', () => {

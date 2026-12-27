@@ -2,11 +2,12 @@ import fs from 'fs';
 import path from 'path';
 import { EngineItems } from '../../src/engine/items';
 import { EngineSync } from '../../src/engine/sync';
-import { afterPull, afterSidecarSync, type KeptHere } from '../../src/main/forgetting';
+import { afterPull, afterSidecarSync, attachConnectors, forgetPartition, type KeptHere } from '../../src/main/forgetting';
 import type { AddressAsked } from '../../src/runner/mcp-bridge/addressApproval';
-import { connectorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
+import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import type { LocalServer } from '../../src/runner/mcpServers';
 import { addressGate } from '../helpers/addressGate';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { answeringGate } from '../helpers/localServerGate';
 import { Harness, harness, settle, synced, USER } from '../sync/harness';
 
@@ -59,13 +60,15 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
 
   it("the sidecar's sync: the same, after it loaded what is left, with the removed connectors' keys, never a built-in tool's", async () => {
     const mac = await kept();
-    await connectorKeys(mac.vault).set('LINEAR', { token: 'x' });
-    await connectorKeys(mac.vault).set('WEB_SEARCH', { token: 'x' });
+    await connectorKeys(mac.vault).set(P, 'LINEAR', { token: 'x' });
+    await connectorKeys(mac.vault).set(P, 'STILL_USED', { token: 'x' });
+    await connectorKeys(mac.vault).set('cus_2', 'LINEAR', { token: 'x' });
+    await connectorKeys(mac.vault).set(P, 'WEB_SEARCH', { token: 'x' });
     let connectors = [{ id: 'nas', kind: 'mcp', label: 'NAS', ref: 'https://nas.local/mcp', credentialRef: '' }];
     let up = false;
     const request = async ({ path }: { path: string }) => {
       if (!up) throw new Error('The engine is not running.');
-      const tools = [{ name: 'nas', provider: 'mcp', request: '{}', discoveredTools: '[]' }];
+      const tools = ['nas', 'wiki'].map((name) => ({ name, provider: 'mcp', request: '{}', discoveredTools: '[]' }));
       const rows = path === '/api/v1/connectors' ? { connectors } : { tools, servers: [], preferences: [] };
       return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(rows)) };
     };
@@ -83,18 +86,61 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     up = true;
     await post({});
     expect(await mac.allowed()).toEqual([true, true]);
-    connectors = [];
-    await post({ removedKeys: ['LINEAR', 'WEB_SEARCH', 'NEVER_HERE'], removedServers: [{ id: SERVER, secretNames: ['TOKEN'] }] });
+    // The sidecar names what the pull removed; another connector of the account may name the same key.
+    connectors = [{ id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: 'STILL_USED' }];
+    await post({ removedKeys: ['LINEAR', 'WEB_SEARCH', 'NEVER_HERE', 'STILL_USED'], removedServers: [{ id: SERVER, secretNames: ['TOKEN'] }] });
     expect(await mcpSecrets(mac.vault).has(SERVER, 'TOKEN')).toBe(false);
-    expect(connectorKeys(mac.vault).refs()).toEqual(['WEB_SEARCH']);
+    expect(connectorKeys(mac.vault).refs(P)).toEqual(['WEB_SEARCH', 'STILL_USED']);
+    expect(connectorKeys(mac.vault).has('cus_2', 'LINEAR')).toBe(true);
     expect(await mac.allowed()).toEqual([false, false]);
     expect(uploaded).toEqual([P, P, P]);
   });
 
-  it('main.ts runs both, over the gates the app asks with', () => {
+  it("This Mac's connectors became an account's: their keys, where each may go, and the private addresses allowed for them go along, and one the account has of its own stays without a yes (UA-663)", async () => {
+    const vault = new MemoryVault();
+    const keys = connectorKeys(vault);
+    const { gate, approvals } = addressGate(['deny'], true, keys);
+    const nas = { origin: 'https://nas.local', credentialRef: 'NAS_KEY' };
+    const setUp = async () => {
+      await keys.set('local', 'NAS_KEY', { token: 'mine' }, ['https://nas.local']);
+      await keys.set('local', 'WIKI', { token: 'mine' }, ['https://wiki.example']);
+      await keys.set(P, 'WIKI', { token: 'theirs' }, ['https://elsewhere.example']);
+      approvals.approve('local', 'nas', nas, false);
+    };
+    await setUp();
+    expect(await attachConnectors(keys, gate)('local', P, () => false)).toEqual({ moved: 1, kept: 1 });
+    expect([keys.refs('local'), keys.refs(P).sort(), keys.addressesOf(P, 'NAS_KEY'), keys.addressesOf(P, 'WIKI')]).toEqual([['WIKI'], ['NAS_KEY', 'WIKI'], ['https://nas.local'], ['https://elsewhere.example']]);
+    expect((await keys.read(P, 'WIKI'))?.credentials).toEqual({ token: 'theirs' });
+    expect([approvals.list('local'), approvals.state(P, 'nas', nas)]).toEqual([[], 'approved']);
+    await setUp();
+    expect(await attachConnectors(keys, gate)('local', P, (ref) => ref === 'WIKI')).toEqual({ moved: 1, kept: 1 });
+    expect([(await keys.read(P, 'WIKI'))?.credentials, keys.addressesOf(P, 'WIKI')]).toEqual([{ token: 'mine' }, ['https://wiki.example']]);
+  });
+
+  it("an account's data removed from this Mac takes its connector keys and everything allowed for them, and nobody else's nor a built-in tool's (UA-663)", async () => {
+    const vault = new MemoryVault();
+    const keys = connectorKeys(vault);
+    const { gate, approvals } = addressGate(['deny'], true, keys);
+    for (const partition of [P, 'local', 'cus_2']) {
+      await keys.set(partition, 'NAS_KEY', { token: 'x' }, ['https://nas.local']);
+      approvals.approve(partition, 'nas', { origin: 'https://nas.local', credentialRef: 'NAS_KEY' }, false);
+    }
+    await keys.set(P, 'WEB_SEARCH', { api_key: 'x' });
+    await forgetPartition(P, keys, gate);
+    expect([keys.refs(P), approvals.list(P)]).toEqual([['WEB_SEARCH'], []]);
+    for (const partition of ['local', 'cus_2']) expect([partition, keys.goesTo(partition, 'NAS_KEY', 'https://nas.local'), approvals.list(partition).length]).toEqual([partition, true, 1]);
+    // The key that comes back later goes nowhere unasked.
+    await keys.set(P, 'NAS_KEY', { token: 'x' });
+    expect(keys.addressesOf(P, 'NAS_KEY')).toEqual([]);
+  });
+
+  it('main.ts runs them, over the gates the app asks with', () => {
     const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'main.ts'), 'utf8');
     expect(main).toContain('const kept: KeptHere = { keys, secrets, servers: localServerGate, addresses: addressGate };');
     expect(main).toContain('...afterPull(kept, store),');
     expect(main).toMatch(/sidecarSync\.onKeys\(\(posted\) => \{\s+void afterSidecarSync\(posted, kept, engine\.items,/);
+    // The app's own sync and the sidecar's.
+    expect(main.split('attachConnectors: attachConnectors(keys, addressGate),')).toHaveLength(3);
+    expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, keys, addressGate),');
   });
 });

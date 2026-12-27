@@ -305,11 +305,42 @@ describe('Settings says what no agent may use since a Deny, and takes it back (U
       log, denials: { list: () => [{ kind: 'local', id: 'lms_1', until }, { kind: 'mcp', id: 'nas', until }], askAgain },
     } as unknown as SettingsBridgeDeps);
     expect(await bridge.agentDenials()).toEqual([{ kind: 'local', id: 'lms_1', until: '2026-12-27T10:42:00.000Z' }, { kind: 'mcp', id: 'nas', until: '2026-12-27T10:42:00.000Z' }]);
-    expect([await bridge.askAgain('mcp', 'nas'), await bridge.askAgain('local', 'nas')]).toEqual([true, false]);
+    // An API connector's key can be denied too (UA-663).
+    expect([await bridge.askAgain('mcp', 'nas'), await bridge.askAgain('local', 'nas'), await bridge.askAgain('openapi', 'pets')]).toEqual([true, false, false]);
     expect(log).toHaveBeenCalledWith('denial taken back', { kind: 'mcp', connector: 'nas', dropped: true });
-    await expect(bridge.askAgain('openapi', 'nas')).rejects.toThrow('Not a kind of connector');
+    await expect(bridge.askAgain('vendor', 'nas')).rejects.toThrow('Not a kind of connector');
     await expect(bridge.askAgain('mcp', { id: 'nas' })).rejects.toThrow('Not a connector');
-    expect(askAgain).toHaveBeenCalledTimes(2);
+    expect(askAgain).toHaveBeenCalledTimes(3);
     expect(await settingsBridge({ log } as unknown as SettingsBridgeDeps).agentDenials()).toEqual([]);
+  });
+});
+
+describe('the connector keys an earlier version kept and no connector uses (UA-663)', () => {
+  function setup(answer: boolean) {
+    const kept = ['LINEAR', 'STRIPE', 'since\u202Ethen'];
+    const asked: ConfirmRequest[] = [];
+    const log = jest.fn();
+    const remove = jest.fn(async (name: string) => kept.includes(name) && kept.splice(kept.indexOf(name), 1).length > 0);
+    const bridge = settingsBridge({ log, oldKeys: { list: () => [...kept], remove }, confirm: async (request: ConfirmRequest) => { asked.push(request); return answer; } } as unknown as SettingsBridgeDeps);
+    return { bridge, kept, asked, log, remove };
+  }
+
+  it('lists their names, and removes the ones the page showed, once the person said yes to each by name', async () => {
+    const t = setup(true);
+    expect(await t.bridge.oldConnectorKeys()).toEqual(['LINEAR', 'STRIPE', 'since\u202Ethen']);
+    expect(await t.bridge.removeOldConnectorKeys(['LINEAR', 'STRIPE', 'LINEAR', 'NEVER_HERE'])).toBe(2);
+    expect(t.asked).toEqual([expect.objectContaining({ title: 'Remove the old connector keys from this Mac?', details: ['LINEAR', 'STRIPE'], action: 'Remove' })]);
+    // One that came up since the page was drawn stays.
+    expect(await t.bridge.oldConnectorKeys()).toEqual(['since\u202Ethen']);
+    expect(JSON.stringify(t.log.mock.calls)).not.toMatch(/LINEAR|STRIPE/);
+  });
+
+  it('removes nothing without a yes, for a name that is none of them, or for anything but a list of names', async () => {
+    const t = setup(false);
+    await expect(t.bridge.removeOldConnectorKeys(['LINEAR'])).rejects.toThrow(NOT_CONFIRMED);
+    expect(await t.bridge.removeOldConnectorKeys(['WEB_SEARCH'])).toBe(0);
+    for (const given of [undefined, [], 'LINEAR', [7], ['LINEAR', null]]) await expect(t.bridge.removeOldConnectorKeys(given)).rejects.toThrow('Not a list of keys.');
+    expect([t.asked.length, t.remove.mock.calls, t.kept.length]).toEqual([1, [], 3]);
+    expect(await settingsBridge({} as unknown as SettingsBridgeDeps).oldConnectorKeys()).toEqual([]);
   });
 });
