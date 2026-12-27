@@ -355,11 +355,50 @@ class ReembedChatsTest(_Routes):
         self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
         self.assert_chats_untouched_and_memories_moved()
 
-    def test_a_preference_that_cannot_be_read_counts_as_off(self):
-        with self.preferences(error=RuntimeError("throttled")), self.running_inline():
+    def test_a_preference_that_cannot_be_read_leaves_chats_out_and_the_run_is_not_done(self):
+        with self.preferences(error=RuntimeError("throttled")), self.running_inline(), patch.object(reembed.time, "sleep") as sleep:
             status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
-        self.assertEqual(status["state"], "done")
+        self.assertEqual((status["state"], status["error"], status["items"], status["collections"]), ("failed", "CHAT_PREFERENCE_UNREADABLE", 1, 1))
+        self.assertIsNotNone(status["finishedAt"])
+        self.assertEqual((len(self.reads), sleep.call_count), (3, 2))
         self.assert_chats_untouched_and_memories_moved()
+
+    def test_a_preference_read_at_the_second_try_moves_the_chats(self):
+        reads = iter([RuntimeError("throttled")])
+
+        def get_item(**kwargs):
+            error = next(reads, None)
+            if error:
+                raise error
+            return {"Item": {"indexChats": True}}
+
+        ddb = SimpleNamespace(Table=lambda name: SimpleNamespace(get_item=get_item))
+        with patch("graph.credentials._shared_clients", lambda: (ddb, None)), self.running_inline(), patch.object(reembed.time, "sleep"):
+            status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
+        self.assertEqual((status["state"], status["items"]), ("done", 2))
+        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), ["M1#0"])
+
+    def test_turned_off_after_the_last_chat_moved_the_old_vectors_stay(self):
+        self.upsert([row("M1#0", "M1", "conversation", "a private chat")])
+        with self.running_inline():
+            reembed.start(CUSTOMER, MODEL, vectors=self.vectors, chats_indexed=lambda account: False)
+        self.assertEqual(sorted(self.milvus.collections[self.OLD_CHATS]["rows"]), ["M1_0"])
+
+    def test_turned_off_in_the_middle_the_run_stops_before_the_next_chat_and_deletes_nothing(self):
+        for i in (2, 3):
+            self.milvus.collections[self.OLD_CHATS]["rows"][f"M{i}_0"] = {
+                "id": f"M{i}_0", "customer_id": CUSTOMER, "note_value": f"chat {i}", "conversation_key": "C1", "message_key": f"M{i}"}
+        embedded = self.embedder.texts
+
+        def on_until_the_second_chat(account_id):
+            return sum(text != "likes jazz" for text in embedded) < 2
+
+        with self.running_inline():
+            status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors, chats_indexed=on_until_the_second_chat)
+        self.assertEqual((status["state"], status["items"]), ("done", 3))
+        self.assertEqual(len([t for t in embedded if t != "likes jazz"]), 2)
+        self.assertEqual(len(self.milvus.collections[self.OLD_CHATS]["rows"]), 3)
+        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["MEM#1#0"])
 
     def test_chats_move_once_the_account_indexes_them(self):
         with self.preferences({"indexChats": True}), self.running_inline():
