@@ -1201,6 +1201,7 @@ class ConversationRepository(
             .projectionExpression(OPENED_ATTRIBUTES.joinToString { "#$it" })
             .expressionAttributeNames(OPENED_ATTRIBUTES.associateBy { "#$it" })
             .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
+            .limit(PAGE_ROWS)
             .build()
     ).transform { page -> page.items().forEach { row -> itemToMessage(row + NO_SYSTEM_PROMPT)?.let { emit(it) } } }
 
@@ -1288,7 +1289,7 @@ class ConversationRepository(
      * on the table key (PK conversationId). Answers the bytes the whole rows take in the table,
      * which a Query is charged for whatever it projects. [contentFor] is whom a read of attributes
      * that carry text is for: a page can be DynamoDB's whole 1 MB, so it counts towards their share
-     * ([ConversationReads]) while it is read; a page of ids and numbers is kept small by its row count instead.
+     * ([ConversationReads]) while it is read; a page of ids and numbers is small.
      */
     private suspend fun forEachRow(
         conversationId: String,
@@ -1307,8 +1308,8 @@ class ConversationRepository(
             .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
             .apply {
                 filter?.let { filterExpression(it) }
-                if (contentFor == null) limit(INDEX_PAGE_ROWS)
             }
+            .limit(PAGE_ROWS)
             .build()
         var units = 0.0
         suspend fun read() = withContext(Dispatchers.IO) {
@@ -1361,6 +1362,7 @@ class ConversationRepository(
                     .keyConditionExpression("conversationId = :cid")
                     .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
                     .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
+                    .limit(PAGE_ROWS)
                     .apply { last?.let { exclusiveStartKey(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(it))) } }
                     .build()
             )
@@ -2060,8 +2062,8 @@ class ConversationRepository(
         mapOf(CUSTOMER_ID_KEY to s(customerId), CONVERSATION_ID_KEY to s(conversationId))
 
     private companion object {
-        /** Rows of ids and numbers a page holds, so it stays far below DynamoDB's 1 MB. */
-        const val INDEX_PAGE_ROWS = 1000
+        /** The most messages one page holds: the smallest take ten times their stored size once parsed, so DynamoDB's 1 MB alone is no bound. */
+        const val PAGE_ROWS = 1000
         /** What one read capacity unit reads eventually consistent: two items of 4 KB. */
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024
         /** A condition's clause for a row of the chat space: no space, or not the build one. */

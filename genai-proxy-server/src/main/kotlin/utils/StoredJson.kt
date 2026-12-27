@@ -26,19 +26,39 @@ object StoredJson {
      * so it must treat each on its own; a document that isn't a list, it gets whole. Null when [text]
      * isn't JSON. An element too large to parse is left out.
      */
-    fun rewritten(text: String, through: (JsonElement) -> JsonElement): String? {
-        val elements = elements(text)
-            ?: return if (fits(text)) parsed(text)?.let { through(it).toString() } else leftOut()
+    fun rewritten(text: String, through: (JsonElement) -> JsonElement): String? = when {
+        text.firstOrNull { !it.isWhitespace() } == '[' -> rewrittenList(text, through)
+        fits(text) -> parsed(text)?.let { through(it).toString() }
+        else -> leftOut()
+    }
+
+    private fun rewrittenList(text: String, through: (JsonElement) -> JsonElement): String? {
         val out = StringBuilder(text.length).append('[')
-        for (range in elements) {
-            val element = text.substring(range)
-            if (!fits(element)) { leftOut(); continue }
-            val list = through(JsonArray(listOf(parsed(element) ?: return null))).toString()
-            if (list.length <= "[]".length) continue
-            if (out.length > 1) out.append(',')
-            out.append(list, 1, list.length - 1)
+        var from = text.indexOf('[') + 1
+        var first = true
+        var end = -1
+        scan(text) { i, c, depth ->
+            if (end >= 0 || (depth == 0 && c != ']')) return null
+            if (depth == 0 || (depth == 1 && c == ',')) {
+                val element = text.substring(from, i)
+                if (!(depth == 0 && first && element.isBlank()) && !out.add(element, through)) return null
+                first = false
+                from = i + 1
+                if (depth == 0) end = i
+            }
         }
+        if (end < 0 || (end + 1 until text.length).any { !text[it].isWhitespace() }) return null
         return out.append(']').toString()
+    }
+
+    /** Appends what [through] makes of [element]; false when that isn't JSON. */
+    private fun StringBuilder.add(element: String, through: (JsonElement) -> JsonElement): Boolean {
+        if (!fits(element)) { leftOut(); return true }
+        val list = through(JsonArray(listOf(parsed(element) ?: return false))).toString()
+        if (list.length <= "[]".length) return true
+        if (length > 1) append(',')
+        append(list, 1, list.length - 1)
+        return true
     }
 
     /** [text], JSON written by [rewritten], as an answer carries it: written out as it is, and never parsed. */
@@ -57,23 +77,6 @@ object StoredJson {
         scan(text) { _, _, depth -> deepest = maxOf(deepest, depth) }
         return deepest <= MAX_DEPTH && HeapWeight.ofText(text, parsed = true) <= MAX_ELEMENT_HEAP_BYTES
     }
-
-    /** Where each element of the list [text] is; null when it isn't one list and nothing after it. */
-    private fun elements(text: String): List<IntRange>? {
-        if (text.firstOrNull { !it.isWhitespace() } != '[') return null
-        val ranges = mutableListOf<IntRange>()
-        var from = text.indexOf('[') + 1
-        var end = -1
-        scan(text) { i, c, depth ->
-            if (end >= 0) return null
-            if (depth == 1 && c == ',') { ranges += from until i; from = i + 1 }
-            if (depth == 0) { if (c != ']') return null; ranges += from until i; end = i }
-        }
-        if (end < 0 || text.indexOfNonBlank(end + 1) >= 0) return null
-        return if (ranges.size == 1 && text.substring(ranges[0]).isBlank()) emptyList() else ranges
-    }
-
-    private fun String.indexOfNonBlank(from: Int): Int = (from until length).firstOrNull { !this[it].isWhitespace() } ?: -1
 
     /** Hands [each] every bracket and comma outside a string, with how deep the text is once past it. */
     private inline fun scan(text: String, each: (Int, Char, Int) -> Unit) {

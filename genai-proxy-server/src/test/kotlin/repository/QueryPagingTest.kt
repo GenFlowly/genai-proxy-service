@@ -77,6 +77,23 @@ class QueryPagingTest {
         assertEquals(listOf("m1" to 0, "m2" to 1), messages.map { it.messageId to it.sequence })
     }
 
+    @Test
+    fun `every page of messages is bounded by its rows too, whichever read asks for it`() = runTest {
+        twoPages(messageRow("m1", 0), messageRow("m2", 1))
+        val conversations = ConversationRepository(client, logger, mockk())
+
+        conversations.messagesToOpen("conv-1").toList()
+        conversations.getMessageIndex("conv-1")
+        conversations.getMessageIndex("conv-1", sizedFor = "CU-1")
+        conversations.forEachText("conv-1", "CU-1") {}
+        conversations.getTurnResponses("conv-1", "m1", "CU-1")
+        conversations.getLearnedFactsNaming("conv-1", "MEM#1", "CU-1")
+        every { client.query(capture(queries)) } returns QueryResponse.builder().items(messageRow("m1", 0)).build()
+        conversations.getMessagesPage("conv-1", null, 1_000_000, 1_000_000, {}) { it }
+
+        assertEquals(List(13) { 1000 }, queries.map { it.limit() })
+    }
+
     // ─── Instructions ─────────────────────────────────────────────────────────
 
     private val instructions = InstructionRepository(client, logger)
