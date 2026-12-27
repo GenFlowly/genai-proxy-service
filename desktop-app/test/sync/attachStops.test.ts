@@ -301,7 +301,7 @@ describe('"Sync this Mac" that stops halfway (UA-663, UA-666)', () => {
       expect(app.keys.addressesOf(TO, 'WIKI')).toEqual([API]);
     });
 
-    it("rows don't say when they came: one that stopped before they moved is over with the sign-out, and not before anybody is known", async () => {
+    it.each([['with the sign-out', LOCAL], ['with another account in use', signedIn(OTHER)]])("rows don't say when they came: one that stopped before they moved is over %s, and not before anybody is known", async (_when, next) => {
       const app = t.launch();
       const { attach } = t.sidecar;
       t.sidecar.attach = jest.fn(async (_from: string, _to: string): Promise<{ rows: number }> => { throw new UnsureError('ENGINE_STARTING'); });
@@ -309,10 +309,10 @@ describe('"Sync this Mac" that stops halfway (UA-663, UA-666)', () => {
       t.sidecar.attach = attach;
       t.who.identity = { mode: 'none' };
       expect([await app.attach.finish(true), app.attach.pending]).toEqual([false, true]);
-      t.who.identity = LOCAL;
-      expect([await app.attach.finish(false), app.attach.pending]).toEqual([false, false]);
-      t.who.identity = signedIn(TO);
       const before = all();
+      t.who.identity = next;
+      expect([await app.attach.finish(true), app.attach.pending, t.rows, all()]).toEqual([false, false, LATER.rows, before]);
+      t.who.identity = signedIn(TO);
       expect([await app.attach.finish(true), t.rows, all()]).toEqual([false, LATER.rows, before]);
     });
 
