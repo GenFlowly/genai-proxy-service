@@ -6,6 +6,7 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { AccountSession, EngineHost } from '../../src/engine/hostServer';
 import { jobFrom, localCodingPort, localMcpPort, vaultKeysPort } from '../../src/engine/ports';
+import type { LocalServerGate } from '../../src/runner/mcp-bridge/localApproval';
 import { answeringGate } from '../helpers/localServerGate';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 import type { ApiReply } from '../../src/runner/api';
@@ -24,6 +25,7 @@ describe('the coding and MCP ports on the host socket', () => {
   let host: EngineHost;
   let temp: ReturnType<typeof tempStore>;
   let jobs: LocalJobApi;
+  let asking: ReturnType<typeof answeringGate>;
   const token = newToken();
   const stopped: string[] = [];
   const active: boolean[] = [];
@@ -36,6 +38,7 @@ describe('the coding and MCP ports on the host socket', () => {
     socket = path.join(dir, 'host.sock');
     temp = tempStore();
     jobs = new LocalJobApi(temp.store);
+    asking = answeringGate();
     const secrets = new MemorySecrets();
     const server = temp.store.createLocalServer(LOCAL_PARTITION, { id: 'files', name: 'Files', command: '/bin/echo', args: [], secretNames: ['FILES_TOKEN'] });
     temp.store.setLocalServerTools(LOCAL_PARTITION, server.id, [{ name: 'read', description: 'Reads a file' }]);
@@ -47,7 +50,7 @@ describe('the coding and MCP ports on the host socket', () => {
         store: temp.store,
         secrets,
         env: async () => ({ PATH: '/usr/bin:/bin' }),
-        gate: answeringGate().gate,
+        gate: { allow: (...given: Parameters<LocalServerGate['allow']>) => asking.gate.allow(...given) } as LocalServerGate,
         call: async (_server, env, tool, args) => {
           calls.push({ env, tool, args });
           return { content: [{ type: 'text', text: 'contents' }], isError: false };
@@ -270,6 +273,12 @@ describe('the coding and MCP ports on the host socket', () => {
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
     expect((await call('POST', '/mcp/servers/none/call', { tool: 'read' })).status).toBe(404);
     expect((await call('POST', '/mcp/servers/files/call', { tool: 1 })).status).toBe(400);
+  });
+
+  it('the person is asked in the name of the agent that calls, when the sidecar gives it', async () => {
+    asking = answeringGate(null);
+    for (const agentName of ['Site fixer', { evil: true }, undefined]) await call('POST', '/mcp/servers/files/call', { tool: 'read', agentName });
+    expect(asking.asked.map((request) => request.by)).toEqual([{ agentName: 'Site fixer', stepName: null }, undefined, undefined]);
   });
 
   it('hands a crash report envelope to the reporter as it came, and refuses one too large (UA-627)', async () => {

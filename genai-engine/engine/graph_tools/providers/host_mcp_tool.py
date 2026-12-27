@@ -36,7 +36,8 @@ class HostMcpTool(GraphTool):
         if host is None:
             return ToolResult(content=f"'{self.name}' runs on the Mac app, which isn't connected.")
         try:
-            result = await host.call(self.server_id, self.remote_name, args or {}, timeout=self.timeout)
+            result = await host.call(self.server_id, self.remote_name, args or {}, timeout=self.timeout,
+                                     agent=context.runtime.get("agent_name"))
         except Exception as e:
             logger.warning("HostMcpTool %s: the call failed (%s)", self.name, type(e).__name__)
             return ToolResult(content=f"'{self.name}' failed to reach its server. Try again, or answer "

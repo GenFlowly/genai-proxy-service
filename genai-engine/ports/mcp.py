@@ -12,5 +12,7 @@ class McpPort(Protocol):
         """[{"id", "name", "tools": [{"name", "description", "inputSchema"}]}] for the
         partition (the context's when None)."""
 
-    async def call(self, server_id: str, tool: str, arguments: dict, *, timeout: float = 60.0) -> dict:
-        """The tool's result: {"content": [...], "isError": bool, ...} as MCP returns it."""
+    async def call(self, server_id: str, tool: str, arguments: dict, *, timeout: float = 60.0,
+                   agent: str | None = None) -> dict:
+        """The tool's result: {"content": [...], "isError": bool, ...} as MCP returns it.
+        `agent` is the name of the agent that calls, which the person is told when the host asks them."""

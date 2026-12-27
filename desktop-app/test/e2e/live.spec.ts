@@ -7,7 +7,7 @@ import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { fixturePath } from '../fake-cli/fakeCli';
-import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, runnerState, screenshotOnFailure, sentBearer, tickedMenuItems, windowTitled } from './app';
+import { clickMenuItem, FAKE_CLAUDE_CODE_ENV, launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, menuLabels, pressRun, runnerState, screenshotOnFailure, sentBearer, tickedMenuItems, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 /** The Open items of the page menus, in their order (UA-562). */
@@ -455,7 +455,7 @@ routes:
     await dialog.locator('input[name=level][value=edit]').check();
     await dialog.locator('input[name=remember][value=run]').check();
     await keepScreenshot(dialog, 'build-run-dialog');
-    await dialog.getByRole('button', { name: 'Run' }).click();
+    await pressRun(dialog);
     await keepScreenshot(page(), 'build-chat-coding-step-running');
 
     // The new chat's address comes with the end of its first reply.

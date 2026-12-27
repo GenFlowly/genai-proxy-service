@@ -180,12 +180,14 @@ function setup(jobs: Job[], behaviour: Parameters<typeof fakeAdapter>[0] = {}, a
       folderAsks.push(request);
       return answers.folder === undefined ? repo : answers.folder;
     }),
-    approve: jest.fn(async (request: ApprovalRequest, _signal?: AbortSignal): Promise<Approval | null> => {
+    approve: jest.fn(async (request: ApprovalRequest, _signal?: AbortSignal, shown?: () => void): Promise<Approval | null> => {
+      shown?.();
       approvals.push(request);
       return answers.approval === undefined ? { level: 'edit' as const, remember: 'run' as const, servers: [] } : answers.approval;
     }),
-    allowPath: jest.fn((request: PathRequest, _signal: AbortSignal): Promise<'allow' | 'deny' | null> => {
+    allowPath: jest.fn((request: PathRequest, _signal: AbortSignal, shown?: () => void): Promise<'allow' | 'deny' | null> => {
       pathAsks.push(request);
+      shown?.();
       return answers.path === 'hang' ? new Promise(() => undefined) : Promise.resolve(answers.path === undefined ? 'deny' : answers.path);
     }),
   };
@@ -288,6 +290,26 @@ describe("the run's instructions (UA-547)", () => {
       expect(secondReview.instructions).toBeUndefined();
       expect(log).toHaveBeenCalledWith('instructions written', { jobId: 'job_1', instructionId: 'ins-1', version: '3', characters: text.length });
       expect(JSON.stringify(log.mock.calls)).not.toContain('Cite sources');
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('is in the run dialog as the run gets it, whichever way the job came and whatever it says of itself, and only then', async () => {
+    const text = 'Be brief.\n\nCite sources.';
+    const odd = (instructions: unknown) => instructions as Job['instructions'];
+    const cases: [Job['instructions'], ApprovalRequest['instruction']][] = [
+      [{ id: 'ins-1', name: 'Reviewer', version: '3', text }, { name: 'Reviewer', text }],
+      // As our server sends it, with no name.
+      [{ id: 'ins-1', version: '3', text }, { name: null, text }], [{ id: 'ins-1', name: ' ', version: '3', text }, { name: null, text }], [odd({ text, name: 7 }), { name: null, text }],
+      [{ id: 'ins-1', name: 'Reviewer', version: '3', text: ' \n' }, undefined], [odd({ id: 'ins-1', text: 7 }), undefined], [null, undefined], [undefined, undefined],
+    ];
+    const t = setup(cases.map(([instructions], i) => job({ jobId: `job_${i}`, instructions, preferences: null })));
+    try {
+      t.loop.start();
+      await until(() => t.finished.length === cases.length);
+      expect(t.approvals.map((request) => request.instruction)).toEqual(cases.map(([, shown]) => shown));
+      expect(t.starts.map((start) => start.instructions?.text)).toEqual(cases.map(([, shown]) => shown?.text));
     } finally {
       t.cleanup();
     }
@@ -567,7 +589,7 @@ describe('JobLoop', () => {
       expect(t.starts[0].level).toBe('read');
     });
 
-    it('with none it asks, naming the agent, step, coding agent and folder, and suggesting Edit files', async () => {
+    it('with none it asks, naming the agent, step, coding agent and folder, with the whole prompt, and suggesting Read only', async () => {
       const t = setup([job({ preferences: { level: null, source: 'none', conversationId: 'C1', projectId: 'P1' }, prompt: 'x'.repeat(600) })],
         {}, { approval: { level: 'edit_and_run', remember: 'run', servers: [] } });
       cleanup = t.cleanup;
@@ -575,7 +597,7 @@ describe('JobLoop', () => {
       await until(() => t.finished.length === 1);
       expect(t.approvals[0]).toEqual({
         agentName: 'Site fixer', stepName: 'Fix the build', cli: 'Fake Code', folder: t.repo,
-        prompt: `${'x'.repeat(400)}…`, levels: ['read', 'edit', 'edit_and_run'], suggested: 'read', remember: ['chat', 'project', 'run'],
+        prompt: 'x'.repeat(600), levels: ['read', 'edit', 'edit_and_run'], suggested: 'read', remember: ['chat', 'project', 'run'],
         servers: [],
       });
       expect(t.starts[0].level).toBe('edit_and_run');
@@ -996,6 +1018,8 @@ describe('JobLoop', () => {
         return { ...t, mcp, home, profile, elsewhere, cleanup: () => { done(); fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(elsewhere, { recursive: true, force: true }); } };
       }
       const ask = (toolName: string, input: Record<string, unknown>) => ({ toolName, input, toolUseId: `toolu_${toolName}` });
+      /** Whose question it is, as the job says. */
+      const BY = { agentName: 'Site fixer', stepName: 'Fix the build' };
 
       it("refuses the app's own data and saved credentials outright, at every level, however the path is spelled", async () => {
         for (const level of ['read', 'edit'] as const) {
@@ -1038,7 +1062,7 @@ describe('JobLoop', () => {
         await until(() => t.starts.length === 1);
         const target = path.join(t.elsewhere, 'notes.txt');
         expect(await t.mcp.handlers[0](ask('Read', { file_path: target }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
-        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Read', access: 'read', path: target, folder: t.repo }]);
+        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Read', access: 'read', path: target, folder: t.repo, by: BY }]);
         t.dialogs.allowPath.mockResolvedValueOnce('allow');
         expect(await t.mcp.handlers[0](ask('Glob', { pattern: '*.md', path: t.elsewhere }))).toEqual({ behavior: 'allow' });
         expect(t.dialogs.allowPath.mock.calls[1][0]).toMatchObject({ tool: 'Glob', access: 'read', path: t.elsewhere });
@@ -1060,7 +1084,7 @@ describe('JobLoop', () => {
         expect(await handle(ask('Write', { file_path: linked('approvals.json', path.join(t.profile, 'mcp-server-approvals.json')), content: '{}' }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.app });
         expect(await handle(ask('Write', { file_path: linked('hook', '.git/hooks/pre-push') }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.workspace });
         expect(await handle(ask('Write', { file_path: linked('away.txt', path.join(t.elsewhere, 'missing.txt')) }))).toEqual({ behavior: 'deny', message: PATH_REFUSALS.outside });
-        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'missing.txt'), folder: t.repo }]);
+        expect(t.pathAsks).toEqual([{ cli: 'Fake Code', tool: 'Write', access: 'write', path: path.join(t.elsewhere, 'missing.txt'), folder: t.repo, by: BY }]);
         expect(t.questions).toEqual([]);
         const writing = handle(ask('Write', { file_path: path.join(t.repo, 'notes.md') }));
         await until(() => t.questions.length === 1);
@@ -1449,7 +1473,10 @@ describe('a level saved in the account, not chosen on this Mac (UA-689)', () => 
   it('a run dialog nobody answers in time ends the job with a code that says to open the run on this Mac, and the next job is taken', async () => {
     const t = withRecord([synced('edit'), synced('read', { jobId: 'job_2', preferences: { ...synced('read').preferences!, mcpServers: [] } })], {}, { approvalAskMs: 150 });
     cleanup = t.cleanup;
-    t.dialogs.approve.mockImplementationOnce((_request: ApprovalRequest, signal?: AbortSignal) => new Promise<Approval | null>((resolve) => signal?.addEventListener('abort', () => resolve(null))));
+    t.dialogs.approve.mockImplementationOnce((_request: ApprovalRequest, signal?: AbortSignal, shown?: () => void) => new Promise<Approval | null>((resolve) => {
+      shown?.();
+      signal?.addEventListener('abort', () => resolve(null));
+    }));
     t.loop.start();
     await until(() => t.failed.length === 1 && t.finished.length === 1);
     expect(t.failed[0]).toEqual({ jobId: 'job_1', code: APPROVAL_NEEDED_CODE, params: {} });

@@ -30,6 +30,8 @@ import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
+import { afterPull, afterSidecarSync, type KeptHere } from './forgetting';
+import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { LOCAL_LEVELS_FILE, LocalLevels } from '../runner/localLevels';
 import { serverCall, serverGet } from '../facade/forward';
@@ -594,10 +596,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     refused: (user, code) => void sendNotice(mainWindow?.webContents ?? null, { code, params: { account: user.name } }, config.appOrigins),
     log: (event, fields) => log.write(event, fields),
   });
+  // What a connector's server reads in its log: the app and its version, nothing of the person or this Mac.
+  const userAgent = `UnbiaseCode/${app.getVersion()}`;
   // An unpackaged app under test may reach a fake MCP server over http on this Mac's loopback; anything else is https only.
-  const remote: RemoteOptions = { allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
-  // An OpenAPI spec and its operations are fetched with Node's fetch, which hands a redirect back for the safe client to check.
-  const specFetch: FetchDeps = { fetch: (url, init) => fetch(url, init) };
+  const remote: RemoteOptions = { userAgent, allowLoopbackHttp: !app.isPackaged && process.env.GENFLOWLY_TEST_MCP_HTTP === '1' };
+  // An OpenAPI spec and its operations: over connections to the addresses that were checked, a redirect handed back for the safe client to check.
+  const specFetch: FetchDeps = { userAgent };
   // The Mac's own jobs (UA-452): the orchestrator queues them here, the loop takes them from here; a job a crash cut off is closed first.
   const localJobs = new LocalJobApi(store, { log: (event, fields) => log.write(event, fields ?? {}), connectors: heldConnectors, items });
   localJobs.recover();
@@ -616,7 +620,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   /** The connectors a job's MCP host calls, the partition's read afresh (the engine's while it runs). */
   const heldFor = async (partition: string) => {
     await items.load(partition);
-    return { held: heldConnectors, partition, remote, fetch: specFetch };
+    return { held: heldConnectors, partition, remote, addressGate, fetch: specFetch };
   };
   const workspaces = new Workspaces(path.join(app.getPath('userData'), 'workspaces.json'));
   const dialogs = new ElectronJobDialogs(presence, !app.isPackaged ? process.env.GENFLOWLY_TEST_FOLDER : undefined);
@@ -628,7 +632,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const serverApprovals = new LocalServerApprovals(path.join(app.getPath('userData'), LOCAL_SERVER_APPROVALS_FILE));
   const localServerGate = new LocalServerGate({
     approvals: serverApprovals,
-    ask: (request, signal) => dialogs.approveLocalServer(request, signal),
+    ask: (request, signal, shown) => dialogs.approveLocalServer(request, signal, shown),
+    log: (event, fields) => log.write(event, fields ?? {}),
+    attended,
+    ...(dialogMs && { askMs: dialogMs }),
+  });
+  // A connector's address may come from the account too; one that leads to a private address is reached only once the person allowed it here (UA-801).
+  const addressApprovals = new ConnectorAddressApprovals(path.join(app.getPath('userData'), CONNECTOR_ADDRESS_APPROVALS_FILE));
+  const addressGate = new ConnectorAddressGate({
+    approvals: addressApprovals,
+    ask: (request, signal, shown) => dialogs.approveConnectorAddress(request, signal, shown),
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
     ...(dialogMs && { askMs: dialogMs }),
@@ -647,14 +660,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     userAgent: desktopMarker(app.getVersion(), runnerId),
     fetch: (url, init) => net.fetch(url, init),
   });
+  const kept: KeptHere = { keys, secrets, servers: localServerGate, addresses: addressGate };
   const sync = startSync(config, identityService, syncClient, log, store, {
     device: () => device,
     holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
-    // A server removed in the account is no longer allowed here either (UA-681).
-    forgetSecrets: async (serverId, names) => {
-      for (const name of names) await secrets.delete(serverId, name);
-      serverApprovals.forget(serverId);
-    },
+    ...afterPull(kept, store),
     keys,
     vendorKeys: attachableVendorKeys(vault),
   });
@@ -741,6 +751,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       env: cliEnv(await loginShellPath(), []),
       gate: localServerGate,
       signal: ended,
+      by: { agentName: job.settings.agentName ?? null, stepName: job.settings.stepName ?? null, folder: run.folder },
       log: (event, fields) => log.write(event, fields),
     }),
   });
@@ -790,6 +801,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     connectors: heldConnectors,
     serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
     localServerGate,
+    addressGate,
     powerSave: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) },
     online: () => net.isOnline(),
     log: (event, fields) => log.write(event, fields),
@@ -843,16 +855,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       log: (event, fields) => log.write(event, fields),
     });
     const uploadKeys = (partition: string) => uploader.upload(partition).catch((error: Error) => log.write('connector keys not uploaded', { message: error.message.slice(0, 200) }));
-    sidecarSync.onKeys(({ account, removedKeys, removedServers }) => {
-      void (async () => {
-        for (const ref of removedKeys) if (!BUILT_IN_TOOL_TYPES.has(ref) && keys.has(ref)) await keys.delete(ref);
-        for (const server of removedServers) {
-          for (const name of server.secretNames) await secrets.delete(server.id, name);
-          serverApprovals.forget(server.id);
-        }
+    sidecarSync.onKeys((posted) => {
+      void afterSidecarSync(posted, kept, engine.items, (account) => {
         uploader.forget(account);
-        await uploadKeys(account);
-      })();
+        return uploadKeys(account);
+      }).catch((error: Error) => log.write('sync cleanup failed', { message: error.message.slice(0, 200) }));
     });
     keysChanged = () => {
       const identity = identityService.state;
@@ -923,6 +930,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       endJob: () => jobs.quit(),
       importRunning: () => importJob.active,
       cancelImport: () => importJob.cancel(),
+      leaving: (is) => {
+        if (is) dialogs.leave();
+        else if (!quitRequested) dialogs.stay();
+      },
     },
     log: (event, fields) => log.write(event, fields),
     firstCheckMs,
@@ -957,7 +968,19 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     askSecret: (request) => dialogs.askSecret(request, 'Cancel'),
     confirm: (request) => dialogs.confirm(request),
     test: async (server) => testLocalServer(server, { secrets, env: cliEnv(await loginShellPath(), []), gate: localServerGate, report: (id, tools) => lists.reportLocalTools(id, tools) }),
-    approvals: serverApprovals,
+    approvals: { list: () => serverApprovals.list(), forget: (serverId) => localServerGate.forget(serverId), prune: (existing) => localServerGate.prune(existing) },
+    addresses: {
+      list: () => addressApprovals.list(partitionOf(identityService.state) ?? LOCAL_PARTITION),
+      forget: (connectorId) => addressGate.forget(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId),
+      forgetPartition: (partition) => addressGate.forgetPartition(partition),
+    },
+    denials: {
+      list: () => [
+        ...localServerGate.denials().map(({ serverId, until }) => ({ kind: 'local' as const, id: serverId, until })),
+        ...addressGate.denials(partitionOf(identityService.state) ?? LOCAL_PARTITION).map(({ connectorId, until }) => ({ kind: 'mcp' as const, id: connectorId, until })),
+      ],
+      askAgain: (kind, id) => (kind === 'local' ? localServerGate.askAgain(id) : addressGate.askAgain(partitionOf(identityService.state) ?? LOCAL_PARTITION, id)),
+    },
     workspaces,
     chooseFolder: (workspace) => dialogs.chooseFolder({ workspace, stepName: null }),
     pickFolder: () => dialogs.pickFolder(mainWindow),
@@ -1137,7 +1160,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     event.preventDefault();
     const hadJob = jobs.running !== null;
     // The coding agent is ended and its job reported as stopped before the app goes; the indexer's pass stops at its batch and the worker closes.
-    void (hadJob ? jobs.quit() : Promise.resolve()).finally(async () => {
+    const ended = jobs.quit();
+    // After the job's own end, which is what its open dialog then reports.
+    dialogs.leave();
+    void ended.finally(async () => {
       runner.stop();
       sync.stop();
       identityService.stop();
@@ -1221,7 +1247,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     device,
     keys,
     localSecrets: secrets,
-    forgetApproval: (serverId) => void serverApprovals.forget(serverId),
+    forgetApproval: (serverId) => void localServerGate.forget(serverId),
+    addressGate,
     server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     remote,
     fetch: specFetch,
@@ -1387,7 +1414,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { APP_ORIGINS } from '../../src/main/config';
-import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
+import { launchApp, LaunchedApp, LIVE, LIVE_PROFILE_DIR, pressRun, runnerState, screenshotOnFailure, sentBearer, windowTitled } from './app';
 
 const WEB = APP_ORIGINS.local[0];
 const API = new URL(process.env.E2E_API_ORIGIN ?? 'http://localhost:8083').origin;
@@ -242,7 +242,7 @@ routes:
     await tick.check();
     await dialog.locator('input[name=remember][value=run]').check();
     await keepScreenshot(dialog, '16-run-dialog-with-server');
-    await dialog.getByRole('button', { name: 'Run' }).click();
+    await pressRun(dialog);
 
     await expect(page()).toHaveURL(new RegExp(`^${WEB}/build/[^/?#]+$`), { timeout: 300_000 });
     const id = decodeURIComponent(new URL(page().url()).pathname.split('/')[2]);

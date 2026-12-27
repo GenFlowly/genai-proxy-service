@@ -6,6 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from graph import messages
+from graph.agent_names import AGENT_NAME_KEY
 from graph.nodes.llm_node import _render_template, _route_output, _trace_entry
 from graph.state import RetrievalState
 
@@ -17,9 +18,10 @@ DEFAULT_TIME_LIMIT_MINUTES = 30
 MAX_TIME_LIMIT_MINUTES = 60
 MAX_FILES_IN_ACTIVITY = 50
 RESPONSE_EXCERPT_CHARS = 1500
-# Run-time keys on a Coding agent step's config: its own name and its agent's, for the Mac app's dialogs.
+# Run-time key on a Coding agent step's config: its own name, for the Mac app's dialogs.
 STEP_NAME_KEY = "_step_name"
-AGENT_NAME_KEY = "_agent_name"
+# The steps that call tools, whose Mac-run servers the person allows in the agent's name.
+_TOOL_STEPS = frozenset({"TOOL_EXECUTOR", "FOR_EACH", "LOOP"})
 # The last Coding agent step's whole answer: the run's reply when no step wrote generated_response,
 # as a Code agent's turn is answered by its coding agent.
 CODING_REPLY_KEY = "coding_reply"
@@ -27,7 +29,7 @@ CODING_REPLY_KEY = "coding_reply"
 # Codes the Mac app's runner fails a job with; any other becomes CODING_AGENT_FAILED.
 RUNNER_CODES = frozenset({
     "CODING_AGENT_CLI_MISSING", "CODING_AGENT_CLI_SIGNED_OUT", "CODING_AGENT_NOT_APPROVED",
-    "CODING_AGENT_APPROVAL_NEEDED", "CODING_AGENT_WORKSPACE_MISSING", "CODING_AGENT_WORKSPACE_REFUSED", "CODING_AGENT_DISCONNECTED", "CODING_AGENT_FAILED",
+    "CODING_AGENT_APPROVAL_NEEDED", "CODING_AGENT_PROMPT_TOO_LONG", "CODING_AGENT_WORKSPACE_MISSING", "CODING_AGENT_WORKSPACE_REFUSED", "CODING_AGENT_DISCONNECTED", "CODING_AGENT_FAILED",
     "CODING_AGENT_MODEL_UNKNOWN", "CODING_AGENT_UNSUPPORTED_VERSION", "CODING_AGENT_STOPPED",
 })
 
@@ -52,12 +54,14 @@ def job_id_for(run_id: str, node_id: str, run_number: int) -> str:
 
 
 def attach_names(graph_record: dict, node_type_map: dict, node_name_map: dict, node_configs: dict) -> None:
-    """Puts each Coding agent step's name and its agent's on its run config, so the job
-    can tell the person which step asks to run."""
+    """Puts the agent's name on the run config of each step that can ask something of the
+    Mac, and a Coding agent step's own beside it, so its dialogs can say who asks."""
     agent_name = (graph_record or {}).get("name")
     for node, node_type in node_type_map.items():
         if node_type == "CODING_AGENT":
             node_configs[node] = {**(node_configs.get(node) or {}), STEP_NAME_KEY: node_name_map.get(node), AGENT_NAME_KEY: agent_name}
+        elif node_type in _TOOL_STEPS and agent_name:
+            node_configs[node] = {**(node_configs.get(node) or {}), AGENT_NAME_KEY: agent_name}
 
 
 def coding_agent(node_id: Optional[str] = None):

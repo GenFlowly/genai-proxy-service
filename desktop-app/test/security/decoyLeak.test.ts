@@ -136,7 +136,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     gateway = new VendorGateway({
       key: (namespace, partition, name) => keys.get(namespace, partition, name),
       connector: async (_partition, id) => (id === 'notion'
-        ? { base: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}/mcp`), origins: [`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`], headers: { 'x-mcp-auth': connectorSet.key }, credentials: { api_key: connectorSet.key } }
+        ? { base: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}/mcp`), origins: [`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`], headers: { 'x-mcp-auth': connectorSet.key }, credentials: { api_key: connectorSet.key }, reach: async () => ['127.0.0.1'] }
         : null),
       log,
       bases: { ...vendorBases({}, false), openai: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`) },

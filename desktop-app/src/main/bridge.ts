@@ -9,6 +9,7 @@ import type { SignOutEffects } from './identity';
 import type { AgentDataService } from '../agent-data/service';
 import type { LogFields } from '../runner/log';
 import type { LocalServer } from '../runner/mcpServers';
+import type { ListedAddress } from '../runner/mcp-bridge/addressApproval';
 import type { ListedApproval } from '../runner/mcp-bridge/localApproval';
 import type { TestOutcome } from '../runner/mcp-bridge/localServer';
 import type { SecretNames } from '../runner/secrets';
@@ -18,6 +19,7 @@ import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader
 import type { InstalledModel } from '../models/types';
 import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
 import type { ConfirmRequest } from './jobDialogs';
+import { named } from './page';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
@@ -34,6 +36,10 @@ export const BRIDGE_CHANNELS = {
   testLocalServer: 'unbiase:test-local-server',
   localServerApprovals: 'unbiase:local-server-approvals',
   forgetLocalServerApproval: 'unbiase:forget-local-server-approval',
+  connectorAddressApprovals: 'unbiase:connector-address-approvals',
+  agentDenials: 'unbiase:agent-denials',
+  askAgain: 'unbiase:ask-again',
+  forgetConnectorAddressApproval: 'unbiase:forget-connector-address-approval',
   folders: 'unbiase:folders',
   changeFolder: 'unbiase:change-folder',
   forgetFolder: 'unbiase:forget-folder',
@@ -166,6 +172,13 @@ export interface SyncBridge {
   partitions(): PartitionInfo[] | Promise<PartitionInfo[]>;
 }
 
+/** A local server or an MCP connector no agent may use until then, since the person chose Deny for one. */
+export interface AgentDenial {
+  kind: 'local' | 'mcp';
+  id: string;
+  until: Date;
+}
+
 export interface SettingsBridgeDeps {
   /** The account's local servers, from our app. */
   localServers(): Promise<LocalServer[]>;
@@ -180,7 +193,11 @@ export interface SettingsBridgeDeps {
   confirm(request: ConfirmRequest): Promise<boolean>;
   test(server: LocalServer): Promise<TestOutcome>;
   /** The local servers' definitions the person allowed always on this Mac (UA-681), which Settings lists and can take back. */
-  approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): string[] };
+  approvals?: { list(): ListedApproval[]; forget(serverId: string): boolean; prune(existing: ReadonlySet<string>): void };
+  /** The private addresses the person always allows connectors to reach from this Mac (UA-801), of whoever the app is now; `forgetPartition` when an account's data goes. */
+  addresses?: { list(): ListedAddress[]; forget(connectorId: string): boolean; forgetPartition(partition: string): void };
+  /** The local servers and connectors the person chose Deny for when an agent wanted one: refused unasked `until` then, or until they are asked again. */
+  denials?: { list(): AgentDenial[]; askAgain(kind: AgentDenial['kind'], id: string): boolean };
   workspaces: Workspaces;
   /** The Mac's folder picker for a workspace; null when the person cancels. */
   chooseFolder(workspace: string): Promise<string | null>;
@@ -330,6 +347,9 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     deps.log(yes ? `${event} confirmed` : `${event} not confirmed`, fields);
     if (!yes) throw new Error(NOT_CONFIRMED);
   };
+  const pruneServerApprovals = async (): Promise<void> => {
+    if (deps.approvals) deps.approvals.prune(new Set((await deps.localServers()).map((server) => server.id)));
+  };
 
   return {
     localSecrets: async () => {
@@ -357,8 +377,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     forgetLocalSecret: async (serverId, secretName) => {
       const { server, name } = await secretOf(serverId, secretName);
       await confirmed({
-        title: `Remove ${name} from this Mac?`,
-        message: `${name}, a secret of the local MCP server ${server.name}, is deleted from this Mac's Keychain. The server won't start until it is set again.`,
+        title: `Remove ${named(name)} from this Mac?`,
+        message: `${named(name)}, a secret of the local MCP server ${named(server.name)}, is deleted from this Mac's Keychain. The server won't start until it is set again.`,
         action: 'Remove',
       }, 'mcp secret removal', { server: server.id, name });
       await deps.secrets.delete(server.id, name);
@@ -375,14 +395,28 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     // What is allowed always is only ever a server the account still has: the rest is forgotten as it is listed.
     localServerApprovals: async () => {
       if (!deps.approvals) return [];
-      const servers = await deps.localServers();
-      deps.approvals.prune(new Set(servers.map((server) => server.id)));
+      await pruneServerApprovals();
       return deps.approvals.list();
     },
     forgetLocalServerApproval: async (serverId) => {
       if (typeof serverId !== 'string' || !serverId || serverId.length > MAX_ID) throw new Error('Not a local server.');
       const forgotten = deps.approvals?.forget(serverId) ?? false;
       deps.log('local server approval removed', { server: serverId, forgotten });
+      return forgotten;
+    },
+    connectorAddressApprovals: async () => deps.addresses?.list() ?? [],
+    agentDenials: async () => (deps.denials?.list() ?? []).map(({ kind, id, until }) => ({ kind, id, until: until.toISOString() })),
+    askAgain: async (kind, given) => {
+      if (kind !== 'local' && kind !== 'mcp') throw new Error('Not a kind of connector.');
+      const id = idArg(given, 'a connector');
+      const dropped = deps.denials?.askAgain(kind, id) ?? false;
+      deps.log('denial taken back', { kind, connector: id, dropped });
+      return dropped;
+    },
+    forgetConnectorAddressApproval: async (connectorId) => {
+      const id = idArg(connectorId, 'a connector');
+      const forgotten = deps.addresses?.forget(id) ?? false;
+      deps.log('connector address approval removed', { connector: id, forgotten });
       return forgotten;
     },
     folders: async () => deps.workspaces.list().map((w) => ({ ...w, exists: deps.folderExists(w.folder) })),
@@ -442,7 +476,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     deleteNote: async (file) => {
       if (typeof file !== 'string' || !file || file.length > MAX_PATH) throw new Error('Not a note.');
       await confirmed({
-        title: `Delete ${path.basename(file)}?`,
+        title: `Delete ${named(path.basename(file))}?`,
         message: 'This note is deleted from the agent data folder on this Mac. Coding runs in its folder no longer get it.',
         details: [file],
         action: 'Delete',
@@ -481,8 +515,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (proposal) {
         const server = (await deps.localServers()).find((s) => s.id === serverArg);
         await confirmed({
-          title: `Keep ${proposal.name}'s values as secrets on this Mac?`,
-          message: `The values of these variables in ${proposal.sourcePath} are copied into this Mac's Keychain as secrets of the local MCP server ${server?.name ?? serverArg}, and are given to it when it starts. They never leave this Mac.`,
+          title: `Keep ${named(proposal.name)}'s values as secrets on this Mac?`,
+          message: `The values of these variables in ${proposal.sourcePath} are copied into this Mac's Keychain as secrets of the local MCP server ${named(server?.name ?? serverArg)}, and are given to it when it starts. They never leave this Mac.`,
           details: proposal.envKeys,
           action: 'Keep them',
         }, 'proposal secrets adoption', { proposal: proposalArg, server: serverArg, secrets: proposal.envKeys.length });
@@ -549,7 +583,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (!deps.models) throw new Error('Not a model.');
       deps.log('model remove asked', { model });
       await confirmed({
-        title: `Remove the model ${model}?`,
+        title: `Remove the model ${named(model)}?`,
         message: 'Its files are deleted from this Mac. Search that uses it stops until it is downloaded again.',
         action: 'Remove',
       }, 'model removal', { model });
@@ -573,7 +607,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const keys = identity.mode === 'signedIn' || identity.mode === 'cached' ? deps.identity.keysOnSignOut?.() ?? 0 : 0;
       if (keys > 0) {
         await confirmed({
-          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.name : 'the account'}?`,
+          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? named(identity.user.name) : 'the account'}?`,
           message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. The account's data on this Mac stays.`,
           action: 'Sign Out',
         }, 'sign-out', { keys });
@@ -597,12 +631,14 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (partition) {
         const { counts } = partition;
         await confirmed({
-          title: `Remove ${partition.displayName ?? 'this account'}'s data from this Mac?`,
+          title: `Remove ${partition.displayName ? named(partition.displayName) : 'this account'}'s data from this Mac?`,
           message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
           action: 'Remove',
         }, 'account data removal', { account: id });
       }
       await deps.sync.removeAccountData(id);
+      deps.addresses?.forgetPartition(id);
+      await pruneServerApprovals().catch(() => undefined);
     },
     partitions: async () => deps.sync.partitions(),
     searchStatus: async () => search().status(),
@@ -758,6 +794,10 @@ export const CALL_ROUTES: Partial<Record<BridgeCall, readonly string[]>> = {
   testLocalServer: [SETTINGS_ROUTE],
   forgetLocalServerApproval: [SETTINGS_ROUTE],
   localServerApprovals: [SETTINGS_ROUTE],
+  forgetConnectorAddressApproval: [SETTINGS_ROUTE],
+  connectorAddressApprovals: [SETTINGS_ROUTE],
+  agentDenials: [SETTINGS_ROUTE],
+  askAgain: [SETTINGS_ROUTE],
   changeFolder: [SETTINGS_ROUTE],
   forgetFolder: [SETTINGS_ROUTE],
   chooseFolder: [AGENT_EDITOR_ROUTE],

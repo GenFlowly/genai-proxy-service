@@ -14,6 +14,7 @@ import run_events
 import runs
 from activity import recorder as activity_recorder
 from graph import dynamic_graph, node_types
+from graph.agent_names import AGENT_NAME_KEY, agent_name_of
 from graph.nodes import coding_agent
 
 NODE = "NODCODER001"
@@ -102,9 +103,21 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
         coding_agent.attach_names({"name": "Site fixer"}, {NODE: "CODING_AGENT", "NODLLM": "LLM"},
                                   {NODE: "Fix the build", "NODLLM": "Plan"}, configs)
         self.assertNotIn(coding_agent.STEP_NAME_KEY, configs["NODLLM"])
+        self.assertIsNone(agent_name_of({"NODLLM": configs["NODLLM"]}))
         await self._run(_state(node_configs=configs))
         settings = self.create.await_args.args[4]
         self.assertEqual((settings["stepName"], settings["agentName"]), ("Fix the build", "Site fixer"))
+
+    async def test_a_step_that_calls_tools_carries_its_agents_name_and_a_run_without_an_agent_none(self):
+        types = {"NODT": "TOOL_EXECUTOR", "NODE": "FOR_EACH", "NODLOOP": "LOOP", "NODLLM": "LLM"}
+        for node in ("NODT", "NODE", "NODLOOP"):
+            configs = {"NODLLM": {"tools": []}, node: {"tools": ["web_search"]}}
+            coding_agent.attach_names({"name": "Site fixer"}, {node: types[node], "NODLLM": "LLM"}, {}, configs)
+            self.assertEqual(configs, {"NODLLM": {"tools": []}, node: {"tools": ["web_search"], AGENT_NAME_KEY: "Site fixer"}})
+            self.assertEqual(agent_name_of(configs), "Site fixer")
+        configs = {"NODT": {}}
+        coding_agent.attach_names({}, {"NODT": "TOOL_EXECUTOR"}, {}, configs)
+        self.assertEqual((configs, agent_name_of(configs), agent_name_of(None)), ({"NODT": {}}, None, None))
 
     async def test_the_job_is_keyed_by_the_chat_turn_step_and_pass(self):
         await self._run(_state(turn_id="msg_1"))
@@ -165,6 +178,7 @@ class NodeTest(unittest.IsolatedAsyncioTestCase):
              "CODING_AGENT_UNSUPPORTED_VERSION", {"agent": "Claude Code", "version": "3.0.0"}),
             ({"status": "failed", "code": "CODING_AGENT_STOPPED"}, "CODING_AGENT_STOPPED", {}),
             ({"status": "failed", "code": "CODING_AGENT_APPROVAL_NEEDED"}, "CODING_AGENT_APPROVAL_NEEDED", {}),
+            ({"status": "failed", "code": "CODING_AGENT_PROMPT_TOO_LONG"}, "CODING_AGENT_PROMPT_TOO_LONG", {}),
             ({"status": "failed", "code": "SOMETHING_ELSE"}, "CODING_AGENT_FAILED", {}),
             ({"status": "timeout"}, "CODING_AGENT_TIME_LIMIT", {"minutes": "20"}),
             (None, "CODING_AGENT_FAILED", {}),

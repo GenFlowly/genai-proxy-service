@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
-import { clickMenuItem, closeApp, launchApp, LaunchedApp, screenshot, screenshotOnFailure, screenshotsDir, windowPresence, windowTitled } from './app';
+import { clickMenuItem, closeApp, launchApp, LaunchedApp, pressRun, screenshot, screenshotOnFailure, screenshotsDir, windowPresence, windowTitled } from './app';
 import {
   contractProblems, facadeCalls, facadeP95, firstFrameMs, hasWebBuild, identityOf, launchLog, pageReady, recordFrames, rows, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD,
   WEB_BUILD_HELP,
@@ -66,7 +66,7 @@ test.describe('Offline-first Build, live pass (UA-466)', () => {
     const dialog = await windowTitled(app(), dialogTitle, 60_000);
     const choice = dialog.locator(`input[name=level][value=${level}]`);
     if (await choice.count()) await choice.check();
-    await dialog.getByRole('button', { name: 'Run' }).click();
+    await pressRun(dialog);
     const all = await turnFrames(page(), RUN_MS);
     const tookMs = Date.now() - started;
     expect(contractProblems(all)).toEqual([]);

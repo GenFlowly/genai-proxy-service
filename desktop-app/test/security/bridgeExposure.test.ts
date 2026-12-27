@@ -6,6 +6,8 @@ import {
 } from '../../src/main/bridge';
 import { APP_SCHEME_ORIGIN, resolveConfig } from '../../src/main/config';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
+import { named } from '../../src/main/page';
+import { ConnectorAddressApprovals } from '../../src/runner/mcp-bridge/addressApproval';
 import { definitionHash, LocalServerApprovals } from '../../src/runner/mcp-bridge/localApproval';
 import { MemoryVault, mcpSecretNames, mcpSecrets } from '../../src/runner/secrets';
 import { Workspaces } from '../../src/runner/workspaces';
@@ -25,7 +27,7 @@ const GUARDED: BridgeCall[] = [
   'agentDataSources', 'importAgentData', 'agentDataSummary', 'importedConversations', 'importedConversation', 'mcpProposals', 'folderNotes',
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
   'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
-  'localServerApprovals',
+  'localServerApprovals', 'forgetConnectorAddressApproval', 'connectorAddressApprovals', 'agentDenials', 'askAgain',
 ];
 /** Calls every page of our site makes or may make: who the app is, the update toast, the sync status, read-only listings. */
 const OPEN: BridgeCall[] = ['identity', 'signIn', 'signOut', 'updateState', 'updateAction', 'syncStatus', 'engineState', 'connectivity', 'codingModels', 'device', 'takeHandoff', 'exportDiagnostics', 'sendCrashReport', 'localSecrets', 'folders'];
@@ -144,13 +146,13 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       expect(t.asked.map((r) => r.action)).toEqual(['Move to Trash', 'Remove', 'Add', 'Remove', 'Keep them', 'Remove']);
       expect(t.asked[0]).toMatchObject({ title: "Move Claude Code's originals to the Trash?", details: PLAN.goes.map((g) => g.path) });
       expect(t.asked[0].message).toContain('20 files (2.5 MB)');
-      expect(t.asked[1].message).toContain('GITHUB_TOKEN, a secret of the local MCP server GitHub tools');
+      expect(t.asked[1].message).toContain(`${named('GITHUB_TOKEN')}, a secret of the local MCP server ${named('GitHub tools')}`);
       expect(t.asked[2]).toMatchObject({ title: 'Add the Terminal switch to .zshrc?', details: SWITCH.lines });
       expect(t.asked[2].message).toContain('/Users/someone/.zshrc');
       expect(t.asked[4]).toMatchObject({ details: ['GRAFANA_TOKEN', 'GRAFANA_URL'] });
       expect(t.asked[4].message).toContain('/Users/someone/.claude.json');
       expect(t.asked[4].message).toContain('GitHub tools');
-      expect(t.asked[5].title).toBe("Remove Neel K's data from this Mac?");
+      expect(t.asked[5].title).toBe(`Remove ${named('Neel K')}'s data from this Mac?`);
       expect(t.asked[5].message).toContain('12 conversations, 3 agents, 4 coding jobs, 3 instructions and 5 connectors');
       expect(t.asked[5].message).toContain('You are signed out.');
       expect(t.agentData.removeOriginals).toHaveBeenCalledWith('claude-code', 'plan-1');
@@ -209,7 +211,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
   it("a sign-out that would delete the account's keys from this Mac says so and waits for yes; No keeps them and the session", async () => {
     const yes = setup(true);
     await yes.bridge.signOut();
-    expect(yes.asked).toEqual([expect.objectContaining({ title: 'Sign out of Neel K?', action: 'Sign Out' })]);
+    expect(yes.asked).toEqual([expect.objectContaining({ title: `Sign out of ${named('Neel K')}?`, action: 'Sign Out' })]);
     expect(yes.asked[0].message).toContain('The 3 keys this Mac keeps for the account are deleted from it.');
     expect(yes.deps.identity.signOut).toHaveBeenCalledTimes(1);
     const no = setup(false);
@@ -229,7 +231,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
     await yes.bridge.deleteNote('/Users/someone/agent-data/workspaces/w/memory/dev-ports.md');
     await yes.bridge.removeImported('claude-code');
     await yes.bridge.removeModel('bge-small-en-v1.5');
-    expect(yes.asked.map((request) => request.title)).toEqual(['Delete dev-ports.md?', 'Remove what was imported from Claude Code?', 'Remove the model bge-small-en-v1.5?']);
+    expect(yes.asked.map((request) => request.title)).toEqual([`Delete ${named('dev-ports.md')}?`, 'Remove what was imported from Claude Code?', `Remove the model ${named('bge-small-en-v1.5')}?`]);
     expect(yes.asked[0].details).toEqual(['/Users/someone/agent-data/workspaces/w/memory/dev-ports.md']);
     const no = setup(false);
     await expect(no.bridge.deleteNote('/x/note.md')).rejects.toThrow(NOT_CONFIRMED);
@@ -261,5 +263,53 @@ describe("Settings lists and takes back the local servers allowed always on this
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Settings lists and takes back the private addresses connectors may reach from this Mac (UA-801)', () => {
+  it("lists the app's own partition, removes one by its connector, and an account's go with its data", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addresses-bridge-'));
+    try {
+      const approvals = new ConnectorAddressApprovals(path.join(dir, 'a.json'), () => new Date('2026-12-26T10:00:00Z'));
+      approvals.approve('local', 'nas', { origin: 'https://nas.local:8443', credentialRef: '' }, false);
+      approvals.approve('cus_1', 'nas', { origin: 'https://10.0.0.5', credentialRef: 'K' }, false);
+      const log = jest.fn();
+      const prune = jest.fn();
+      const bridge = settingsBridge({
+        log, confirm: async () => true, sync: { partitions: async () => [], removeAccountData: async () => undefined },
+        localServers: async () => [{ id: 'lms_1' }], approvals: { list: () => [], forget: () => true, prune },
+        addresses: { list: () => approvals.list('local'), forget: (id: string) => approvals.forget('local', id), forgetPartition: (partition: string) => approvals.forgetPartition(partition) },
+      } as unknown as SettingsBridgeDeps);
+      expect(await bridge.connectorAddressApprovals()).toEqual([{ connectorId: 'nas', address: 'https://nas.local:8443', approvedAt: '2026-12-26T10:00:00.000Z' }]);
+      expect(await bridge.forgetConnectorAddressApproval('nas')).toBe(true);
+      expect(await bridge.forgetConnectorAddressApproval('nas')).toBe(false);
+      await expect(bridge.forgetConnectorAddressApproval({ id: 'nas' })).rejects.toThrow('Not a connector');
+      expect(log).toHaveBeenCalledWith('connector address approval removed', { connector: 'nas', forgotten: true });
+      expect(approvals.list('cus_1')).toHaveLength(1);
+      await bridge.removeAccountData('cus_1');
+      expect(approvals.list('cus_1')).toEqual([]);
+      // Its local servers' too: what is left is what the app still has.
+      expect(prune.mock.calls).toEqual([[new Set(['lms_1'])]]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Settings says what no agent may use since a Deny, and takes it back (UA-803)', () => {
+  it('lists each with when it ends, and asks again only about one it names', async () => {
+    const until = new Date('2026-12-27T10:42:00Z');
+    const askAgain = jest.fn((kind: string, id: string) => kind === 'mcp' && id === 'nas');
+    const log = jest.fn();
+    const bridge = settingsBridge({
+      log, denials: { list: () => [{ kind: 'local', id: 'lms_1', until }, { kind: 'mcp', id: 'nas', until }], askAgain },
+    } as unknown as SettingsBridgeDeps);
+    expect(await bridge.agentDenials()).toEqual([{ kind: 'local', id: 'lms_1', until: '2026-12-27T10:42:00.000Z' }, { kind: 'mcp', id: 'nas', until: '2026-12-27T10:42:00.000Z' }]);
+    expect([await bridge.askAgain('mcp', 'nas'), await bridge.askAgain('local', 'nas')]).toEqual([true, false]);
+    expect(log).toHaveBeenCalledWith('denial taken back', { kind: 'mcp', connector: 'nas', dropped: true });
+    await expect(bridge.askAgain('openapi', 'nas')).rejects.toThrow('Not a kind of connector');
+    await expect(bridge.askAgain('mcp', { id: 'nas' })).rejects.toThrow('Not a connector');
+    expect(askAgain).toHaveBeenCalledTimes(2);
+    expect(await settingsBridge({ log } as unknown as SettingsBridgeDeps).agentDenials()).toEqual([]);
   });
 });

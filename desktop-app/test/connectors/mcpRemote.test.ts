@@ -1,5 +1,5 @@
 import { thisDevice } from '../../src/connectors/device';
-import { callRemoteTool, checkServerUrl, connectRemote, ConnectorCallError, discoverTools, flattenContent, renderHeaders } from '../../src/connectors/mcpRemote';
+import { callRemoteTool, checkServer, checkServerUrl, connectRemote, ConnectorCallError, discoverTools, flattenContent, renderHeaders } from '../../src/connectors/mcpRemote';
 import { availableId, connectorNameFrom } from '../../src/connectors/names';
 import { labelFor } from '../../src/connectors/openapi';
 import { plant } from '../helpers/secretScan';
@@ -52,8 +52,8 @@ describe('a server reached by its address (Streamable HTTP)', () => {
   afterEach(async () => server.close());
 
   it("lists its tools with the key in the header, keeps each one's schema and cuts nothing else", async () => {
-    const url = checkServerUrl(server.url, true);
-    const found = await discoverTools(url, { Authorization: `Bearer ${decoys.token}` }, { allowLoopbackHttp: true });
+    const checked = await checkServer(server.url, async () => false, { allowLoopbackHttp: true });
+    const found = await discoverTools(checked, { Authorization: `Bearer ${decoys.token}` }, { allowLoopbackHttp: true });
     expect(found.serverName).toBe('fake-remote');
     expect(found.tools.map((t) => t.name)).toEqual(['echo', 'authorized', 'slow', 'fail']);
     expect(found.tools[0]).toEqual({ name: 'echo', description: 'Returns its text.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } });
@@ -61,9 +61,9 @@ describe('a server reached by its address (Streamable HTTP)', () => {
   });
 
   it('is refused without the key, and calls a tool on one connection, an error result said as one', async () => {
-    const url = checkServerUrl(server.url, true);
-    await expect(discoverTools(url, {}, { allowLoopbackHttp: true })).rejects.toThrow();
-    const client = await connectRemote(url, { Authorization: `Bearer ${decoys.token}` });
+    const checked = await checkServer(server.url, async () => false, { allowLoopbackHttp: true });
+    await expect(discoverTools(checked, {}, { allowLoopbackHttp: true })).rejects.toThrow();
+    const client = await connectRemote(checked, { Authorization: `Bearer ${decoys.token}` });
     try {
       expect(await callRemoteTool(client, 'echo', { text: 'hello' })).toEqual({ text: 'hello', isError: false });
       expect(await callRemoteTool(client, 'authorized', {})).toEqual({ text: 'authorized', isError: false });

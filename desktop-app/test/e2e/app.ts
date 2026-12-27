@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { harnessEnv } from '../../src/main/hidden';
+import { LOCAL_SERVER_TITLE, SECRET_TITLE } from '../../src/main/jobDialogs';
 import { LOCAL_LEVELS_FILE } from '../../src/runner/localLevels';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, FAKE_CLI_PATH, fixturePath } from '../fake-cli/fakeCli';
@@ -268,11 +269,11 @@ export async function menuLabels(app: ElectronApplication, menuLabel: string): P
   }, menuLabel);
 }
 
-/** The app's window with this title, once it is open. */
+/** The app's window with this title, once it is open; the marks that keep a name's direction to itself (page.ts `named`) don't count. */
 export async function windowTitled(app: ElectronApplication, title: string, timeout = 15_000): Promise<Page> {
   let found: Page | undefined;
   await expect.poll(async () => {
-    for (const page of app.windows()) if ((await page.title().catch(() => '')) === title) found = page;
+    for (const page of app.windows()) if ((await page.title().catch(() => '')).replace(/[\u2068\u2069]/g, '') === title) found = page;
     return !!found;
   }, { timeout }).toBe(true);
   return found!;
@@ -335,9 +336,36 @@ export function chosenLevel(folder: string, level: 'read' | 'edit' | 'edit_and_r
   return { [LOCAL_LEVELS_FILE]: { version: 1, folders: { [folder]: { 'chat:C1': { level, servers } } } } };
 }
 
+/** Scrolls what a dialog asks about to its end, as the person has to before they can allow it (UA-803). */
+export async function readToEnd(dialog: Page): Promise<void> {
+  await dialog.locator('.read').evaluate((part) => { part.scrollTop = part.scrollHeight; });
+}
+
+/** Presses Run once all of what the run dialog asks about was scrolled into view: with a picked instruction it is more than one window. */
+export async function pressRun(dialog: Page): Promise<void> {
+  await readToEnd(dialog);
+  await dialog.getByRole('button', { name: 'Run' }).click();
+}
+
+/** Presses the button that refuses, once a press counts: the ones that allow are free no sooner (UA-803). Playwright waits forever after a press that the app ignored. */
+export async function refuse(dialog: Page, button: 'Cancel' | 'Deny'): Promise<void> {
+  await readToEnd(dialog);
+  await expect(dialog.locator('button[data-hold]').first()).toBeEnabled({ timeout: DIALOG_MS });
+  await dialog.getByRole('link', { name: button }).click();
+}
+
 /** The dialog that asks before a local MCP server's command line runs on this Mac (UA-681). */
-export function localServerDialog(app: ElectronApplication, name: string, timeout = DIALOG_MS): Promise<Page> {
-  return windowTitled(app, `Allow "${name}" to run on this Mac?`, timeout);
+export async function localServerDialog(app: ElectronApplication, name: string, timeout = DIALOG_MS): Promise<Page> {
+  const dialog = await windowTitled(app, LOCAL_SERVER_TITLE, timeout);
+  await expect(dialog.getByText(name, { exact: true })).toBeVisible();
+  return dialog;
+}
+
+/** The dialog that asks for a local MCP server's secret, naming both. */
+export async function secretDialog(app: ElectronApplication, name: string, server: string): Promise<Page> {
+  const dialog = await windowTitled(app, SECRET_TITLE);
+  for (const text of [name, server]) await expect(dialog.getByText(text, { exact: true })).toBeVisible();
+  return dialog;
 }
 
 /** The job's run dialog, within DIALOG_MS of the claim. */

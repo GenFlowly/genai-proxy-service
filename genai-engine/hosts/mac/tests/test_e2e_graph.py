@@ -67,7 +67,8 @@ class GraphOnTheMacTest(_Durable):
         self.assertEqual(set(self.script.partitions), {"local"})
         self.assertEqual(self.script.jobs[question["job"]]["_partition"], "local")
         self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file",
-                                                  "arguments": {"purpose": "Read it", "path": "README.md"}}])
+                                                  "arguments": {"purpose": "Read it", "path": "README.md"},
+                                                  "agentName": "Code"}])
         job = self.script.jobs[question["job"]]
         self.assertEqual(job["runId"], run)
         self.assertEqual(job["nodeId"], "code")
