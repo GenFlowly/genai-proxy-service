@@ -532,7 +532,7 @@ class BuildSyncServiceTest {
     }
 
     @Test
-    fun `a cursor of another account is refused`() = runBlocking {
+    fun `a cursor of another account is refused`() = runBlocking<Unit> {
         service.push(cid, body("conversations" to listOf(conversation(c1, "One", at(1)), conversation(c2, "Two", at(2)))))
         val page = service.pull(cid, null, 1)
         assertTrue(page.hasMore())
