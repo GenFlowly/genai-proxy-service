@@ -1,6 +1,7 @@
 package com.genflowly.config
 
 import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.RefusedException
 import com.genflowly.observability.Metrics
 import com.genflowly.utils.TtlCache
 import java.time.Duration
@@ -16,13 +17,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * How much conversations may take of one instance (-Xmx512m). The first group counts heap as
+ * How much conversations, and lists of items ([ItemLimits]), may take of one instance (-Xmx512m). The first group counts heap as
  * `utils/HeapWeight` estimates it from the content, the second bytes as DynamoDB stores them.
  */
 data class ConversationLimits(
-    /** CONVERSATION_READ_HEAP_BYTES: the most one conversation may take to read and answer; past it the read is 413 CONVERSATION_TOO_LARGE. */
+    /**
+     * CONVERSATION_READ_HEAP_BYTES: the most one conversation, or one list of items, may take to read
+     * and answer; past it the read is 413 (CONVERSATION_TOO_LARGE, INSTRUCTIONS_TOO_LARGE, ...).
+     */
     val readHeapBytes: Long = DEFAULT_READ_HEAP_BYTES,
-    /** CONVERSATION_READ_BUDGET_BYTES: the most all whole-conversation reads in flight may take together; past it a read waits, then is 503 SERVER_BUSY. */
+    /** CONVERSATION_READ_BUDGET_BYTES: the most all such reads in flight may take together; past it a read waits, then is 503 SERVER_BUSY. */
     val budgetBytes: Long = DEFAULT_BUDGET_BYTES,
     /**
      * CONVERSATION_READ_CLIENT_BUDGET_BYTES: the share of that budget one client may hold. Everyone who
@@ -63,7 +67,7 @@ data class ConversationLimits(
 }
 
 /**
- * The heap whole-conversation reads take on this instance ([ConversationLimits]).
+ * The heap whole-conversation reads and item lists take on this instance ([ConversationLimits]).
  *
  * An operation runs in [leased]: every whole message read inside it, however deep, is charged to its
  * [Lease] (found in the coroutine context) and given back when the operation ends, so an answer is
@@ -95,6 +99,58 @@ class ConversationReads(val limits: ConversationLimits = ConversationLimits()) {
             lease.settle(0)
         }
     }
+
+    /**
+     * Runs [read], which counts everything it keeps in its [Gathering], under [client]'s lease. It
+     * runs with room for a small answer, then from the start with an eighth of [most], three eighths
+     * and all of it, each time only when the last wasn't enough: the lease holds the whole of a step before the
+     * step begins, so two reads never each hold a part and wait for the other's. Past [most], what the
+     * lease held before included, it throws [tooLarge]. What it gathered stays held until the lease ends.
+     */
+    suspend fun <T> gather(
+        client: String, most: Long = limits.readHeapBytes, tooLarge: () -> RefusedException, read: suspend (Gathering) -> T,
+    ): T = leased(client) {
+        val lease = current()!!
+        val before = lease.held
+        val left = (most - before).coerceAtLeast(0)
+        val rooms = listOf(SMALL_ANSWER_BYTES, left / 8, left * 3 / 8, left).filter { it <= left }.distinct().sorted()
+        for (room in rooms) {
+            val gathering = Gathering(room, last = room == rooms.last())
+            var done = false
+            try {
+                lease.hold(before + PAGE_HEAP_BYTES + if (room <= SMALL_ANSWER_BYTES) 0 else room)
+                val answer = read(gathering)
+                lease.hold(before + gathering.weight)
+                done = true
+                return@leased answer
+            } catch (e: OutOfRoom) {
+                if (e.gathering !== gathering) throw e
+            } finally {
+                if (!done) lease.settle(before)
+            }
+        }
+        throw tooLarge()
+    }
+
+    /** What one answer has gathered, estimated by `utils/HeapWeight`, within the room of the step it runs in. */
+    class Gathering internal constructor(private val room: Long, private val last: Boolean) {
+        var weight = 0L
+            private set
+
+        /** Counts [bytes] of what was just read; without room for it the read ends here, to run again with more or be refused. */
+        fun take(bytes: Long) {
+            if (!takeIfRoom(bytes)) throw OutOfRoom(this)
+        }
+
+        /** [take], but false when even the last step has no room: the caller ends its page there. */
+        fun takeIfRoom(bytes: Long): Boolean {
+            if (weight + bytes > room) return if (last) false else throw OutOfRoom(this)
+            weight += bytes
+            return true
+        }
+    }
+
+    private class OutOfRoom(val gathering: Gathering) : RuntimeException("The answer needs more room", null, false, false)
 
     /** The lease this coroutine runs under; null outside [leased]. */
     suspend fun current(): Lease? = currentCoroutineContext()[ConversationReads]
@@ -156,6 +212,8 @@ class ConversationReads(val limits: ConversationLimits = ConversationLimits()) {
     companion object Key : CoroutineContext.Key<Lease> {
         /** What reading one Query page (at most 1 MB of items) takes while the SDK parses it. */
         const val PAGE_HEAP_BYTES = 8L * 1024 * 1024
+        /** An answer this small is held by the one page it is read with. */
+        private const val SMALL_ANSWER_BYTES = 2L * 1024 * 1024
         /** How long a refused reader is told to wait. */
         private const val RETRY_SECONDS = 2L
         private val POLL = 25.milliseconds

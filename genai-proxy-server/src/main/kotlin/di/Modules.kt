@@ -219,7 +219,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.PurgeRepository(get(), get()) }
     single { com.genflowly.repository.ContextSnapshotRepository(get(), get()) }
     single { com.genflowly.repository.ProjectRepository(get(), get(), syncSequence = get()) }
-    single { InstructionRepository(get(), get()) }
+    single { InstructionRepository(get(), get(), cacheBytes = get<AppConfig>().serving.items.textCacheBytes) }
     single { GraphRepository(get(), get()) }
     single { RequestAgentMapRepository(get(), get()) }
     single { com.genflowly.repository.CacheVersionRepository(get()) }
@@ -267,7 +267,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.repository.EntityVersionRepository(get(), get()) }
-    single { com.genflowly.repository.PartRepository(get(), get()) }
+    single { com.genflowly.repository.PartRepository(get(), get(), cacheBytes = get<AppConfig>().serving.items.textCacheBytes) }
     single { com.genflowly.repository.PartFollowerRepository(get()) }
     single { com.genflowly.service.DeveloperKeyWrites(get(), get(), get(), followers = get()) }
     single {
@@ -282,6 +282,7 @@ fun appModule(): Module = module {
                     get<com.genflowly.service.PartRenderCascade>().freeze(customerId, instructionId, partId)
             },
             encoding = get(), retrieval = get(), entitlements = get(), appScope = get(),
+            reads = get(), limits = get<AppConfig>().serving.items,
         )
     }
     single { com.genflowly.service.PartRenderCascade(get(), get(), get()) }
@@ -331,6 +332,7 @@ fun appModule(): Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), parts = get(), followers = get(),
             cacheVersions = get(), syncChanges = get(), purge = get(), keyWrites = get(),
             healer = com.genflowly.service.RenderHealer { get<com.genflowly.service.PartRenderCascade>().heal(it) },
+            reads = get(), limits = get<AppConfig>().serving.items,
         )
     }
     single { ConversationService(get(), get(), get(), get(), get(), get()) }

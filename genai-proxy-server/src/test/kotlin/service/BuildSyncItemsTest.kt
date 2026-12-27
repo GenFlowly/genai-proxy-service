@@ -81,7 +81,7 @@ class BuildSyncItemsTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }

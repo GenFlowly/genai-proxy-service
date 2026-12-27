@@ -1,6 +1,10 @@
 package com.genflowly.utils
 
+import com.genflowly.models.Instruction
 import com.genflowly.models.Message
+import com.genflowly.models.Part
+import com.genflowly.models.PartBlock
+import com.genflowly.models.TextBlock
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
@@ -9,10 +13,15 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
  * into objects many times its size (`[0,0,0]` costs some 40 bytes a character).
  */
 object HeapWeight {
+    /** What an item list keeps of one item before it reads its text (`repository/ItemHead`). */
+    const val HEAD_BYTES = 500L
     /** The objects around a row's values: its map, the model object and the answer's own. */
     private const val ROW_BYTES = 2_000L
     private const val THREAD_MESSAGE_BYTES = 1_000L
     private const val VALUE_BYTES = 120L
+    /** A block of an instruction; a part's box beside its text: ids, names, versions, who made it. */
+    private const val BLOCK_BYTES = 200L
+    private const val BOX_BYTES = 1_500L
     /** A parsed JSON object, array, and each further member of one, with its key, value and map entry. */
     private const val JSON_OBJECT_BYTES = 230L
     private const val JSON_ARRAY_BYTES = 90L
@@ -28,6 +37,36 @@ object HeapWeight {
             listOfNotNull(message.toolCallsJson, message.toolResultsJson).sumOf { ofText(it, parsed = true) }
     }
 
+    /**
+     * An instruction while a list or a Mac's page answers it: its text, its blocks (which repeat it, or
+     * the text around its parts) and each part's box with the text it rendered with.
+     */
+    fun ofInstruction(row: Instruction): Long = ROW_BYTES + labels(row).sumOf { ofText(it, parsed = false) } +
+        ofText(row.instructions, parsed = false, copies = if (row.blocks == null) 2 else 1) +
+        row.blocks.orEmpty().sumOf { block ->
+            when (block) {
+                is TextBlock -> BLOCK_BYTES + ofText(block.text, parsed = false)
+                is PartBlock -> BOX_BYTES
+                else -> BLOCK_BYTES
+            }
+        } + row.frozen.values.sumOf { BLOCK_BYTES + ofText(it.name, parsed = false) + ofText(it.text, parsed = false) }
+
+    /** A part while a list or a Mac's page answers it. */
+    fun ofPart(part: Part): Long = ROW_BYTES + ofText(part.name, parsed = false) + ofText(part.text, parsed = false)
+
+    /** An instruction kept in memory and nothing else. */
+    fun held(row: Instruction): Long = ROW_BYTES + labels(row).sumOf(::held) + held(row.instructions) +
+        row.blocks.orEmpty().sumOf { BLOCK_BYTES + if (it is TextBlock) held(it.text) else 0 } +
+        row.frozen.values.sumOf { BLOCK_BYTES + held(it.name) + held(it.text) }
+
+    /** A part kept in memory and nothing else. */
+    fun held(part: Part): Long = ROW_BYTES + held(part.name) + held(part.text)
+
+    private fun held(text: String): Long = text.length.toLong() * if (text.any { it > '\u00ff' }) 2 else 1
+
+    /** An instruction's short texts; its maker decides how long they are. */
+    private fun labels(row: Instruction): List<String> = listOfNotNull(row.name, row.icon, row.color, row.category) + row.tags.orEmpty()
+
     private fun ofValue(value: AttributeValue, parsed: Boolean): Long = VALUE_BYTES + when {
         value.s() != null -> ofText(value.s(), parsed)
         value.hasM() -> value.m().values.sumOf { ofValue(it, parsed = false) }
@@ -36,8 +75,8 @@ object HeapWeight {
         else -> 0L
     }
 
-    /** [text] held as a string and written out as JSON; when [parsed], held as the elements it parses into too. */
-    fun ofText(text: String, parsed: Boolean): Long {
+    /** [text] held as a string and written out as JSON, [copies] times; when [parsed], held as the elements it parses into too. */
+    fun ofText(text: String, parsed: Boolean, copies: Int = 1): Long {
         var written = 0L
         var elements = 0L
         var wide = false
@@ -63,6 +102,6 @@ object HeapWeight {
             }
         }
         val held = text.length.toLong() * if (wide) 2 else 1
-        return (if (parsed) 2 * held else held) + written + elements
+        return (if (parsed) 2 * held else held) + copies * written + elements
     }
 }

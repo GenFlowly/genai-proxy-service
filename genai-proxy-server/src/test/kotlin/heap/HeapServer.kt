@@ -95,16 +95,19 @@ class HeapServer(vararg options: String) : AutoCloseable {
     fun number(path: String): Long =
         http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).build(), HttpResponse.BodyHandlers.ofString()).body().toLong()
 
+    fun read(conversationId: String, holdMs: Long = 0, customerId: String = "CU-reader"): Int =
+        get("chat?conversationId=$conversationId", holdMs, customerId)
+
     /**
-     * One read by a phone on a slow network: it takes the headers, nothing for [holdMs], then the
-     * rest. The status, or 0 when the server went away.
+     * One GET by a phone on a slow network, signed out without a [customerId]: it takes the headers,
+     * nothing for [holdMs], then the rest. The status, or 0 when the server went away.
      */
-    fun read(conversationId: String, holdMs: Long = 0, customerId: String = "CU-reader"): Int = try {
+    fun get(path: String, holdMs: Long, customerId: String?): Int = try {
         Socket().use { socket ->
             socket.receiveBufferSize = 16 * 1024
             socket.connect(InetSocketAddress("127.0.0.1", port))
-            socket.getOutputStream().write(("GET /api/v1/chat?conversationId=$conversationId HTTP/1.1\r\nHost: h\r\n" +
-                "Authorization: Bearer $customerId\r\nConnection: close\r\n\r\n").toByteArray())
+            socket.getOutputStream().write(("GET /api/v1/$path HTTP/1.1\r\nHost: h\r\n" +
+                customerId?.let { "Authorization: Bearer $it\r\n" }.orEmpty() + "Connection: close\r\n\r\n").toByteArray())
             val input = socket.getInputStream()
             val buffer = ByteArray(64 * 1024)
             val first = input.read(buffer, 0, 1024)
@@ -118,10 +121,13 @@ class HeapServer(vararg options: String) : AutoCloseable {
     }
 
     /** How many of [readers] customers' reads at once ended in each status. */
-    fun readAtOnce(conversationId: String, readers: Int, holdMs: Long = 0): Map<Int, Int> {
+    fun readAtOnce(conversationId: String, readers: Int, holdMs: Long = 0): Map<Int, Int> = atOnce(readers) { read(conversationId, holdMs, "CU-$it") }
+
+    /** How many of [readers] [request]s at once ended in each status. */
+    fun atOnce(readers: Int, request: (Int) -> Int): Map<Int, Int> {
         val pool = Executors.newFixedThreadPool(readers)
         try {
-            return (1..readers).map { pool.submit<Int> { read(conversationId, holdMs, "CU-$it") } }.map { it.get() }.groupingBy { it }.eachCount()
+            return (1..readers).map { pool.submit<Int> { request(it) } }.map { it.get() }.groupingBy { it }.eachCount()
         } finally {
             pool.shutdown()
         }

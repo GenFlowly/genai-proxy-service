@@ -42,7 +42,7 @@ class PartSearchTest {
 
     private val versions = mockk<EntityVersionRepository>().also {
         coEvery { it.draftIdsOf(any(), any()) } returns emptyList()
-        coEvery { it.getDrafts(any(), any(), any()) } returns emptyMap()
+        coEvery { it.draftInfos(any(), any()) } returns emptyMap()
     }
 
     private val service = PartService(

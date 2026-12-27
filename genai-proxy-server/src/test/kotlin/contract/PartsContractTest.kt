@@ -1,5 +1,6 @@
 package com.genflowly.contract
 
+import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_TABLE
@@ -61,18 +62,20 @@ class PartsContractTest {
     }
 
     @Test
-    fun `the latest of many parts reads by id in one batch, a missing id left out`() = runTest {
+    fun `the latest of many parts reads by id, a missing one left out`() = runTest {
         versions.transact(
             (1..30).flatMap { n -> (1..2).map { v -> parts.versionPut(Part("PRT-$n", "CU1", "Part $n", "v$v of $n", v)) } },
             "seed",
         )
         val ids = (1..30).map { "PRT-$it" } + "PRT-none"
 
-        val latest = parts.getLatestMany(ids, parallelism = 4)
+        val heads = parts.heads(ids)
+        val latest = parts.rowsOf(heads).toList()
 
-        assertEquals((1..30).map { "PRT-$it" }.toSet(), latest.keys)
-        assertTrue(latest.values.all { it.version == 2 && it.text == "v2 of ${it.id.removePrefix("PRT-")}" })
-        assertEquals(latest, parts.getLatestMany(ids))
+        assertEquals((1..30).map { "PRT-$it" to "Part $it" }, heads.map { it.id to it.name })
+        assertEquals((1..30).map { "PRT-$it" }, latest.map { it.id })
+        assertTrue(latest.all { it.version == 2 && it.text == "v2 of ${it.id.removePrefix("PRT-")}" })
+        assertEquals(latest, parts.rowsOf(heads).toList())
     }
 
     @Test
@@ -89,7 +92,7 @@ class PartsContractTest {
         assertEquals(2, parts.getLatestVersion("PRT-1", consistent = true))
         assertEquals("two", parts.getLatest("PRT-1", consistent = true)!!.text)
         assertEquals(listOf(1, 2), parts.listVersions("PRT-1").map { it.version })
-        assertEquals(setOf("PRT-1"), parts.listByCreator("CU1").map { it.id }.toSet())
+        assertEquals(setOf("PRT-1"), parts.headsBy("CU1").map { it.id }.toSet())
         assertFalse(versions.transact(listOf(parts.versionPut(Part("PRT-1", "CU1", "Citations", "again", 2))), "rewrite v2"))
         assertEquals("two", parts.get("PRT-1", 2, consistent = true)!!.text)
 
@@ -99,7 +102,7 @@ class PartsContractTest {
     }
 
     @Test
-    fun `a version the encoding store step stamped reads as synced, by id and through the creator index`() = runTest {
+    fun `a version the encoding store step stamped reads as synced`() = runTest {
         versions.transact(
             listOf(parts.versionPut(Part("PRT-1", "CU1", "Citations", "one", 1)), parts.versionPut(Part("PRT-1", "CU1", "Citations", "two", 2))),
             "seed",
@@ -118,7 +121,7 @@ class PartsContractTest {
         }
         val fresh = PartRepository(DynamoDbLocal.client, logger)
 
-        assertEquals(mapOf(1 to false, 2 to true), fresh.listByCreator("CU1").associate { it.version to it.syncedWithVectorDb })
+        assertEquals(false, fresh.get("PRT-1", 1, consistent = true)!!.syncedWithVectorDb)
         assertEquals(true, fresh.get("PRT-1", 2, consistent = true)!!.syncedWithVectorDb)
         assertEquals("two", fresh.get("PRT-1", 2, consistent = true)!!.text)
     }

@@ -1,5 +1,9 @@
 package com.genflowly.activity.instruction
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondLeased
+import com.genflowly.messages.refusal
+import com.genflowly.messages.respondRefusal
 import com.genflowly.Routes
 import com.genflowly.config.PublicRoute
 import com.genflowly.messages.InstructionMessage
@@ -25,7 +29,8 @@ private val logger = LoggerFactory.getLogger("GetCustomerInstructionListRoute")
 @PublicRoute("Signed out, the instruction list and templates are the public (PUBLIC-shared) and System instructions only.")
 fun Route.registerGetCustomerInstructionListRoutes(
     instructionService: InstructionService,
-    customerProfileService: CustomerProfileService
+    customerProfileService: CustomerProfileService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0", "apiKey", optional = true) {
         get(Routes.GET_CUSTOMER_INSTRUCTIONS, {
@@ -33,13 +38,22 @@ fun Route.registerGetCustomerInstructionListRoutes(
             summary = "List instructions"
             description = "Returns the latest version of each of the customer's instructions (own and shared), " +
                     "newest first, with their usageCount, lastUsedAt and draft, and their new ones that are only a " +
-                    "draft as version 0. `all=true` answers every version instead, as before. Authentication is " +
-                    "optional: unauthenticated callers receive the public instruction set."
+                    "draft as version 0. `all=true` answers every version instead, as before. Publicly shared " +
+                    "instructions are listed up to a limit, System's first and then those public the longest. " +
+                    "Authentication is optional: unauthenticated callers receive the public instruction set."
             request { queryParameter<Boolean>("all") { required = false } }
             response {
                 code(HttpStatusCode.OK) {
                     description = "Instructions available to the caller"
                     body<GetCustomerInstructionListResponse>()
+                }
+                code(HttpStatusCode.PayloadTooLarge) {
+                    description = "INSTRUCTIONS_TOO_LARGE: the caller's own instructions and the ones shared with them by name are too large to answer at once"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.ServiceUnavailable) {
+                    description = "SERVER_BUSY: too much is being read; try again after Retry-After seconds"
+                    body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
                     description = "Unexpected server error"
@@ -51,11 +65,11 @@ fun Route.registerGetCustomerInstructionListRoutes(
                 val customerId = call.getAuthenticatedCustomerId(customerProfileService) ?: "PUBLIC"
 
                 val everyVersion = call.request.queryParameters["all"]?.toBooleanStrictOrNull() == true
-                val response = if (everyVersion) instructionService.getCustomerInstructions(customerId)
-                    else instructionService.listInstructions(customerId)
-                call.respond(response)
-
+                call.respondLeased(reads, customerId, GetCustomerInstructionListResponse.serializer()) {
+                    if (everyVersion) instructionService.getCustomerInstructions(customerId) else instructionService.listInstructions(customerId)
+                }
             } catch (e: Exception) {
+                e.refusal()?.let { return@get call.respondRefusal(it) }
                 logger.error("Error fetching customer instructions", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_LIST_FETCH_FAILED)
             }
@@ -66,8 +80,9 @@ fun Route.registerGetCustomerInstructionListRoutes(
         get(Routes.INSTRUCTION_TEMPLATES, {
             tags("Instructions")
             summary = "List instruction templates"
-            description = "The latest version of every System instruction and every public one the caller can " +
-                    "see, newest first, with blocks and part boxes: the starting points of a new instruction."
+            description = "The latest version of every System instruction and the public ones the caller can " +
+                    "see, up to a limit (those public the longest), newest first, with blocks and part boxes: " +
+                    "the starting points of a new instruction."
             response {
                 code(HttpStatusCode.OK) { body<GetCustomerInstructionListResponse>() }
                 code(HttpStatusCode.InternalServerError) { body<ErrorResponse>() }
@@ -75,7 +90,7 @@ fun Route.registerGetCustomerInstructionListRoutes(
         }) {
             try {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                call.respond(instructionService.templates(customerId))
+                call.respondLeased(reads, customerId, GetCustomerInstructionListResponse.serializer()) { instructionService.templates(customerId) }
             } catch (e: Exception) {
                 call.respondInternalError(e)
             }

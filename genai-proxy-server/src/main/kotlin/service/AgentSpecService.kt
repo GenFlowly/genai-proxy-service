@@ -594,13 +594,11 @@ class AgentSpecService(
 
     /** The account's (or a System) instruction with this name whose text, at some version, is the spec's. */
     private suspend fun matchingInstruction(customerId: String, si: SpecInstruction): ResolvedInstruction? {
-        val match = (instructionRepository.getInstructionsByCreator(customerId) + instructionRepository.getInstructionsByCreator(SYSTEM_GRAPH_OWNER))
-            .filter { it.name == si.name && it.instructions == si.text }
-            .maxWithOrNull(compareBy({ it.creator == customerId }, { it.version ?: 0 }))
+        val match = instructionRepository.findVersion(customerId, si.name, si.text)
+            ?: instructionRepository.findVersion(SYSTEM_GRAPH_OWNER, si.name, si.text)
             ?: return null
-        val version = match.version ?: 1
-        val latest = instructionRepository.getLatestInstructionVersion(match.id) ?: version
-        return ResolvedInstruction(match.id, version, latest)
+        val latest = instructionRepository.getLatestInstructionVersion(match.id) ?: match.version
+        return ResolvedInstruction(match.id, match.version, latest)
     }
 
     /** A step's config with the account's helper and instruction ids in place of the spec's. */

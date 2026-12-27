@@ -83,6 +83,9 @@ lists them. When one is annotated, change its row to `@PublicRoute` in the same 
   side effect.
 - Messages are read whole only inside `ConversationReads.leased`, and answered with `respondHeld`
   (`development.md`, "Conversation limits"): one conversation can be larger than the heap.
+- A list of items with texts (instructions, parts, agents) reads heads first, counts what it keeps
+  with `ConversationReads.gather` and answers with `respondLeased` (`development.md`, "Item lists").
+  A cache of texts is a `TextCache`, capped by bytes.
 - Every new route, repository method or share path gets a negative test: another customer gets
   403/404. Copy `src/test/kotlin/activity/GenerationWriteAccessRoutesTest.kt` (routes) or
   `src/test/kotlin/contract/*ContractTest.kt` (DynamoDB Local).

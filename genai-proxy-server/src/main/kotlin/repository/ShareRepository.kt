@@ -5,6 +5,8 @@ import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.models.ShareRole
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -18,6 +20,9 @@ data class ReceivedShare(val entityId: String, val sharedBy: String?)
 
 /** One share of an item: who it is shared with, as what, and who added it (null on rows from before that was recorded). */
 data class ShareRow(val sharedWith: String, val role: ShareRole, val sharedBy: String?)
+
+/** An item shared with someone: as what, by whom (null on rows from before that was recorded) and when. */
+data class SharedItem(val id: String, val role: ShareRole, val sharedBy: String?, val sharedAt: String)
 
 /**
  * Data access for the SharedInstructions (generic entity shares) and
@@ -71,21 +76,37 @@ class ShareRepository(
         }
     }
 
-    /** (entityId, role) of every entity shared with [customerId]: a Query on the table key (PK sharedWithCustomerId). */
-    suspend fun getSharedEntityIdsForCustomer(customerId: String, prefix: String? = null): List<Pair<String, ShareRole>> = withContext(Dispatchers.IO) {
+    /**
+     * Every entity shared with [customerId] (PUBLIC is one here) whose id starts with [prefix], a page
+     * of them read at a time: a Query on the table key.
+     */
+    fun itemsSharedWith(customerId: String, prefix: String): Flow<SharedItem> = flow {
         val request = QueryRequest.builder()
             .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
-            .keyConditionExpression("${DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY} = :cid")
+            .keyConditionExpression("#c = :c AND begins_with(#id, :p)")
+            .projectionExpression("#id, #r, #b, #at")
+            .expressionAttributeNames(
+                mapOf(
+                    "#c" to DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY, "#id" to INSTRUCTION_ID_KEY, "#r" to DynamoDBConstants.ENTITY_ROLE_KEY,
+                    "#b" to DynamoDBConstants.SHARED_BY_CUSTOMER_ID_KEY, "#at" to "createdAt",
+                )
+            )
             .expressionAttributeValues(
-                mapOf(":cid" to AttributeValue.builder().s(customerId).build())
+                mapOf(":c" to AttributeValue.builder().s(customerId).build(), ":p" to AttributeValue.builder().s(prefix).build())
             )
             .build()
-
-        dynamoDbClient.queryAll(request).mapNotNull { item ->
-            val id = item[INSTRUCTION_ID_KEY]?.s()
-            val role = ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
-            if (id != null) id to role else null
-        }.filter { prefix == null || it.first.startsWith(prefix) }
+        dynamoDbClient.queryPages(request).collect { page ->
+            page.items().forEach { item ->
+                emit(
+                    SharedItem(
+                        id = item[INSTRUCTION_ID_KEY]?.s() ?: return@forEach,
+                        role = ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s()),
+                        sharedBy = item[DynamoDBConstants.SHARED_BY_CUSTOMER_ID_KEY]?.s(),
+                        sharedAt = item["createdAt"]?.s().orEmpty(),
+                    )
+                )
+            }
+        }
     }
 
     /** Every entity share [customerId] has received, with who shared it. */

@@ -36,6 +36,8 @@ data class ServingConfig(
     val requestBodyReadTimeoutSeconds: Long = DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECONDS,
     /** What conversations may take of this instance, and how large one may grow; each field names its variable. */
     val conversations: ConversationLimits = ConversationLimits(),
+    /** What item lists, the public items in them and the text caches may take: [ItemLimits] names their variables. */
+    val items: ItemLimits = ItemLimits(),
     /** WEBSOCKET_MAX_FRAME_BYTES: the largest WebSocket frame a client may send (the voice relay). */
     val webSocketMaxFrameBytes: Long = DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,
     /**
@@ -92,6 +94,13 @@ data class ServingConfig(
                         storedBytes = positiveLong("CONVERSATION_MAX_STORED_BYTES") ?: default.storedBytes,
                         pullPageReadBytes = positiveLong("SYNC_PULL_PAGE_READ_BYTES") ?: default.pullPageReadBytes,
                         forkBytesPerHour = positiveLong("CONVERSATION_FORK_BYTES_PER_HOUR") ?: default.forkBytesPerHour,
+                    )
+                },
+                items = ItemLimits().let { default ->
+                    default.copy(
+                        publicHeapBytes = positiveLong("PUBLIC_ITEMS_HEAP_BYTES") ?: default.publicHeapBytes,
+                        publicItems = positiveLong("PUBLIC_ITEMS_MAX")?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: default.publicItems,
+                        textCacheBytes = positiveLong("TEXT_CACHE_BYTES") ?: default.textCacheBytes,
                     )
                 },
                 webSocketMaxFrameBytes = positiveLong("WEBSOCKET_MAX_FRAME_BYTES") ?: DEFAULT_WEBSOCKET_MAX_FRAME_BYTES,

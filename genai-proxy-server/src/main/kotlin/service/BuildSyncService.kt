@@ -1280,8 +1280,16 @@ class BuildSyncService(
 
     /** Every part and instruction the account's Mac keeps, and the parts those instructions place. */
     private suspend fun everyItem(customerId: String, out: PullPage) {
-        parts?.syncedParts(customerId)?.forEach { (part, role) -> out.part(part, role) }
-        instructions?.syncedInstructions(customerId)?.forEach { (row, role) -> out.instruction(row, role) }
+        parts?.let { service ->
+            val heads = service.syncedHeads(customerId)
+            val byId = heads.associate { (head, role) -> head.id to role }
+            service.rowsOf(heads.map { it.first }).collect { out.part(it, byId.getValue(it.id)) }
+        }
+        instructions?.let { service ->
+            val heads = service.syncedHeads(customerId)
+            val byId = heads.associate { (head, role) -> head.id to role }
+            service.rowsOf(heads.map { it.first }).collect { out.instruction(it, byId.getValue(it.id)) }
+        }
         out.placedParts(customerId)
     }
 

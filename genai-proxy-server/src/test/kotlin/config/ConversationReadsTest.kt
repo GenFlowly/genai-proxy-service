@@ -3,6 +3,8 @@ package com.genflowly.config
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.ListRefusedException
 import io.ktor.http.HttpStatusCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -107,6 +109,74 @@ class ConversationReadsTest {
         assertEquals(400L, reads.threadsInUse)
         other.close()
         assertEquals(0L to 0L, reads.threadsInUse to reads.inUse)
+    }
+
+    // ─── Lists (UA-804) ───────────────────────────────────────────────────────
+
+    private val mib = 1024L * 1024
+    private fun tooLarge() = ListRefusedException(InstructionMessage.INSTRUCTIONS_TOO_LARGE)
+
+    /** Reads [items] of [bytes] each into one answer of at most [most], noting what is held as each run starts. */
+    private suspend fun ConversationReads.collect(items: Int, bytes: Long, held: MutableList<Long> = mutableListOf(), most: Long = limits.readHeapBytes) =
+        gather("a", most, ::tooLarge) { gathering -> held += inUse; repeat(items) { gathering.take(bytes) }; items }
+
+    @Test
+    fun `an answer takes what it needs in steps, holds what it gathered while it is written, and nothing after`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 200 * mib, clientBudgetBytes = 100 * mib))
+        val held = mutableListOf<Long>()
+        reads.leased("a") {
+            assertEquals(2, reads.collect(2, mib, held))
+            assertEquals(listOf(page), held, "a small answer holds its page alone")
+            assertEquals(2 * mib, reads.inUse)
+            held.clear()
+            assertEquals(2, reads.collect(2, 5 * mib, held))
+            assertEquals(3, reads.collect(3, 8 * mib, held))
+            // 38 MiB are left of 40 for the first, 28 for the second.
+            assertEquals(
+                listOf(0L, 38 * mib / 8, 38 * mib * 3 / 8).map { it + page + 2 * mib } + listOf(0L, 28 * mib / 8, 28 * mib * 3 / 8, 28 * mib).map { it + page + 12 * mib },
+                held,
+            )
+            assertEquals(36 * mib, reads.inUse, "every answer is part of the one response")
+        }
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `an answer past the most one may take is refused, what the response already holds included`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 200 * mib, clientBudgetBytes = 100 * mib))
+        assertEquals(4, reads.collect(4, 10 * mib))
+        val e = assertFailsWith<ListRefusedException> { reads.collect(5, 10 * mib) }
+        assertEquals(HttpStatusCode.PayloadTooLarge to InstructionMessage.INSTRUCTIONS_TOO_LARGE, e.status to e.serverMessage)
+        reads.leased("a") {
+            reads.collect(2, 10 * mib)
+            assertFailsWith<ListRefusedException> { reads.collect(3, 10 * mib) }
+            assertEquals(20 * mib, reads.inUse, "the refused read gives back its own")
+            assertFailsWith<IllegalStateException> { reads.gather("a", tooLarge = ::tooLarge) { it.take(mib); error("failed") } }
+            assertEquals(20 * mib, reads.inUse)
+        }
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `a page that may end early hears there is no more room only at the last step`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 200 * mib, clientBudgetBytes = 100 * mib))
+        var runs = 0
+        val taken = reads.gather("a", tooLarge = ::tooLarge) { gathering -> runs++; generateSequence { 9 * mib }.takeWhile { gathering.takeIfRoom(it) }.count() }
+        assertEquals(4 to 4, taken to runs)
+    }
+
+    @Test
+    fun `an answer waits for its room, and is 503 when none comes`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 60 * mib, clientBudgetBytes = 60 * mib, wait = 50.milliseconds))
+        val free = CompletableDeferred<Unit>()
+        val other = launch { reads.leased("b") { reads.current()!!.hold(50 * mib); free.await() } }
+        while (reads.inUse == 0L) delay(5)
+        assertEquals(1, reads.collect(1, mib), "a small one still fits")
+        assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { reads.collect(1, 30 * mib) }.serverMessage)
+        assertEquals(50 * mib, reads.inUse)
+        free.complete(Unit)
+        other.join()
+        assertEquals(1, reads.collect(1, 30 * mib))
     }
 
     @Test

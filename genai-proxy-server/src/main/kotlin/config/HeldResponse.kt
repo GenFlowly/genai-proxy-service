@@ -101,6 +101,11 @@ suspend fun <T> ApplicationCall.respondHeld(
     })
 }
 
+/** [respondHeld] under [client]'s lease on [reads]: what [value] gathered stays counted until the last byte is written. */
+suspend fun <T> ApplicationCall.respondLeased(
+    reads: ConversationReads, client: String, serializer: SerializationStrategy<T>, value: suspend () -> T,
+) = reads.leased(client) { respondHeld(serializer, value = value) }
+
 /** On its own, because a suspended function keeps the last value it was resumed with until it returns. */
 @OptIn(ExperimentalSerializationApi::class)
 private suspend fun <T> encoded(serializer: SerializationStrategy<T>, value: suspend () -> T): Chunks =

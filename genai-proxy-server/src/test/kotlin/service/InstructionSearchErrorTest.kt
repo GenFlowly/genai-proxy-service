@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import kotlinx.coroutines.flow.emptyFlow
+import io.mockk.every
 import com.genflowly.models.Instruction
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchNotConfiguredException
@@ -41,8 +43,8 @@ class InstructionSearchErrorTest {
     )
 
     private fun owned(vararg instructions: Instruction) {
-        coEvery { instructionRepository.getInstructionsByCreator("CU-1") } returns instructions.toList()
-        coEvery { shareRepository.getSharedEntityIdsForCustomer(any(), "INS-") } returns emptyList()
+        instructionRepository.answersFrom { instructions.toList() }
+        every { shareRepository.itemsSharedWith(any(), "INS-") } returns emptyFlow()
     }
 
     private fun vectorHits(vararg ids: String) {

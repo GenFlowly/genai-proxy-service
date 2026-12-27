@@ -38,6 +38,16 @@ class ServingConfigTest {
     }
 
     @Test
+    fun `item limits have defaults, take positive overrides, and give one customer a quarter of the public ones`() {
+        val mib = 1024L * 1024
+        assertEquals(ItemLimits(publicHeapBytes = 16 * mib, publicItems = 1_000, textCacheBytes = 8 * mib), config("production").items)
+        assertEquals(ItemLimits(), config("production", "PUBLIC_ITEMS_HEAP_BYTES" to "0", "PUBLIC_ITEMS_MAX" to "-1", "TEXT_CACHE_BYTES" to "lots").items)
+        val set = config("production", "PUBLIC_ITEMS_HEAP_BYTES" to "400", "PUBLIC_ITEMS_MAX" to "3", "TEXT_CACHE_BYTES" to "5").items
+        assertEquals(ItemLimits(400, 3, 5), set)
+        assertEquals(100L to 1, set.publicHeapBytesPerCustomer to set.publicItemsPerCustomer)
+    }
+
+    @Test
     fun `request limits have safe defaults and take positive overrides`() {
         val defaults = config("production")
         assertEquals(ServingConfig.DEFAULT_REQUEST_BODY_LIMIT_BYTES, defaults.requestBodyLimitBytes)

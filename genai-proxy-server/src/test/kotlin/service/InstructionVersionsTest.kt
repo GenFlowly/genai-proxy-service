@@ -72,7 +72,7 @@ class InstructionVersionsTest {
         }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
     }

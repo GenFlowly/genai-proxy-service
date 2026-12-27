@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.api.DraftInfo
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
@@ -76,10 +77,12 @@ class FakeVersionStore(
             versions.filter { it.first == key(firstArg(), secondArg()) }.map { it.second }
                 .filter { before == null || it.version < before }.sortedByDescending { it.version }.take(arg(3))
         }
-        coEvery { repo.getDraft(any(), any(), any()) } answers { drafts[key(firstArg(), secondArg()) + "/" + thirdArg<String>()] }
-        coEvery { repo.getDrafts(any(), any(), any()) } answers {
+        coEvery { repo.getDraft(any(), any(), any(), any()) } answers { drafts[key(firstArg(), secondArg()) + "/" + thirdArg<String>()] }
+        coEvery { repo.draftInfos(any(), any()) } answers {
             val prefix = "${firstArg<VersionedType>().name}#"
-            secondArg<Collection<String>>().mapNotNull { id -> drafts["$prefix$id/${thirdArg<String>()}"]?.let { id to it } }.toMap()
+            val suffix = "/" + secondArg<String>()
+            drafts.filterKeys { it.startsWith(prefix) && it.endsWith(suffix) }
+                .entries.associate { (key, draft) -> key.removePrefix(prefix).removeSuffix(suffix) to DraftInfo(draft.baseVersion, draft.updatedAt) }
         }
         coEvery { repo.draftIdsOf(any(), any()) } answers {
             val prefix = "${secondArg<VersionedType>().name}#"

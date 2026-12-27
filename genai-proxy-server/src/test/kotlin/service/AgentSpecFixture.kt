@@ -147,7 +147,7 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.getInstruction(any(), any()) } answers {
             instructions.firstOrNull { it.id == firstArg<String>() && it.version == secondArg<Int>() }
         }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { instructions.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { instructions }
     }
 
     val instructionService = mockk<InstructionService>().also { svc ->

@@ -14,6 +14,7 @@ import com.genflowly.models.generateCustomerId
 import com.genflowly.observability.Metrics
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_EMAIL_LOWER_KEY
 import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.RefusedException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.forbidden
 import com.genflowly.providers.Auth0UserInfo
@@ -381,27 +382,27 @@ class CustomerProfileService(
         if (client == AppConfig.CLIENT_ADMIN_PANEL) AccountTier.PAID else AccountTier.FREE
 
     /**
-     * Onboards (or re-fetches) the customer and assembles the full bootstrap
-     * state the web app needs: preferences, key statuses, instructions and
-     * config statuses. Independent reads run concurrently; the AI persona
-     * backfill is fired and forgotten.
+     * The full bootstrap state the web app needs: preferences, key statuses,
+     * instructions and config statuses. Independent reads run concurrently; the
+     * AI persona backfill is fired and forgotten. Instructions that can't be
+     * answered at once don't stop a sign-in: they are null, and the app asks
+     * for its list, which says why.
      */
-    suspend fun onboardAndBootstrap(
-        sub: String,
-        client: String,
-        displayName: String?,
-        authHeader: String? = null,
-        userInfo: suspend () -> Auth0UserInfo? = { null },
-    ): OnboardCustomerResponse {
-        val customerProfile = onboardCustomer(sub, client, displayName, authHeader, userInfo)
-
+    suspend fun bootstrap(customerProfile: com.genflowly.models.CustomerProfile, client: String): OnboardCustomerResponse {
         // Fetch additional details — independent reads keyed only by
         // customerId, so run them concurrently
         return coroutineScope {
             val aiConfigPreferences = async { getAIConfigPreferences(customerProfile.customerId) }
             val aiVendorAPIKeyStatusList = async { customerCredentialsService.getAIVendorAPIKeyStatusList(customerProfile.customerId) }
             val vectorDBConfigStatusList = async { customerCredentialsService.getCustomerVectorDBConfigStatusList(customerProfile.customerId) }
-            val customerInstructions = async { instructionService.getLatestCustomerInstructions(customerProfile.customerId) }
+            val customerInstructions = async {
+                try {
+                    instructionService.getLatestCustomerInstructions(customerProfile.customerId)
+                } catch (e: RefusedException) {
+                    logger.warn { "Signing in without the instructions: ${e.serverMessage.name}" }
+                    null
+                }
+            }
             val cacheVersions = async { cacheVersionService.getCacheVersions(customerProfile.customerId) }
             val usage = paygoCaps?.takeIf { paygoEnabled }?.let { caps ->
                 async {
@@ -418,7 +419,7 @@ class CustomerProfileService(
             // Fire and forget backfill missing categories/icons using AI. It sends
             // instruction text to the customer's provider, so it waits for consent.
             if (!aiDataConsentRequired) {
-                instructionService.backfillInstructionsAsync(customerProfile.customerId, customerInstructions.await())
+                instructionService.backfillInstructionsAsync(customerProfile.customerId, customerInstructions.await().orEmpty())
             }
 
             OnboardCustomerResponse(

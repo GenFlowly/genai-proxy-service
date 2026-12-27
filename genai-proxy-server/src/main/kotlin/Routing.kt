@@ -450,7 +450,7 @@ fun Application.configureRouting(
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)
-        registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain))
+        registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain), conversationReads)
         registerGetTextGenerationModelsRoutes(aiModelsService, customerProfileService, vendorAllowlistService)
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
         registerGetConversationRoutes(customerProfileService, conversationService, conversationReads)
@@ -461,13 +461,13 @@ fun Application.configureRouting(
         registerCreateConversationShareRoutes(customerProfileService, conversationManagementService)
         registerGetConversationSharedUsersRoutes(customerProfileService, conversationManagementService)
         registerDeleteInstructionRoutes(instructionService, customerProfileService)
-        registerGetCustomerInstructionListRoutes(instructionService, customerProfileService)
-        registerSearchInstructionsRoutes(instructionService, customerProfileService)
-        registerGetRecentInstructionsRoutes(instructionService, customerProfileService)
+        registerGetCustomerInstructionListRoutes(instructionService, customerProfileService, conversationReads)
+        registerSearchInstructionsRoutes(instructionService, customerProfileService, conversationReads)
+        registerGetRecentInstructionsRoutes(instructionService, customerProfileService, conversationReads)
         registerGetInstructionVersionRoutes(instructionService, customerProfileService)
         registerGetInstructionSharedUsersRoutes(instructionService, customerProfileService)
         registerGetInstructionUsageRoutes(instructionUsageService, customerProfileService)
-        partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService) }
+        partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService, conversationReads) }
         registerCreateConversationTitleRoutes(
             conversationManagementService, customerProfileService,
             logContent = appConfig.logContent

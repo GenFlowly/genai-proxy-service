@@ -156,6 +156,9 @@ class ConversationRefusedException private constructor(
     }
 }
 
+/** A list of the customer's own things that is too large to answer at once ([com.genflowly.config.ConversationReads.gather]). */
+class ListRefusedException(message: ServerMessage) : RefusedException(HttpStatusCode.PayloadTooLarge, message)
+
 /** The refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
 fun Throwable.refusal(): RefusedException? =
     generateSequence(this) { it.cause }.take(8).filterIsInstance<RefusedException>().firstOrNull()

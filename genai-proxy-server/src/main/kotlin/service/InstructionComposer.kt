@@ -138,7 +138,7 @@ class InstructionComposer(private val parts: PartService?) {
             } else {
                 InstructionPartResponse(
                     partId = block.partId,
-                    name = latest.name,
+                    name = latest.name.orEmpty(),
                     creatorName = reader.creatorName(latest.creator),
                     visibility = access.visibility,
                     role = access.role,

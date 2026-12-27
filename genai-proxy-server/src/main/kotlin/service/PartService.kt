@@ -2,8 +2,11 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.EmbeddingConstants
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.ItemLimits
 import com.genflowly.di.AppScope
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.PartMessage
 import com.genflowly.messages.conflict
@@ -30,14 +33,19 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
 import com.genflowly.repository.PartFollowerRepository
+import com.genflowly.repository.ItemHead
 import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
 import java.time.Instant
 import java.util.UUID
+import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.PARALLEL_READS
 import com.genflowly.utils.mapConcurrently
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlin.coroutines.coroutineContext
@@ -78,7 +86,10 @@ class PartService(
     private val appScope: AppScope? = null,
     private val syncChanges: com.genflowly.repository.SyncChangeRepository? = null,
     private val purge: com.genflowly.repository.PurgeRepository? = null,
+    private val reads: ConversationReads = ConversationReads(),
+    limits: ItemLimits = ItemLimits(),
 ) {
+    private val publicItems = PublicItems(shares, ID_PREFIX, limits)
 
     /** A part [customerId] can see, with their role on it and who else can. */
     data class Access(val role: ShareRole, val visibility: PartVisibility)
@@ -189,14 +200,20 @@ class PartService(
 
     /** The part [customerId] made from the Mac's [clientId], if a push made one. */
     suspend fun idForClient(customerId: String, clientId: String): String? =
-        parts.listByCreator(customerId).firstOrNull { it.syncClientId == clientId }?.id
+        parts.findBySyncClientId(customerId, clientId)
 
     /** The Mac's id [partId] was made from, if a push made it. */
-    suspend fun clientIdOf(partId: String): String? = parts.get(partId, 1)?.syncClientId
+    suspend fun clientIdOf(partId: String): String? = parts.syncClientIdOf(partId)
 
-    /** The latest version of every part [customerId] made or has shared with them by name, with their role: what their Mac keeps. */
-    suspend fun syncedParts(customerId: String): List<Pair<Part, ShareRole>> =
-        listed(customerId, PartScope.MINE) + listed(customerId, PartScope.SHARED)
+    /**
+     * The latest version of every part [customerId] made or has shared with them by name, without its
+     * text and with their role, by id: what their Mac keeps.
+     */
+    suspend fun syncedHeads(customerId: String): List<Pair<ItemHead, ShareRole>> =
+        (listed(customerId, PartScope.MINE) + listed(customerId, PartScope.SHARED)).map { it.head to it.role }.distinctBy { it.first.id }.sortedBy { it.first.id }
+
+    /** The whole versions [heads] name, about 1 MB of them read at a time. */
+    fun rowsOf(heads: List<ItemHead>): Flow<Part> = parts.rowsOf(heads)
 
     /** [customerId]'s draft of [partId] when that is all there is of it: a new part before its v1. */
     suspend fun unpublishedDraft(customerId: String, partId: String): EntityVersionRepository.DraftRow? {
@@ -246,28 +263,73 @@ class PartService(
      * shared with them by name, the Library's, or all of them; newest first,
      * [limit] at a time from [cursor].
      */
-    suspend fun listParts(customerId: String, scope: PartScope, cursor: String?, limit: Int): PartListResponse {
+    suspend fun listParts(customerId: String, scope: PartScope, cursor: String?, limit: Int): PartListResponse = reads.leased(customerId) {
         val start = cursor?.let { it.toIntOrNull()?.takeIf { n -> n >= 0 } ?: invalidInput(GeneralMessage.INVALID_REQUEST) } ?: 0
         val size = limit.coerceIn(1, MAX_PAGE)
         val (drafts, existing) = coroutineScope {
-            val drafts = async { versions.getDrafts(VersionedType.PART, versions.draftIdsOf(customerId, VersionedType.PART), customerId) }
+            val drafts = async { versions.draftInfos(VersionedType.PART, customerId) }
             val existing = async { listed(customerId, scope) }
             drafts.await() to existing.await()
         }
-        val shownIds = existing.map { it.first.id }.toSet()
+        val shownIds = existing.mapTo(HashSet()) { it.head.id }
         val unpublished = if (scope == PartScope.MINE || scope == PartScope.ALL) {
-            drafts.filter { (id, draft) -> draft.baseVersion == 0 && id !in shownIds }.mapNotNull { (id, draft) -> unpublished(customerId, id, draft) }
+            drafts.filter { (id, draft) -> draft.baseVersion == 0 && id !in shownIds }
+                .map { (id, draft) -> Listed(ItemHead(id, version = 0, creator = customerId, updatedAt = draft.updatedAt), ShareRole.OWNER) }
         } else emptyList()
-        val listed = (unpublished.map { it to ShareRole.OWNER } + existing).sortedWith(NEWEST_FIRST)
-        val unpublishedIds = unpublished.map { it.id }.toSet()
-        val page = listed.drop(start).take(size)
-        return PartListResponse(
-            parts = responsesOf(page, unpublishedIds).map { response ->
-                response.copy(draft = drafts[response.id]?.let { DraftInfo(it.baseVersion, it.updatedAt) })
-            },
-            nextCursor = (start + size).takeIf { it < listed.size }?.toString(),
+        val listed = (unpublished + existing).sortedWith(NEWEST_FIRST)
+        val page = pageOf(customerId, listed.drop(start).take(size), reads.limits.readHeapBytes / 4)
+        PartListResponse(
+            parts = responsesOf(page.rows, unpublished.mapTo(HashSet()) { it.head.id }).map { it.copy(draft = drafts[it.id]) },
+            nextCursor = (start + page.read).takeIf { it < listed.size }?.toString(),
         )
     }
+
+    /** A page's parts, with the caller's role on each, and how many of the list's it took to fill it. */
+    private class Page(val rows: List<Pair<Part, ShareRole>>, val read: Int)
+
+    /**
+     * [listed]'s parts whole, in their order, up to [most] of what one answer may take
+     * ([ConversationReads.gather]): a page of large parts ends early, and says how far it came.
+     */
+    private suspend fun pageOf(customerId: String, listed: List<Listed>, most: Long): Page =
+        reads.gather(customerId, minOf(reads.limits.readHeapBytes, (reads.current()?.held ?: 0) + most), ::tooLarge) { gathering ->
+            val rows = mutableListOf<Pair<Part, ShareRole>>()
+            var read = 0
+            fun add(part: Part, role: ShareRole): Boolean = gathering.takeIfRoom(HeapWeight.ofPart(part)).also {
+                if (it) rows += part to role else if (rows.isEmpty()) throw tooLarge()
+            }
+            // Drafts and published parts are read apart, so each run of published ones is read together.
+            for (run in listed.runs { it.head.version == 0 }) {
+                if (run.first().head.version == 0) {
+                    for (item in run) {
+                        val draft = versions.getDraft(VersionedType.PART, item.head.id, customerId, consistent = true)?.takeIf { it.baseVersion == 0 }
+                        val part = draft?.let { unpublished(customerId, item.head.id, it) }
+                        if (part != null && !add(part, item.role)) return@gather Page(rows, read)
+                        read++
+                    }
+                } else {
+                    val roles = run.associate { it.head.id to it.role }
+                    val before = read
+                    var full = false
+                    val at = run.withIndex().associate { (i, item) -> item.head.id to i }
+                    parts.rowsOf(run.map { it.head }).takeWhile { part ->
+                        add(part, roles.getValue(part.id)).also { if (it) read = before + at.getValue(part.id) + 1 else full = true }
+                    }.collect()
+                    if (full) return@gather Page(rows, read)
+                    read = before + run.size
+                }
+            }
+            Page(rows, read)
+        }
+
+    /** This list cut where [kind] changes. */
+    private fun <T> List<T>.runs(kind: (T) -> Boolean): List<List<T>> =
+        fold(mutableListOf<MutableList<T>>()) { runs, item ->
+            if (runs.isNotEmpty() && kind(runs.last().last()) == kind(item)) runs.last() += item else runs += mutableListOf(item)
+            runs
+        }
+
+    private fun tooLarge() = ListRefusedException(PartMessage.PARTS_TOO_LARGE)
 
     /** A new part that is only [customerId]'s [draft], as version 0 of what the draft holds. */
     private fun unpublished(customerId: String, id: String, draft: EntityVersionRepository.DraftRow): Part? {
@@ -301,40 +363,45 @@ class PartService(
         cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, customerId, emptyList())
     }
 
+    /** A part of a list before its text is read, and the caller's role on it. */
+    private class Listed(val head: ItemHead, val role: ShareRole)
+
     /**
      * The latest version of each published part in [scope] and [customerId]'s
-     * role on it, blocked creators' parts left out: what [listParts] lists
-     * and [searchParts] searches over.
+     * role on it, without the texts and blocked creators' parts left out:
+     * what [listParts] lists and [searchParts] searches over. The Library's
+     * are the ones an answer has room for ([PublicItems]).
      */
-    private suspend fun listed(customerId: String, scope: PartScope): List<Pair<Part, ShareRole>> = coroutineScope {
-        val ownRows = async { if (scope == PartScope.MINE || scope == PartScope.ALL) parts.listByCreator(customerId) else emptyList() }
-        val library = async {
-            if (scope == PartScope.LIBRARY || scope == PartScope.ALL) shares.getSharedEntityIdsForCustomer(PUBLIC_CUSTOMER_ID, ID_PREFIX) else emptyList()
-        }
-        val direct = async {
-            if ((scope == PartScope.SHARED || scope == PartScope.ALL) && customerId != PUBLIC_CUSTOMER_ID) {
-                shares.getSharedEntityIdsForCustomer(customerId, ID_PREFIX)
-            } else emptyList()
-        }
-        val roles = mutableMapOf<String, ShareRole>()
-        // A public share is read-only whatever an old row says (SharePolicy grants PUBLIC VIEW only).
-        library.await().forEach { (id, _) -> roles[id] = ShareRole.VIEW }
-        direct.await().forEach { (id, role) -> if (role == ShareRole.EDIT || id !in roles) roles[id] = role }
-        val mine = ownRows.await().groupBy { it.id }.values.map { rows -> rows.maxBy { it.version } to ShareRole.OWNER }
-        val own = mine.map { it.first.id }.toSet()
-        val wanted = roles.filterKeys { it !in own }
-        val related = async { if (roles.isEmpty()) emptySet() else blocks.relatedCustomerIds(customerId) }
-        val latest = parts.getLatestMany(wanted.keys)
-        val hidden = related.await()
-        val others = wanted.mapNotNull { (id, role) ->
-            val row = latest[id] ?: return@mapNotNull null
-            when {
-                row.creator == customerId -> if (scope == PartScope.SHARED) null else row to ShareRole.OWNER
-                row.creator in hidden -> null
-                else -> row to role
+    private suspend fun listed(customerId: String, scope: PartScope): List<Listed> = reads.gather(customerId, tooLarge = ::tooLarge) { gathering ->
+        val mine = if (scope == PartScope.MINE || scope == PartScope.ALL) {
+            parts.headsBy(customerId) { more -> gathering.take(more * HeapWeight.HEAD_BYTES) }
+        } else emptyList()
+        val own = mine.mapTo(HashSet()) { it.id }
+        val roles = HashMap<String, ShareRole>()
+        if ((scope == PartScope.SHARED || scope == PartScope.ALL) && customerId != PUBLIC_CUSTOMER_ID) {
+            shares.itemsSharedWith(customerId, ID_PREFIX).collect { item ->
+                if (item.id in own) return@collect
+                gathering.take(HeapWeight.HEAD_BYTES)
+                roles[item.id] = item.role
             }
         }
-        mine + others
+        val hidden = blocks.relatedCustomerIds(customerId)
+        val named = parts.heads(roles.keys).mapNotNull { head ->
+            when {
+                head.creator == customerId -> if (scope == PartScope.SHARED) null else Listed(head, ShareRole.OWNER)
+                head.creator in hidden -> null
+                else -> Listed(head, roles.getValue(head.id))
+            }
+        }
+        val library = if (scope == PartScope.LIBRARY || scope == PartScope.ALL) {
+            // The caller's own published parts are theirs, however many others the Library holds.
+            val public = publicItems.select(emptySet(), hidden, { it.id in own || it.id in roles || it.sharedBy == customerId }, parts::heads)
+            val published = parts.heads(public.apart.map { it.id }.filter { it !in own && it !in roles })
+            gathering.take((public.heads.size + published.size) * HeapWeight.HEAD_BYTES)
+            publicItems.countLeftOut(public.leftOut)
+            (published + public.heads).map { Listed(it, if (it.creator == customerId) ShareRole.OWNER else ShareRole.VIEW) }
+        } else emptyList()
+        mine.map { Listed(it, ShareRole.OWNER) } + named + library
     }
 
     /**
@@ -415,23 +482,23 @@ class PartService(
      * [com.genflowly.providers.SearchNotConfiguredException] before anything
      * is searched; other index failures propagate.
      */
-    suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse {
+    suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse = reads.leased(customerId) {
         val size = limit.coerceIn(1, MAX_PAGE)
         val inScope = listed(customerId, scope).sortedWith(NEWEST_FIRST)
-        suspend fun answer(found: List<Pair<Part, ShareRole>>) = PartSearchResponse(responsesOf(found))
+        suspend fun answer(found: List<Listed>) = PartSearchResponse(responsesOf(pageOf(customerId, found, reads.limits.readHeapBytes).rows))
         val q = query.trim()
-        if (q.isEmpty()) return answer(inScope.take(size))
+        if (q.isEmpty()) return@leased answer(inScope.take(size))
 
         entitlements?.requireSearchable(customerId)
-        if (inScope.isEmpty()) return answer(emptyList())
-        val byId = inScope.associateBy { it.first.id }
+        if (inScope.isEmpty()) return@leased answer(emptyList())
+        val byId = inScope.associateBy { it.head.id }
         val vectors = retrieval ?: error("No retrieval server to search parts with")
         val found = vectors.search(
             customerId, q, topN = size,
             types = listOf(VECTOR_TYPE),
-            allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.first.id }),
-        ).mapNotNull { byId[it.key] }.distinctBy { it.first.id }.take(size)
-        return answer(found)
+            allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.head.id }),
+        ).mapNotNull { byId[it.key] }.distinctBy { it.head.id }.take(size)
+        answer(found)
     }
 
     /**
@@ -508,7 +575,7 @@ class PartService(
 
     /** [customerId]'s access to [part]; null when it isn't shared with them, or a block stands between them. */
     suspend fun accessOf(customerId: String, part: Part): Access? =
-        accessFrom(customerId, part, shares.getSharesForEntity(part.id)) { blocks.isBlockedEitherWay(customerId, part.creator) }
+        accessFrom(customerId, part.creator, shares.getSharesForEntity(part.id)) { blocks.isBlockedEitherWay(customerId, part.creator) }
 
     /**
      * [partId]'s latest version, read consistently, when [customerId] can see
@@ -519,21 +586,21 @@ class PartService(
         val run = coroutineContext[CascadePart]?.takeIf { it.partId == partId }
             ?: return latest(partId, consistent = true)?.takeIf { accessOf(customerId, it) != null }
         val latest = run.latest ?: return null
-        return latest.takeIf { accessFrom(customerId, it, run.shares) { blocks.isBlockedEitherWay(customerId, it.creator) } != null }
+        return latest.takeIf { accessFrom(customerId, it.creator, run.shares) { blocks.isBlockedEitherWay(customerId, it.creator) } != null }
     }
 
     /** [partId]'s latest version and its shares, read once for a cascade run. */
     suspend fun cascadePart(partId: String) = CascadePart(partId, latest(partId, consistent = true), shares.getSharesForEntity(partId))
 
-    /** [accessOf] given [part]'s shares, asking [blockedEitherWay] only when a share would let [customerId] see it. */
+    /** [accessOf] a part [creator] made given its shares, asking [blockedEitherWay] only when a share would let [customerId] see it. */
     private suspend fun accessFrom(
         customerId: String,
-        part: Part,
+        creator: String,
         shared: List<Pair<String, ShareRole>>,
         blockedEitherWay: suspend () -> Boolean,
     ): Access? {
         val visibility = visibilityOf(shared)
-        if (part.creator == customerId) return Access(ShareRole.OWNER, visibility)
+        if (creator == customerId) return Access(ShareRole.OWNER, visibility)
         val specific = shared.find { it.first == customerId }
         val public = shared.find { it.first == PUBLIC_CUSTOMER_ID }
         if ((specific ?: public) == null) return null
@@ -548,26 +615,26 @@ class PartService(
 
     /**
      * Parts as [readerId] sees them within one request: each part's latest
-     * version, its shares, its creator's name and whether a block stands
+     * version without its text, its shares, its creator's name and whether a block stands
      * between the reader and its creator, each read at most once. [load] reads what many parts need
      * at once, [PARALLEL_READS] at a time; a lookup it didn't cover reads on
      * its own.
      */
     inner class Reader internal constructor(private val readerId: String) {
-        private val latestRows = mutableMapOf<String, Part?>()
+        private val latestHeads = mutableMapOf<String, ItemHead?>()
         private val shareLists = mutableMapOf<String, List<Pair<String, ShareRole>>>()
         private val names = mutableMapOf<String, String?>()
         private val blockedCreators = mutableMapOf<String, Boolean>()
 
         suspend fun load(partIds: Collection<String>) {
-            val unknown = partIds.distinct().filter { it !in latestRows }
+            val unknown = partIds.distinct().filter { it !in latestHeads }
             if (unknown.isEmpty()) return
-            val found = parts.getLatestMany(unknown)
-            unknown.forEach { latestRows[it] = found[it] }
+            val found = parts.heads(unknown).associateBy { it.id }
+            unknown.forEach { latestHeads[it] = found[it] }
             val present = unknown.mapNotNull { found[it] }
             val gate = Semaphore(PARALLEL_READS)
             coroutineScope {
-                val lists = async { present.filter { it.id !in shareLists }.mapConcurrently(gate) { it.id to shares.getSharesForEntity(it.id) } }
+                val lists = async { present.filter { it.id !in shareLists }.mapConcurrently(gate) { it.id to sharesOf(it.id) } }
                 val creators = async { usernamesOf(present.map { it.creator }.filter { it !in names }, gate) }
                 shareLists.putAll(lists.await())
                 names.putAll(creators.await())
@@ -578,18 +645,23 @@ class PartService(
                 .forEach { (creator, blocked) -> blockedCreators[creator] = blocked }
         }
 
-        suspend fun latest(partId: String): Part? =
-            if (partId in latestRows) latestRows[partId] else parts.getLatest(partId).also { latestRows[partId] = it }
+        suspend fun latest(partId: String): ItemHead? =
+            if (partId in latestHeads) latestHeads[partId] else parts.getLatestHead(partId).also { latestHeads[partId] = it }
 
-        suspend fun access(part: Part): Access? {
-            val shared = shareLists[part.id] ?: shares.getSharesForEntity(part.id).also { shareLists[part.id] = it }
-            return accessFrom(readerId, part, shared) { blockedWith(part.creator) }
+        suspend fun access(part: ItemHead): Access? {
+            val shared = shareLists[part.id] ?: sharesOf(part.id).also { shareLists[part.id] = it }
+            return accessFrom(readerId, part.creator, shared) { blockedWith(part.creator) }
+        }
+
+        /** What [accessFrom] reads of a part's shares: the reader's, the public one, and any other that says it has one. */
+        private suspend fun sharesOf(partId: String): List<Pair<String, ShareRole>> = shares.getSharesForEntity(partId).let { all ->
+            all.filter { (with, _) -> with == readerId || with == PUBLIC_CUSTOMER_ID }.ifEmpty { all.take(1) }
         }
 
         suspend fun creatorName(creator: String): String? = usernameOf(creator, names)
 
         /** [part]'s creator's username for a part the reader may not see: none when a block stands between them. */
-        suspend fun shownCreatorName(part: Part): String? =
+        suspend fun shownCreatorName(part: ItemHead): String? =
             if (part.creator != readerId && readerId != PUBLIC_CUSTOMER_ID && blockedWith(part.creator)) null else creatorName(part.creator)
 
         private suspend fun blockedWith(creator: String): Boolean =
@@ -662,7 +734,6 @@ class PartService(
         /** The parts collections' type in the vector index. */
         const val VECTOR_TYPE = "parts"
         private const val PUBLIC_CUSTOMER_ID = "PUBLIC"
-        private val NEWEST_FIRST = compareByDescending<Pair<Part, ShareRole>> { it.first.updatedAt ?: it.first.createdAt.orEmpty() }
-            .thenBy { it.first.id }
+        private val NEWEST_FIRST = compareByDescending<Listed> { it.head.updatedAt ?: it.head.createdAt.orEmpty() }.thenBy { it.head.id }
     }
 }

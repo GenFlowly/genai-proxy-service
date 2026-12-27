@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.repository.SharedItem
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emptyFlow
 import com.genflowly.models.Conversation
 import com.genflowly.models.CustomerProfile
 import com.genflowly.models.Instruction
@@ -166,9 +169,9 @@ class SharingModerationTest {
     fun `a public instruction from someone with a block is hidden from a signed-in viewer only`() = runTest {
         val viewer = "CU-VIEWER"
         stubInstruction()
-        coEvery { instructionRepo.getInstructionsByCreator(any()) } returns emptyList()
-        coEvery { shareRepo.getSharedEntityIdsForCustomer(viewer, "INS-") } returns emptyList()
-        coEvery { shareRepo.getSharedEntityIdsForCustomer("PUBLIC", "INS-") } returns listOf(ins to ShareRole.VIEW)
+        instructionRepo.answersFrom { listOf(Instruction(id = ins, creator = owner, name = "Helper", instructions = "be helpful", version = 1)) }
+        every { shareRepo.itemsSharedWith(viewer, "INS-") } returns emptyFlow()
+        every { shareRepo.itemsSharedWith("PUBLIC", "INS-") } returns flowOf(SharedItem(ins, ShareRole.VIEW, null, ""))
         coEvery { blockService.relatedCustomerIds(viewer) } returns setOf(owner)
 
         assertTrue(instructionService.getCustomerInstructions(viewer).instructions.isEmpty())

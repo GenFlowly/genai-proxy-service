@@ -1,5 +1,7 @@
 package com.genflowly.repository
 
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants
 import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.models.ShareRole
@@ -82,10 +84,11 @@ class QueryPagingTest {
     private fun instructionRow(version: Int) = mapOf("instructionId" to s("INS-1"), "creator" to s("CU-1"), "version" to n(version))
 
     @Test
-    fun `getInstructionsByCreator reads every page`() = runTest {
+    fun `every version and the newest of a creator's instructions read every page`() = runTest {
         twoPages(instructionRow(1), instructionRow(2))
 
-        assertEquals(listOf(1, 2), instructions.getInstructionsByCreator("CU-1").map { it.version })
+        assertEquals(listOf(1, 2), instructions.versionsBy("CU-1").map { it.version }.toList())
+        assertEquals(listOf("INS-1" to 2), instructions.headsBy("CU-1").map { it.id to it.version })
     }
 
     @Test
@@ -139,12 +142,12 @@ class QueryPagingTest {
         mapOf("sharedWithCustomerId" to s(with), "conversationId" to s(id), "role" to s("VIEW"))
 
     @Test
-    fun `getSharedEntityIdsForCustomer reads every page`() = runTest {
+    fun `itemsSharedWith reads every page`() = runTest {
         twoPages(entityShare("INS-1", "CU-1"), entityShare("INS-2", "CU-1"))
 
         assertEquals(
             listOf("INS-1" to ShareRole.VIEW, "INS-2" to ShareRole.VIEW),
-            shares.getSharedEntityIdsForCustomer("CU-1")
+            shares.itemsSharedWith("CU-1", "INS-").map { it.id to it.role }.toList()
         )
     }
 
