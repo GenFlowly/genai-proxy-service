@@ -292,6 +292,21 @@ export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> =
   await resolvePublicAddresses(hostname, deps.lookup ?? systemLookup);
 }
 
+/**
+ * The host fetch connects to, held to the same rules when it isn't the one validateUrl checked:
+ * fetch ends a host at a backslash and reads `0x7f.1` as an address, which urlsplit does not. The
+ * engine needs no such step: it connects only to the addresses its check approved.
+ */
+async function checkFetchedHost(url: string, checkedUrl: string, deps: Pick<FetchDeps, 'lookup'>): Promise<void> {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    throw new RequestFailed('the request could not be sent');
+  }
+  if (host !== hostOf(urlsplit(checkedUrl).netloc).hostname) await resolvePublicAddresses(host, deps.lookup ?? systemLookup);
+}
+
 /** safe_client.sanitize_headers: the transport's own headers dropped, a newline refused. */
 function sanitizeHeaders(headers: Map<string, string>): Map<string, string> {
   const clean = new Map<string, string>();
@@ -513,6 +528,7 @@ export async function safeRequest(request: SafeRequest, deps: FetchDeps): Promis
   }
   const params = request.params && request.params.size ? [...request.params] : null;
   const url = httpxUrl(request.url, params);
+  await checkFetchedHost(url, request.url, deps);
   const { body, contentType } = encodeBody(request);
   const sent: [string, string][] = [...headers];
   if (contentType && ![...headers.keys()].some((k) => k.toLowerCase() === 'content-type')) sent.push(['Content-Type', contentType]);

@@ -89,6 +89,28 @@ describe('https only', () => {
     expect(lookup).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  // urlsplit takes the whole of `nas.corp.example\x.evil.example` for the host; fetch ends the host at the backslash.
+  it.each([
+    ['127.0.0.1', '127.0.0.1'],
+    ['nas.corp.example', 'nas.corp.example'],
+    ['printer.local', 'printer.local'],
+    ['0x7f.1', '127.0.0.1'],
+  ])('a backslash in the host does not move the request to %s unchecked', async (start, reached) => {
+    const fetch = jest.fn();
+    const lookup = async (host: string) => (host === 'nas.corp.example' ? ['10.0.0.5'] : ['93.184.216.34']);
+    const base = `https://${start}\\x.evil.example`;
+    expect(await previewSpec(`${base}/spec.json`, { fetch, lookup })).toMatchObject({ ok: false, code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', params: { host: reached } });
+    const moved = row({ request: { method: 'GET', url: `${base}/items/{{args.id}}`, headers: { Authorization: 'Bearer {{credential.token}}' } } });
+    expect(await runOperation(moved, { id: '1' }, { token: SECRET }, { fetch, lookup })).toBe(`'get_item' could not be called: Host '${reached}' resolves to a non-public address and cannot be called`);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([['b\u00fccher.example', 'xn--bcher-kva.example'], ['0x5d.0xb8.0xd8.0x22', '93.184.216.34'], ['API.example.com.', 'api.example.com.']])('%s, public under both readings, is reached as %s', async (host, reached) => {
+    const fetch = jest.fn(async () => new Response('{}'));
+    await previewSpec(`https://${host}/spec.json`, { fetch, lookup: publicDns });
+    expect(new URL((fetch.mock.calls[0] as unknown as [string])[0]).hostname).toBe(reached);
+  });
 });
 
 describe('size caps', () => {
