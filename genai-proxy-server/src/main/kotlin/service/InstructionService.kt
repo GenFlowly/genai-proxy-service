@@ -93,6 +93,7 @@ class InstructionService(
     limits: ItemLimits = ItemLimits(),
 ) {
     private val composer = InstructionComposer(parts)
+    private val readable = ReadableInstructions(instructionRepository) { reader, id, creator -> canRead(reader, id, creator) }
     private val publicItems = PublicItems(shareRepository, ID_PREFIX, limits)
 
     /**
@@ -160,7 +161,8 @@ class InstructionService(
     /**
      * Creates an instruction. [existingInstructionId] is one the caller may
      * only read: they get a private copy of it. (Changing one they may edit
-     * commits its next version through the versioning system.)
+     * commits its next version through the versioning system.) One they can't
+     * read is ignored as one that doesn't exist is.
      */
     suspend fun createInstruction(
         customerId: String,
@@ -176,8 +178,8 @@ class InstructionService(
         blocks: List<InstructionBlock>? = null,
         syncClientId: String? = null,
     ): InstructionResponse {
-        val latestOfExisting = existingInstructionId?.let { instructionRepository.getLatestInstructionVersion(it) }
-        val instructionId = if (existingInstructionId != null && latestOfExisting == null) existingInstructionId else newId()
+        val copied = existingInstructionId?.let { readable.head(customerId, it) }
+        val instructionId = newId()
         val creator = customerId
         val role = ShareRole.OWNER
         val version = 1
@@ -200,14 +202,13 @@ class InstructionService(
             syncClientId = syncClientId,
         )
 
-        val copied = existingInstructionId != null && latestOfExisting != null
         val firstRow = VersionRow(
             version = version,
             ownerId = creator,
             authorId = customerId,
             createdAt = java.time.Instant.now().toString(),
-            reason = (if (copied) VersionReason.FORKED else reason).name,
-            details = if (copied) mapOf("forkedFrom" to existingInstructionId!!, "forkedFromVersion" to latestOfExisting.toString()) else emptyMap(),
+            reason = (if (copied != null) VersionReason.FORKED else reason).name,
+            details = copied?.let { mapOf("forkedFrom" to it.id, "forkedFromVersion" to it.version.toString()) }.orEmpty(),
             snapshot = InstructionSnapshot.of(newInstruction).toJson().toString(),
         )
         if (composed != null && versions != null) {
@@ -351,7 +352,7 @@ class InstructionService(
         syncClientId: String? = null,
     ): InstructionResponse {
         val previous = existingInstructionId?.let { id ->
-            instructionRepository.getLatestInstructionVersion(id)?.let { instructionRepository.getInstruction(id, it) }
+            readable.head(customerId, id)?.let { instructionRepository.getInstruction(id, it.version) }
         }
         val effectiveName = instructionName?.takeIf { it.isNotBlank() }
             ?: previous?.name
@@ -874,33 +875,26 @@ class InstructionService(
         params("customerId" to customerId, "instructionId" to instructionId)
     )
 
+    /**
+     * Who [instructionId] is shared with: everyone for its creator, for an editor the people
+     * [SharedUsersResolver] lets them see; nobody for one [customerId] can't read, as for one
+     * that doesn't exist.
+     */
     suspend fun getSharedUsersForInstruction(customerId: String, instructionId: String): List<com.genflowly.models.CustomerProfile> {
-        val latestVersion = instructionRepository.getLatestInstructionVersion(instructionId)
-        if (latestVersion != null) {
-            val instruction = instructionRepository.getInstruction(instructionId, latestVersion)
-
-            val isOwner = instruction != null && instruction.creator == customerId
-            if (!isOwner) {
-                val sharedUsers = sharedUsersResolver.getUsersWithSharedEntity(instructionId)
-                val specificShare = sharedUsers.find { it.customerId == customerId }
-                if (specificShare?.role != ShareRole.EDIT) {
-                    throw editForbidden(customerId, instructionId)
-                }
-                return sharedUsersResolver.getUsersWithSharedEntityFor(customerId, instructionId)
-            }
-
-            return sharedUsersResolver.getUsersWithSharedEntity(instructionId)
-        }
-        return emptyList()
+        val instruction = readable.head(customerId, instructionId) ?: return emptyList()
+        if (instruction.creator == customerId) return sharedUsersResolver.getUsersWithSharedEntity(instructionId)
+        if (sharedUsersResolver.roleOn(instructionId, customerId) != ShareRole.EDIT) throw editForbidden(customerId, instructionId)
+        return sharedUsersResolver.getUsersWithSharedEntityFor(customerId, instructionId)
     }
 
+    /**
+     * Deletes every version of [instructionId] for everyone, so only its creator may; the people it's
+     * shared with can merely un-share. One [customerId] can't read answers as one that's already gone.
+     */
     suspend fun deleteInstruction(customerId: String, instructionId: String) {
-        // Deleting removes every version globally, so only the creator may do it;
-        // shared users can merely un-share.
-        val latestVersion = instructionRepository.getLatestInstructionVersion(instructionId)
-        if (latestVersion != null) {
-            val instruction = instructionRepository.getInstruction(instructionId, latestVersion)
-            if (instruction != null && instruction.creator == customerId) {
+        val instruction = readable.head(customerId, instructionId)
+        if (instruction != null) {
+            if (instruction.creator == customerId) {
                 keyWrites?.requireMayDelete(customerId, VersionedType.INSTRUCTION, instructionId)
                 // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
                 purge?.scrubReportsOn(instructionId)

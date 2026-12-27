@@ -65,6 +65,7 @@ class PartRenderCascadeTest {
         }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
     }

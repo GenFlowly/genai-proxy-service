@@ -713,8 +713,10 @@ class GraphService(
         mayEditSystemAgent: suspend () -> Boolean,
     ): AgentResponse {
         val currentGraph = graphRepository.getCustomerGraph(graphId)
-            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
-        val owner = currentGraph["customerId"]?.s()
+        val owner = currentGraph?.get("customerId")?.s()
+        if (currentGraph == null || (owner != customerId && owner != SYSTEM_GRAPH_OWNER)) {
+            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
+        }
 
         // System agents are read-only for customers; deriving an editable copy
         // happens only through the explicit [forkAgent] flow.
@@ -725,7 +727,6 @@ class GraphService(
             return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
         }
 
-        requireInput(owner == customerId, AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
         return applyAgentUpdate(currentGraph, customerId, graphId, req, isSystem = false, authorId = customerId)
     }
 

@@ -2,12 +2,14 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.NotFoundException
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.CreateAgentRequest
 import com.genflowly.models.api.CreateGraphAgentRequest
 import com.genflowly.models.api.EditorGraph
 import com.genflowly.models.api.EditorGraphNode
 import com.genflowly.models.api.NewAgentNode
+import com.genflowly.models.api.UpdateAgentRequest
 import com.genflowly.models.api.UpsertHelperRequest
 import io.mockk.clearMocks
 import io.mockk.coVerify
@@ -160,6 +162,23 @@ class AgentExportAccessTest {
             val fork = f.graphService.forkAgent(customer, save(config(id), SYSTEM_GRAPH_OWNER).graphId)
             assertTrue(text in exported(fork.graphId), id)
         }
+    }
+
+    @Test
+    fun `reading, exporting, changing, forking or deleting somebody else's agent answers as for one that doesn't exist`() = runTest {
+        val theirs = save(config("INS-theirs"), stranger).graphId
+        suspend fun answers(id: String): List<Pair<Any, String>> = listOf<suspend () -> Unit>(
+            { f.graphService.getAgent(customer, id) },
+            { f.specService.export(customer, id) },
+            { f.graphService.updateAgent(customer, id, UpdateAgentRequest(name = "Mine")) },
+            { f.graphService.forkAgent(customer, id) },
+            { f.graphService.deleteAgent(customer, id) },
+            { versioning.version(customer, VersionedType.AGENT, id, 1) },
+            { versioning.history(customer, VersionedType.AGENT, id, null, 10) },
+        ).map { call -> assertFailsWith<NotFoundException> { call() }.let { it.serverMessage to it.message.orEmpty().replace(id, "ID") } }
+
+        assertEquals(answers("GRP-nowhere"), answers(theirs))
+        assertEquals("Saved", f.graphService.getAgent(stranger, theirs).name)
     }
 
     @Test
