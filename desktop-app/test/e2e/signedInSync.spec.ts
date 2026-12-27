@@ -62,7 +62,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     return { status: r.status, body: text ? JSON.parse(text) : null };
   }, [method, apiPath, body, `Bearer ${HOST_TOKEN_MARKER}`] as const);
   const device = () => page().evaluate(() => (window as unknown as { unbiaseCode: { device(): Promise<{ id: string; name: string }> } }).unbiaseCode.device());
-  const vaultNames = () => Object.keys((JSON.parse(fs.readFileSync(path.join(profile, SECRETS_FILE), 'utf8')) as { namespaces: Record<string, Record<string, unknown>> }).namespaces.connector ?? {});
+  const vaultNames = () => Object.keys((JSON.parse(fs.readFileSync(path.join(profile, SECRETS_FILE), 'utf8')) as { namespaces: Record<string, Record<string, unknown>> }).namespaces['connector-key'] ?? {});
   const syncNow = () => syncNowOn(app(), page());
 
   test.beforeAll(async () => {
@@ -90,7 +90,8 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     launched = await launchApp({ userDataDir: profile, env: { GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: server.url, GENFLOWLY_TEST_UPDATE_DELAY_MS: '600000', ...fakeCliEnv('codex', 'happy-path') } });
     await pageReady(launched.window);
     // As This Mac: a remote connector with its key in the vault, and a server that runs on this Mac.
-    expect((await api('POST', '/v1/tool-credentials', { toolType: 'E2E_REMOTE', authType: 'api_key', credentials: { token: decoys.token } })).status).toBe(200);
+    expect((await api('POST', '/v1/tool-credentials', { toolType: 'E2E_REMOTE', authType: 'api_key', credentials: { token: decoys.token }, addresses: [REMOTE_URL] })).status).toBe(200);
+    expect(vaultNames()).toEqual(['local/E2E_REMOTE']);
     const connected = await api('POST', '/v1/connectors/mcp/connect', {
       serverUrl: REMOTE_URL, label: 'E2E remote', credentialRef: 'E2E_REMOTE', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: 'Echoes.' }],
     });
@@ -209,7 +210,8 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     expect(sync.localServers.get(localServerId)).toMatchObject({ name: 'E2E local', devices: { [mac.id]: { name: mac.name } } });
     await expect.poll(() => sync.openKey(USER.id, 'E2E_REMOTE'), { timeout: 20_000 }).toEqual({ token: decoys.token });
     expect(sync.plainKeys).toEqual([]);
-    expect(vaultNames()).toContain('E2E_REMOTE');
+    // The account's now, and allowed to go where it was typed for: This Mac has none any more.
+    expect(vaultNames()).toEqual([`${USER.id}/E2E_REMOTE`]);
     expect(await rows(app(), 'select id, in_cloud, pending_sync from build_connectors where account_id = ?', USER.id)).toEqual([{ id: 'e2e_remote', in_cloud: 1, pending_sync: 0 }]);
     const listed = (await api('GET', '/v1/connectors')).body as { connectors: { id: string; cloud: boolean; macs: { id: string; name: string }[] }[] };
     expect(listed.connectors.map((c) => [c.id, c.cloud, c.macs])).toEqual([[localServerId, false, [mac]], ['e2e_remote', true, []]]);
@@ -230,7 +232,7 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     sync.putMcpConnector({ name: 'website_tool', url: 'https://website.example/mcp', label: 'Website tool', tools: [{ name: 'w' }] });
     await syncNow();
     expect(await rows(app(), 'select id from build_connectors where account_id = ? and deleted_at is null', USER.id)).toEqual([{ id: 'website_tool' }]);
-    expect(vaultNames()).not.toContain('E2E_REMOTE');
+    expect(vaultNames()).toEqual([]);
     expect(sync.toolCredentials.has('E2E_REMOTE')).toBe(false);
     await page().goto(CONNECTORS);
     await expect(page().getByText('Website tool').first()).toBeVisible({ timeout: 15_000 });
