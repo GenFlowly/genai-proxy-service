@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, launchApp, LaunchedApp, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
+import { closeApp, launchApp, LaunchedApp, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
@@ -93,7 +93,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
     await pageReady(window);
     const setting = bridge(window, 'setLocalSecret', throwawayId, 'FAKE_TOKEN');
-    const dialog = await windowTitled(app, 'FAKE_TOKEN for Throwaway');
+    const dialog = await secretDialog(app, 'FAKE_TOKEN', 'Throwaway');
     await dialog.locator('#secret').fill(decoys.password);
     await dialog.getByRole('button', { name: 'Save' }).click();
     expect(await setting).toBe(true);
@@ -114,7 +114,7 @@ test.describe('Connectors as This Mac, live (P-UA-41)', () => {
     const kept = await api(window, 'POST', '/v1/local-mcp-servers', { name: 'Fake local', command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js')], secretNames: ['FAKE_TOKEN'] });
     serverId = (kept.body as { id: string }).id;
     const settingKept = bridge(window, 'setLocalSecret', serverId, 'FAKE_TOKEN');
-    const keptDialog = await windowTitled(app, 'FAKE_TOKEN for Fake local');
+    const keptDialog = await secretDialog(app, 'FAKE_TOKEN', 'Fake local');
     await keptDialog.locator('#secret').fill(decoys.password);
     await keptDialog.getByRole('button', { name: 'Save' }).click();
     expect(await settingKept).toBe(true);

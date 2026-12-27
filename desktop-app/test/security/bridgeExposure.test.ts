@@ -6,6 +6,7 @@ import {
 } from '../../src/main/bridge';
 import { APP_SCHEME_ORIGIN, resolveConfig } from '../../src/main/config';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
+import { named } from '../../src/main/page';
 import { ConnectorAddressApprovals } from '../../src/runner/mcp-bridge/addressApproval';
 import { definitionHash, LocalServerApprovals } from '../../src/runner/mcp-bridge/localApproval';
 import { MemoryVault, mcpSecretNames, mcpSecrets } from '../../src/runner/secrets';
@@ -145,13 +146,13 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       expect(t.asked.map((r) => r.action)).toEqual(['Move to Trash', 'Remove', 'Add', 'Remove', 'Keep them', 'Remove']);
       expect(t.asked[0]).toMatchObject({ title: "Move Claude Code's originals to the Trash?", details: PLAN.goes.map((g) => g.path) });
       expect(t.asked[0].message).toContain('20 files (2.5 MB)');
-      expect(t.asked[1].message).toContain('GITHUB_TOKEN, a secret of the local MCP server GitHub tools');
+      expect(t.asked[1].message).toContain(`${named('GITHUB_TOKEN')}, a secret of the local MCP server ${named('GitHub tools')}`);
       expect(t.asked[2]).toMatchObject({ title: 'Add the Terminal switch to .zshrc?', details: SWITCH.lines });
       expect(t.asked[2].message).toContain('/Users/someone/.zshrc');
       expect(t.asked[4]).toMatchObject({ details: ['GRAFANA_TOKEN', 'GRAFANA_URL'] });
       expect(t.asked[4].message).toContain('/Users/someone/.claude.json');
       expect(t.asked[4].message).toContain('GitHub tools');
-      expect(t.asked[5].title).toBe("Remove Neel K's data from this Mac?");
+      expect(t.asked[5].title).toBe(`Remove ${named('Neel K')}'s data from this Mac?`);
       expect(t.asked[5].message).toContain('12 conversations, 3 agents, 4 coding jobs, 3 instructions and 5 connectors');
       expect(t.asked[5].message).toContain('You are signed out.');
       expect(t.agentData.removeOriginals).toHaveBeenCalledWith('claude-code', 'plan-1');
@@ -210,7 +211,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
   it("a sign-out that would delete the account's keys from this Mac says so and waits for yes; No keeps them and the session", async () => {
     const yes = setup(true);
     await yes.bridge.signOut();
-    expect(yes.asked).toEqual([expect.objectContaining({ title: 'Sign out of Neel K?', action: 'Sign Out' })]);
+    expect(yes.asked).toEqual([expect.objectContaining({ title: `Sign out of ${named('Neel K')}?`, action: 'Sign Out' })]);
     expect(yes.asked[0].message).toContain('The 3 keys this Mac keeps for the account are deleted from it.');
     expect(yes.deps.identity.signOut).toHaveBeenCalledTimes(1);
     const no = setup(false);
@@ -230,7 +231,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
     await yes.bridge.deleteNote('/Users/someone/agent-data/workspaces/w/memory/dev-ports.md');
     await yes.bridge.removeImported('claude-code');
     await yes.bridge.removeModel('bge-small-en-v1.5');
-    expect(yes.asked.map((request) => request.title)).toEqual(['Delete dev-ports.md?', 'Remove what was imported from Claude Code?', 'Remove the model bge-small-en-v1.5?']);
+    expect(yes.asked.map((request) => request.title)).toEqual([`Delete ${named('dev-ports.md')}?`, 'Remove what was imported from Claude Code?', `Remove the model ${named('bge-small-en-v1.5')}?`]);
     expect(yes.asked[0].details).toEqual(['/Users/someone/agent-data/workspaces/w/memory/dev-ports.md']);
     const no = setup(false);
     await expect(no.bridge.deleteNote('/x/note.md')).rejects.toThrow(NOT_CONFIRMED);

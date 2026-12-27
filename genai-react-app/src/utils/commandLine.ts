@@ -1,20 +1,22 @@
-/** Characters a command line can hide (controls, joiners, direction marks), spelled out where shown. */
-function isHidden(code: number): boolean {
-    return code <= 0x1f
-        || (code >= 0x7f && code <= 0x9f)
-        || code === 0xad || code === 0x61c || code === 0x180e
-        || (code >= 0x200b && code <= 0x200f)
-        || (code >= 0x2028 && code <= 0x202e)
-        || (code >= 0x2060 && code <= 0x206f)
-        || code === 0xfeff
-}
+/**
+ * Characters a command line can hide, spelled out where it is shown: controls, joiners, direction
+ * marks, blanks that are no space, unassigned and private characters, and enclosing marks. The Mac
+ * app's rule (desktop-app/src/main/page.ts HIDDEN).
+ */
+const HIDDEN = '[\\p{C}\\p{Zl}\\p{Zp}\\p{Me}\\p{Default_Ignorable_Code_Point}\\u2800]|(?! )\\p{Zs}'
 
 /** A word as a shell would read it back: plain when it is safe, else single-quoted; hidden characters spelled out. */
 function shellWord(word: string): string {
-    const shown = Array.from(word)
-        .map(char => {
-            const code = char.codePointAt(0) ?? 0
-            return isHidden(code) ? `\\u{${code.toString(16).padStart(4, '0')}}` : char
+    // Built here, not at load: the pattern is only ever needed in the Mac app.
+    const hidden = new RegExp(`^(?:${HIDDEN})$`, 'u')
+    const mark = new RegExp('^\\p{M}$', 'u')
+    const chars = Array.from(word)
+    const shown = chars
+        .map((char, i) => {
+            // Two marks on a letter are writing; more cover the lines around it
+            const covering = i > 1 && [chars[i - 2], chars[i - 1], char].every(c => mark.test(c))
+            if (!covering && !hidden.test(char)) return char
+            return `\\u{${(char.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}}`
         })
         .join('')
     if (shown !== '' && /^[A-Za-z0-9_/.,:=@%+-]+$/.test(shown)) return shown

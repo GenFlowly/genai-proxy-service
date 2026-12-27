@@ -19,6 +19,7 @@ import type { ModelDownloadState, ModelPackage } from '../models/modelDownloader
 import type { InstalledModel } from '../models/types';
 import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
 import type { ConfirmRequest } from './jobDialogs';
+import { named } from './page';
 import { isAllowedUrl, WEB_PREFERENCES } from './security';
 import { isUpdateAction, Updater, UpdateState } from './updater';
 import type { ConnectivityState } from './connectivity';
@@ -362,8 +363,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     forgetLocalSecret: async (serverId, secretName) => {
       const { server, name } = await secretOf(serverId, secretName);
       await confirmed({
-        title: `Remove ${name} from this Mac?`,
-        message: `${name}, a secret of the local MCP server ${server.name}, is deleted from this Mac's Keychain. The server won't start until it is set again.`,
+        title: `Remove ${named(name)} from this Mac?`,
+        message: `${named(name)}, a secret of the local MCP server ${named(server.name)}, is deleted from this Mac's Keychain. The server won't start until it is set again.`,
         action: 'Remove',
       }, 'mcp secret removal', { server: server.id, name });
       await deps.secrets.delete(server.id, name);
@@ -454,7 +455,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     deleteNote: async (file) => {
       if (typeof file !== 'string' || !file || file.length > MAX_PATH) throw new Error('Not a note.');
       await confirmed({
-        title: `Delete ${path.basename(file)}?`,
+        title: `Delete ${named(path.basename(file))}?`,
         message: 'This note is deleted from the agent data folder on this Mac. Coding runs in its folder no longer get it.',
         details: [file],
         action: 'Delete',
@@ -493,8 +494,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (proposal) {
         const server = (await deps.localServers()).find((s) => s.id === serverArg);
         await confirmed({
-          title: `Keep ${proposal.name}'s values as secrets on this Mac?`,
-          message: `The values of these variables in ${proposal.sourcePath} are copied into this Mac's Keychain as secrets of the local MCP server ${server?.name ?? serverArg}, and are given to it when it starts. They never leave this Mac.`,
+          title: `Keep ${named(proposal.name)}'s values as secrets on this Mac?`,
+          message: `The values of these variables in ${proposal.sourcePath} are copied into this Mac's Keychain as secrets of the local MCP server ${named(server?.name ?? serverArg)}, and are given to it when it starts. They never leave this Mac.`,
           details: proposal.envKeys,
           action: 'Keep them',
         }, 'proposal secrets adoption', { proposal: proposalArg, server: serverArg, secrets: proposal.envKeys.length });
@@ -561,7 +562,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (!deps.models) throw new Error('Not a model.');
       deps.log('model remove asked', { model });
       await confirmed({
-        title: `Remove the model ${model}?`,
+        title: `Remove the model ${named(model)}?`,
         message: 'Its files are deleted from this Mac. Search that uses it stops until it is downloaded again.',
         action: 'Remove',
       }, 'model removal', { model });
@@ -585,7 +586,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       const keys = identity.mode === 'signedIn' || identity.mode === 'cached' ? deps.identity.keysOnSignOut?.() ?? 0 : 0;
       if (keys > 0) {
         await confirmed({
-          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.name : 'the account'}?`,
+          title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? named(identity.user.name) : 'the account'}?`,
           message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. The account's data on this Mac stays.`,
           action: 'Sign Out',
         }, 'sign-out', { keys });
@@ -609,7 +610,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (partition) {
         const { counts } = partition;
         await confirmed({
-          title: `Remove ${partition.displayName ?? 'this account'}'s data from this Mac?`,
+          title: `Remove ${partition.displayName ? named(partition.displayName) : 'this account'}'s data from this Mac?`,
           message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
           action: 'Remove',
         }, 'account data removal', { account: id });

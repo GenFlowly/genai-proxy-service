@@ -10,7 +10,7 @@ import { commandLine } from '../../src/main/jobDialogs';
 import { definitionHash, LOCAL_SERVER_APPROVALS_FILE } from '../../src/runner/mcp-bridge/localApproval';
 import {
   chosenLevel, CLAIM_MS, clickMenuItem, closeApp, DIALOG_MS, FAKE_CODEX_ENV, JOB_RUN_MS, JOB_TEST_MS, jobEnded, launchApp, LaunchedApp, LIVE, localServerDialog, runDialog, runnerState,
-  runFoldersOf, screenshotOnFailure, sinceClaim, windowTitled,
+  runFoldersOf, screenshotOnFailure, secretDialog, sinceClaim, windowTitled,
 } from './app';
 
 interface JobProbe {
@@ -380,7 +380,7 @@ test.describe('Coding jobs, CI mode', () => {
     await page.goto(`${server.url}/settings`);
 
     const setting = bridge(page, 'setLocalSecret', 'lms_fake', 'FAKE_TOKEN');
-    const dialog = await windowTitled(launched.app, 'FAKE_TOKEN for Fake local');
+    const dialog = await secretDialog(launched.app, 'FAKE_TOKEN', 'Fake local');
     await dialog.locator('#secret').fill(secret);
     await dialog.getByRole('button', { name: 'Save' }).click();
     expect(await setting).toBe(true);

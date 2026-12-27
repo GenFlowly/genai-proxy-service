@@ -274,7 +274,7 @@ def _apply_connector(storage, state, account: str, pulled: dict) -> int:
         tools = [{"name": t["name"], "description": t.get("description") if isinstance(t.get("description"), str) else "",
                   **({"inputSchema": t["inputSchema"]} if isinstance(t.get("inputSchema"), dict) else {})}
                  for t in pulled.get("tools") or [] if isinstance(t, dict) and _text(t.get("name"))]
-        label = _text(pulled.get("label")) or connectors.label_for(ref) or connector_id
+        label = connectors.short_label(_text(pulled.get("label")) or connectors.label_for(ref) or connector_id)
         import json
 
         row = {**(local[0] if local else {}), "toolId": connector_id, "name": connector_id,
@@ -318,6 +318,8 @@ def _apply_connector(storage, state, account: str, pulled: dict) -> int:
 
 
 def _apply_server(storage, state, account: str, pulled: dict) -> int:
+    from items import connectors
+
     server_id, updated_at = _text(pulled.get("id")), _text(pulled.get("updatedAt"))
     if not server_id or not updated_at or not isinstance(pulled.get("name"), str) or not isinstance(pulled.get("command"), str):
         return 0
@@ -331,7 +333,7 @@ def _apply_server(storage, state, account: str, pulled: dict) -> int:
         return 0
     tools = [{"name": t["name"], "description": t.get("description") if isinstance(t.get("description"), str) else None}
              for t in pulled.get("tools") or [] if isinstance(t, dict) and _text(t.get("name"))]
-    row = {**(local or {}), "serverId": server_id, "name": pulled["name"], "command": pulled["command"],
+    row = {**(local or {}), "serverId": server_id, "name": connectors.short_label(pulled["name"]), "command": pulled["command"],
            "args": [a for a in pulled.get("args") or [] if isinstance(a, str)],
            "secretNames": [n for n in pulled.get("secretNames") or [] if isinstance(n, str)], "tools": tools,
            "toolsReportedAt": _text(pulled.get("toolsReportedAt")), "macs": macs,

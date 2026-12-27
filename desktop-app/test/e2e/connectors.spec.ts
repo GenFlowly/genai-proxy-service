@@ -6,7 +6,7 @@ import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, launchApp, LaunchedApp, LIVE, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
+import { closeApp, launchApp, LaunchedApp, LIVE, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -101,7 +101,7 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
     await pageReady(window);
     const setting = bridge(window, 'setLocalSecret', id, 'FAKE_TOKEN');
-    const dialog = await windowTitled(app, 'FAKE_TOKEN for Fake local');
+    const dialog = await secretDialog(app, 'FAKE_TOKEN', 'Fake local');
     await dialog.locator('#secret').fill(decoys.password);
     await dialog.getByRole('button', { name: 'Save' }).click();
     expect(await setting).toBe(true);

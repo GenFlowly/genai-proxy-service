@@ -1,6 +1,6 @@
 import { importOperations } from '../connectors/openapi';
 import { connectorKeys, mcpSecrets } from '../runner/secrets';
-import { LOCAL_PARTITION, NewConnector, PUSHED_TABLES } from '../store/buildStore';
+import { LOCAL_PARTITION, MAX_NAME, NewConnector, PUSHED_TABLES } from '../store/buildStore';
 import { plant, scan } from '../../test/helpers/secretScan';
 import { addressGate } from '../../test/helpers/addressGate';
 import { DEVICE, Harness, harness, LOCAL, NOW, settle, synced, USER } from '../../test/sync/harness';
@@ -286,6 +286,21 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(gate.approvals.list(P)).toEqual([]);
       expect(gate.approvals.list(LOCAL_PARTITION)).toHaveLength(1);
       expect(gate.asked).toEqual([]);
+    });
+
+    it('keeps a name longer than one can be cut, whatever the account sends, and still reads one stored before the limit (UA-803)', async () => {
+      h = await harness({ identity: SIGNED_IN, mac: true });
+      const long = `Home NAS ${'\u2800 '.repeat(9_000)}`;
+      const updatedAt = '2026-12-20T00:00:00Z';
+      h.store.applySettings(P, { hash: 'h', connectors: [{ id: 'nas', kind: 'mcp', label: long, ref: 'https://nas.example/mcp', tools: [{ name: 'a' }], updatedAt }], localMcpServers: [{ id: SERVER, name: long, command: 'npx', updatedAt }] });
+      const cut = Array.from(long).slice(0, MAX_NAME).join('').trim();
+      expect([h.store.connector(P, 'nas')!.label, h.store.localServer(P, SERVER)!.name]).toEqual([cut, cut]);
+      expect(h.store.putConnector(P, { ...WIKI, label: '😀'.repeat(200) }).label).toBe('😀'.repeat(MAX_NAME));
+      expect(h.store.createLocalServer(P, { id: OTHER_SERVER, name: long, command: 'npx', args: [], secretNames: [] }).name).toBe(cut);
+      expect(h.store.updateLocalServer(P, OTHER_SERVER, { name: `B${long}`, command: 'npx', args: [], secretNames: [] })!.name).toHaveLength(Array.from(`B${long}`).slice(0, MAX_NAME).join('').trim().length);
+      const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db;
+      db.prepare('update build_connectors set label = ? where id = ?').run(long, 'nas');
+      expect(h.store.connector(P, 'nas')!.label).toBe(long);
     });
 
     it('lets the later change win either way, and a removal made here over an earlier change there', async () => {
