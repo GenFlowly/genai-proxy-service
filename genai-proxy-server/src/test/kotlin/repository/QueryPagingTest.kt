@@ -3,6 +3,7 @@ package com.genflowly.repository
 import com.genflowly.DynamoDBConstants
 import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.models.ShareRole
+import com.genflowly.models.VersionedType
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -17,11 +18,13 @@ import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 /**
- * Reads that promise every row, over a client that serves them in two pages:
- * the second page is served only to a query that starts at the first one's
- * key, so a row of it in the result proves the read went on (UA-794).
+ * Reads that promise every row (UA-794), or the first few that match
+ * (UA-795), over a client that serves them in two pages: the second page is
+ * served only to a query that starts at the first one's key, so a row of it
+ * in the result proves the read went on.
  */
 class QueryPagingTest {
 
@@ -314,5 +317,82 @@ class QueryPagingTest {
         twoPages(helper("HLP-1"), helper("HLP-2"))
 
         assertEquals(listOf("HLP-1", "HLP-2"), HelperRepository(client, logger).listHelpers("CU-1").map { it.id })
+    }
+
+    // ─── The first rows that match ────────────────────────────────────────────
+
+    private fun versionRow(version: Int) = mapOf("version" to n(version), "customerId" to s("CU-1"), "reason" to s("COMMIT"))
+
+    @Test
+    fun `listVersions reads on until it has as many as asked`() = runTest {
+        serve(versionRow(9)) { QueryResponse.builder().items(versionRow(8), versionRow(7)).lastEvaluatedKey(mapOf("page" to s("2"))).build() }
+
+        val versions = EntityVersionRepository(client, logger).listVersions(VersionedType.AGENT, "GRP-1", before = 10, limit = 3)
+
+        assertEquals(listOf(9, 8, 7), versions.map { it.version })
+        assertEquals(listOf(3, 2), queries.map { it.limit() })
+    }
+
+    @Test
+    fun `getDefaultCustomerGraph finds the default behind a page without one`() = runTest {
+        val default = mapOf("graphId" to s("GRP-21"), "isDefault" to AttributeValue.builder().bool(true).build())
+        every { client.query(capture(queries)) } answers {
+            if (firstArg<QueryRequest>().hasExclusiveStartKey()) QueryResponse.builder().items(default).lastEvaluatedKey(mapOf("page" to s("2"))).build()
+            else QueryResponse.builder().items(emptyList()).lastEvaluatedKey(firstPageEnd).build()
+        }
+
+        assertEquals(default, graphs.getDefaultCustomerGraph("SYSTEM"))
+        assertEquals(listOf(null, null), queries.map { it.limit() })
+    }
+
+    @Test
+    fun `getDefaultCustomerGraph is null when a page can't be read`() = runTest {
+        every { client.query(any<QueryRequest>()) } returns
+            QueryResponse.builder().items(emptyList()).lastEvaluatedKey(firstPageEnd).build() andThenThrows throttled
+
+        assertNull(graphs.getDefaultCustomerGraph("SYSTEM"))
+    }
+
+    // ─── User search ──────────────────────────────────────────────────────────
+
+    /** Usernames ada-0, ada-1, … served ten to a page without end; those in [discoverable] can be found. */
+    private fun usernames(discoverable: Set<Int>) {
+        every { client.query(capture(queries)) } answers {
+            val request = firstArg<QueryRequest>()
+            if (request.tableName() == DynamoDBConstants.USERNAME_LOOKUP_TABLE) {
+                val from = request.exclusiveStartKey()["n"]?.n()?.toInt() ?: 0
+                val rows = (from until from + request.limit()).map { mapOf("username" to s("ada-$it"), "customerId" to s("CU-$it")) }
+                QueryResponse.builder().items(rows).lastEvaluatedKey(mapOf("n" to n(from + request.limit()))).build()
+            } else {
+                val id = request.expressionAttributeValues().getValue(":cid").s()
+                QueryResponse.builder().items(
+                    mapOf(
+                        "customerId" to s(id), "username" to s("ada"),
+                        "isDiscoverable" to AttributeValue.builder().bool(id.removePrefix("CU-").toInt() in discoverable).build()
+                    )
+                ).build()
+            }
+        }
+    }
+
+    private suspend fun search(excluded: Set<String> = emptySet()) =
+        CustomerProfileRepository(client, logger).searchByUsername("ada", excluded).map { it.customerId }
+
+    private fun usernamePages() = queries.count { it.tableName() == DynamoDBConstants.USERNAME_LOOKUP_TABLE }
+
+    @Test
+    fun `searchByUsername reads on past users who can't be found, and stops at five`() = runTest {
+        usernames(discoverable = setOf(3, 14, 15, 22, 23, 24, 25))
+
+        assertEquals(listOf("CU-3", "CU-14", "CU-22", "CU-23", "CU-24"), search(excluded = setOf("CU-15")))
+        assertEquals(3, usernamePages())
+    }
+
+    @Test
+    fun `searchByUsername gives up after ten pages`() = runTest {
+        usernames(discoverable = setOf(100))
+
+        assertEquals(emptyList(), search())
+        assertEquals(10, usernamePages())
     }
 }

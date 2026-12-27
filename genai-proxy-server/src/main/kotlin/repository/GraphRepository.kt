@@ -578,12 +578,16 @@ class GraphRepository(
                 .build()
         ).items().toList()
 
+    /**
+     * The customer's default graph that is not deleted, the oldest when several
+     * say they are: a Query on [CUSTOMER_GRAPHS_GSI_KEY] (PK customerId, SK
+     * createdAt), which holds live (v=0) rows only. Null when there is none, or
+     * when the read fails.
+     */
     suspend fun getDefaultCustomerGraph(customerId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
             try {
-                // Sparse GSI: only v=0 items have customerId, so all results are current-state.
-                // Scan up to 20 to find one with isDefault=true (most customers have very few graphs).
-                dynamoDbClient.query(
+                dynamoDbClient.queryFirst(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPHS_TABLE)
                         .indexName(CUSTOMER_GRAPHS_GSI_KEY)
@@ -598,9 +602,9 @@ class GraphRepository(
                             ":cid" to AttributeValue.builder().s(customerId).build(),
                             ":true" to AttributeValue.builder().bool(true).build(),
                         ))
-                        .limit(20)
-                        .build()
-                ).items().firstOrNull()
+                        .build(),
+                    count = 1
+                ).firstOrNull()
             } catch (e: Exception) {
                 logger.error("Failed to get default graph for customer $customerId", e)
                 null
