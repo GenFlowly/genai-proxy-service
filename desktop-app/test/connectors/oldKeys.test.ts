@@ -132,6 +132,15 @@ describe('the keys of versions before UA-663', () => {
     expect(app.oldKeys.unused()).toEqual(['GITHUB']);
   });
 
+  it('the first launch says who may get one, though it stopped before anyone was looked at: an account that signed in after it gets none', async () => {
+    t = mac({ GITHUB: 'gh' }, { cus_1: [connector('GITHUB')], cus_2: [connector('GITHUB')] });
+    t.start(['cus_1']);
+    const next = t.start(['cus_1', 'cus_2']);
+    await next.oldKeys.start();
+    await next.loaded('cus_2', 'cus_1');
+    expect(await t.kept(next)).toEqual({ old: [], cus_1: { GITHUB: ['gh', []] }, cus_2: {} });
+  });
+
   it('a stop at any step loses nothing, and the next launch ends the same', async () => {
     const world = { local: [connector('GITHUB')], cus_1: [connector('GITHUB'), connector('LINEAR')], cus_2: [connector('LINEAR')] };
     const old = { GITHUB: 'gh', LINEAR: 'li', GONE: 'x' };
@@ -221,9 +230,9 @@ describe('the keys of versions before UA-663', () => {
     expect((await t.kept(app)).cus_1).toEqual({ A: ['new', [API]] });
   });
 
-  it("This Mac attached to an account before its connectors were looked at: what waited for it waits for the account", async () => {
+  it("This Mac attached to an account before its connectors were looked at: what waited for it waits for the account, one that signed in later too", async () => {
     t = mac({ GITHUB: 'gh' }, { local: [connector('GITHUB')], cus_1: [] });
-    const app = t.start();
+    const app = t.start(['local']);
     await app.keys.move('local', 'cus_1', () => false);
     await app.oldKeys.take('local', []);
     await app.oldKeys.take('cus_1', [connector('GITHUB')]);

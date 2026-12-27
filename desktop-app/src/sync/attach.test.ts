@@ -1,5 +1,6 @@
 import { LOCAL_PARTITION, PUSHED_TABLES } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from '../runner/secrets';
+import { connectorKeys } from '../../test/helpers/connectorKeys';
 import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER } from '../../test/sync/harness';
 import type { EngineCounts, EnginePartitions } from '../engine/partitions';
 import { AttachOffer, SyncError } from './syncEngine';
@@ -174,6 +175,42 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       expect(h.vault.names('llm').sort()).toEqual(['local/openai', `local/openai${STAGED_KEY_SUFFIX}`]);
       expect(h.vault.names('embedding')).toEqual(['local/voyage']);
       expect(h.vault.names('search')).toEqual(['local/tavily']);
+    });
+  });
+
+  describe('the connector keys This Mac holds (UA-663)', () => {
+    const MINE = 'https://wiki.mine.example';
+    const THEIRS = 'https://wiki.account.example';
+    async function withKey(): Promise<Harness> {
+      const h = await harness({ identity: LOCAL, mac: true });
+      h.store.putConnector(LOCAL_PARTITION, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: `${MINE}/mcp`, credentialRef: 'WIKI', tools: [{ name: 'search', description: '' }] });
+      await connectorKeys(h.vault).set(LOCAL_PARTITION, 'WIKI', { token: 'of This Mac' }, [MINE]);
+      return h;
+    }
+    const kept = async (partition: string) => [(await connectorKeys(h.vault).read(partition, 'WIKI'))?.credentials.token, connectorKeys(h.vault).addressesOf(partition, 'WIKI')];
+
+    it("the offer flags one the account already has here, and Sync, which the dialog had confirmed, replaces it with its addresses", async () => {
+      h = await withKey();
+      await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of This Mac', [MINE]], [undefined, []]]);
+    });
+
+    it('one the account got after the offer was raised is not replaced, nor does it get an address of the other', async () => {
+      h = await withKey();
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: false, connectorKey: 'WIKI' }]);
+      await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of the account', [THEIRS]], ['of This Mac', [MINE]]]);
     });
   });
 

@@ -4,7 +4,7 @@ import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
-import { accountBody, EngineSync, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
+import { accountBody, EngineSync, type EngineSyncDeps, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
 import { attachableVendorKeys, MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
@@ -90,7 +90,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
   const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
   const COUNTS = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
 
-  function fakes(identity: HostIdentity) {
+  function fakes(identity: HostIdentity, connectorKeys: Partial<EngineSyncDeps> = {}) {
     const calls: string[] = [];
     const accounts = new Map<string, Account>();
     const store = {
@@ -125,6 +125,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
       partitions, store, signOut, attachKeys: async () => [{ name: 'GitHub', replaces: false }],
       vendorKeys: { list: vendorKeys.list, move: async (from, to, replace) => { calls.push(`vault move ${from} ${to}`); return vendorKeys.move(from, to, replace); } },
+      ...connectorKeys,
     });
     return { client, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; } };
   }
@@ -215,6 +216,24 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(await h.vault.get('llm', 'cus_1/openai')).toBe('sk-local-openai');
     expect(h.vault.names('vectordb')).toEqual(['cus_1/zilliz']);
     expect(h.log).toHaveBeenCalledWith('local data attached', { account: 'cus_1', rows: 7, keys: 3 });
+  });
+
+  it("This Mac's connector keys are looked up for the account that signed in and move with the attach, replacing only what the offer flagged (UA-663)", async () => {
+    const attachKeys = jest.fn(async () => [{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }, { name: 'GitHub', replaces: false, connectorKey: 'GITHUB' }]);
+    const attachConnectors = jest.fn(async () => ({ moved: 1, kept: 1 }));
+    const h = fakes(LOCAL, { attachKeys, attachConnectors });
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect(attachKeys.mock.calls).toEqual([['cus_1']]);
+    h.refuseWith('PARTITION_BUSY');
+    await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
+    expect(attachConnectors).not.toHaveBeenCalled();
+    h.refuseWith('');
+    await h.client.attachLocalData();
+    const [from, to, replace] = attachConnectors.mock.calls[0] as unknown as [string, string, (credentialRef: string) => boolean];
+    expect([from, to, ['WIKI', 'GITHUB', 'Wiki', 'OTHER'].map(replace)]).toEqual(['local', 'cus_1', [true, false, false, false]]);
+    expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ connectorKeys: 1 }));
   });
 
   it("the accounts with data on this Mac carry the sidecar's counts; Remove goes to the sidecar first, signs the account in use out, then clears the store", async () => {

@@ -244,6 +244,18 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(gate.asked.map((asked) => [asked.origin, asked.credentialRef, asked.purpose])).toEqual([[origin(), 'FAKE', 'connect'], [origin(), 'FAKE', 'connect']]);
     });
 
+    it('one that is replaced while the question about it is open is not sent on that answer', async () => {
+      const held = keys();
+      await held.set('local', 'FAKE', { token: decoys.token });
+      const allow = jest.fn(async () => {
+        await held.set('local', 'FAKE', { token: 'the one after' });
+        return true;
+      });
+      handlers = build({ keys: held, addressGate: { allow, connected: () => undefined, forget: () => false } });
+      expect((await discover()).body).toMatchObject({ ok: false, code: 'CONNECTOR_DISCOVER_NO_CREDENTIALS' });
+      expect([allow.mock.calls.length, remote.calls]).toEqual([1, []]);
+    });
+
     it("another account's key of the same name is not found, whoever it was allowed for", async () => {
       await keys().set('cus_2', 'FAKE', { token: decoys.token }, [origin()]);
       const gate = addressGate(['always'], true, keys());

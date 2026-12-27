@@ -28,6 +28,7 @@ const GUARDED: BridgeCall[] = [
   'deleteNote', 'revealAgentData', 'removeImported', 'planRemoveOriginals', 'removeOriginals', 'adoptProposalSecrets', 'setTerminalSwitch',
   'addTerminalSwitchToShell', 'removeTerminalSwitchFromShell', 'continueInBuild', 'attachLocalData', 'removeAccountData', 'removeModel', 'forgetLocalServerApproval',
   'localServerApprovals', 'forgetConnectorAddressApproval', 'connectorAddressApprovals', 'agentDenials', 'askAgain',
+  'oldConnectorKeys', 'removeOldConnectorKeys',
 ];
 /** Calls every page of our site makes or may make: who the app is, the update toast, the sync status, read-only listings. */
 const OPEN: BridgeCall[] = ['identity', 'signIn', 'signOut', 'updateState', 'updateAction', 'syncStatus', 'engineState', 'connectivity', 'codingModels', 'device', 'takeHandoff', 'exportDiagnostics', 'sendCrashReport', 'localSecrets', 'folders'];

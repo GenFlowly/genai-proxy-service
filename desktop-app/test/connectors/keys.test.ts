@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { HeldConnectors } from '../../src/connectors/held';
 import { ConnectorKeys, type KeyChange, mayLeave, savedOrigins } from '../../src/connectors/keys';
 import { connectorOrigins, originsOf } from '../../src/connectors/origins';
 import { MemoryVault, SECRETS_FILE, SecretVault } from '../../src/runner/secrets';
@@ -66,6 +67,25 @@ describe("a connector's key on this Mac (UA-663)", () => {
     keys.allow(ME, 'KEY', API);
     await keys.set(ME, 'KEY', { token: 'z' });
     expect(keys.goesTo(ME, 'KEY', API)).toBe(false);
+  });
+
+  it('no address is kept for a key that is not there: none that never was, was lost with the vault, or went while its question was open', async () => {
+    const kept = () => (fs.existsSync(path.join(dir, 'addresses.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'addresses.json'), 'utf8')).partitions : {});
+    const heard: KeyChange[] = [];
+    keys.onChange((change) => heard.push(change));
+    keys.allow(ME, 'KEY', API);
+    expect([kept(), heard]).toEqual([{}, []]);
+    await keys.set(ME, 'KEY', { token: 'x' }, [API]);
+    await vault.delete('connector-key', `${ME}/KEY`);
+    expect([keys.goesTo(ME, 'KEY', API), keys.addressesOf(ME, 'KEY')]).toEqual([false, []]);
+    await keys.set(ME, 'KEY', { token: 'x' });
+    const remove = vault.delete.bind(vault);
+    vault.delete = async (...args) => {
+      keys.allow(ME, 'KEY', NAS);
+      return remove(...args);
+    };
+    await keys.delete(ME, 'KEY');
+    expect(kept()).toEqual({});
   });
 
   it('a stop while a new value is written leaves the old addresses to no key', async () => {
@@ -159,6 +179,11 @@ describe("a connector's key on this Mac (UA-663)", () => {
     }
     expect(await keys.removePartition(ME)).toBe(0);
     expect(keys.has(ME, 'WEB_SEARCH')).toBe(true);
+    // Whatever stands under that name for a partition is no connector's key either.
+    await vault.set('connector-key', `${ME}/WEB_SEARCH`, '{"key":"x"}');
+    expect(await keys.read(ME, 'WEB_SEARCH')).toBeNull();
+    const naming = { accountId: ME, credentialRef: 'WEB_SEARCH' } as StoredConnector;
+    expect(new HeldConnectors({ connector: () => naming }, keys).held(ME, 'search')).toBeNull();
     await keys.delete(ME, 'WEB_SEARCH');
     expect(keys.has(OTHER, 'WEB_SEARCH')).toBe(false);
   });

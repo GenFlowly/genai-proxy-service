@@ -584,6 +584,39 @@ describe("an API connector's key, in a coding run (UA-663)", () => {
   });
 });
 
+describe("an API connector's key that changes, in a coding run (UA-663)", () => {
+  it('while the question about it is open: neither it nor the one that takes its place is sent on that answer', async () => {
+    const t = setup({ servers: [{ kind: 'connector', id: 'api', name: 'API' }] });
+    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"ok": true}' });
+    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [{
+      name: 'items', description: 'items', parameters: { type: 'object', properties: {} }, status: 'active', credentialRef: 'API',
+      request: { method: 'GET', url: 'https://api.example.com/items', headers: { Authorization: 'Bearer {{credential.token}}' }, query: {}, body: null, bodyType: 'json' },
+    }] });
+    await t.keys.set('local', 'API', { token: 'the first one' });
+    let asked = 0;
+    t.options.connectors = { ...t.options.connectors!, fetch: { fetch, lookup: async () => ['93.184.216.34'] }, addressGate: {
+      allow: async () => {
+        asked += 1;
+        if (asked === 2) await t.keys.set('local', 'API', { token: 'the one after' });
+        return true;
+      },
+    } };
+    const host = await McpHost.start(t.options);
+    const cli = await connect(host.servers[0]);
+    try {
+      await t.keys.set('local', 'API', { token: 'the one before' });
+      const result = await cli.callTool({ name: 'items', arguments: {} });
+      expect([result.isError, textOf(result), asked, sent]).toEqual([true, "API's key isn't on this Mac.", 2, []]);
+      expect((await cli.callTool({ name: 'items', arguments: {} })).isError).not.toBe(true);
+      expect(sent).toHaveLength(1);
+    } finally {
+      await cli.close();
+      await host.close();
+      t.cleanup();
+    }
+  });
+});
+
 describe("a Mac-run server's keys at each level, for every coding agent (UA-571)", () => {
   const cases = [createClaudeCodeAdapter({ isPackaged: true }), createCodexAdapter({ isPackaged: true }), createOpenCodeAdapter({ isPackaged: true })]
     .flatMap((adapter) => PERMISSION_LEVELS.map((level) => [adapter.name, level, adapter.serverSecretsReadableAt ?? []] as const));

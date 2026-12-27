@@ -142,5 +142,9 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     // The app's own sync and the sidecar's.
     expect(main.split('attachConnectors: attachConnectors(keys, addressGate),')).toHaveLength(3);
     expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, keys, addressGate),');
+    // A key that changed takes what was answered about it along, a sign-out the account's keys, and only the account in use has a key uploaded.
+    expect(main).toMatch(/keys\.onChange\(\(\{ partition, credentialRef, what \}\) => \{\s+if \(what === 'changed'\) addressGate\.forgetKey\(partition, credentialRef\);/);
+    expect(main).toContain('signedOut: async (user) => ({ keysRemoved: await removeAccountKeys(accountKeys(), user.id) }),');
+    expect(main).toContain("if (identity.mode === 'signedIn' && identity.user.id === partition) void uploadKeys(partition);");
   });
 });

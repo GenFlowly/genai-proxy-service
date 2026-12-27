@@ -42,6 +42,7 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
     },
   };
   const uploaded: string[] = [];
+  const looked = { now: (): void => undefined };
   const uploader = new KeyUploader({
     client,
     keys: {
@@ -53,12 +54,15 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
       has: (partition, ref) => partition !== P || ref in vault,
       goesTo: (partition, ref, origin) => partition === P && !!allowed.get(ref)?.includes(origin),
     },
-    connectors: async () => connectors,
+    connectors: async () => {
+      looked.now();
+      return connectors;
+    },
     uploaded: (_partition, ref) => void uploaded.push(ref),
     tokenRejected,
     log,
   });
-  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
+  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, looked, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
 }
 
 describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
@@ -150,6 +154,16 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       };
       await h.uploader.upload(P);
       expect(h.calls).toEqual(['sealing-key']);
+
+      const replaced = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
+      let times = 0;
+      replaced.looked.now = () => {
+        times += 1;
+        // The key was read, and its connectors are looked at once more before it is sealed.
+        if (times === 2) replaced.change();
+      };
+      await replaced.uploader.upload(P);
+      expect([times, replaced.calls]).toEqual([2, ['sealing-key']]);
 
       const changed = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
       changed.replies.store = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }];
