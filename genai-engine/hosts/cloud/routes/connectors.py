@@ -26,6 +26,7 @@ import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
+from graph_tools.providers.keys import KeyAddressError
 from graph_tools.providers import safe_client
 from graph_tools.providers.mcp_tool import DEFAULT_TIMEOUT_SECONDS as MCP_TIMEOUT_SECONDS
 from graph_tools.providers.openapi import SpecError, operations_from_spec
@@ -209,7 +210,11 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
             resolved = await asyncio.to_thread(
                 resolve_tool_credentials, req.customer_id, {req.credential_ref}
             )
-            credentials = resolved.get(req.credential_ref) or {}
+            key = resolved.get(req.credential_ref)
+            credentials = key.values_for(req.server_url) if key else {}
+        except KeyAddressError as e:
+            logger.warning("MCP discover: customer=%s has no key for that address", req.customer_id)
+            return McpDiscoverResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception(
                 "MCP discover: could not resolve credentials for customer=%s",

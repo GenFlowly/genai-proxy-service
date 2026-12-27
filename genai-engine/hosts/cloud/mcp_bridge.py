@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import coding_jobs
+from graph_tools.providers.keys import KeyAddressError
 from graph_tools.providers.http_tool import ToolDefinitionError
 from graph_tools.providers.mcp_tool import McpTool, mcp_tools_from_record
 
@@ -36,6 +37,7 @@ _FAILED_TEXT = {
     "CODING_MCP_CONNECTOR_NOT_ACTIVE": "The connector isn't turned on.",
     "CODING_MCP_TOOL_NOT_FOUND": "The connector has no tool by that name.",
     "CODING_MCP_NOT_CONNECTED": "The connector has no key saved.",
+    "CODING_MCP_KEY_NOT_FOR_ADDRESS": "The connector's key isn't for its address. Type the key again.",
     "CODING_MCP_TIMEOUT": "The connector didn't answer within {seconds} seconds.",
     "CODING_MCP_UNREACHABLE": "Couldn't reach the connector.",
     "CODING_MCP_CALL_FAILED": "The call couldn't be made.",
@@ -108,7 +110,8 @@ async def _credentials(customer_id: str, tool: McpTool) -> dict:
     from graph.tool_credentials import resolve_tool_credentials
 
     resolved = await asyncio.to_thread(resolve_tool_credentials, customer_id, {tool.credential_ref})
-    return resolved.get(tool.credential_ref) or {}
+    key = resolved.get(tool.credential_ref)
+    return key.values_for(tool.url) if key else {}
 
 
 _OUTCOME_CODES = {
@@ -130,6 +133,9 @@ async def call_tool(customer_id: str, connector_id: str, tool_name: str, argumen
             raise BridgeError("CODING_MCP_TOOL_NOT_FOUND", connector=connector_id, tool=tool_name)
         try:
             credentials = await _credentials(customer_id, tool)
+        except KeyAddressError:
+            logger.warning("MCP bridge: %s has no key for the address of %s", customer_id, connector_id)
+            raise BridgeError("CODING_MCP_KEY_NOT_FOR_ADDRESS", connector=connector_id)
         except Exception:
             logger.exception("MCP bridge: credential lookup failed for %s", customer_id)
             raise BridgeError("CODING_MCP_NOT_CONNECTED", connector=connector_id)

@@ -31,6 +31,7 @@ import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
+from graph_tools.providers.keys import KeyAddressError
 from graph_tools.providers import safe_client
 from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict
 from graph_tools.providers.mcp_tool import mcp_tools_from_record
@@ -126,7 +127,11 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
             resolved = await asyncio.to_thread(
                 resolve_tool_credentials, req.customer_id, {tool.credential_ref}
             )
-            credentials = resolved.get(tool.credential_ref) or {}
+            key = resolved.get(tool.credential_ref)
+            credentials = key.values_for(tool.origin) if key else {}
+        except KeyAddressError as e:
+            logger.warning("Dry run: customer=%s has no key for that address", req.customer_id)
+            return DryRunResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception(
                 "Dry run: could not resolve credentials for customer=%s ref=%s",
@@ -224,7 +229,11 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
             resolved = await asyncio.to_thread(
                 resolve_tool_credentials, req.customer_id, {credential_ref}
             )
-            credentials = resolved.get(credential_ref) or {}
+            key = resolved.get(credential_ref)
+            credentials = key.values_for(url) if key else {}
+        except KeyAddressError as e:
+            logger.warning("MCP dry run: customer=%s has no key for that address", req.customer_id)
+            return DryRunResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception("MCP dry run: credential lookup failed for %s", req.customer_id)
             return DryRunResponse(ok=False, **messages.payload("DRY_RUN_MCP_CREDENTIALS_UNREADABLE"))

@@ -58,6 +58,10 @@ ENGLISH: dict[str, str] = {
     "UNSAFE_REQUEST_URL_NO_HOST": "URL has no host",
     "UNSAFE_REQUEST_HEADER_NEWLINE": "Header '{header}' contains a newline and would allow header injection",
     "UNSAFE_REQUEST_METHOD_NOT_ALLOWED": "HTTP method '{method}' is not allowed",
+    # A stored key was asked for by a request to an address it isn't for.
+    "TOOL_KEY_NOT_FOR_ADDRESS": (
+        "The saved key '{credentialRef}' isn't for {address}. Type the key again for this connector to use it there."
+    ),
     # A tool's request template couldn't be rendered.
     "TEMPLATE_ARGUMENT_MISSING": "'{name}' is not present in the call arguments",
     "TEMPLATE_CREDENTIAL_MISSING": "'{name}' is not present in the stored credentials",

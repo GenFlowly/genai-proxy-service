@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
+from graph_tools.providers.keys import KeyAddressError
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict
 from graph_tools.providers.safe_client import (
     UnsafeRequestError,
@@ -129,7 +130,11 @@ class McpTool(GraphTool):
         self.timeout = timeout
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
-        credentials = context.secrets(self.credential_ref) if self.credential_ref else {}
+        try:
+            credentials = context.secrets(self.credential_ref, self.url) if self.credential_ref else {}
+        except KeyAddressError as e:
+            logger.warning("McpTool %s: refused — its key isn't for %s", self.name, self.url)
+            return ToolResult(content=f"'{self.name}' could not be called: {e}")
         outcome = await self.call(args, credentials, customer_id=context.customer_id)
         if outcome.code == "MCP_NOT_CONNECTED":
             return ToolResult(content=(

@@ -31,6 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from graph_tools.messages import CodedMessage
 from graph_tools.base import GraphTool, ToolContext, ToolResult
+from graph_tools.providers.keys import KeyAddressError
 from graph_tools.providers import safe_client, template
 from graph_tools.providers.template import TemplateError
 
@@ -255,7 +256,11 @@ class HttpTool(GraphTool):
         return text + ("\n\n[truncated]" if cut or response.truncated else "")
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
-        credentials = context.secrets(self.credential_ref) if self.credential_ref else {}
+        try:
+            credentials = context.secrets(self.credential_ref, self.origin) if self.credential_ref else {}
+        except KeyAddressError as e:
+            logger.warning("HttpTool %s: refused — its key isn't for %s", self.name, self.origin)
+            return ToolResult(content=f"'{self.name}' could not be called: {e}")
         if self.credential_ref and not credentials:
             return ToolResult(content=(
                 f"'{self.name}' is not connected yet — no credentials are stored for it. "

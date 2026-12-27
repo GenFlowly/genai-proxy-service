@@ -27,7 +27,7 @@ def _ctx(secrets: dict | None = None) -> ToolContext:
     # web_search never touches the artifact store, so a placeholder is fine.
     context = ToolContext(customer_id="cust-1", store=object(), key_template="{artifact_id}")
     if secrets is not None:
-        context.secrets = lambda ref: secrets.get(ref, {})
+        context.secrets = lambda ref, url: secrets.get(ref, {})
     return context
 
 

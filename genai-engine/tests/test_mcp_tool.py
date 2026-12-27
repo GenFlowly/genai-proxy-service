@@ -60,7 +60,7 @@ def _record(**overrides):
 def _ctx(secrets=None):
     context = ToolContext(customer_id="cust-1", store=object())
     if secrets is not None:
-        context.secrets = lambda ref: secrets.get(ref, {})
+        context.secrets = lambda ref, url: secrets.get(ref, {})
     return context
 
 
