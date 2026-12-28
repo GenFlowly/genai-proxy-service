@@ -73,7 +73,9 @@ test.describe('the real sidecar from this checkout (source mode), CI mode', () =
     const frames = turn.body.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => JSON.parse(line) as { t: string; v?: string; status?: string });
     expect(frames.filter((f) => f.t === 'c').map((f) => f.v).join('')).toBe('Hello from the fake.');
     expect(frames.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
-    expect(vendor.calls.map((c) => [c.url, c.authorization === `Bearer ${KEY}`])).toEqual([['/v1/responses', true]]);
+    // The conversation's title and its memories may be asked for by now too.
+    expect(vendor.calls[0].body).toContain('Say hello.');
+    expect(new Set(vendor.calls.map((c) => `${c.url} ${c.authorization === `Bearer ${KEY}`}`))).toEqual(new Set(['/v1/responses true']));
     const { pid } = (await engineOf(app))!;
     expect(commandOf(pid!)).toMatch(/ -m hosts\.mac$/);
     expect(isSandboxed(env!.GENFLOWLY_ENGINE_PYTHON ?? 'python3', pid!)).toBe(true);
