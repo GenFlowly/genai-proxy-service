@@ -360,13 +360,13 @@ struct TurnRowsTests {
     private func order(reading: String?, before: (TurnRows) -> Void = { _ in }) async -> String {
         let ids = "abcdefgh".map(String.init)
         let rows = TurnRows()
+        rows.reading = { reading }
         rows.update(["f", "g", "h"])
         rows.update(ids)
         before(rows)
         var seen = laidOut(rows, ids)
         var ended = false
         rows.onWaiting = { ended = !$0 }
-        rows.layOutWaiting { reading }
         for _ in 0..<2000 where !ended {
             for id in ids where rows.row(id).isLaidOut && !seen.contains(id) { seen += id }
             try? await Task.sleep(for: .milliseconds(1))
@@ -388,13 +388,28 @@ struct TurnRowsTests {
         #expect(await order(reading: "g") { $0.layOutNow("a") } == "abcfghde")
     }
 
+    /// SwiftUI can leave out all but the first of the changes within a frame, so nothing but the
+    /// turns themselves may be needed.
+    @Test func turnsThatComeInWhileOthersAreLaidOutAreLaidOutToo() async {
+        let rows = TurnRows()
+        var told: [Bool] = []
+        rows.onWaiting = { told.append($0) }
+        rows.update(["e"])
+        rows.update(["c", "d", "e"])
+        await settle { rows.row("d").isLaidOut }
+        rows.update(["a", "b", "c", "d", "e"])
+        await settle { !rows.isWaiting }
+        #expect(laidOut(rows, ["a", "b", "c", "d", "e"]) == "abcde")
+        await settle { told.count == 2 }
+        #expect(told == [true, false])
+    }
+
     @Test func onItsWayToATurnThePageLaysOutNothing() async throws {
         let rows = TurnRows()
         rows.update(["b"])
-        rows.update(["a", "b"])
         var isPaused = true
         rows.isPaused = { isPaused }
-        rows.layOutWaiting { nil }
+        rows.update(["a", "b"])
         try await Task.sleep(for: .milliseconds(200))
         #expect(rows.isWaiting)
         isPaused = false

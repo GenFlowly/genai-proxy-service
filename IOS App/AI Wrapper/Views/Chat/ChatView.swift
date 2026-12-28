@@ -261,7 +261,6 @@ struct ChatView: View {
                 let turns = Set(ids)
                 blockTops.values = blockTops.values.filter { turns.contains($0.key) }
                 readingPlace.keep(turns.union(ids.map(ConversationBlockView.responseAnchor)))
-                turnRows.layOutWaiting { [readingPlace] in readingPlace.markedTurn }
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, offset in
                 guard let start = drag.startOffset, start - offset >= Self.scrollBackUpDistance else { return }
@@ -293,6 +292,7 @@ struct ChatView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (isLaidOut ? 0 : 0.2)) { go(to: Self.turnAnchor(target), proxy) }
             }
             .onAppear {
+                turnRows.reading = { [readingPlace] in readingPlace.markedTurn }
                 // A turn that goes in on the way moves the one the page is going to.
                 turnRows.isPaused = { [readingPlace] in readingPlace.isJumping }
                 turnRows.onWaiting = { hasWaitingTurns = $0 }

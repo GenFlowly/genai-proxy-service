@@ -19,6 +19,8 @@ final class TurnRows {
     private var task: Task<Void, Never>?
     /// The turn the page is going to: the turns around it are the nearest ones then.
     private var goal: String?
+    /// Names the turn being read.
+    var reading: () -> String? = { nil }
     /// Nothing is laid out while this is true.
     var isPaused: () -> Bool = { false }
     /// Told when turns begin to wait, and when the last of them is laid out.
@@ -26,21 +28,24 @@ final class TurnRows {
 
     var isWaiting: Bool { rows.values.contains { !$0.isLaidOut } }
 
-    /// The chat's turns are `ids` now. Those that came in before the ones already here wait.
+    /// The chat's turns are `ids` now. Those that came in before the ones already here wait, and are
+    /// laid out from here: `onChange` leaves out a second change within a frame, and turns nobody
+    /// lays out stay off the page.
     func update(_ ids: [String]) {
         guard ids != order else { return }
         let known = ids.firstIndex { rows[$0] != nil } ?? 0
         rows = Dictionary(ids.enumerated().map { index, id in (id, rows[id] ?? Row(isLaidOut: index >= known)) }, uniquingKeysWith: { first, _ in first })
         order = ids
+        layOutWaiting()
     }
 
     func row(_ id: String) -> Row { rows[id] ?? Row(isLaidOut: true) }
 
-    /// Lays out what waits, around the turn `reading` names.
-    func layOutWaiting(around reading: @escaping () -> String?) {
+    /// `update` runs while the page is evaluated, so the page is told only once that is over.
+    private func layOutWaiting() {
         guard task == nil, isWaiting else { return }
-        onWaiting(true)
         task = Task { [weak self] in
+            self?.onWaiting(true)
             while let self, let next = next(to: goal ?? reading()) {
                 if !isPaused() { rows[next]?.isLaidOut = true }
                 // The first sleep can pass while the turn is being laid out, the second can't.
