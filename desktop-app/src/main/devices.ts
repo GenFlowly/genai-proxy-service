@@ -136,13 +136,16 @@ function parseJson(text: string): unknown {
 /**
  * This Mac's device key and its registration with the account (UA-633). The key pair is made once
  * per Mac and its private half kept in the vault's `app` namespace; the public half goes up with
- * the Mac's name and version at every interactive sign-in, never on a token refresh. A 403
+ * the Mac's name and version at every interactive sign-in, never on a token refresh, and again when
+ * the account turns out not to know this Mac. A 403
  * DEVICE_REVOKED means the account removed this Mac: its vendor keys for the account are deleted
  * here, the Build data stays, and the page hears of it.
  */
 export class DeviceRegistrar {
   private readonly fetchImpl: Fetch;
   private readonly timeoutMs: number;
+  /** The last registration, and what came of it. */
+  private last: { account: string; outcome: Promise<RegisterOutcome> } | null = null;
 
   constructor(private readonly deps: DeviceRegistrarDeps) {
     this.fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init));
@@ -161,7 +164,20 @@ export class DeviceRegistrar {
   }
 
   /** Registers this Mac on the account it just signed in to. Idempotent: a later sign-in refreshes the row. */
-  async register(user: HostUser): Promise<RegisterOutcome> {
+  register(user: HostUser): Promise<RegisterOutcome> {
+    const outcome = this.send(user);
+    this.last = { account: user.id, outcome };
+    return outcome;
+  }
+
+  /** The account has no row of this Mac: registers it again where the last try got no answer. A refusal stands until the next sign-in. Whether it is registered now. */
+  async again(user: HostUser): Promise<boolean> {
+    const last = this.last?.account === user.id ? await this.last.outcome.catch(() => null) : null;
+    if (last === 'refused' || last === 'revoked') return false;
+    return last === 'registered' || (await this.register(user)) === 'registered';
+  }
+
+  private async send(user: HostUser): Promise<RegisterOutcome> {
     const publicKey = await this.publicKey();
     const token = await this.deps.token();
     if (!token) return 'no-token';

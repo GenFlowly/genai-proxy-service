@@ -61,7 +61,7 @@ import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { engineSearcher, memoryRecall } from '../runner/mcp-bridge/recallSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
+import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault, vendorKeysOf } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -697,8 +697,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   const attachable: Attachable = {
     keys: [connectorKind, attachableVendorKeys(vault, {
-      inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition) : []),
-      named: async (partition) => (engine ? engine.vendorKeysNamed(partition) : []),
+      inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition) : { keys: [], answered: true }),
       setHere: async (partition, key) => engine?.partitions.keySet(partition, key),
     })],
     addresses: attachableAddresses(addressApprovals, addressGate, connectorsNow, items),
@@ -876,6 +875,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     signOut: () => identityService.signOut(),
     attachable,
     attachEnded: (account) => void uploadKeys(account),
+    vendorKeysHere: () => vendorKeysOf(vault, LOCAL_PARTITION).length,
+    registerAgain: async () => {
+      const identity = identityService.state;
+      return identity.mode === 'signedIn' && (await devices?.again(identity.user)) === true;
+    },
   });
   engineSync = sidecarSync;
   const syncBridge: SyncBridge = sidecarSync ?? sync;

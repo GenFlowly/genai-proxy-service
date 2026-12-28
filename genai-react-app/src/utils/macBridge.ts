@@ -656,6 +656,8 @@ export interface MacSyncStatus {
         conversations: number; agents: number; jobs: number; instructions: number; parts: number
         /** Remote connectors and Mac-run servers; absent from a Mac app older than connectors that sync (P-UA-41). */
         connectors?: number
+        /** Model, search and storage providers' keys; absent from an older Mac app. */
+        vendorKeys?: number
     }
     offer: MacAttachOffer | null
     /** The account is gone from the server; its data on this Mac stays until removed. */

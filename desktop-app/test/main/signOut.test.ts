@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { HostIdentity } from '../../src/facade/types';
+import type { VendorKeysInCloud } from '../../src/engine/partitions';
 import { removeAccountKeys } from '../../src/main/devices';
 import type { ConfirmRequest } from '../../src/main/jobDialogs';
 import { named } from '../../src/main/page';
@@ -27,7 +28,7 @@ async function mac(identity: HostIdentity = ACCOUNT, answer: boolean | Error | P
     keys: { vault, connectorKeys: keys },
     oldKeys: { waitingFor: (_partition: string): string[] => [] },
     connectorKeysInCloud: jest.fn(async (): Promise<((ref: string) => boolean | null) | null> => (ref) => CLOUD_REFS.includes(ref)),
-    vendorKeysInCloud: jest.fn(async (): Promise<typeof CLOUD_VENDORS | null> => CLOUD_VENDORS),
+    vendorKeysInCloud: jest.fn(async (): Promise<VendorKeysInCloud | null> => ({ keys: CLOUD_VENDORS, answered: true })),
   };
   const who = { identity };
   const asked: ConfirmRequest[] = [];
@@ -159,6 +160,11 @@ describe('every sign-out the person starts (UA-663)', () => {
     // A key the released app kept, where the cloud has one: this may be another one.
     t.deps.connectorKeysInCloud.mockResolvedValueOnce((ref) => (ref === 'LINEAR' ? null : false));
     expect(told(await keysLeaving(t.deps, 'cus_1', 20))).toEqual({ GITHUB: false, LINEAR: null, OpenAI: true, Anthropic: false });
+    // The cloud wasn't asked, or didn't answer: a copy this Mac knows of is one, and of the others it can't tell.
+    for (const answered of [false, null]) {
+      t.deps.vendorKeysInCloud.mockResolvedValueOnce({ keys: CLOUD_VENDORS, answered });
+      expect(told(await keysLeaving(t.deps, 'cus_1', 20))).toEqual({ GITHUB: false, LINEAR: true, OpenAI: true, Anthropic: null });
+    }
   });
 
   it("counts an earlier version's keys too: those the account gets while its connectors are read, and those it still waits for", async () => {
@@ -168,7 +174,7 @@ describe('every sign-out the person starts (UA-663)', () => {
     const keys = connectorKeys(vault, list);
     const old = new OldConnectorKeys({ vault, keys, list, local: 'local', allowed: () => [], log: () => undefined });
     const connectors = [{ id: 'github', kind: 'mcp', ref: 'https://api.github.com/mcp', credentialRef: 'GITHUB', operations: [] }, { id: 'wiki', kind: 'mcp', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', operations: [] }] as unknown as StoredConnector[];
-    const deps = (read: () => Promise<((ref: string) => boolean) | null>) => ({ keys: { vault, connectorKeys: keys }, oldKeys: list, connectorKeysInCloud: read, vendorKeysInCloud: async () => [] });
+    const deps = (read: () => Promise<((ref: string) => boolean) | null>) => ({ keys: { vault, connectorKeys: keys }, oldKeys: list, connectorKeysInCloud: read, vendorKeysInCloud: async () => ({ keys: [], answered: true }) });
     // The account's connectors can't be read: whether it uses any of the three isn't known.
     expect(told(await keysLeaving(deps(async () => null), 'cus_1', 20))).toEqual({ GITHUB: null, WIKI: null, NOTION: null });
     // They can, but the keys can't yet be handed out: the cloud may have another one by the name of one that waits.

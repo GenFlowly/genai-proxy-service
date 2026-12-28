@@ -180,6 +180,17 @@ describe('MacAccountSettings', () => {
         expect(sync.attachLocalData).not.toHaveBeenCalled()
     })
 
+    test('keys that are left on this Mac without anything else can still be synced', async () => {
+        install(SIGNED_IN, { ...IDLE, local: { ...IDLE.local, vendorKeys: 1 } })
+        const offerAttach = jest.fn().mockResolvedValue(undefined)
+        ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.offerAttach = offerAttach
+        renderSettingsPage(<MacAccountSettings />)
+
+        expect(await screen.findByTestId('mac-account-local-row')).toHaveTextContent('1 key on this Mac not synced with an account')
+        await userEvent.click(screen.getByTestId('mac-account-attach'))
+        expect(offerAttach).toHaveBeenCalledTimes(1)
+    })
+
     test('in a Mac app that only syncs, Sync moves what is on this Mac to the account and says so', async () => {
         const { sync } = install(SIGNED_IN, { ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } })
         sync.syncStatus = jest.fn().mockResolvedValueOnce({ ...IDLE, local: { conversations: 2, agents: 1, jobs: 0, instructions: 0, parts: 0 } }).mockResolvedValue(IDLE)

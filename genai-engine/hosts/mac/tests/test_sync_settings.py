@@ -374,7 +374,7 @@ class ThisMacsKeys(SettingsTest):
         self.assertEqual(len(h.server.tools) + len(h.server.local_servers), 0)
 
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual(h.server.tools["github"]["url"], "https://api.githubcopilot.com/mcp/")
         self.assertEqual(h.server.local_servers[SERVER_ID]["name"], "Playwright")
@@ -395,7 +395,7 @@ class ThisMacsKeys(SettingsTest):
         self.assertEqual(sorted(c["id"] for c in h.connectors()), ["deepwiki", "notion"])
 
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
 
         self.assertEqual(sorted((c["id"], c["ref"], c["label"]) for c in h.connectors()), sorted([

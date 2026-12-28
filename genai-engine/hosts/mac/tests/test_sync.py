@@ -677,7 +677,7 @@ class Partitions(SyncTest):
         await h.synced()
         local = h.conversation("Local work", partition="local")
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual(h.server.conversations[local]["title"], "Local work")
         self.assertEqual(h.state.pending_count(P), 0)

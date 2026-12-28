@@ -21,16 +21,20 @@ export interface EngineCounts {
  * sidecar's code (PARTITION_BUSY while runs are live), or the engine's gate while it isn't ready.
  */
 export interface EnginePartitions {
-  /** Moves the partition's rows, but for those of the vendor keys in `staying`; answers how many item rows moved. */
-  attach(from: Partition, to: Partition, staying: readonly VendorKeyName[]): Promise<{ rows: number }>;
+  /** Moves the partition's rows, but for those of its vendor keys (`keySet`); answers how many item rows moved. */
+  attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   remove(partition: Partition): Promise<void>;
   counts(partition: Partition): Promise<EngineCounts>;
   /** The partition's row of a vendor key takes over what This Mac's says of it and is set on this Mac now, once none of the account's keys is on its way up or down. */
   keySet(partition: Partition, key: VendorKeyName): Promise<void>;
 }
 
-/** A partition's vendor keys as the sidecar knows them; null while it can't say. */
-export type VendorKeysOf = (partition: Partition) => Promise<VendorKeyName[] | null>;
+export interface VendorKeysInCloud {
+  /** Those the cloud has a copy of as they are here. */
+  keys: VendorKeyName[];
+  /** Whether the cloud said since the sign-in which it has: without, it may have others too. Null while it is being asked for the first time. */
+  answered: boolean | null;
+}
 
 /** How long an attach, a removal or a count waits for a sidecar that is starting. */
 export const PARTITION_READY_MS = 15_000;
@@ -75,8 +79,8 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
     throw new (reply.status >= 500 && code !== 'ENGINE_STARTING' ? UnsureError : SyncError)(code, reply.status !== 400);
   };
   return {
-    attach: async (from, to, staying) => {
-      const body = await call('attach', { method: 'POST', path: '/engine/partitions/attach', body: JSON.stringify({ from, to, staying }) });
+    attach: async (from, to) => {
+      const body = await call('attach', { method: 'POST', path: '/engine/partitions/attach', body: JSON.stringify({ from, to }) });
       const rows = typeof body.items === 'number' ? body.items : 0;
       deps.log('engine partition attached', { from, to, rows });
       return { rows };
@@ -100,17 +104,20 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
   };
 }
 
-/** `keys-in-cloud`: those the cloud has a copy of, once it was asked. `vendor-keys`: those the partition has a row of. */
-export function vendorKeyNames({ link, request, log }: EnginePartitionsDeps, which: 'keys-in-cloud' | 'vendor-keys'): VendorKeysOf {
+/** What the sidecar knows of the partition's vendor keys in the cloud; null while it can't say. */
+export function vendorKeysInCloud({ link, request, log }: EnginePartitionsDeps): (partition: Partition) => Promise<VendorKeysInCloud | null> {
   return async (partition) => {
     if (link.gate()) return null;
     try {
-      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/${which}`, timeoutMs: 10_000 });
-      const keys = reply.status === 200 ? parseBody(reply)?.keys : null;
-      if (Array.isArray(keys)) return keys.filter((k): k is VendorKeyName => !!k && typeof k === 'object' && typeof k.namespace === 'string' && typeof k.vendor === 'string');
-      log('engine vendor keys unknown', { which, status: reply.status });
+      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/keys-in-cloud`, timeoutMs: 10_000 });
+      const body = reply.status === 200 ? parseBody(reply) : null;
+      if (Array.isArray(body?.keys)) {
+        const keys = body.keys.filter((k): k is VendorKeyName => !!k && typeof k === 'object' && typeof k.namespace === 'string' && typeof k.vendor === 'string');
+        return { keys, answered: body.answered === null ? null : body.answered === true };
+      }
+      log('engine vendor keys unknown', { status: reply.status });
     } catch (error) {
-      log('engine vendor keys unknown', { which, reason: (error as Error).message });
+      log('engine vendor keys unknown', { reason: (error as Error).message });
     }
     return null;
   };

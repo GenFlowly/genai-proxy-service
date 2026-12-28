@@ -192,8 +192,12 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
   const memories = () => engineRows(profile, "select pk, account_id from items where tbl = 'CustomerMemory' and pk like 'MEM#%'");
 
   /** The fake registry (UA-633): this Mac registers at every sign-in, the account lists and revokes it, the keys come down for it. */
+  /** The first registration fails: without one the cloud says nothing of the account's keys, and gives this Mac none. */
   function mountDevices(): void {
+    let registrations = 0;
     server.route('POST /api/v1/devices', (request) => {
+      registrations += 1;
+      if (registrations === 1) return { status: 503, json: { code: 'UNAVAILABLE' } };
       const body = JSON.parse(request.body) as { deviceId: string; name: string; publicKey: string; alg: string; appVersion: string };
       if (revoked) return { status: 403, json: { code: 'DEVICE_REVOKED' } };
       device = { id: body.deviceId, name: body.name, publicKey: body.publicKey };
@@ -363,6 +367,7 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(dialog).toContainText('2');
     expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 2 });
     expect(sync.conversations.size).toBe(0);
+    expect(server.requestsTo('/api/v1/devices').filter((r) => r.method === 'POST')).toHaveLength(2);
     // The offer names the key set on this Mac (I-9 rule 9): it goes to the account with the data (UA-666).
     await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.');
     expect((await syncStatus(app())).offer?.keys).toEqual([{ name: 'OpenAI', replaces: false, vendorKey: { namespace: 'llm', vendor: 'openai' } }]);

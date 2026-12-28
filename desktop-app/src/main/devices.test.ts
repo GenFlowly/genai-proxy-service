@@ -14,7 +14,9 @@ const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 
 interface Call { url: string; init: { method: string; headers: Record<string, string>; body?: string; redirect?: string } }
 
-function setup(reply: { status: number; body?: unknown } | Error = { status: 200, body: { id: DEVICE.id } }, overrides: Partial<DeviceRegistrarDeps> = {}) {
+interface Reply { status: number; body?: unknown }
+
+function setup(answer: Reply | Error | (() => Reply) = { status: 200, body: { id: DEVICE.id } }, overrides: Partial<DeviceRegistrarDeps> = {}) {
   const calls: Call[] = [];
   const vault = new MemoryVault();
   const secrets = new MemoryAppSecrets();
@@ -34,7 +36,8 @@ function setup(reply: { status: number; body?: unknown } | Error = { status: 200
     log,
     fetch: async (url, init) => {
       calls.push({ url, init });
-      if (reply instanceof Error) throw reply;
+      if (answer instanceof Error) throw answer;
+      const reply = typeof answer === 'function' ? answer() : answer;
       return { status: reply.status, text: async () => (reply.body === undefined ? '' : JSON.stringify(reply.body)) };
     },
     ...overrides,
@@ -109,6 +112,30 @@ describe('registering this Mac', () => {
       appVersion: '0.4.0',
     });
     expect(t.revoked).not.toHaveBeenCalled();
+  });
+
+  it('again, once the account turns out not to know this Mac: joins a registration that runs, repeats one that got no answer, and never one that was refused', async () => {
+    const answers: Reply[] = [{ status: 503 }, { status: 200 }];
+    const t = setup(() => answers.shift()!);
+    expect(await t.registrar.register(USER)).toBe('unreachable');
+    expect([await t.registrar.again(USER), t.calls.length]).toEqual([true, 2]);
+    // The row is there by now: the ask was sent before it was.
+    expect([await t.registrar.again(USER), t.calls.length]).toEqual([true, 2]);
+
+    const running = setup();
+    const first = running.registrar.register(USER);
+    expect([await running.registrar.again(USER), await first, running.calls.length]).toEqual([true, 'registered', 1]);
+    expect([await running.registrar.again({ ...USER, id: 'cus_2' }), running.calls.length]).toEqual([true, 2]);
+
+    // After a restart of the app nothing is known of a registration.
+    const restarted = setup();
+    expect([await restarted.registrar.again(USER), restarted.calls.length]).toEqual([true, 1]);
+
+    for (const [status, code, notices] of [[403, 'DEVICE_REVOKED', 1], [409, 'DEVICE_LIMIT_REACHED', 0]] as const) {
+      const refused = setup({ status, body: { code } });
+      await refused.registrar.register(USER);
+      expect([await refused.registrar.again(USER), await refused.registrar.again(USER), refused.calls.length, refused.revoked.mock.calls.length]).toEqual([false, false, 1, notices]);
+    }
   });
 
   it('sends nothing without a token', async () => {

@@ -157,7 +157,7 @@ export function MacAccountSettings(): React.ReactElement {
     const cached = identity?.mode === 'cached'
     const offline = !!status && (!status.online || status.phase === 'offline')
     const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }
-    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0)
+    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0) + (local.vendorKeys ?? 0)
     const size = narrow ? 'lg' : 'md'
     const ready = !loading && !failed
     const knowledge = [

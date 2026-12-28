@@ -171,16 +171,20 @@ class SyncClient:
 
     async def sync_now(self) -> dict:
         """Sync now: a halted client tries once more too."""
+        self._look_again()
         await self.run("sync-now", force=True)
         return self.status()
 
-    def attached(self, account_id: str) -> None:
-        """The app put the keys that came along in the vault itself: a list read before that lacks them."""
-        from hosts.mac import keys
+    def _look_again(self) -> None:
+        from hosts.mac.sync import keys
 
-        keys._forget(account_id)
-        if account_id == self.partition():
-            self.run("attach")
+        partition = self.partition()
+        if partition:
+            keys.look_again(partition)
+
+    def stalled(self) -> bool:
+        """Whether the last run didn't get through."""
+        return self._phase in ("offline", "backoff", "halted")
 
     async def pull_before_turn(self, partition: str, conversation_id: str) -> None:
         """Before a turn on a conversation the cloud wrote (`syncOrigin: cloud`), while online: one run
@@ -215,7 +219,8 @@ class SyncClient:
             "local": self._local_counts(),
             "offer": None,
             "detached": False,
-            "keysAsked": bool(account and keys.asked(self._storage, account)),
+            "keysAsked": bool(account and keys.answered(account) is not None),
+            "unregistered": bool(account and keys.unregistered(account)),
         }
 
     async def stop(self) -> None:
@@ -263,7 +268,8 @@ class SyncClient:
             self._timers.soon(self._debounce_run)
 
     def local_changed(self) -> None:
-        """Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret): a run as after a write."""
+        """Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret, its registration): a run as after a write."""
+        self._look_again()
         if self.partition() and self._phase != "halted":
             self._timers.soon(self._debounce_run)
 

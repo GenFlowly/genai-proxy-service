@@ -71,19 +71,9 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def attach_partition(request: Request):
         body = await request.json()
         source, target = body.get("from"), body.get("to")
-        staying = body.get("staying") or []
-        if (not _partition_id(source) or not _partition_id(target) or source == target or not isinstance(staying, list)
-                or not all(isinstance(key, dict) and _vendor_key(key.get("namespace"), key.get("vendor")) for key in staying)):
+        if not _partition_id(source) or not _partition_id(target) or source == target:
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        from hosts.mac import keys
-
-        names = [keys._key_name(key["namespace"], key["vendor"]) for key in staying]
-        response = await _partition_change(lambda store: store.attach_partition(source, target, names))
-        if not isinstance(response, JSONResponse):
-            from hosts.mac import sync
-
-            sync.after_attach(target)
-        return response
+        return await _partition_change(lambda store: store.attach_partition(source, target))
 
     @app.delete("/engine/partitions/{account_id}")
     async def remove_partition(account_id: str):
@@ -111,19 +101,9 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
         if not _ready():
             return _starting()
-        its = await asyncio.to_thread(keys.in_cloud, ports.installed("storage"), account_id)
-        return _starting() if its is None else {"keys": its}
-
-    @app.get("/engine/partitions/{account_id}/vendor-keys")
-    async def partition_vendor_keys(account_id: str):
-        import ports
-        from hosts.mac.sync import keys
-
-        if not _partition_id(account_id):
-            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        if not _ready():
-            return _starting()
-        return {"keys": await asyncio.to_thread(keys.named, ports.installed("storage"), account_id)}
+        # Before the rows are read: an answer that comes meanwhile is of what they say then.
+        answered = keys.answered(account_id)
+        return {"answered": answered, "keys": await asyncio.to_thread(keys.in_cloud, ports.installed("storage"), account_id)}
 
     @app.post("/engine/partitions/{account_id}/key-set")
     async def partition_key_set(account_id: str, request: Request):

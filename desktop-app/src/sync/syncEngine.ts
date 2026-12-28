@@ -63,12 +63,14 @@ export interface SyncStatus {
   minimumVersion?: string | null;
   nextRetryAt: string | null;
   /** What the `local` partition holds, not attached to any account. */
-  local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number; connectors: number };
+  local: { conversations: number; agents: number; jobs: number; instructions: number; parts: number; connectors: number; vendorKeys?: number };
   offer: AttachOffer | null;
   /** The account is gone from the server; its data here stays until removed. */
   detached: boolean;
-  /** Whether the cloud was asked for the account's vendor keys since it signed in; only the sidecar's sync says so. */
+  /** Whether asking the cloud for the account's vendor keys has ended once since it signed in, answered or not; only the sidecar's sync says so. */
   keysAsked?: boolean;
+  /** The cloud answered it that the account has no row of this Mac. */
+  unregistered?: boolean;
   /** Which of the sidecar's statuses is the later one; from 1 again once it restarted. */
   seq?: number;
 }
