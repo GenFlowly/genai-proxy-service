@@ -8,19 +8,27 @@ import logging
 import os
 import random
 import time
+import uuid
 from decimal import Decimal
 
 from ports.cloud.lazy import boto3
-from turn_semantics.turn import conversation_deleted, now_iso
+from turn_semantics.turn import RATES_WAIT_SEC, SAVE_WAIT_SEC, conversation_deleted, now_iso
 
 logger = logging.getLogger(__name__)
 
 _CATALOG_TTL_SEC = 300.0
 _LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
 _LIVE_ROW_NAMES = {"#cid": "conversationId", "#aa": "archivedAt"}
-# A write that meets a transaction on the same row is made again, as the proxy's DynamoDbRetries does.
-_CONFLICT_ATTEMPTS = 8
-_CONFLICT_BASE_SEC = 0.025
+# A call that may succeed a moment later is made again, as the proxy's DynamoDbRetries does.
+_ATTEMPTS = 8
+_PAUSE_BASE_SEC = 0.025
+# How long a call a finished reply waits for may take with all its repeats: what SAVE_WAIT_SEC leaves
+# beside the prices and the read of the run's last events.
+_REPLY_SEC = SAVE_WAIT_SEC - RATES_WAIT_SEC - 0.2
+# The reasons of a cancelled transaction, and the errors of a call, that are over a moment later.
+_PASSING_REASONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
+_PASSING_CODES = {"TransactionConflictException", "TransactionInProgressException", "ThrottlingException",
+                  "ProvisionedThroughputExceededException", "RequestLimitExceeded"}
 _RATE_FIELDS = {
     "input": "inputCostPerMTok", "output": "outputCostPerMTok", "cache_read": "cacheReadCostPerMTok",
     "cache_write": "cacheWriteCostPerMTok", "input_audio": "inputAudioCostPerMTok",
@@ -59,32 +67,51 @@ def _reasons(error) -> set:
 
 
 def _conflicted(error) -> bool:
-    """Whether a write failed only because another transaction held one of its rows."""
-    code = (getattr(error, "response", None) or {}).get("Error", {}).get("Code")
-    reasons = _reasons(error)
-    return code == "TransactionConflictException" or (
-        "TransactionConflict" in reasons and "ConditionalCheckFailed" not in reasons)
+    """Whether a write failed because a transaction held its row."""
+    return (getattr(error, "response", None) or {}).get("Error", {}).get("Code") == "TransactionConflictException"
 
 
-def _written(write):
-    """What `write` returns, made again while it conflicts."""
-    for attempt in range(_CONFLICT_ATTEMPTS):
+def _passing(error) -> bool:
+    """Whether the same call may succeed a moment later: the database was busy or away, or another
+    transaction held a row. A transaction that anything else had a part in stays cancelled."""
+    from botocore import exceptions
+
+    response = getattr(error, "response", None)
+    if response is None:
+        return isinstance(error, (exceptions.ConnectionError, exceptions.HTTPClientError))
+    reasons = _reasons(error) - {"None"}
+    if reasons:
+        return reasons <= _PASSING_REASONS
+    return (response.get("Error", {}).get("Code") in _PASSING_CODES
+            or response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) >= 500)
+
+
+def _repeated(call, passes=_conflicted, within=None):
+    """What `call` returns, made again while its failure `passes`; with `within`, only as long as one
+    more try, however slow, ends that many seconds after the first began."""
+    last_start = None if within is None else time.monotonic() + within - sum(_reply_timeouts())
+    for attempt in range(_ATTEMPTS):
         try:
-            return write()
+            return call()
         except Exception as e:
-            if attempt == _CONFLICT_ATTEMPTS - 1 or not _conflicted(e):
+            left = None if last_start is None else last_start - time.monotonic()
+            if attempt == _ATTEMPTS - 1 or not passes(e) or (left is not None and left <= 0):
                 raise
-            time.sleep(random.uniform(0, _CONFLICT_BASE_SEC * 2 ** attempt))
+            pause = random.uniform(0, _PAUSE_BASE_SEC * 2 ** attempt)
+            time.sleep(pause if left is None else min(pause, left))
+
+
+def _reply_timeouts() -> tuple[float, float]:
+    """The seconds to connect and to read of one try of a call a finished reply waits for."""
+    return float(os.getenv("TURN_SAVE_CONNECT_TIMEOUT_SEC", "0.5")), float(os.getenv("TURN_SAVE_READ_TIMEOUT_SEC", "0.9"))
 
 
 def _reply_config():
-    """How long a call a finished reply waits for may take: with RATES_WAIT_SEC, and the pause of up to
-    a second before each repeat, every try fits into the turn's SAVE_WAIT_SEC."""
+    """One try per call: _repeated makes the next, within _REPLY_SEC."""
     from botocore.config import Config
 
-    return Config(connect_timeout=float(os.getenv("TURN_SAVE_CONNECT_TIMEOUT_SEC", "0.5")),
-                  read_timeout=float(os.getenv("TURN_SAVE_READ_TIMEOUT_SEC", "0.9")),
-                  retries={"mode": "standard", "total_max_attempts": int(os.getenv("TURN_SAVE_ATTEMPTS", "2"))})
+    connect, read = _reply_timeouts()
+    return Config(connect_timeout=connect, read_timeout=read, retries={"mode": "standard", "total_max_attempts": 1})
 
 
 class DynamoTurnStore:
@@ -139,7 +166,8 @@ class DynamoTurnStore:
 
     def put_message(self, account_id, item):
         """The message and the check of its conversation's row are one transaction, as the proxy's
-        createMessage: a deletion comes before both or after both."""
+        createMessage: a deletion comes before both or after both. Every repeat has the same token, so
+        a message stored by a try whose answer was lost isn't stored again after a deletion."""
         stamp = now_iso()
         client = self._reply_db().meta.client
         writes = [
@@ -151,7 +179,8 @@ class DynamoTurnStore:
             {"Put": {"TableName": self._messages().name, "Item": _dynamo({**item, "createdAt": stamp, "updatedAt": stamp})}},
         ]
         try:
-            _written(lambda: client.transact_write_items(TransactItems=writes))
+            token = uuid.uuid4().hex
+            _repeated(lambda: client.transact_write_items(TransactItems=writes, ClientRequestToken=token), _passing, _REPLY_SEC)
         except Exception as e:
             if "ConditionalCheckFailed" not in _reasons(e):
                 raise
@@ -174,7 +203,7 @@ class DynamoTurnStore:
 
     def _update(self, account_id, conversation_id, expression, names, values):
         try:
-            _written(lambda: self._conversations().update_item(
+            _repeated(lambda: self._conversations().update_item(
                 Key={"customerId": account_id, "conversationId": conversation_id},
                 UpdateExpression=expression, ConditionExpression=_LIVE_ROW,
                 ExpressionAttributeNames={**names, **_LIVE_ROW_NAMES},
@@ -228,9 +257,10 @@ class DynamoTurnStore:
         hit = self._catalog.get(key)
         if hit is not None and time.monotonic() - hit[0] < _CATALOG_TTL_SEC:
             return hit[1]
+        catalog = os.getenv("AI_MODEL_CATALOG_TABLE", "AIModelCatalog")
         try:
-            item = self._reply_db().Table(os.getenv("AI_MODEL_CATALOG_TABLE", "AIModelCatalog")).get_item(
-                Key={"aiVendor": key[0], "model": model}).get("Item")
+            item = _repeated(lambda: self._reply_db().Table(catalog).get_item(
+                Key={"aiVendor": key[0], "model": model}), _passing, _REPLY_SEC).get("Item")
         except Exception:
             item = None
         rates = None

@@ -6,6 +6,7 @@ import threading
 import unittest
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import turn_store
@@ -27,18 +28,23 @@ class ReplyClientTest(unittest.TestCase):
 
     REPLY = {"conversationId": "c", "messageId": "m", "customerId": "cust-1", "role": "assistant"}
 
-    def _database(self, answers=True):
-        """A store against a database that throttles every request, or takes it and never answers; and the requests."""
+    BUSY = {"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "Slow down"}
+    CANCELLED = {"__type": "com.amazonaws.dynamodb.v20120810#TransactionCanceledException", "Message": "cancelled",
+                 "CancellationReasons": [{"Code": "None"}, {"Code": "ThrottlingError"}]}
+
+    def _database(self, *answers):
+        """A store against a database that gives `answers`, the last one again and again, None for no answer; and the requests."""
         requests, over = [], threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-                if not answers:
+                answer = answers[min(len(requests), len(answers)) - 1]
+                if answer is None:
                     over.wait(10)
                     return
-                body = json.dumps({"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "Slow down"}).encode()
-                self.send_response(400)
+                body = json.dumps(answer).encode()
+                self.send_response(400 if "__type" in answer else 200)
                 self.send_header("Content-Type", "application/x-amz-json-1.0")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -60,35 +66,71 @@ class ReplyClientTest(unittest.TestCase):
         return DynamoTurnStore(), requests
 
     def test_every_try_and_pause_of_a_save_fits_into_the_streams_wait(self):
+        """By a clock of its own: each try takes `took` seconds, and every pause is the longest there is."""
         with patch.dict("os.environ"):
-            for name in ("TURN_SAVE_CONNECT_TIMEOUT_SEC", "TURN_SAVE_READ_TIMEOUT_SEC", "TURN_SAVE_ATTEMPTS"):
+            for name in ("TURN_SAVE_CONNECT_TIMEOUT_SEC", "TURN_SAVE_READ_TIMEOUT_SEC"):
                 turn_store.os.environ.pop(name, None)
             config = turn_store._reply_config()
-        attempts = config.retries["total_max_attempts"]
-        pauses = sum(2 ** i for i in range(attempts - 1))  # botocore's longest
-        self.assertGreater(attempts, 1)
-        self.assertLessEqual(turns.RATES_WAIT_SEC + attempts * (config.connect_timeout + config.read_timeout) + pauses,
-                             turns.SAVE_WAIT_SEC)
+            self.assertEqual(config.retries["total_max_attempts"], 1)
+            slowest = config.connect_timeout + config.read_timeout
+            for took, failure, least in ((slowest, ReadTimeoutError(endpoint_url="https://dynamodb"), 2),
+                                         (0.4, cancelled("ThrottlingError", "None"), 4), (0.0, cancelled("ThrottlingError", "None"), 7)):
+                with self.subTest(took=took):
+                    now, tries = [100.0], []
 
-    def test_a_database_that_throttles_is_asked_twice_and_then_the_save_fails(self):
-        store, requests = self._database()
-        with patch.object(turn_store.time, "sleep") as sleep, self.assertRaises(ClientError):
+                    def pass_time(seconds):
+                        now[0] += seconds
+
+                    def write(**_):
+                        tries.append(now[0])
+                        # The last try is as slow as a try can be.
+                        pass_time(slowest if now[0] - 100 >= turn_store._REPLY_SEC - slowest else took)
+                        raise failure
+
+                    db = MagicMock()
+                    db.meta.client.transact_write_items.side_effect = write
+                    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=pass_time)
+                    with patch.object(turn_store, "time", clock), patch.object(turn_store.random, "uniform", lambda low, high: high), \
+                            self.assertRaises(type(failure)):
+                        DynamoTurnStore(db).put_message("cust-1", self.REPLY)
+                    self.assertGreaterEqual(len(tries), least)
+                    self.assertLess(now[0] - 100 + turns.RATES_WAIT_SEC, turns.SAVE_WAIT_SEC)
+
+    def _assert_one_write(self, requests):
+        self.assertGreater(len(requests), 1)
+        self.assertEqual(len({json.dumps(r, sort_keys=True) for r in requests}), 1, "the same write under the same token")
+        self.assertTrue(requests[0]["ClientRequestToken"])
+
+    def test_a_save_that_met_a_busy_table_is_made_again_under_its_token(self):
+        for first in (self.CANCELLED, self.BUSY):
+            store, requests = self._database(first, {})
+            with patch.object(turn_store.time, "sleep"):
+                store.put_message("cust-1", self.REPLY)
+            self.assertEqual(len(requests), 2)
+            self._assert_one_write(requests)
+
+    def test_two_saves_have_two_tokens(self):
+        store, requests = self._database({})
+        for _ in range(2):
             store.put_message("cust-1", self.REPLY)
-        self.assertEqual(len(requests), 2)
-        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 1)
+        self.assertNotEqual(*(r["ClientRequestToken"] for r in requests))
 
-    def test_a_database_that_never_answers_is_asked_twice_for_the_same_write_and_then_the_save_fails(self):
-        store, requests = self._database(answers=False)
-        with patch.object(turn_store.time, "sleep"), self.assertRaises(ReadTimeoutError):
-            store.put_message("cust-1", self.REPLY)
-        self.assertEqual(len(requests), 2)
-        self.assertEqual(requests[0]["ClientRequestToken"], requests[1]["ClientRequestToken"])
+    def test_a_database_that_stays_busy_or_never_answers_fails_the_save(self):
+        for answer, failure in ((self.CANCELLED, ClientError), (self.BUSY, ClientError), (None, ReadTimeoutError)):
+            store, requests = self._database(answer)
+            with patch.object(turn_store.time, "sleep"), self.assertRaises(failure):
+                store.put_message("cust-1", self.REPLY)
+            self._assert_one_write(requests)
 
-    def test_prices_a_database_never_answers_with_are_given_up_as_soon(self):
-        store, requests = self._database(answers=False)
+    def test_prices_are_asked_for_again_too_and_then_given_up(self):
+        price = {"Item": {"aiVendor": {"S": "OPENAI"}, "model": {"S": "x"}, "inputCostPerMTok": {"N": "2"}}}
+        store, requests = self._database(self.BUSY, price)
         with patch.object(turn_store.time, "sleep"):
+            self.assertEqual(store.catalog_rates("OPENAI", "x"), {"input": 2.0})
+            self.assertEqual(len(requests), 2)
+            store, requests = self._database(None)
             self.assertIsNone(store.catalog_rates("OPENAI", "x"))
-        self.assertEqual(len(requests), 2)
+        self.assertGreater(len(requests), 1)
 
     def test_usage_keeps_the_patient_client(self):
         store = DynamoTurnStore(MagicMock())
@@ -96,6 +138,14 @@ class ReplyClientTest(unittest.TestCase):
         store.add_usage("cust-1", [{"key": "2026-12-28#llm#OPENAI#x", "vendor": "OPENAI", "model": "x", "add": {"inputTokens": 1}}])
         store._dynamodb.Table.return_value.update_item.assert_called_once()
         store._reply_dynamodb.Table.assert_not_called()
+
+    def test_usage_is_added_by_one_call(self):
+        store = DynamoTurnStore(MagicMock())
+        add = store._dynamodb.Table.return_value.update_item
+        add.side_effect = ClientError({"Error": {"Code": "ThrottlingException", "Message": "m"}}, "UpdateItem")
+        with self.assertRaises(ClientError):
+            store.add_usage("cust-1", [{"key": "2026-12-28#llm#OPENAI#x", "vendor": "OPENAI", "model": "x", "add": {"inputTokens": 1}}])
+        add.assert_called_once()
 
 
 class CloudTurnStoreTest(unittest.TestCase):
@@ -150,16 +200,37 @@ class CloudTurnStoreTest(unittest.TestCase):
             self.store.put_message("cust-1", {**reply, "role": "user"})
         self.s3.put_object_tagging.assert_not_called()
 
-    def test_a_write_that_met_another_on_the_same_row_is_made_again(self):
-        self.write.side_effect = [cancelled("TransactionConflict", "None"), None]
-        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
-        self.assertEqual(self.write.call_count, 2)
+    def test_a_write_that_met_another_or_a_busy_table_is_made_again(self):
+        for reasons in (("TransactionConflict", "None"), ("ThrottlingError", "None"), ("None", "ProvisionedThroughputExceeded"),
+                        ("TransactionConflict", "ThrottlingError")):
+            with self.subTest(reasons):
+                self.write.reset_mock()
+                self.write.side_effect = [cancelled(*reasons), None]
+                self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+                self.assertEqual(self.write.call_count, 2)
 
         conflict = ClientError({"Error": {"Code": "TransactionConflictException", "Message": "m"}}, "UpdateItem")
         update = self.store._conversations().update_item
         update.side_effect = [conflict, None]
         self.store.add_pending_run("cust-1", "c", "entry")
         self.assertEqual(update.call_count, 2)
+
+    def test_a_write_refused_for_good_is_never_made_again(self):
+        reply = {"conversationId": "c", "messageId": "m", "role": "assistant"}
+        for passing in ("None", "TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"):
+            for refused, failure in (("ConditionalCheckFailed", TurnRefused), ("ValidationError", ClientError), ("AReasonToCome", ClientError)):
+                with self.subTest((passing, refused)):
+                    self.write.reset_mock()
+                    self.write.side_effect = cancelled(refused, passing)
+                    with self.assertRaises(failure):
+                        self.store.put_message("cust-1", reply)
+                    self.write.assert_called_once()
+        for error in (cancelled("None", "None"), cancelled(), ClientError({"Error": {"Code": "ValidationException"}}, "TransactWriteItems")):
+            self.write.reset_mock()
+            self.write.side_effect = error
+            with self.assertRaises(ClientError):
+                self.store.put_message("cust-1", reply)
+            self.write.assert_called_once()
 
     def test_a_write_that_fails_for_another_reason_is_no_deletion(self):
         self.write.side_effect = cancelled("ThrottlingError", "None")

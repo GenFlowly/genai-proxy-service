@@ -13,7 +13,7 @@ import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.TransactionConflictException
 
-/** What the DynamoDB client writes again: what met another transaction, never what a condition refused. */
+/** What the DynamoDB client writes again: what met another transaction or a busy table, never what was refused for good. */
 class DynamoDbRetriesTest {
 
     private fun details(code: String): AwsErrorDetails = AwsErrorDetails.builder().errorCode(code).build()
@@ -35,9 +35,24 @@ class DynamoDbRetriesTest {
     }
 
     @Test
+    fun `a transaction cancelled for a busy table is tried again, up to the limit`() {
+        for (busy in listOf("ThrottlingError", "ProvisionedThroughputExceeded")) {
+            assertTrue(retried(cancelled(busy)), busy)
+            assertTrue(retried(cancelled("None", busy, "TransactionConflict")), busy)
+            assertFalse(retried(cancelled(busy), attempts = DynamoDbRetries.policy.numRetries()), busy)
+        }
+    }
+
+    @Test
     fun `a refusal is not`() {
-        assertFalse(retried(cancelled("ConditionalCheckFailed", "None")))
-        assertFalse(retried(cancelled("ConditionalCheckFailed", "TransactionConflict")))
+        for (refused in listOf("ConditionalCheckFailed", "ValidationError", "ItemCollectionSizeLimitExceeded", "AReasonToCome")) {
+            assertFalse(retried(cancelled(refused, "None")), refused)
+            for (passing in listOf("TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded")) {
+                assertFalse(retried(cancelled(passing, refused)), "$passing, $refused")
+            }
+        }
+        assertFalse(retried(cancelled("None", "None")))
+        assertFalse(retried(cancelled()))
         assertFalse(retried(ConditionalCheckFailedException.builder().awsErrorDetails(details("ConditionalCheckFailedException")).build() as DynamoDbException))
     }
 

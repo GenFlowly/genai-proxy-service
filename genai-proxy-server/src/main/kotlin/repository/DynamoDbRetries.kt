@@ -11,28 +11,31 @@ import software.amazon.awssdk.services.dynamodb.model.TransactionConflictExcepti
 import java.time.Duration
 
 /**
- * How the DynamoDB client retries: the SDK's own rules for DynamoDB, and a write that met a
- * transaction on the same item. Every message checks its conversation's row in its transaction,
- * and the replies of one turn write to that row at the same moment.
+ * How the DynamoDB client retries: the SDK's own rules for DynamoDB, a write that met a transaction
+ * on the same item, and a transaction its tables had no capacity for. Every message checks its
+ * conversation's row in its transaction, and the replies of one turn write to that row at the same
+ * moment. The SDK repeats a transaction with the client token of its first try, so one that was
+ * made although its answer says otherwise is not made twice.
  */
 object DynamoDbRetries {
     private const val RETRIES = 8
     private val BASE_DELAY = Duration.ofMillis(25)
     private val MAX_BACKOFF = Duration.ofSeconds(20)
-    private const val CONFLICT = "TransactionConflict"
+    /** The reasons of a cancelled transaction that are over a moment later. */
+    private val PASSING = setOf("TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded")
     private const val NO_REASON = "None"
 
     val policy: RetryPolicy = AwsRetryPolicy.forRetryMode(RetryMode.defaultRetryMode()).toBuilder()
-        .retryCondition(OrRetryCondition.create(AwsRetryPolicy.defaultRetryCondition(), RetryCondition { metConflict(it.exception()) }))
+        .retryCondition(OrRetryCondition.create(AwsRetryPolicy.defaultRetryCondition(), RetryCondition { passes(it.exception()) }))
         .numRetries(RETRIES)
         .backoffStrategy(FullJitterBackoffStrategy.builder().baseDelay(BASE_DELAY).maxBackoffTime(MAX_BACKOFF).build())
         .build()
 
-    /** A conflict only: a transaction also refused by a condition stays refused. */
-    internal fun metConflict(e: Throwable?): Boolean = when (e) {
+    /** Whether the same write may succeed a moment later. A transaction that anything else had a part in stays cancelled. */
+    internal fun passes(e: Throwable?): Boolean = when (e) {
         is TransactionConflictException -> true
-        is TransactionCanceledException -> e.cancellationReasons().map { it.code() }.let { codes ->
-            CONFLICT in codes && codes.all { it == CONFLICT || it == NO_REASON }
+        is TransactionCanceledException -> e.cancellationReasons().map { it.code() }.filter { it != NO_REASON }.let { codes ->
+            codes.isNotEmpty() && codes.all { it in PASSING }
         }
         else -> false
     }

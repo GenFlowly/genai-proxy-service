@@ -362,10 +362,11 @@ read. Startup also turns on row-level security for every table in the DBOS schem
 **Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
 `turn_semantics/turn.py`) for the reply to be in DynamoDB. The store gives up within that time, so a
 reply it can't store says so (`TURN_REPLY_NOT_SAVED`): the calls a reply waits for use a client of
-their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default 0.5), `TURN_SAVE_READ_TIMEOUT_SEC` (0.9) and
-`TURN_SAVE_ATTEMPTS` (2, the first included). `RATES_WAIT_SEC` + attempts x (connect + read) + a
-pause of up to 1 s before the second attempt must stay under `SAVE_WAIT_SEC`
-(`tests/test_cloud_turn_store.py` checks the defaults).
+their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default 0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9).
+A call that met another transaction, a busy table or no answer is made again, with the same client
+token, as long as one more try fits into what `RATES_WAIT_SEC` leaves of `SAVE_WAIT_SEC`; so a try's
+two timeouts together should stay well under half of that. A transaction cancelled by a condition or
+for its content is never made again.
 
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process
