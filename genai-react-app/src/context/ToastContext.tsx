@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, ReactNode } from 'react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useSyncExternalStore, ReactNode } from 'react'
 import { Toast, ToastContainer, ToastMessage } from '@genflowly/component-library'
-import { hasLeftPage } from '../utils/accountFetch'
+import { currentStay, hasLeftPage, isOfLeftAccount, onLeave } from '../utils/accountFetch'
 import styles from './ToastContext.module.scss'
 
 /**
@@ -22,7 +22,10 @@ function withToast(toasts: ShownToast[], next: ShownToast): ShownToast[] {
 }
 
 interface ToastContextType {
-    /** Shows a toast and returns its id, for `dismissToast` and `updateToast`. */
+    /**
+     * Shows a toast and returns its id, for `dismissToast` and `updateToast`. The failure of a call whose account has
+     * left the page is not shown, whichever page says it.
+     */
     showToast: (message: string, durationOrOptions?: number | ToastOptions) => string
     /** Changes a showing toast's message and options in place; nothing happens once it's gone. */
     updateToast: (id: string, message: string, options?: ToastOptions) => void
@@ -35,6 +38,7 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
     const [toasts, setToasts] = useState<ShownToast[]>([])
 
     const showToast = useCallback((message: string, durationOrOptions?: number | ToastOptions) => {
+        if (isOfLeftAccount(message)) return ''
         const id = Date.now().toString() + Math.random().toString(36).substring(2)
         const options = typeof durationOrOptions === 'number' ? { duration: durationOrOptions } : durationOrOptions
         setToasts((prev) => withToast(prev, { id, message, ...options }))
@@ -70,18 +74,20 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
 
 /**
  * The toasts of the pages of one account, by its host token ('' where no host says who it is). Once that account
- * has left the page, what its pages say is not shown, and what they said goes with it: a change that was done would
- * read as failed there, since its answer is dropped (utils/accountFetch.ts). What became of it is HostRefusalNotice's
- * to say, which stands outside with the app's other notices.
+ * has left the page, what its pages say is not shown, also when it is back by then, and what they said goes with it: a
+ * change that was done would read as failed there, since its answer is dropped (utils/accountFetch.ts). What became of
+ * it is HostRefusalNotice's to say, which stands outside with the app's other notices.
  */
 export const PageToasts = ({ account, children }: { account: string; children: ReactNode }) => {
     const { showToast, updateToast, dismissToast } = useToast()
+    const stayNow = useCallback(() => account ? currentStay() : 0, [account])
+    const stay = useSyncExternalStore(onLeave, stayNow)
     const page = useMemo(() => {
         const shown = new Set<string>()
         const toasts: ToastContextType = {
             showToast: (message, durationOrOptions) => {
                 const across = typeof durationOrOptions === 'object' && durationOrOptions.acrossAccounts
-                if (!across && hasLeftPage(account)) return ''
+                if (!across && (hasLeftPage(account) || stayNow() !== stay)) return ''
                 const id = showToast(message, durationOrOptions)
                 if (!across) shown.add(id)
                 return id
@@ -90,7 +96,7 @@ export const PageToasts = ({ account, children }: { account: string; children: R
             dismissToast,
         }
         return { shown, toasts }
-    }, [account, showToast, updateToast, dismissToast])
+    }, [account, stay, stayNow, showToast, updateToast, dismissToast])
     useEffect(() => () => page.shown.forEach(dismissToast), [page, dismissToast])
     return <ToastContext.Provider value={page.toasts}>{children}</ToastContext.Provider>
 }

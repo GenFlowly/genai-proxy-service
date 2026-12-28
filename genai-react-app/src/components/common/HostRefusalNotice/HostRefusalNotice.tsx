@@ -3,13 +3,17 @@ import { useLocation } from 'react-router'
 import { useToast } from '../../../context/ToastContext'
 import i18n from '../../../i18n'
 import { LEFT_CHANGE_NOT_DONE, LEFT_CHANGE_UNKNOWN, saysOutcome, subscribeHostRefusal, takeHostRefusals } from '../../../stores/hostRefusalStore'
+import { hasHostAccount } from '../../../utils/accountFetch'
 import { engineBridge } from '../../../utils/macBridge'
 import { serverMessageText } from '../../../utils/serverMessage'
 
 const NOTICE_MS = 6000
-/** The refusals that are the app's own to word: the rest are a host's codes. */
-const OWN_WORDS: Record<string, string> = { [LEFT_CHANGE_NOT_DONE]: 'toasts.auth.leftChangeNotDone', [LEFT_CHANGE_UNKNOWN]: 'toasts.auth.leftChangeUnknown' }
-/** What the account switch itself did: it is for whoever is on the page by then. */
+/** The refusals that are the app's own to word: the rest are a host's codes. An account leaves the page by a switch in the Mac app, and by a sign-out in a browser. */
+const OWN_WORDS: Record<string, { switched: string; signedOut: string }> = {
+    [LEFT_CHANGE_NOT_DONE]: { switched: 'toasts.auth.leftChangeNotDone', signedOut: 'toasts.auth.signedOutChangeNotDone' },
+    [LEFT_CHANGE_UNKNOWN]: { switched: 'toasts.auth.leftChangeUnknown', signedOut: 'toasts.auth.signedOutChangeUnknown' },
+}
+/** What the switch or the sign-out itself did: it is for whoever is on the page by then. */
 const ABOUT_THE_SWITCH: readonly string[] = [LEFT_CHANGE_NOT_DONE, LEFT_CHANGE_UNKNOWN, 'ACCOUNT_CHANGED']
 
 /**
@@ -33,7 +37,8 @@ export function HostRefusalNotice(): null {
             const key = `${code}\n${params?.feature ?? ''}`
             if (said.current.has(key) && !saysOutcome(code)) return
             said.current.add(key)
-            const words = OWN_WORDS[code] ? i18n.t(OWN_WORDS[code]) : serverMessageText({ code, params })
+            const own = OWN_WORDS[code]
+            const words = own ? i18n.t(hasHostAccount() ? own.switched : own.signedOut) : serverMessageText({ code, params })
             showToast(words, { duration: NOTICE_MS, outcome: saysOutcome(code), acrossAccounts: ABOUT_THE_SWITCH.includes(code) })
         })
         tell()

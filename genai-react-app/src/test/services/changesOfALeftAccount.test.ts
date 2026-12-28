@@ -168,15 +168,39 @@ describe('the changes of an account that left the page (UA-851, UA-852)', () => 
         expect(told).toEqual([])
     })
 
-    test('the rest of several changes is not made, and is told of once in the Mac app, not in a browser whose page goes', async () => {
-        for (const [leave, words] of [[() => setPageAccount(B), ['LEFT_CHANGE_NOT_DONE']], [leavePage, []]] as const) {
-            setPageAccount(words.length ? A : undefined)
+    test('in a browser, one that waits is dropped at a sign-out and told of; an answer that still comes is for the page to tell', async () => {
+        setPageAccount(undefined)
+        const headers = { Authorization: 'Bearer jwt' }
+        for (const [answer, ended, words] of [[429, 'AbortError', ['LEFT_CHANGE_NOT_DONE']], [500, 'AbortError', ['LEFT_CHANGE_UNKNOWN']], [400, 400, []]] as const) {
+            told.length = 0
+            const tokens = serve(answer)
+            const settled = fetchWithRetry('/x', { method: 'POST', safeToRepeat: 'setting', headers }).then(response => response.status, error => error.name)
+            leavePage()
+            await pass(EVERY_WAIT_MS)
+            expect(await settled).toBe(ended)
+            expect(tokens).toEqual(['jwt'])
+            expect(told).toEqual(words)
+        }
+        told.length = 0
+        serve(500, 500)
+        const silent = [fetchWithRetry('/x', { headers }), fetchWithRetry('/x', { method: 'POST', safeToRepeat: 'setting', background: true, headers })]
+            .map(call => call.catch(error => error.name))
+        await pass(10)
+        leavePage()
+        await pass(EVERY_WAIT_MS)
+        expect(await Promise.all(silent)).toEqual(['AbortError', 'AbortError'])
+        expect(told).toEqual([])
+    })
+
+    test('the rest of several changes is not made, and is told of once, in the Mac app and in a browser', async () => {
+        for (const [account, leave] of [[A, () => setPageAccount(B)], [undefined, leavePage]] as const) {
+            setPageAccount(account)
             told.length = 0
             const made: string[] = []
             const step = (thing: string, act = () => {}) => ({ thing, make: async () => { made.push(thing); act() } })
             await expect(changeEach([step('a'), step('b', leave), step('c'), step('d')])).rejects.toMatchObject({ name: 'AbortError' })
             expect(made).toEqual(['a', 'b'])
-            expect(told).toEqual(words)
+            expect(told).toEqual(['LEFT_CHANGE_NOT_DONE'])
         }
     })
 })

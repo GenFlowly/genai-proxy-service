@@ -39,6 +39,7 @@ import { ModerationError } from '../../../services/moderationService'
 import { createPartDraft, findCreatedPart, getPartSharedUsers } from '../../../services/partService'
 import { saveSharing, setInLibrary, SharingError } from '../../../services/sharingService'
 import { getVersionHistory } from '../../../services/versioningService'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
 import { isReplaced } from '../../../utils/changeOrder'
 import { ServerMessageError } from '../../../utils/serverMessage'
 import { isPartGone, sharingFailureText } from '../../../utils/sharingFailure'
@@ -288,7 +289,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     }
 
     const shareFailure = (error: unknown) => {
-        if (isReplaced(error)) return
+        if (isReplaced(error) || noticeSaid(error)) return
         console.error('Failed to change who can use the part', error)
         showToast(isPartGone(error) ? t('common.shareFailure.partGone') : error instanceof ModerationError
             ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')

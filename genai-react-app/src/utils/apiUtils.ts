@@ -95,7 +95,7 @@ export function retryAfterMs(response: Response, message: ServerMessage | null):
  * answer, or one that says nothing of what was done, is ANSWER_LOST: the person hears that it may have been done, and
  * what the page shows is asked for again. A failed answer that such a try came before is marked so (endsUnknown).
  * Nothing is sent again over a newer change of the same thing ([FetchRetryOptions.changes]), nor for an account that has
- * left the page meanwhile: that call ends as an aborted one, and a change of a host's account is told to whoever is on it.
+ * left the page meanwhile: that call ends as an aborted one, and whoever is on the page is told of the change.
  */
 export async function fetchWithRetry(url: string, options: FetchRetryOptions = {}): Promise<Response> {
     const {
@@ -140,9 +140,12 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
     let unknownEnd = false;
     const last = (response: Response): Response => unknownEnd ? noteUnknownEnd(response) : response;
 
-    /** The page tells its person of a failure that goes back to it. A change whose account has left it is the app's to tell. */
-    const tell = (message: ServerMessage | null) => {
-        const appTells = !isRead(fetchOptions.method) && !background && isHostToken(token) && left();
+    /**
+     * The page tells its person of a failure that goes back to it. A change whose account has left it is the app's to
+     * tell: each one of a host's account, and in a browser one that is [dropped], which goes back to nobody.
+     */
+    const tell = (message: ServerMessage | null, dropped = false) => {
+        const appTells = !isRead(fetchOptions.method) && !background && (isHostToken(token) ? left() : dropped);
         if (appTells && (unknownEnd || message?.code !== 'ACCOUNT_CHANGED')) recordLeftChange(unknownEnd);
         else if (tellsPerson(message?.code, fetchOptions, notice, background)) recordHostRefusal(message);
     };
@@ -151,7 +154,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         if (access && changes?.isNewest()) await olderAccessCalls(token, access);
         if (changes && !changes.isNewest()) throw new ChangeReplacedError();
         if (!stays() || (hasLeftPage(token) && (attempt > 0 || waitedForEngine))) {
-            if (!fetchOptions.signal?.aborted) tell(unknownEnd ? LOST : null);
+            if (!fetchOptions.signal?.aborted) tell(unknownEnd ? LOST : null, true);
             throw leftThePage();
         }
         const unsent = cannotLeave(url);

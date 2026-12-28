@@ -15,8 +15,11 @@ const LOOK_AFTER_MS = 3000
 const CLOCK_SLACK_MS = 60_000
 /** The newest chats of a space that a look reads. */
 const NEWEST_CHATS = 5
-/** The pages of a chat that one look back reads: some chats go back further than is worth waiting for. */
+/** The pages of a chat that a search reads back: some chats go back further than is worth waiting for. */
 const MOST_PAGES = 10
+
+/** What the page showed of a reply that is made again. */
+export type ReplacedReply = Pick<Message, 'messageId' | 'text' | 'stopReason'>
 
 /** A turn that went out and got no answer. */
 export interface LostTurn {
@@ -38,8 +41,8 @@ export interface LostTurn {
     shownMessageIds: ReadonlySet<string>
     /** The message it answers again, when the page knows its id. */
     messageId?: string
-    /** The reply it makes again: the last one that the server named, not a try that got no answer. */
-    replaced?: Pick<Message, 'messageId' | 'text'>
+    /** What the server may still have in place of the reply it makes again, all under one id. */
+    replaced: readonly ReplacedReply[]
     /** Whether the page is at work on other replies to the same message. */
     siblingsAtWork: boolean
 }
@@ -66,6 +69,18 @@ function sentThen(at: number | undefined, turn: LostTurn): boolean {
 const isShown = (block: ConversationBlock, turn: LostTurn) => block.responseMessages.some(m => turn.shownMessageIds.has(m.messageId))
 
 /**
+ * Whether [reply] is still what the server had before the turn that makes it again: the new one can be saved under the
+ * same id, and takes its place only at its end. Nobody has stopped the new one. A reply that the server left out for its
+ * size comes with an error in place of its text, which doesn't tell the two apart.
+ */
+export function isFromBefore(reply: Message, replaced: readonly ReplacedReply[]): boolean {
+    const shown = replaced.filter(({ messageId }) => messageId === reply.messageId)
+    return shown.some(({ text }) => text === reply.text)
+        || (reply.stopReason === STOP_REASON_CANCELLED && shown.some(({ stopReason }) => stopReason === STOP_REASON_CANCELLED))
+        || (shown.length > 0 && !reply.text && !!reply.error)
+}
+
+/**
  * The turn's message in the chat. One without a known id is newer than everything that the page showed, and since the
  * page can be far behind, only one that says the same, comes from the same person and was sent then is the turn's.
  */
@@ -86,7 +101,7 @@ function replyOf(chat: GetConversationResponse, turn: LostTurn): FoundTurn | nul
     if (!message && !turn.messageId) return null
     const { conversationId, blocks, pendingRunId, pendingRuns = [] } = chat
     const isNew = (m: Message) => !turn.shownMessageIds.has(m.messageId)
-    const replaces = (m: Message) => m.messageId === turn.replaced?.messageId
+    const replaces = (m: Message) => turn.replaced.some(({ messageId }) => messageId === m.messageId)
 
     // The last message carries every run, also one that answers an earlier message again. With a last message that the
     // page doesn't know, a run under a new id is the answer to that one. The page knows it by a saved reply: another
@@ -110,25 +125,36 @@ function replyOf(chat: GetConversationResponse, turn: LostTurn): FoundTurn | nul
     if (pendingRunId && !turn.siblingsAtWork && message === last && !pendingRuns.some(run => run.runId === pendingRunId)) {
         return { conversationId, reply, runId: pendingRunId }
     }
-    // Nobody has stopped this turn: a stopped reply is the one from before. One that the server left out for its size
-    // comes with an error in place of its text, which doesn't tell the two apart.
-    const isOld = reply.stopReason === STOP_REASON_CANCELLED
-        || (replaces(reply) && (reply.text === turn.replaced?.text || (!reply.text && !!reply.error)))
+    // Nobody has stopped this turn: a stopped reply is one from before, under any id.
+    const isOld = reply.stopReason === STOP_REASON_CANCELLED || isFromBefore(reply, turn.replaced)
     return isOld ? null : { conversationId, reply }
 }
 
+/** How far back in a chat the search for a message has come. A search that goes on starts there. */
+export interface PageSearch {
+    /** The page it is at; the newest one without it. */
+    cursor?: string
+    /** How many pages it went back. */
+    steps?: number
+    /** Whether it went back as far as it goes, and none of [MOST_PAGES] holds the message. */
+    isOver?: boolean
+}
+
 /**
- * The page of a chat that holds the message [promptId], looked for from the page at [cursor] back (the newest one without
- * it), and the cursor that leads there. The last page read when none of [MOST_PAGES] holds it.
+ * The page of a chat that holds the message [promptId], looked for from where [search] is, which moves along.
+ * The last page read when none holds it.
  */
 export async function pageWith(
-    token: string, conversationId: string, promptId: string, cursor?: string, signal?: AbortSignal,
-): Promise<{ page: GetConversationResponse | null; cursor?: string }> {
-    for (let read = 1; ; read++) {
-        const page = await getConversation(token, conversationId, cursor)
-        const isHeld = page?.blocks.some(b => promptIdOf(b) === promptId)
-        if (!page?.older || isHeld || read === MOST_PAGES || signal?.aborted) return { page, cursor }
-        cursor = page.older.cursor
+    token: string, conversationId: string, promptId: string, search: PageSearch, signal?: AbortSignal,
+): Promise<GetConversationResponse | null> {
+    for (;;) {
+        const page = await getConversation(token, conversationId, search.cursor)
+        if (!page?.older || page.blocks.some(b => promptIdOf(b) === promptId) || signal?.aborted) return page
+        const { steps = 0 } = search
+        search.isOver = steps === MOST_PAGES - 1
+        if (search.isOver) return page
+        search.steps = steps + 1
+        search.cursor = page.older.cursor
     }
 }
 
@@ -167,7 +193,7 @@ export async function findLostTurn(getToken: () => Promise<string>, turn: LostTu
         const found = replyOf(chat, turn)
         // The newest page names every run; what is saved to a message made again can lie before it.
         if (found || !turn.messageId || !chat.older || messageOf(chat, turn)) return found
-        const { page } = await pageWith(token, turn.conversationId, turn.messageId, chat.older.cursor, signal)
+        const page = await pageWith(token, turn.conversationId, turn.messageId, { cursor: chat.older.cursor }, signal)
         return page && replyOf({ ...chat, blocks: [...page.blocks, ...chat.blocks] }, turn)
     } catch (error) {
         console.warn('Looking for the turn failed', error)

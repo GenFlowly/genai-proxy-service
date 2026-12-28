@@ -4,7 +4,7 @@ import '@testing-library/jest-dom'
 import { MemoryRouter } from 'react-router'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { HostRefusalNotice } from '../../components/common/HostRefusalNotice/HostRefusalNotice'
-import { ToastProvider } from '../../context/ToastContext'
+import { ToastProvider, useToast } from '../../context/ToastContext'
 import { AuthProvider, useAuth } from '../../context/AuthContext'
 import { queryClient } from '../../queryClient'
 import { FakeHostIdentityBridge, installIdentityBridge, removeMacBridge } from '../../pages/SettingsPage/settingsTestUtils'
@@ -29,9 +29,11 @@ const B: HostIdentity = { mode: 'signedIn', user: { id: 'cust-b', name: 'Ben', e
 const person = (customerId: string) => ({ customerId, username: customerId.toLowerCase() })
 
 let auth: ReturnType<typeof useAuth>
+let toasts: ReturnType<typeof useToast>
 let bridge: FakeHostIdentityBridge
 const Probe = () => {
     auth = useAuth()
+    toasts = useToast()
     return <div data-testid="page">{String(auth.customerId)}</div>
 }
 
@@ -102,17 +104,20 @@ describe('a change that waits to be sent again when its account leaves the page 
         await pageOfA(where)
         const asked = accessServer(1)
         const token = await auth.getAccessTokenSilently()
-        const saved = saveSharing(token, 'conversation', 'C1', [person('CU-2'), person('CU-3')], [], false).catch(error => error)
+        // As a page does with a failure of its own
+        const saved = saveSharing(token, 'conversation', 'C1', [person('CU-2'), person('CU-3')], [], false)
+            .catch(error => { toasts.showToast(`Couldn't save: ${error.message}`); return error })
         await pass(100)
         expect(asked).toEqual(['POST CU-2'])
 
         await act(async () => { await leave() })
         await pass(2000)
         expect(await saved).toMatchObject({ name: 'AbortError' })
-        expect(screen.queryAllByRole('status').map(notice => notice.textContent)).toEqual((where === 'Mac app' ? [
-            'A change you made before you switched accounts may not have been done.',
-            "A change you made before you switched accounts wasn't done.",
-        ] : ['Something went wrong. This may have been done, so check before you try again.']).map(words => expect.stringContaining(words)))
+        const before = where === 'Mac app' ? 'you switched accounts' : 'you were signed out'
+        expect(screen.queryAllByRole('status').map(notice => notice.textContent)).toEqual([
+            `A change you made before ${before} may not have been done.`,
+            `A change you made before ${before} wasn't done.`,
+        ].map(words => expect.stringContaining(words)))
 
         await pass(10_000)
         expect(asked).toEqual(['POST CU-2'])
@@ -136,7 +141,7 @@ describe('a change that waits to be sent again when its account leaves the page 
 
         await act(async () => { await leave() })
         // The wait ends there, not at its limit or with the answer.
-        expect(await Promise.race([removed, pass(1000)])).toMatchObject({ failures: [{ removed: true, error: { name: 'AbortError' } }] })
+        expect(await Promise.race([removed, pass(1000)])).toMatchObject({ name: 'AbortError' })
         await act(async () => { answer(new Response('{}')) })
         await given
         await pass(35_000)

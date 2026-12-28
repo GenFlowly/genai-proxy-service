@@ -5,6 +5,7 @@ import { HostRefusalNotice } from './HostRefusalNotice'
 import { ToastProvider, useToast } from '../../../context/ToastContext'
 import { clearHostRefusal, recordHostRefusal, recordLeftChange } from '../../../stores/hostRefusalStore'
 import { noteHostRefusal } from '../../../queryClient'
+import { setPageAccount } from '../../../utils/accountFetch'
 import { ServerMessageError } from '../../../utils/serverMessage'
 
 const renderNotice = () => render(
@@ -19,6 +20,7 @@ const LOST = 'Something went wrong. This may have been done, so check before you
 
 describe('HostRefusalNotice', () => {
     beforeEach(() => clearHostRefusal())
+    afterEach(() => setPageAccount(undefined))
 
     test('shows a host refusal in the app\'s words the moment it is classified', () => {
         renderNotice()
@@ -53,9 +55,12 @@ describe('HostRefusalNotice', () => {
 
     test('says of each change of the account before that it was not done, or may not have been (UA-852)', () => {
         renderNotice()
-        for (const mayBeDone of [false, false, true]) act(() => recordLeftChange(mayBeDone))
-        expect(screen.getAllByText("A change you made before you switched accounts wasn't done.")).toHaveLength(2)
-        expect(screen.getAllByText('A change you made before you switched accounts may not have been done.')).toHaveLength(1)
+        for (const [account, before] of [[null, 'you switched accounts'], [undefined, 'you were signed out']] as const) {
+            setPageAccount(account)
+            for (const mayBeDone of [false, false, true]) act(() => recordLeftChange(mayBeDone))
+            expect(screen.getAllByText(`A change you made before ${before} wasn't done.`)).toHaveLength(2)
+            expect(screen.getAllByText(`A change you made before ${before} may not have been done.`)).toHaveLength(1)
+        }
     })
 
     test.each([['before', true], ['after', false]])(
@@ -80,6 +85,7 @@ describe('HostRefusalNotice', () => {
     })
 
     test('tells what was refused before it stood, all of it, and none of it again when it stands anew', () => {
+        setPageAccount(null)
         recordLeftChange(true)
         recordLeftChange(false)
         const { unmount } = renderNotice()

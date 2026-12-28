@@ -7,8 +7,8 @@ import { AIConfig, useAI } from './AIContext'
 import { useToast } from './ToastContext'
 import { generateText } from '../services/generateTextService'
 import { generateTextStream, StreamMetadata, AwaitingInput, StreamCallbacks, StreamGenerationError, STOP_REASON_CANCELLED } from '../services/generateTextStreamService'
-import { followRun, newRunCursor, turnClockEvent } from '../services/followRunService'
-import { attachmentIdsOf, findLostTurn, FoundTurn, pageWith, sameFiles } from '../services/lostTurnService'
+import { followRun, newRunCursor, sleep, turnClockEvent } from '../services/followRunService'
+import { attachmentIdsOf, findLostTurn, FoundTurn, isFromBefore, PageSearch, pageWith, ReplacedReply, sameFiles } from '../services/lostTurnService'
 import { loadHistoryCache } from '../components/widgets/ConversationHistoryWidget/historyCache'
 import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
@@ -136,6 +136,16 @@ export interface RunHitlContextValue {
     /** Stop the run generating [messageId]. */
     stopRun: (messageId: string) => void
 }
+/** Where the server saves a reply. */
+interface SavedPlace {
+    conversationId: string
+    messageId: string
+    /** Of a reply made again: the message it answers, which can lie in an older part of the chat. */
+    promptId?: string
+    /** Of a reply made again: what may still be saved in this place until its end. */
+    replaced?: readonly ReplacedReply[]
+}
+
 const RunHitlContext = createContext<RunHitlContextValue | undefined>(undefined)
 export const useRunHitl = (): RunHitlContextValue => {
     const ctx = useContext(RunHitlContext)
@@ -156,19 +166,20 @@ export const useRunHitl = (): RunHitlContextValue => {
  * Poll the conversation until that message appears and return its text.
  * Timers are throttled while the tab is hidden, so in practice this
  * resumes polling the moment the user returns.
+ * Ends without it once [signal] aborts, and once the search for its message is over.
  */
 async function recoverPersistedResponse(
     token: string,
-    conversationId: string,
-    responseMessageId: string,
-    maxAttempts = 36,
-    promptId?: string
+    place: SavedPlace,
+    signal?: AbortSignal,
+    maxAttempts = 36
 ): Promise<Message | null> {
     const POLL_INTERVAL_MS = 5000
-    const place = {}
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
-        const found = await fetchPersistedResponse(token, conversationId, responseMessageId, promptId, place)
+    const search: PageSearch = {}
+    for (let attempt = 0; attempt < maxAttempts && !search.isOver && !signal?.aborted; attempt++) {
+        await sleep(POLL_INTERVAL_MS, signal).catch(() => undefined)
+        if (signal?.aborted) return null
+        const found = await fetchPersistedResponse(token, place, search, signal)
         if (found) return found
     }
     return null
@@ -176,24 +187,22 @@ async function recoverPersistedResponse(
 
 /**
  * The saved copy of a reply, if it has text yet. The newest page has those of the latest turn; one made again is looked for
- * on the page that holds its message [promptId], from the [place] where the last look found that page.
+ * on the page that holds its message, from where the [search] of the last look ended.
  */
 async function fetchPersistedResponse(
     token: string,
-    conversationId: string,
-    responseMessageId: string,
-    promptId?: string,
-    place: { cursor?: string } = {}
+    { conversationId, messageId, promptId, replaced = [] }: SavedPlace,
+    search: PageSearch = {},
+    signal?: AbortSignal
 ): Promise<Message | null> {
     try {
-        const { page, cursor } = promptId
-            ? await pageWith(token, conversationId, promptId, place.cursor)
-            : { page: await getConversation(token, conversationId), cursor: undefined }
-        place.cursor = cursor
+        const page = promptId
+            ? await pageWith(token, conversationId, promptId, search, signal)
+            : await getConversation(token, conversationId)
         const found = page?.blocks
             ?.flatMap(b => b.responseMessages)
-            .find(m => m.messageId === responseMessageId)
-        return found?.text ? found : null
+            .find(m => m.messageId === messageId)
+        return found?.text && !isFromBefore(found, replaced) ? found : null
     } catch (e) {
         console.warn('Fetching the saved reply failed', e)
         return null
@@ -370,13 +379,17 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     // Every reply that the page has shown, also one that was made again since: the server keeps them all.
     const shownRepliesRef = useRef(new Set<string>())
-    // The last reply that the server named on a card made again, by chat, turn and model.
-    const replacedRepliesRef = useRef(new Map<string, Message>())
+    // What the server may have saved for a card made again, by chat, turn and model.
+    const replacedRepliesRef = useRef(new Map<string, readonly ReplacedReply[]>())
+    // The replies whose connection broke, which this page only looks for by now: their server needs nothing of it.
+    const soughtRepliesRef = useRef(new Set<AbortController>())
 
     useEffect(() => {
+        const { current: soughtReplies } = soughtRepliesRef
         onPageRef.current = true
         return () => {
             onPageRef.current = false
+            soughtReplies.forEach(controller => controller.abort())
             streamSessionRef.current += 1
             conversationIdRef.current = ''
         }
@@ -528,9 +541,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         instructionId: string,
         instructionVersion: string,
         onDelta: (chunk: string) => void,
-        onMetadata?: (metadata: StreamMetadata) => void,
-        // Added idOverride to support explicit conversation targeting (parallel streams)
-        idOverride?: string,
+        onMetadata: (metadata: StreamMetadata) => void,
+        // The chat it is sent in, or for the first message of a new one, the project that chat is born in
+        { conversationId, projectId }: { conversationId: string; projectId: string | null },
         onActivity?: (event: ActivityEvent) => void,
         signal?: AbortSignal,
         attachments: AttachmentRef[] = [],
@@ -553,11 +566,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 attachments,
             },
             selectedResponseId: selectedResponseId ?? '',
-            conversationId: idOverride || conversationIdRef.current,
+            conversationId,
             client: 'REACT_APP',
             agentId: spaceAgentId(),
-            // Starting fresh inside a project: the new conversation is born in it
-            projectId: (idOverride || conversationIdRef.current) ? undefined : pendingProjectIdRef.current,
+            projectId: conversationId ? undefined : projectId,
             regenerateMessageId,
             generationId,
             turnResponseCount,
@@ -708,6 +720,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         generationIds.current.set(streamKey, targetId)
                         headersReceived.current.add(streamKey)
                         stopRequested.current.delete(streamKey)
+                        soughtRepliesRef.current.add(controller)
                         const cursor = newRunCursor(runId)
                         let acc = ''
                         let gotContent = false
@@ -727,9 +740,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 // pending set. One that ended with nothing streamed saves
                                 // it just after its stream closes.
                                 if (!runFailed && (!cursor.active || !gotContent)) {
+                                    const place = { conversationId: data.conversationId, messageId: targetId }
                                     const saved = cursor.active
-                                        ? await recoverPersistedResponse(token, data.conversationId, targetId, 3)
-                                        : await fetchPersistedResponse(token, data.conversationId, targetId)
+                                        ? await recoverPersistedResponse(token, place, controller.signal, 3)
+                                        : await fetchPersistedResponse(token, place)
                                     if (saved) patch(m => ({
                                         ...m,
                                         text: saved.text,
@@ -744,6 +758,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                     if (metrics) patch(m => withUsage(m, metrics))
                                 } catch (e) { console.warn('Usage fetch after reattach failed', e) }
                             }
+                            soughtRepliesRef.current.delete(controller)
                             setConversationBlockList(prev => prev.map(b =>
                                 b.conversationBlockId === bId
                                     ? { ...b, isLoading: b.responseMessages.some(m => m.messageId !== targetId && m.isLoading), responseMessages: b.responseMessages.map(m => m.messageId === targetId ? { ...m, isLoading: false } : m) }
@@ -1144,8 +1159,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             .flatMap(b => b.sentAt ?? [])
         const cardMadeAgain = vendorToRegenerate && prep.conversationBlock.responseMessages.find(m => m.aiVendor === vendorToRegenerate)
         const cardKey = `${conversationIdRef.current}-${id}-${vendorToRegenerate}`
-        if (cardMadeAgain && !isUnnamed(cardMadeAgain)) replacedRepliesRef.current.set(cardKey, cardMadeAgain)
-        const replaced = cardMadeAgain ? replacedRepliesRef.current.get(cardKey) ?? cardMadeAgain : undefined
+        if (cardMadeAgain && !isUnnamed(cardMadeAgain)) {
+            // One that failed or was stopped may not have been saved: then the server has the one before it still.
+            const isSaved = !cardMadeAgain.error && cardMadeAgain.stopReason !== STOP_REASON_CANCELLED
+            const before = isSaved ? [] : replacedRepliesRef.current.get(cardKey) ?? []
+            replacedRepliesRef.current.set(cardKey, [...before.filter(m => m.messageId === cardMadeAgain.messageId), cardMadeAgain])
+        }
+        const replaced = replacedRepliesRef.current.get(cardKey) ?? []
 
         // Ensure we conditionally scope message injections (avoid overriding siblings)
         let initialResponseMessages: Message[] = []
@@ -1188,13 +1208,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
              return block
         }))
 
+        // The chat it was sent in; empty for the first message of a new one. Another chat can be on screen soon.
+        const currentConversationId = conversationIdRef.current
+        const projectId = pendingProjectIdRef.current
         // How many models this turn's message went to.
         let asked = 0
 
         try {
             const token = await getAccessTokenSilently()
 
-            const currentConversationId = conversationIdRef.current
             // What a first message was answered with that may have opened a chat which the page can't find:
             // another model's request would open a second one.
             let unsureAnswer: string | null = null
@@ -1208,6 +1230,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 try {
                     await streamVendor(conf, msgId, noteId, explicitConversationId, index)
                 } finally {
+                    const controller = turnControllers.get(`${id}-${conf.aiVendor}`)
+                    if (controller) soughtRepliesRef.current.delete(controller)
                     releaseStream(`${id}-${conf.aiVendor}`)
                     replyEnded(explicitConversationId || resolvedConversationId, space)
                 }
@@ -1220,8 +1244,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 let currentMsgId = msgId
                 const cursor = newRunCursor()
 
-                // Use explicit ID if provided (for parallel launches), otherwise ref (for first launch)
-                const idToUse = explicitConversationId || conversationIdRef.current
+                const idToUse = explicitConversationId || currentConversationId
+                // The chat it is in, also once another one is on screen: the server names a new one.
+                let chatId = idToUse
 
                 const instruction = customerInstructions.find(i => i.id === selectedInstructionId)
                 const instructionVersion = instruction ? instruction.version.toString() : ""
@@ -1335,6 +1360,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     }))
                 }
 
+                const savedPlace = (): SavedPlace => ({ conversationId: chatId, messageId: currentMsgId, promptId: regenerateMessageId, replaced })
+
                 // Finish THIS vendor's message only — on failure the streamed
                 // text is kept and the reason is attached; other vendors'
                 // streams are untouched
@@ -1363,13 +1390,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
                 const handleMetadata = (metadata: StreamMetadata) => {
                     const newConversationId = metadata.conversationId
+                    const sanitizedId = newConversationId?.split(',')[0].trim()
 
-                    if (newConversationId && newConversationId !== conversationIdRef.current) {
-                        const sanitizedId = newConversationId.split(',')[0].trim()
-
-                        if (sanitizedId && sanitizedId !== conversationIdRef.current && onScreen()) {
-                            conversationIdRef.current = sanitizedId
-                        }
+                    if (sanitizedId) {
+                        chatId = sanitizedId
+                        if (onScreen()) conversationIdRef.current = sanitizedId
                     }
 
                     // The server may have applied the customer's default
@@ -1435,7 +1460,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         instructionVersion,
                         handleDelta,
                         handleMetadata,
-                        idToUse,
+                        { conversationId: idToUse, projectId },
                         handleActivity,
                         turnControllers.get(streamKey)?.signal,
                         attachmentsToUse,
@@ -1472,10 +1497,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         finishVendorMessage(null, STOP_REASON_CANCELLED)
                         return
                     }
+                    if (!onPageRef.current) return
+                    const controller = turnControllers.get(streamKey)
+                    const signal = controller?.signal
+                    if (controller) soughtRepliesRef.current.add(controller)
                     let found: FoundTurn | null = null
                     if (!headersReceived.current.has(streamKey)
                         && (LOST_TURN_CODES.includes(err?.code) || (err?.code === 'SERVER_BUSY' && !idToUse))) {
-                        const signal = turnControllers.get(streamKey)?.signal
                         found = await findLostTurn(getAccessTokenSilently, {
                             conversationId: idToUse, space, prompt: promptToUse, attachmentIds, customerId, vendor: conf.aiVendor,
                             sentAt: firstSentAt, sameWordsSentAt, knownConversationIds, shownMessageIds,
@@ -1505,9 +1533,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     if (cursor.runId && !(err instanceof StreamGenerationError)) {
                         // The run keeps generating without this page (tab hidden,
                         // network dropped): pick its stream up after the last event applied.
-                        const targetConversation = explicitConversationId || found?.conversationId || conversationIdRef.current
                         try {
-                            await followRun(getAccessTokenSilently, cursor, targetConversation, {
+                            await followRun(getAccessTokenSilently, cursor, chatId, {
                                 onDelta: handleDelta,
                                 onContentReset: handleContentReset,
                                 onStopReason: handleStopReason,
@@ -1517,7 +1544,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 onAwaitingInput: handleAwaitingInput,
                                 onRun: handleRun,
                                 onSeq: handleSeq,
-                            }, turnControllers.get(streamKey)?.signal)
+                            }, signal)
                         } catch (resumeErr: any) {
                             if (resumeErr?.name === 'AbortError') {
                                 finishVendorMessage(null, STOP_REASON_CANCELLED)
@@ -1530,7 +1557,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                             return
                         }
                         if (!cursor.active) {
-                            const saved = await fetchPersistedResponse(token, targetConversation, currentMsgId, regenerateMessageId)
+                            const saved = await fetchPersistedResponse(token, savedPlace())
                             if (saved) {
                                 accumulatedText = saved.text
                                 setConversationBlockList(prev => prev.map(block => {
@@ -1548,6 +1575,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                     })
                                     return { ...block, responseMessages: msgs }
                                 }))
+                            } else {
+                                finishVendorMessage(err?.message || i18n.t('errors.ai.generateTextStreamFailed'))
+                                return
                             }
                         }
                     } else {
@@ -1561,13 +1591,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         // and one look is enough to pick up that copy's usage and sources.
                         const isFinal = err instanceof StreamGenerationError
                         if (currentMsgId !== msgId && (!isFinal || accumulatedText)) {
-                            const recovered = found?.reply && !found.reply.isLoading ? found.reply : await recoverPersistedResponse(
-                                token,
-                                explicitConversationId || found?.conversationId || conversationIdRef.current,
-                                currentMsgId,
-                                isFinal ? 1 : undefined,
-                                regenerateMessageId
-                            )
+                            const recovered = found?.reply && !found.reply.isLoading ? found.reply
+                                : await recoverPersistedResponse(token, savedPlace(), signal, isFinal ? 1 : undefined)
+                            if (signal?.aborted) {
+                                finishVendorMessage(null, STOP_REASON_CANCELLED)
+                                return
+                            }
                             if (recovered) {
                                 setConversationBlockList(prev => prev.map(block => {
                                     if (block.conversationBlockId !== id) return block
@@ -1612,11 +1641,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // even when no one answered (the run moved on without a reply).
                 setAwaitingInputs(prev => withoutRequest(withoutRequest(prev, currentMsgId), msgId))
 
-                const finalConversationId = explicitConversationId || conversationIdRef.current
-
-                if (currentMsgId && finalConversationId) {
+                if (currentMsgId && chatId) {
                     try {
-                        const metrics = await getAIUsageActivity(token, finalConversationId, currentMsgId)
+                        const metrics = await getAIUsageActivity(token, chatId, currentMsgId)
                         if (metrics) {
                             setConversationBlockList(prev => prev.map(block => {
                                 if (block.conversationBlockId === id) {
@@ -1694,7 +1721,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         // request may already have opened the conversation, so
                         // another starter would open a second one.
                         break
-                    } else if (unsureAnswer) {
+                    } else if (unsureAnswer || !onPageRef.current) {
                         break
                     } else {
                         // Stream ended without a conversation ID (it failed

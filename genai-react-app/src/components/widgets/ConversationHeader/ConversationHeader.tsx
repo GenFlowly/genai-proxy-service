@@ -20,6 +20,7 @@ import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useConversationOutline } from '../../../hooks/useConversationOutline'
 import { usePendingProjectName } from '../../../hooks/usePendingProjectName'
 import { useSpace } from '../../../hooks/useSpace'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
 import { isReplaced } from '../../../utils/changeOrder'
 import { sharingFailureText } from '../../../utils/sharingFailure'
 
@@ -78,7 +79,7 @@ export default function ConversationHeader(): React.ReactElement | null {
                 }
             }
         } catch (err) {
-            if (isReplaced(err)) return
+            if (isReplaced(err) || noticeSaid(err)) return
             console.error('Failed to update conversation share', err)
             showToast(err instanceof SharingError
                 ? sharingFailureText(t, err)

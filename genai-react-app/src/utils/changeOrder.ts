@@ -1,6 +1,6 @@
 import i18n from '../i18n'
 import { recordLeftChange } from '../stores/hostRefusalStore'
-import { hasHostAccount, leftThePage, sameStay } from './accountFetch'
+import { leftThePage, sameStay } from './accountFetch'
 
 /**
  * Which change of a thing (one setting, one person's access to an item) is the newest that this page has begun. A
@@ -95,7 +95,7 @@ export async function changeEach<Step extends ChangeStep>(
             continue
         }
         if (!change.stays()) {
-            if (hasHostAccount()) recordLeftChange(false)
+            recordLeftChange(false)
             throw leftThePage()
         }
         try {

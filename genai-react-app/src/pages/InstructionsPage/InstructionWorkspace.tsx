@@ -247,7 +247,7 @@ export default function InstructionWorkspace({
             await saveSharing(token, 'instruction', instructionId, users, removed, role === 'OWNER')
             showToast(t('instructionsPage.sharing.updated'))
         } catch (error) {
-            if (!isReplaced(error)) {
+            if (!isReplaced(error) && !noticeSaid(error)) {
                 console.error('Failed to share instruction', error)
                 showToast(error instanceof SharingError ? sharingFailureText(t, error) : t('instructionsPage.sharing.failed'))
             }

@@ -1,7 +1,8 @@
 import { PUBLIC, SearchUserResponse } from '../models/user.models'
 import { noticeSaid } from '../stores/hostRefusalStore'
 import { mayBeUndone } from '../utils/accessCalls'
-import { accessOf, ChangeReplacedError, changeEach, startChange } from '../utils/changeOrder'
+import { isOfLeftAccount } from '../utils/accountFetch'
+import { accessOf, ChangeReplacedError, changeEach, isReplaced, startChange } from '../utils/changeOrder'
 import { endsUnknown } from '../utils/repeatRule'
 import { ServerMessageError } from '../utils/serverMessage'
 import { shareConversation, unshareConversation } from './conversationService'
@@ -27,7 +28,7 @@ export class SharingError extends Error {
     }
 }
 
-/** The server made the change, and may still make an older one of the same access, which got no answer. */
+/** The server may still make a change of the same access that got no answer, or that isn't sent yet. */
 class MayBeUndoneError extends Error { }
 
 /** Everyone's access is the owner's to take away. The server refuses it to anybody else, so it isn't asked. */
@@ -71,13 +72,32 @@ async function setAccess(token: string, kind: ItemKind, itemId: string, customer
     if (mayBeUndone(token, { thing: accessOf(kind, itemId, customerId), gives: role })) throw new MayBeUndoneError()
 }
 
-/** Puts a part in the Library, or takes it out. Rejects with a [SharingError] when it is done, and an older change may still undo it. */
+/** By access: the newest save that sets it. Of the account on the page. */
+let newestSaves = new Map<string, object>()
+
+/** Begins a save of [things]. Answers whether it is still the newest one of a thing. */
+function beginSave(things: readonly string[]): (thing: string) => boolean {
+    const save = {}
+    const theirs = newestSaves
+    things.forEach(thing => theirs.set(thing, save))
+    return thing => theirs.get(thing) === save
+}
+
+/**
+ * Puts a part in the Library, or takes it out. Rejects with a [SharingError] when nobody knows whether it is there now,
+ * and with a [ChangeReplacedError] when a newer change of it has begun: that one says how it went.
+ */
 export async function setInLibrary(token: string, partId: string, inLibrary: boolean): Promise<void> {
+    const thing = accessOf('part', partId, PUBLIC)
+    const isNewest = beginSave([thing])
     try {
         await setAccess(token, 'part', partId, PUBLIC, inLibrary ? 'VIEW' : null)
     } catch (error) {
-        throw error instanceof MayBeUndoneError ? new SharingError([{ user: EVERYONE, removed: !inLibrary, unsure: true, error }]) : error
+        if (isOfLeftAccount(error)) throw error
+        if (isReplaced(error) || !isNewest(thing)) throw new ChangeReplacedError()
+        throw mayBeMade(error, !inLibrary) ? new SharingError([{ user: EVERYONE, removed: !inLibrary, unsure: true, error }]) : error
     }
+    if (!isNewest(thing)) throw new ChangeReplacedError()
 }
 
 /** A person this page gives access to an item. Once it is [sent], they may have that access, whatever its answer. */
@@ -92,6 +112,7 @@ const grants = new Map<string, Grant>()
 /** The account that gave them is off the page. */
 export function forgetGrants(): void {
     grants.clear()
+    newestSaves = new Map()
 }
 
 /**
@@ -108,10 +129,12 @@ export function forgetGrants(): void {
  *
  * A save with no [users] means nobody: it also ends the grants of this page that [removed] doesn't name. One that isn't
  * sent yet never is, and the access that a sent one may have given is taken away; not everyone's by an editor, who
- * can't have given it.
+ * can't have given it. A save for some people leaves those grants be, and names whoever may still get access from one:
+ * the list it comes from doesn't show them.
  *
- * Rejects with a [SharingError] that names everybody whose access didn't change, or with a [ChangeReplacedError] when
- * somebody's was left to a newer change: that one says how it went.
+ * Rejects with a [SharingError] that names everybody whose access didn't change, or with a [ChangeReplacedError] when a
+ * newer change of somebody's has begun, also of one that this save made: the newer one says how it went. Once the
+ * account has left the page, it ends as every call for it does (leftThePage).
  */
 export async function saveSharing(
     token: string,
@@ -154,15 +177,31 @@ export async function saveSharing(
         }
     }
     users.forEach(user => grants.set(thingOf(user), { user, sent: !!grants.get(thingOf(user))?.sent }))
-    const gaveWay = await changeEach([
+    const steps = [
         ...users.filter(isEveryone).map(user => stepFor(user, false)),
         ...[...unlisted, ...removed].map(user => stepFor(user, true)),
         ...users.filter(user => !isEveryone(user)).map(user => stepFor(user, false)),
-    ], (error, { user, removes }) => {
+    ]
+    const things = steps.map(({ thing }) => thing)
+    const isNewest = beginSave(things)
+    let left: unknown
+    const gaveWay = await changeEach(steps, (error, { user, removes }) => {
+        if (isOfLeftAccount(error)) {
+            left = error
+            return
+        }
         // An editor may take away only the access they gave: this grant of theirs gave none, and never will once it is answered.
         if (!isOwner && unlisted.includes(user) && isRefusal(error) && !mayBeUndone(token, { thing: thingOf(user), gives: null })) return
         failures.push({ user, removed: removes, unsure: unlisted.includes(user) || mayBeMade(error, removes), error })
     })
-    if (failures.length > 0) throw new SharingError(failures)
-    if (gaveWay) throw new ChangeReplacedError()
+    if (left) throw left
+    if (!users.some(isEveryone)) {
+        grants.forEach(({ user, sent }, thing) => {
+            if (thing !== thingOf(user) || things.includes(thing) || isEveryone(user)) return
+            if (!sent || mayBeUndone(token, { thing, gives: null })) failures.push({ user, removed: true, unsure: true, error: new MayBeUndoneError() })
+        })
+    }
+    const mine = failures.filter(({ user }) => !things.includes(thingOf(user)) || isNewest(thingOf(user)))
+    if (mine.length > 0) throw new SharingError(mine)
+    if (gaveWay || !things.every(isNewest)) throw new ChangeReplacedError()
 }

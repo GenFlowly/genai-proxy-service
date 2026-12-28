@@ -15,7 +15,7 @@ import { blockSharedItemOwner, blockUser, unblock, unblockSharedItemOwner, unblo
 import { sharePart, unsharePart } from '../../services/partService'
 import { deleteRequestAgentMapping, putRequestAgentMapping } from '../../services/requestAgentsService'
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
-import { OwnersOnlyError, SharingError, SharingFailure, forgetGrants, saveSharing } from '../../services/sharingService'
+import { OwnersOnlyError, SharingError, SharingFailure, forgetGrants, saveSharing, setInLibrary } from '../../services/sharingService'
 import { storeCustomerVectorDBConfig } from '../../services/storeCustomerVectorDBConfigService'
 import { storeCustomerVendorApiKey, storeCustomerVendorConfig } from '../../services/storeCustomerVendorApiKeysService'
 import { updateDiscoverability } from '../../services/userService'
@@ -259,7 +259,8 @@ describe('saving who can use an item (UA-851)', () => {
         serve(500)
         const older = saveSharing('tok', kind, 'X9', [user('CU-2'), user('CU-3')], [], false).catch(error => error)
         await pass(10)
-        await saveSharing('tok', kind, 'X9', [user('CU-4')], [user('CU-2')], false)
+        const newer = await saveSharing('tok', kind, 'X9', [user('CU-4')], [user('CU-2')], false).catch(error => error)
+        expect(newer.failures).toMatchObject([{ user: user('CU-3'), removed: true, unsure: true }])
         await pass(EVERY_WAIT_MS)
         expect(isReplaced(await older)).toBe(true)
         expect(sent()).toEqual(['POST CU-2', 'DELETE CU-2', 'POST CU-4', 'POST CU-3'])
@@ -291,7 +292,8 @@ describe('saving who can use an item (UA-851)', () => {
         serve(500)
         const older = olderSave('tok', kind, 'X2', [user('CU-2'), user('CU-3', 'EDIT'), user('CU-4')], [], false)
         await pass(10)
-        await saveSharing('tok', kind, 'X2', [user('CU-5')], [user('CU-2'), user('CU-3')], false)
+        const error = await saveSharing('tok', kind, 'X2', [user('CU-5')], [user('CU-2'), user('CU-3')], false).catch(e => e)
+        expect(error.failures).toMatchObject([{ user: user('CU-4'), removed: true, unsure: true }])
         await pass(EVERY_WAIT_MS)
         await older
         expect(sent()).toEqual(['POST CU-2', 'DELETE CU-2', 'DELETE CU-3', 'POST CU-5', 'POST CU-4'])
@@ -331,7 +333,7 @@ describe('saving who can use an item (UA-851)', () => {
         await saveSharing('tok', kind, 'X6', [user('CU-2')], [], false)
         let answer = (_response: Response) => {}
         ;(global.fetch as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-        const removal = saveSharing('tok', kind, 'X6', [], [user('CU-2')], false)
+        const removal = olderSave('tok', kind, 'X6', [], [user('CU-2')], false)
         await flush()
         const anew = saveSharing('tok', kind, 'X6', [user('CU-2')], [], false)
         await flush()
@@ -356,7 +358,7 @@ describe('saving who can use an item (UA-851)', () => {
 
     test.each(KINDS)("%s: an editor's grant that gave nothing is nothing to take away; the owner hears of a refusal", async kind => {
         serve(500)
-        void saveSharing('tok', kind, 'X7', [user('CU-2')], [], false)
+        void olderSave('tok', kind, 'X7', [user('CU-2')], [], false)
         await pass(10)
         serve()
         const refuse = () => (global.fetch as jest.Mock).mockImplementationOnce(async () => new Response('{"code":"SHARE_FORBIDDEN"}', { status: 403 }))
@@ -377,10 +379,11 @@ describe('saving who can use an item (UA-851)', () => {
         /** An item of its own for each test: what is out for one is nothing to another. */
         const newItem = () => `OUT-${items += 1}`
         type Answer = (outcome: number | 'lost', body?: string) => Promise<void>
-        /** Holds the next call back until the test answers it; those after it are done at once. */
-        const hold = (): Answer => {
+        /** Holds a call back until the test answers it: the next one, or the one after [before] others. The rest are answered at once. */
+        const hold = (before = 0, status = 200): Answer => {
             let settle: { resolve: (response: Response) => void; reject: (error: unknown) => void }
             serve()
+            for (let i = 0; i < before; i++) (global.fetch as jest.Mock).mockImplementationOnce(async () => new Response('{"code":"PART_SHARE_FORBIDDEN"}', { status }))
             ;(global.fetch as jest.Mock).mockImplementationOnce(() => new Promise((resolve, reject) => { settle = { resolve, reject } }))
             return async (outcome, body = '{}') => {
                 if (outcome === 'lost') settle.reject(new TypeError('Failed to fetch'))
@@ -458,7 +461,7 @@ describe('saving who can use an item (UA-851)', () => {
         test('the wait has an end: then the access is taken away, and everyone may still get it', async () => {
             const item = newItem()
             const answer = hold()
-            void saveSharing('tok', 'instruction', item, [PUBLIC], [], true)
+            void olderSave('tok', 'instruction', item, [PUBLIC], [], true)
             await pass(10_000)
             const save = failuresOf(saveSharing('tok', 'instruction', item, [], [], true))
             await pass(19_900)
@@ -517,7 +520,7 @@ describe('saving who can use an item (UA-851)', () => {
             hold()
             void saveSharing('tok', 'part', item, [user('CU-2')], [], false)
             await flush()
-            await saveSharing('tok', 'part', item, [user('CU-3')], [], false)
+            await failuresOf(saveSharing('tok', 'part', item, [user('CU-3')], [], false))
             await saveSharing('tok', 'part', newItem(), [], [user('CU-2')], false)
             expect(sent()).toEqual(['POST CU-2', 'POST CU-3', 'DELETE CU-2'])
 
@@ -531,6 +534,135 @@ describe('saving who can use an item (UA-851)', () => {
             expect(await failuresOf(saveSharing('tok', 'part', third, [], [], true))).toEqual([])
             await pass(EVERY_WAIT_MS)
             await older
+        })
+
+        test.each(KINDS)('%s: a save that made all its changes leaves the last word to a newer one of the same access', async kind => {
+            const item = newItem()
+            const answer = hold(1)
+            const older = saveSharing('tok', kind, item, [], [PUBLIC, user('CU-2')], true).catch(error => error)
+            await flush()
+            await saveSharing('tok', kind, item, [PUBLIC], [], true)
+            await answer(200)
+            expect(isReplaced(await older)).toBe(true)
+            expect(sent()).toEqual(['DELETE PUBLIC', 'DELETE CU-2', 'POST PUBLIC'])
+        })
+
+        test('so does one whose waiting grant a newer save for nobody ended, which has nothing to send itself', async () => {
+            const item = newItem()
+            const answer = hold()
+            const older = saveSharing('tok', 'part', item, [user('CU-2')], [user('CU-3')], false).catch(error => error)
+            await flush()
+            await saveSharing('tok', 'part', item, [], [], false)
+            await answer(200)
+            expect(isReplaced(await older)).toBe(true)
+            expect(sent()).toEqual(['DELETE CU-3'])
+        })
+
+        test('it names only those whose access nobody has changed since', async () => {
+            for (const newer of [[], [user('CU-2')]]) {
+                const item = newItem()
+                const answer = hold(1, 403)
+                const older = saveSharing('tok', 'part', item, [], [PUBLIC, user('CU-2')], true).catch(error => error)
+                await flush()
+                await setInLibrary('tok', item, true)
+                const save = saveSharing('tok', 'part', item, newer, [], false)
+                await answer(403, '{"code":"PART_SHARE_FORBIDDEN"}')
+                await save
+                if (newer.length > 0) expect(isReplaced(await older)).toBe(true)
+                else expect((await older).failures).toMatchObject([{ user: user('CU-2'), removed: true }])
+            }
+        })
+
+        test.each([200, 403, 'lost'] as const)('Publish leaves the last word to a newer save, however it ends (%s)', async outcome => {
+            const item = newItem()
+            const answer = hold()
+            const published = setInLibrary('tok', item, true).catch(error => error)
+            await flush()
+            const save = failuresOf(saveSharing('tok', 'part', item, [], [], true))
+            await answer(outcome, '{"code":"PART_SHARE_FORBIDDEN"}')
+            await pass(EVERY_WAIT_MS)
+            expect(isReplaced(await published)).toBe(true)
+            expect(await save).toHaveLength(outcome === 'lost' ? 1 : 0)
+            await expect(setInLibrary('tok', newItem(), true)).resolves.toBeUndefined()
+        })
+
+        test('a save of the account that left is not taken for replaced by one of the account that came', async () => {
+            const [ada, ben] = [hostToken('ada'), hostToken('ben')]
+            setPageAccount(ada)
+            const item = newItem()
+            const answer = hold()
+            const older = saveSharing(ada, 'part', item, [user('CU-2')], [], false).catch(error => error)
+            await flush()
+            setPageAccount(ben)
+            forgetGrants()
+            await saveSharing(ben, 'part', item, [user('CU-2')], [], false)
+            await answer(200)
+            expect(await older).toMatchObject({ name: 'AbortError' })
+            setPageAccount(undefined)
+        })
+
+        describe('a save for some people names whoever may still get access from a grant that its list could not show', () => {
+            const others = [{ user: user('CU-2'), removed: true, unsure: true }]
+            const save = (kind: typeof KINDS[number], item: string, users = [user('CU-3')], removed: ReturnType<typeof user>[] = []) =>
+                failuresOf(saveSharing('tok', kind, item, users, removed, true))
+
+            test.each(KINDS)('%s: while it is out, and when it never got its answer, until the server has surely finished', async kind => {
+                const item = newItem()
+                const answer = hold()
+                const older = olderSave('tok', kind, item, [user('CU-2')], [], false).catch(() => {})
+                await flush()
+                expect(await save(kind, item)).toMatchObject(others)
+                expect(sent()).not.toContain('DELETE CU-2')
+                serve('lost', 'lost', 'lost')
+                await answer('lost')
+                for (let tries = 0; tries < 4; tries++) await pass(EVERY_WAIT_MS)
+                await older
+                serve()
+                expect(await save(kind, item)).toMatchObject(others)
+                jest.advanceTimersByTime(120_000)
+                expect(await save(kind, item)).toEqual([])
+            })
+
+            test('not when it is answered, nor when this save sets that access itself or is for everyone, nor of another item', async () => {
+                for (const outcome of [200, 403]) {
+                    const item = newItem()
+                    const answer = hold()
+                    const older = olderSave('tok', 'part', item, [user('CU-2')], [], false).catch(() => {})
+                    await flush()
+                    await answer(outcome, '{"code":"PART_SHARE_FORBIDDEN"}')
+                    await older
+                    expect(await save('part', item)).toEqual([])
+                }
+                const item = newItem()
+                hold()
+                void olderSave('tok', 'part', item, [user('CU-2')], [], false).catch(() => {})
+                await flush()
+                expect(await save('part', newItem())).toEqual([])
+                expect(await save('instruction', item)).toEqual([])
+                expect(await save('part', item, [PUBLIC])).toEqual([])
+                const own = save('part', item, [user('CU-2')])
+                await pass(30_100)
+                expect(await own).toEqual([])
+            })
+
+            test("an editor's page never says it of everyone: only the owner can have given that", async () => {
+                const item = newItem()
+                hold()
+                void olderSave('tok', 'conversation', item, [PUBLIC], [], false).catch(() => {})
+                await flush()
+                expect(await failuresOf(saveSharing('tok', 'conversation', item, [user('CU-3')], [], false))).toEqual([])
+            })
+        })
+
+        test('a grant that is out for longer than any wait can still be made: the private save says so', async () => {
+            const item = newItem()
+            const answer = hold()
+            const older = olderSave('tok', 'instruction', item, [PUBLIC], [], true)
+            await pass(121_000)
+            expect(await failuresOf(saveSharing('tok', 'instruction', item, [], [], true))).toMatchObject([{ user: PUBLIC, removed: true, unsure: true }])
+            await answer(200)
+            await older
+            expect(await failuresOf(saveSharing('tok', 'instruction', item, [], [], true))).toEqual([])
         })
 
         test("an editor doesn't take everyone's access away, also when they tried to give it", async () => {
@@ -573,7 +705,7 @@ describe('saving who can use an item (UA-851)', () => {
             await flush()
             setPageAccount(ben)
             forgetGrants()
-            expect(await save).toMatchObject({ failures: [{ error: { name: 'AbortError' } }] })
+            expect(await save).toMatchObject({ name: 'AbortError' })
             expect(sent()).toEqual(['POST PUBLIC'])
             await saveSharing(ben, 'part', item, [PUBLIC], [], true)
             expect(sent()).toEqual(['POST PUBLIC', 'POST PUBLIC'])

@@ -1,3 +1,4 @@
+import i18n from '../i18n'
 import { isHostToken } from './macBridge'
 
 /** Whose page this is, as its calls name it (hostToken); null when no host says who it is, undefined until the page asked. */
@@ -25,10 +26,15 @@ export function onLeave(gone: () => void): () => void {
     return () => { waiting.delete(gone) }
 }
 
+/** The stay of the account on the page now: the next one's is another, also when that is the same account again. */
+export function currentStay(): number {
+    return left
+}
+
 /** Tells, from now on, whether the account on the page now has been on it without a break. */
 export function sameStay(): () => boolean {
-    const before = left
-    return () => left === before
+    const before = currentStay()
+    return () => currentStay() === before
 }
 
 /** Whether a host says who is on the page: accounts then change while the page stays. */
@@ -43,9 +49,26 @@ export function hasLeftPage(token: string): boolean {
 
 const BODY = ['json', 'text', 'blob', 'arrayBuffer'] as const
 
-/** What a call for an account that has left the page ends with: what an aborted one does. */
-export function leftThePage(): DOMException {
-    return new DOMException('Another account is on the page', 'AbortError')
+const leftWords = () => i18n.t('common.accountLeft')
+
+/** What a call for an account that has left the page ends with: as an aborted one. */
+class LeftPageError extends Error {
+    constructor() {
+        super(leftWords())
+        this.name = 'AbortError'
+    }
+}
+
+export function leftThePage(): Error {
+    return new LeftPageError()
+}
+
+/**
+ * Whether [failure], an error or the words a page has for one, is that of a call whose account has left the page. It is
+ * for nobody: the notice says what became of a change (recordLeftChange). No toast shows it (ToastContext).
+ */
+export function isOfLeftAccount(failure: unknown): boolean {
+    return typeof failure === 'string' ? failure.includes(leftWords()) : failure instanceof LeftPageError
 }
 
 /** The token a call is made with, empty for none. */

@@ -40,6 +40,9 @@ jest.mock('../../../components/common/ShareModal/ShareModal', () => function Moc
     )
 })
 
+// Whole pages with the real editor.
+jest.setTimeout(20_000)
+
 const CITATIONS = part('PRT-CIT', 'Citations', { version: 4, text: CITATIONS_TEXT, updatedAt: '2026-11-30T12:00:00Z' })
 const SHARED_PART = part('PRT-OPT', 'Options risk rules', { role: 'VIEW', creatorId: 'C2', creatorName: 'alex', visibility: 'shared', text: 'Never size a position above 2%.' })
 const FOLLOWERS: PartFollowersResponse = {
@@ -173,11 +176,20 @@ describe('the part page', () => {
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("This part doesn't exist any more, or you can't see it."))
     })
 
-    test('a publish that fails for another reason says the part\'s words', async () => {
-        ;(partService.sharePart as jest.Mock).mockRejectedValue(new Error('network'))
+    test.each([
+        ['no answer at all', new TypeError('Failed to fetch')],
+        ["the server's own failure", new ServerMessageError('', 500, undefined)],
+        ['too many requests', new ServerMessageError('', 429, undefined)],
+    ])('a publish that may have been done all the same (%s) says so, and the page shows what the server has', async (_what, error) => {
+        ;(partService.sharePart as jest.Mock).mockImplementation(async () => {
+            current = { ...CITATIONS, visibility: 'public' }
+            throw error
+        })
         renderAt('/instructions/parts/PRT-CIT')
         await userEvent.click(await screen.findByTestId('part-publish'))
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("Couldn't change who can use the part."))
+        expect(await screen.findByTestId('part-unpublish')).toBeInTheDocument()
+        expect(mockShowToast.mock.calls).toEqual([['Access may not be saved: everyone.']])
+        expect(screen.getByTestId('part-details-visibility')).toHaveTextContent('In the Library')
     })
 
     test('Manage sharing shares and unshares through the part routes; a forbidden share says why', async () => {

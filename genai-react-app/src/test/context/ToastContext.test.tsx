@@ -3,7 +3,7 @@ import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import { PageToasts, ToastProvider, useToast } from '../../context/ToastContext';
-import { setPageAccount } from '../../utils/accountFetch';
+import { leavePage, leftThePage, setPageAccount } from '../../utils/accountFetch';
 import { hostToken } from '../../utils/macBridge';
 
 // Mock Toast component to avoid animation timing issues
@@ -220,8 +220,12 @@ describe('PageToasts, the toasts of one account\'s pages (UA-852)', () => {
 
     test('are not shown from the moment the host says who is next, before the page has changed', () => {
         render(tree(A))
-        setPageAccount(B)
-        act(() => { page.showToast("Couldn't delete the memory.") })
+        const before = page
+        act(() => setPageAccount(B))
+        act(() => {
+            before.showToast("Couldn't delete the memory.")
+            page.showToast("Couldn't open the memory.")
+        })
         expect(texts()).toEqual([])
     })
 
@@ -236,6 +240,51 @@ describe('PageToasts, the toasts of one account\'s pages (UA-852)', () => {
             page.showToast('of B', 5000)
         })
         expect(texts()).toEqual(['of B'])
+    })
+
+    test('are not shown by a page from before once its account is back, whose own go with it when the next one comes', () => {
+        const { rerender } = render(tree(A))
+        const before = page
+        for (const account of [B, A]) {
+            act(() => setPageAccount(account))
+            rerender(tree(null))
+            rerender(tree(account))
+        }
+        act(() => {
+            before.showToast('of A before')
+            page.showToast('of A again', { sticky: true })
+        })
+        expect(texts()).toEqual(['of A again'])
+        act(() => setPageAccount(B))
+        rerender(tree(null))
+        expect(texts()).toEqual([])
+    })
+
+    test('are shown again when the account was back before the page had changed', () => {
+        render(tree(A))
+        const before = page
+        act(() => { setPageAccount(B); setPageAccount(A) })
+        act(() => {
+            before.showToast('of A before')
+            page.showToast('of A again')
+        })
+        expect(texts()).toEqual(['of A again'])
+    })
+
+    test("a failed call's own words are not shown once its account has left, in a browser neither; what else the page says after a sign-out is", () => {
+        setPageAccount(undefined)
+        render(tree(''))
+        const before = page
+        act(() => leavePage())
+        expect(page).toBe(before)
+        act(() => {
+            for (const { showToast } of [page, app]) {
+                showToast(leftThePage().message)
+                showToast(`Couldn't save the settings: ${leftThePage().message}`, { sticky: true })
+            }
+            page.showToast("Session expired. Your message wasn't sent.")
+        })
+        expect(texts()).toEqual(["Session expired. Your message wasn't sent."])
     })
 
     test('go with their account, the app\'s own notices stay', () => {

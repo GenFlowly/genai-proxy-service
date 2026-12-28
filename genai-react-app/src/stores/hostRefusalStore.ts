@@ -1,3 +1,4 @@
+import { isOfLeftAccount } from '../utils/accountFetch'
 import type { ServerMessage } from '../utils/serverMessage'
 
 /**
@@ -20,9 +21,12 @@ export function saysOutcome(code: string | null | undefined): boolean {
     return !!code && OUTCOME_CODES.includes(code)
 }
 
-/** Whether [error] is a failed change that the notice has told the person about: another toast for it would say something else, or the same twice. */
+/**
+ * Whether [error] is a failed change that the notice has told the person about, also one whose account has left the
+ * page: another toast for it would say something else, or the same twice.
+ */
 export function noticeSaid(error: unknown): boolean {
-    return saysOutcome((error as { code?: string } | null)?.code)
+    return isOfLeftAccount(error) || saysOutcome((error as { code?: string } | null)?.code)
 }
 
 export function isHostRefusal(message: ServerMessage | null | undefined): boolean {
@@ -67,7 +71,7 @@ export function recordHostRefusal(message: ServerMessage | null | undefined): bo
     return true
 }
 
-/** Tells whoever is on the page by now that a change made before the switch failed. It names nothing of it, nor whose it was. */
+/** Tells whoever is on the page by now that a change made before its account left it failed. It names nothing of it, nor whose it was. */
 export function recordLeftChange(mayBeDone: boolean): void {
     note({ code: mayBeDone ? LEFT_CHANGE_UNKNOWN : LEFT_CHANGE_NOT_DONE, params: null })
 }

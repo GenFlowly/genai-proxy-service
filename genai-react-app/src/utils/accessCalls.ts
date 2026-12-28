@@ -30,7 +30,7 @@ const accountOf = (token: string) => isHostToken(token) ? token : ''
 
 function olderCalls(token: string, thing: string): AccessCall[] {
     calls.forEach(call => {
-        if (Date.now() - call.sentAt >= AT_WORK_MS) calls.delete(call)
+        if (!call.isOut && Date.now() - call.sentAt >= AT_WORK_MS) calls.delete(call)
     })
     return Array.from(calls).filter(call => call.account === accountOf(token) && call.thing === thing)
 }

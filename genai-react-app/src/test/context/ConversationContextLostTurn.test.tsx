@@ -8,6 +8,7 @@ import { getConversation } from '../../services/conversationService';
 import { cancelGeneration } from '../../services/cancelGenerationService';
 import { reattachRun } from '../../services/reattachRunService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
+import { getAIUsageActivity } from '../../services/getAIUsageService';
 import { ServerMessageError } from '../../utils/serverMessage';
 import { answerCalls } from '../utils/answerCalls';
 
@@ -16,10 +17,11 @@ jest.mock('../../context/AuthContext', () => ({
         customerId: 'user123',
         isAuthenticated: true,
         isSessionAuthenticated: true,
-        getAccessTokenSilently: jest.fn().mockResolvedValue('token'),
+        getAccessTokenSilently: mockGetToken,
     }),
 }));
 
+const mockGetToken = jest.fn();
 let mockConfig: { aiVendor: string; model: string }[] = [];
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
@@ -73,6 +75,7 @@ describe('a message whose answer never came (UA-851)', () => {
         answerCalls({ 'POST /api/v1/conversation/read': {} });
         jest.clearAllMocks();
         mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-4' }];
+        mockGetToken.mockResolvedValue('token');
         jest.spyOn(console, 'error').mockImplementation(() => { });
         (createConversationTitle as jest.Mock).mockResolvedValue({ title: 'A title' });
         (cancelGeneration as jest.Mock).mockResolvedValue(undefined);
@@ -156,6 +159,78 @@ describe('a message whose answer never came (UA-851)', () => {
         expect(cancelGeneration).toHaveBeenCalledTimes(1);
     });
 
+    describe('another chat is opened before the first message of a new one has its answer', () => {
+        const openOther = async () => {
+            openChat.mockResolvedValue({ conversationId: 'c2', role: 'OWNER', blocks: [] });
+            await act(async () => { await conversation.loadConversation('c2'); });
+        };
+        /** Sends the message, whose answer the test gives. */
+        const sendAndWait = async () => {
+            let answer: { resolve: () => void; reject: (error: Error) => void; args: any[] };
+            send.mockImplementationOnce((...args: any[]) => new Promise<void>((resolve, reject) => { answer = { resolve, reject, args }; }));
+            open();
+            await sendMessage();
+            return answer!;
+        };
+
+        test('its run is followed, and its use is read, in its own chat', async () => {
+            const { args, reject } = await sendAndWait();
+            await act(async () => {
+                args[3]({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'r1' });
+                args.find(arg => arg?.onRun).onRun('run-1');
+            });
+            await openOther();
+            reattach.mockResolvedValue(true);
+            await act(async () => { reject(new TypeError('Load failed')); });
+            await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+            expect(reattach.mock.calls.map(call => call.slice(1, 3))).toEqual([['run-1', 'c1']]);
+            expect((getAIUsageActivity as jest.Mock).mock.calls.map(call => call.slice(1))).toEqual([['c1', 'r1']]);
+            expect(conversation.conversationId).toBe('c2');
+        });
+
+        test('its next model is not asked in the other chat when the first one fails', async () => {
+            mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-4' }, { aiVendor: 'CLAUDE', model: 'opus' }];
+            const { reject } = await sendAndWait();
+            await openOther();
+            await act(async () => { reject(new ServerMessageError('Bad key', 401, 'KEY_REFUSED')); });
+            expect(sentTo()).toEqual([['OPENAI', ''], ['CLAUDE', '']]);
+        });
+
+        test('nor is the message sent there when it still waited for the sign-in', async () => {
+            let signIn: (token: string) => void = () => { };
+            open();
+            mockGetToken.mockReturnValueOnce(new Promise(resolve => { signIn = resolve; }));
+            await sendMessage();
+            await openOther();
+            await act(async () => { signIn('token'); });
+            expect(sentTo()).toEqual([['OPENAI', '']]);
+        });
+    });
+
+    test('no other model is asked once the account has left the page', async () => {
+        mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-4' }, { aiVendor: 'CLAUDE', model: 'opus' }];
+        let fail: (error: Error) => void = () => { };
+        send.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+        const { unmount } = open();
+        await sendMessage();
+        unmount();
+        await act(async () => { fail(lost()); });
+        expect(sentTo()).toEqual([['OPENAI', '']]);
+        expect(lookFor).not.toHaveBeenCalled();
+    });
+
+    test('a run that is followed is left alone once the account has left the page', async () => {
+        send.mockRejectedValue(lost());
+        lookFor.mockResolvedValue({ conversationId: 'c1', reply: { messageId: 'r1', previousMessageId: 'u1', text: '', isLoading: true, aiVendor: 'OPENAI' }, runId: 'run-1' });
+        reattach.mockImplementation(() => new Promise(() => { }));
+        const { unmount } = open();
+        await sendMessage();
+        const signal = reattach.mock.calls[0].find((arg: unknown) => arg instanceof AbortSignal);
+        expect(signal.aborted).toBe(false);
+        unmount();
+        expect(signal.aborted).toBe(true);
+    });
+
     describe('what the look is told', () => {
         const answered = async (...args: any[]) => {
             args[3]({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'r1' });
@@ -181,7 +256,7 @@ describe('a message whose answer never came (UA-851)', () => {
             open();
             await sendMessage();
             await again();
-            expect(told()).toMatchObject({ conversationId: 'c1', messageId: 'u1', replaced: { messageId: 'r1', text: 'Hello back' }, sameWordsSentAt: [], siblingsAtWork: false });
+            expect(told()).toMatchObject({ conversationId: 'c1', messageId: 'u1', replaced: [{ messageId: 'r1', text: 'Hello back' }], sameWordsSentAt: [], siblingsAtWork: false });
         });
 
         test('of a reply made again more than once: every version that the page has shown', async () => {
@@ -197,13 +272,13 @@ describe('a message whose answer never came (UA-851)', () => {
             await sendMessage();
             await again();
             await again();
-            expect(told()).toMatchObject({ messageId: 'u1', replaced: { messageId: 'r2', text: 'Answer r2' } });
+            expect(told()).toMatchObject({ messageId: 'u1', replaced: [{ messageId: 'r2', text: 'Answer r2' }] });
             expect(Array.from(told().shownMessageIds)).toEqual(expect.arrayContaining(['r1', 'r2']));
             expect(card()).toMatchObject({ error: LOST });
 
             await again();
             expect(lookFor).toHaveBeenCalledTimes(2);
-            expect(told()).toMatchObject({ messageId: 'u1', replaced: { messageId: 'r2', text: 'Answer r2' } });
+            expect(told()).toMatchObject({ messageId: 'u1', replaced: [{ messageId: 'r2', text: 'Answer r2' }] });
             expect(Array.from(told().shownMessageIds)).toEqual(expect.arrayContaining(['r1', 'r2']));
         });
 

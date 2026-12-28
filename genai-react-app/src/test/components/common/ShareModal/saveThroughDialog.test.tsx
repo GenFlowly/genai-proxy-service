@@ -9,7 +9,9 @@ import { useCustomerAgents } from '../../../../hooks/queries/useCustomerAgents'
 import * as instructionService from '../../../../services/instructionService'
 import * as moderationService from '../../../../services/moderationService'
 import * as partService from '../../../../services/partService'
+import { forgetGrants } from '../../../../services/sharingService'
 import * as versioningService from '../../../../services/versioningService'
+import { leavePage } from '../../../../utils/accountFetch'
 import { ALL, VC, desktop, mockAuth, part, renderAt, seedStore } from '../../../pages/InstructionsPage/instructionsPageHarness'
 import { createTestQueryClient } from '../../../utils/queryWrapper'
 
@@ -29,13 +31,17 @@ jest.mock('@genflowly/component-library', () => {
     return { ...actual, BlockEditor: jest.requireActual('../../../utils/blockEditorSpy').default }
 })
 
+// Whole pages, each opened and saved more than once.
+jest.setTimeout(20_000)
+
 type Role = 'OWNER' | 'EDIT'
 
 /**
  * Who can open the item, as the server knows it. The first [failing] grants answer 500, and aren't made. While [slow],
- * the server works on a change until `finish`, which makes it then, and answers it or not. A search for a person finds BO.
+ * the server works on a change until `finish`, which makes it then, and answers it or not; [slow] can name whose access.
+ * A search for a person finds one by its first two letters.
  */
-function accessServer(held: string[], failing = 0, slow = false) {
+function accessServer(held: string[], failing = 0, slow: boolean | string = false) {
     const access = new Set(held)
     const changes: string[] = []
     const server = { access, changes, slow, finish: async (_answers = true) => {} }
@@ -43,12 +49,15 @@ function accessServer(held: string[], failing = 0, slow = false) {
     global.fetch = jest.fn(async (address: string, init: RequestInit = {}) => {
         const url = new URL(String(address), 'http://server')
         if (url.pathname.endsWith('/shared')) return answer(Array.from(access).map(customerId => ({ customerId, username: customerId.toLowerCase(), role: 'VIEW' })))
-        if (url.pathname.endsWith('/users/search')) return answer([{ customerId: 'BO', username: 'bo' }])
+        if (url.pathname.endsWith('/users/search')) {
+            const username = url.searchParams.get('username')!.slice(0, 2)
+            return answer([{ customerId: username.toUpperCase(), username }])
+        }
         if (!url.pathname.endsWith('/share')) return answer({})
         const customerId = init.method === 'POST' ? JSON.parse(String(init.body)).targetCustomerId : url.searchParams.get('targetCustomerId')
         const made = init.method !== 'POST' || failing-- <= 0
         changes.push(`${init.method} ${customerId} ${made ? 200 : 500}`)
-        if (server.slow) {
+        if (server.slow === true || server.slow === customerId) {
             server.slow = false
             const answers = await new Promise<boolean>(resolve => { server.finish = async (given = true) => { resolve(given); await pass(50) } })
             if (init.method === 'POST') access.add(customerId)
@@ -114,6 +123,7 @@ let now = Date.now()
 beforeEach(() => {
     jest.useFakeTimers()
     jest.setSystemTime(now += 600_000)
+    forgetGrants()
     jest.spyOn(console, 'warn').mockImplementation(() => {})
     mockShowToast.mockClear()
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: jest.fn(async () => {}) }, configurable: true })
@@ -219,8 +229,81 @@ describe("the owner's last save decides who can open the item (UA-851)", () => {
         await pass(EVERY_WAIT_MS)
         expect(server.changes).toEqual(['POST PUBLIC 200', 'DELETE PUBLIC 200'])
         expect(Array.from(server.access)).toEqual([])
-        expect(mockShowToast).toHaveBeenLastCalledWith(expect.stringMatching(PRIVATE_SAVED))
-        expect(mockShowToast).not.toHaveBeenCalledWith(EVERYONE_MAY)
+        // The older save says nothing, and no link to a private item is copied
+        expect(mockShowToast.mock.calls).toEqual([[expect.stringMatching(PRIVATE_SAVED)]])
+        expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+    })
+
+    test.each(Object.entries(PAGES))('%s: the account is signed out while a save is still tried: the page says nothing of it', async (_kind, { share, show }) => {
+        const server = accessServer([], 9)
+        show('OWNER')
+        await pass(200)
+        await openDialog(share)
+        choose('Make public to everyone')
+        await save()
+        expect(server.changes).toEqual(['POST PUBLIC 500'])
+        await act(async () => leavePage())
+        await pass(EVERY_WAIT_MS)
+        expect(server.changes).toEqual(['POST PUBLIC 500'])
+        expect(mockShowToast).not.toHaveBeenCalled()
+    })
+
+    test('a part that Publish still tries to put in the Library when the account is signed out: neither does that', async () => {
+        const server = accessServer([], 9)
+        PAGES.part.show('OWNER')
+        await pass(200)
+        fireEvent.click(screen.getByTestId('part-publish'))
+        await pass(100)
+        await act(async () => leavePage())
+        await pass(EVERY_WAIT_MS)
+        expect(server.changes).toEqual(['POST PUBLIC 500'])
+        expect(mockShowToast).not.toHaveBeenCalled()
+    })
+
+    test.each(Object.entries(PAGES))('%s: saved as private, then for everyone before that has ended: the last words are of the newer save', async (_kind, { share, show }) => {
+        const server = accessServer(['BO'])
+        show('OWNER')
+        await pass(200)
+        await openDialog(share)
+        choose('Not shared (Private)')
+        server.slow = 'BO'
+        await save()
+        expect(server.changes).toEqual(['DELETE PUBLIC 200', 'DELETE BO 200'])
+        fireEvent.click(screen.getByText('×'))
+        await pass(100)
+        await openDialog(share)
+        choose('Make public to everyone')
+        mockShowToast.mockClear()
+        await save()
+        await pass(100)
+        expect(server.changes).toEqual(['DELETE PUBLIC 200', 'DELETE BO 200', 'POST PUBLIC 200'])
+        await server.finish()
+        await pass(EVERY_WAIT_MS)
+        expect(Array.from(server.access)).toEqual(['PUBLIC'])
+        expect(mockShowToast.mock.calls.filter(([said]) => PRIVATE_SAVED.test(said))).toHaveLength(1)
+    })
+
+    test.each(Object.entries(PAGES))("%s: saved for somebody else while a person's access, which the dialog doesn't show, is still being made: the page names that person", async (_kind, { share, show }) => {
+        const server = accessServer([])
+        const add = async (who: string) => {
+            await openDialog(share)
+            choose('Share with only some users')
+            fireEvent.change(screen.getByPlaceholderText('Search username...'), { target: { value: who } })
+            await pass(600)
+            fireEvent.click(screen.getByText(who.slice(0, 2)))
+            await save()
+        }
+        show('EDIT')
+        await pass(200)
+        server.slow = 'BO'
+        await add('bob')
+        fireEvent.click(screen.getByText('×'))
+        await pass(100)
+        await add('cyd')
+        expect(server.changes).toEqual(['POST BO 200', 'POST CY 200'])
+        expect(mockShowToast.mock.calls).toEqual([['May still be able to open it: @bo.']])
+        await server.finish()
+        expect(Array.from(server.access)).toEqual(['CY', 'BO'])
     })
 
     test('a save that ends after the dialog was closed leaves the one opened since as it is', async () => {
