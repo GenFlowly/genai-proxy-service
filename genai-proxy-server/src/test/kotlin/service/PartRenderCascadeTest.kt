@@ -284,6 +284,44 @@ class PartRenderCascadeTest {
         assertTrue(latest(id).content.all { it is TextBlock })
     }
 
+    @Test
+    fun `a part goes although its instruction changes seven times meanwhile, and stays when it never rests (UA-848)`() = runTest {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        var tries = 0
+        store.refuseCommits = { it == "INSTRUCTION#$id" && ++tries > 0 }
+
+        val refused = assertFailsWith<ConflictException> { partService.deletePart(author, prt, freezeOwn = true) }
+
+        assertEquals(VersionMessage.VERSION_DRAFT_CHANGED to 8, refused.serverMessage to tries)
+        assertEquals("Cite sources.", parts.latestOf(prt)?.text)
+        assertEquals(1, latest(id).version)
+
+        tries = 0
+        store.refuseCommits = { it == "INSTRUCTION#$id" && ++tries < 8 }
+        partService.deletePart(author, prt, freezeOwn = true)
+
+        assertTrue(parts.rows.isEmpty())
+        assertEquals(2 to "Be brief.\n\nCite sources.", latest(id).let { it.version to it.instructions })
+    }
+
+    @Test
+    fun `an instruction deleted while its part is deleted doesn't keep the part (UA-848)`() = runTest {
+        for (read in 1..3) {
+            parts.seed(prt, author, "Citations", "Cite sources.")
+            val gone = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+            val stays = create(author, "Other", PartBlock(prt))
+            var deleted = false
+            afterReading(gone, read) { service.deleteInstruction(author, gone); deleted = true }
+
+            partService.deletePart(author, prt, freezeOwn = true)
+
+            assertTrue(deleted, "after read $read")
+            assertTrue(parts.rows.isEmpty(), "after read $read")
+            assertTrue(rows.keys.none { it.first == gone }, "after read $read")
+            assertEquals(listOf<InstructionBlock>(TextBlock("Cite sources.")), latest(stays).content)
+        }
+    }
+
     /** A follower whose re-render failed, still marked for the part's v2, and when it was marked. */
     private suspend fun leftMarked(): Pair<String, Instant> {
         val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))

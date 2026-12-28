@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.messages.ConflictException
 import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.models.Instruction
 import com.genflowly.models.Part
 import com.genflowly.models.ShareRole
@@ -191,11 +192,11 @@ class PartRenderCascade(
     /**
      * Commits [instructionId] with [partId]'s box turned into the text it last
      * rendered with, by [customerId] (reason PART_REMOVED): the part is being
-     * deleted. A conflict (the instruction committed meanwhile) is tried once
-     * more.
+     * deleted. A conflict (the instruction committed meanwhile) is tried again,
+     * [FREEZE_ATTEMPTS] times in all; an instruction deleted meanwhile has no box left.
      */
     suspend fun freeze(customerId: String, instructionId: String, partId: String) {
-        repeat(ATTEMPTS) { attempt ->
+        repeat(FREEZE_ATTEMPTS) { attempt ->
             val latest = instructions.latestRow(instructionId) ?: return
             val text = latest.frozen[partId]?.text.orEmpty()
             val blocks = InstructionRenderer.partAsText(latest.content, partId, text)
@@ -206,7 +207,11 @@ class PartRenderCascade(
                 )
                 return
             } catch (e: ConflictException) {
-                if (attempt == ATTEMPTS - 1) throw e
+                if (attempt == FREEZE_ATTEMPTS - 1) throw e
+                delay(Random.nextLong(FREEZE_PAUSE_MS * (attempt + 1)))
+            } catch (e: Exception) {
+                if ((e as? HasServerMessage)?.serverMessage != VersionMessage.VERSION_ITEM_NOT_FOUND) throw e
+                return
             }
         }
     }
@@ -217,6 +222,9 @@ class PartRenderCascade(
         /** How many followers one part commit re-renders at once. */
         const val RENDER_PARALLELISM = 4
         private const val ATTEMPTS = 2
+        /** How often a part's deletion asks a busy instruction again, and the longest first pause between two tries. */
+        private const val FREEZE_ATTEMPTS = 8
+        private const val FREEZE_PAUSE_MS = 25L
         private const val SWEEP_BATCH = 50
         private val MARK_AGE: Duration = Duration.ofMinutes(1)
     }

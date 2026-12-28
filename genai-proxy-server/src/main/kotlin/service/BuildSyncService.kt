@@ -545,7 +545,8 @@ class BuildSyncService(
      * takes them. A Mac id nothing was made from becomes a new instruction
      * rendered from its blocks (its persona after the reply), whose server id
      * goes back in `instructionIds`; a known one changes as a part does, its
-     * blocks rendered into one IMPORTED version. A row whose part boxes the
+     * blocks rendered into one IMPORTED version, except that a version made by
+     * a change to a part it places is no edit to win over. A row whose part boxes the
      * server changed is answered in `clamped`, at the time of the copy the
      * Mac then takes from the pull; one that lost to a later change isn't,
      * since the pull's copy wins by itself.
@@ -579,7 +580,7 @@ class BuildSyncService(
                         val (latest, role) = instructions.latestFor(context.customerId, instructionId)
                             ?: return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
                         if (!role.canEdit) return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
-                        if (!wins(updatedAt, latest.createdAt)) return@update
+                        if (!wins(updatedAt, latest.createdAt) && !winsOverEdit(updatedAt, latest)) return@update
                         val blocks = takenBlocks(context, id, draft.content, published = latest) ?: return@update
                         val pushed = InstructionSnapshot(name, blocks = blocks)
                         if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) return@update taken(blocks, latest.createdAt)
@@ -645,6 +646,10 @@ class BuildSyncService(
         val server = serverAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return true
         return Instant.parse(pushedAt).isAfter(server)
     }
+
+    /** Whether an instruction pushed as changed at [pushedAt] wins over the last edit of [latest], below what its parts' changes made of it. */
+    private suspend fun winsOverEdit(pushedAt: String, latest: Instruction): Boolean =
+        versioning != null && wins(pushedAt, versioning.editedAt(VersionedType.INSTRUCTION, latest.id, latest.version ?: 1, latest.createdAt))
 
     private suspend fun applyTombstones(context: PushContext, rows: List<JsonObject>) {
         for (row in rows) {

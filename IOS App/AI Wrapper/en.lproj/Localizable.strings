@@ -2941,6 +2941,7 @@
 "serverMessages.PART_NOT_FOUND" = "The part \"{{name}}\" doesn't exist any more, or you can't see it.";
 "serverMessages.PART_VERSION_NOT_FOUND" = "The part \"{{name}}\" has no version {{version}}.";
 "serverMessages.PART_IN_USE" = "Instructions still use this part, so it can't be deleted: {{names}}.";
+"serverMessages.PART_DELETE_BUSY" = "An instruction that uses this part is being changed right now, so the part wasn't deleted. Try again shortly.";
 "serverMessages.PART_DELETE_FORBIDDEN" = "Only the person who made a part can delete it.";
 "serverMessages.PART_SHARE_FORBIDDEN" = "Only the part's creator and people it's shared with to edit can share it.";
 "serverMessages.PART_NAME_BLANK" = "A part needs a name.";

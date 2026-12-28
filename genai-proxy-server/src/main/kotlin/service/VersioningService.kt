@@ -385,6 +385,13 @@ class VersioningService(
     }
 
     /**
+     * When somebody last edited an item, whose latest version is [version], made at [madeAt]: the versions a part's
+     * change made of an instruction ([VersionReason.OF_A_PART]) hold its last edit and aren't one.
+     */
+    suspend fun editedAt(type: VersionedType, id: String, version: Int, madeAt: String?): String? =
+        repo.changedAt(type, id, version, except = VersionReason.OF_A_PART) ?: madeAt
+
+    /**
      * Whether a draft started from [base] still commits onto [current]: every
      * version since was the system re-rendering a part, so the draft's own
      * content publishes onto the current one.

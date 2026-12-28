@@ -7,10 +7,13 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_GSI
 import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.requireInput
+import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.DraftInfo
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -109,6 +112,32 @@ class EntityVersionRepository(
                 limit
             ).map(::versionRow)
         }
+
+    /**
+     * When the newest version of an item made for no reason in [except] was made, from [version] down, read
+     * consistently, [EDIT_PAGE] versions at a time. Null when [version] isn't recorded or there is no such one.
+     */
+    suspend fun changedAt(type: VersionedType, id: String, version: Int, except: Set<VersionReason>): String? {
+        val newestFirst = QueryRequest.builder()
+            .tableName(ENTITY_VERSIONS_TABLE)
+            .keyConditionExpression("#k = :k AND #v BETWEEN :lo AND :hi")
+            .projectionExpression("#n, #t, #r")
+            .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY, "#n" to VERSION, "#t" to CREATED_AT, "#r" to REASON))
+            .expressionAttributeValues(mapOf(":k" to s(entityKey(type, id)), ":lo" to s(versionKey(0)), ":hi" to s(versionKey(version))))
+            .scanIndexForward(false)
+            .consistentRead(true)
+            .limit(EDIT_PAGE)
+            .build()
+        val skipped = except.mapTo(HashSet()) { it.name }
+        var recorded = false
+        val found = dynamoDbClient.queryPages(newestFirst)
+            .transform { page -> page.items().forEach { emit(versionRow(it)) } }
+            .firstOrNull { row ->
+                recorded = recorded || row.version == version
+                !recorded || row.reason !in skipped
+            }
+        return found?.createdAt?.takeIf { recorded }
+    }
 
     /** Every version of an item with its snapshot, oldest first, read consistently. */
     suspend fun allVersions(type: VersionedType, id: String): List<VersionRow> = withContext(Dispatchers.IO) {
@@ -394,6 +423,7 @@ class EntityVersionRepository(
         const val REV = "rev"
         const val UPDATED_AT = "updatedAt"
         const val RESTORED_FROM = "restoredFrom"
+        private const val EDIT_PAGE = 25
         /** DynamoDB's limit on one transaction. */
         const val MAX_TRANSACTION_ITEMS = 100
 

@@ -9,6 +9,7 @@ import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.PartMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.models.PartScope
 import com.genflowly.models.PartVisibility
 import com.genflowly.models.ShareRole
@@ -219,6 +220,16 @@ class PartRoutesTest {
         val body = used.bodyAsText()
         assertEquals(HttpStatusCode.Conflict to "PART_IN_USE", code(used, body))
         assertEquals("Research", Json.parseToJsonElement(body).jsonObject["params"]!!.jsonObject["names"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a part whose instruction keeps being changed answers 409 with a message about the part, not about a draft (UA-848)`() = testApplication {
+        setUp()
+        coEvery { parts.deletePart("CU-1", "PRT-1", true) } throws ConflictException(VersionMessage.VERSION_DRAFT_CHANGED)
+
+        val busy = client.delete("/api/v1/parts/PRT-1?freezeOwn=true") { bearerAuth("t") }
+
+        assertEquals(HttpStatusCode.Conflict to "PART_DELETE_BUSY", code(busy, busy.bodyAsText()))
     }
 
     @Test

@@ -20,6 +20,7 @@ import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
 import com.genflowly.models.ShareRole
 import com.genflowly.models.TextBlock
+import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingAuditRepository
@@ -110,6 +111,12 @@ class BuildSyncItemsTest {
     private val partService = PartService(
         parts.repo, parts.shareRepo, blocks, ContentFilter(emptyList()), profiles, store.repo,
         followers = followers.repo, syncChanges = feed, encoding = encoding, appScope = scope,
+        users = object : PartUsers {
+            override suspend fun of(customerId: String, instructionId: String) =
+                instructions.latestFor(customerId, instructionId)?.let { (row, role) -> row.name to role.canEdit }
+
+            override suspend fun freeze(customerId: String, instructionId: String, partId: String) = cascade.freeze(customerId, instructionId, partId)
+        },
     )
     private val instructions: InstructionService = InstructionService(
         instructionRepo, parts.shareRepo, profiles, resolver, mockk(relaxed = true), mockk(relaxed = true),
@@ -545,6 +552,116 @@ class BuildSyncItemsTest {
 
         push("instructions" to listOf(instruction(id, """[{"type":"text","text":"Written offline."}]""", at(600))))
         assertEquals(2 to "Written offline.", latest(id).let { it.version to it.instructions })
+    }
+
+    /** The account's part and the instruction that places it, both known to its Mac by their server ids; nothing else is stored. */
+    private fun partAndInstruction(): Pair<String, String> {
+        rows.clear()
+        parts.rows.clear()
+        followers.rows.clear()
+        store.versions.clear()
+        val first = push(
+            "parts" to listOf(part(macPart, "Cite.", at(5))),
+            "instructions" to listOf(instruction(macInstruction, """[{"type":"text","text":"Be brief."},{"type":"part","partId":"$macPart","version":null}]""", at(10))),
+        )
+        return first.partIds.getValue(macPart) to first.instructionIds.getValue(macInstruction)
+    }
+
+    private fun writtenWith(partId: String, text: String) = """[{"type":"text","text":"$text"},{"type":"part","partId":"$partId","version":null}]"""
+
+    /** A time after everything stored so far and before everything stored from now on. */
+    private fun moment(): String {
+        Thread.sleep(5)
+        return Instant.now().toString().also { Thread.sleep(5) }
+    }
+
+    private fun changedOnTheWebsite(partId: String, text: String) = runBlocking {
+        versioning.commitSnapshot(cid, VersionedType.PART, partId, PartSnapshot("Citations", text).toJson(), VersionReason.COMMITTED)
+    }
+
+    private fun reasons(id: String) = store.versionsOf(VersionedType.INSTRUCTION, id).map { it.reason }
+
+    @Test
+    fun `an edit of an instruction outlives the re-renders of a part changed after it (UA-848)`() {
+        fun kept(change: (partId: String, id: String, edit: String) -> BuildSyncService.PushResult) {
+            val (partId, id) = partAndInstruction()
+            val result = change(partId, id, instruction(id, writtenWith(partId, "Written on the Mac."), moment()))
+            assertEquals(emptyList(), result.rejected)
+            assertEquals("Written on the Mac.\n\nCite all.", latest(id).instructions)
+            assertEquals(listOf("CREATED", "PART_UPDATED", "IMPORTED"), reasons(id))
+        }
+
+        kept { partId, _, edit -> push("parts" to listOf(part(partId, "Cite all.", moment())), "instructions" to listOf(edit)) }
+        kept { partId, _, edit ->
+            changedOnTheWebsite(partId, "Cite all.")
+            push("instructions" to listOf(edit))
+        }
+        kept { partId, id, edit ->
+            var changed = false
+            store.refuseCommits = { item ->
+                (item == "INSTRUCTION#$id" && !changed).also { if (it) { changed = true; changedOnTheWebsite(partId, "Cite all.") } }
+            }
+            push("instructions" to listOf(edit))
+        }
+    }
+
+    @Test
+    fun `an edit on the website below a part's re-render meets the Mac's by their own times, and the later one stays (UA-848)`() {
+        for (macIsLater in listOf(false, true)) {
+            val (partId, id) = partAndInstruction()
+            val before = moment()
+            val website = InstructionSnapshot("Analyst", blocks = listOf(TextBlock("From the website."), PartBlock(partId))).toJson()
+            runBlocking { versioning.commitSnapshot(cid, VersionedType.INSTRUCTION, id, website, VersionReason.COMMITTED) }
+            val editedAt = if (macIsLater) moment() else before
+            changedOnTheWebsite(partId, "Cite all.")
+
+            val result = push("instructions" to listOf(instruction(id, writtenWith(partId, "Written on the Mac."), editedAt)))
+
+            assertEquals(emptyList(), result.rejected)
+            assertEquals((if (macIsLater) "Written on the Mac." else "From the website.") + "\n\nCite all.", latest(id).instructions)
+            assertEquals(listOf("CREATED", "COMMITTED", "PART_UPDATED") + listOfNotNull("IMPORTED".takeIf { macIsLater }), reasons(id))
+        }
+    }
+
+    @Test
+    fun `a part changed alone makes no version of an instruction but its re-render (UA-848)`() {
+        val (partId, id) = partAndInstruction()
+        val unchanged = instruction(id, writtenWith(partId, "Be brief."), moment())
+
+        push("parts" to listOf(part(partId, "Cite all.", moment())))
+        assertEquals(listOf("CREATED", "PART_UPDATED"), reasons(id))
+
+        push("instructions" to listOf(unchanged))
+        assertEquals(listOf("CREATED", "PART_UPDATED"), reasons(id))
+        assertEquals("Be brief.\n\nCite all.", latest(id).instructions)
+    }
+
+    @Test
+    fun `an edit made offline outlives the deletion of a part it places, whose text it keeps (UA-848)`() {
+        val (partId, id) = partAndInstruction()
+        val edit = instruction(id, writtenWith(partId, "Written on the Mac."), moment())
+        runBlocking { partService.deletePart(cid, partId, freezeOwn = true) }
+        assertEquals(listOf("CREATED", "PART_REMOVED"), reasons(id))
+
+        assertEquals(emptyList(), push("instructions" to listOf(edit)).rejected)
+
+        assertEquals("Written on the Mac.\n\nCite.", latest(id).instructions)
+        assertTrue(latest(id).content.all { it is TextBlock })
+    }
+
+    @Test
+    fun `a part whose instruction keeps being changed stays, and its deletion goes through when it is asked again (UA-848)`() {
+        val (partId, id) = partAndInstruction()
+        fun deleted() = push("tombstones" to listOf("""{"table":"parts","id":"$partId"}""")).rejected.map { Triple(it.table, it.id, it.code) }
+
+        store.refuseCommits = { it == "INSTRUCTION#$id" }
+        assertEquals(listOf(Triple("tombstones", partId, VersionMessage.VERSION_DRAFT_CHANGED)), deleted())
+        assertEquals("Cite.", parts.latestOf(partId)?.text)
+
+        store.refuseCommits = { false }
+        assertEquals(emptyList(), deleted())
+        assertNull(parts.latestOf(partId))
+        assertEquals("Be brief.\n\nCite.", latest(id).instructions)
     }
 
     @Test
