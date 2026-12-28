@@ -175,6 +175,11 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toContain('held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,');
     expect(main).toMatch(/vendorKeyUpload: \{\s+client: syncClient,\s+held: async \(partition, vendorKey\) => \(await localAttach\(\)\?\.holds\(partition, \{ vendorKey \}\)\) \?\? false,/);
     expect(main).toContain('syncing: () => localAttach()?.syncing ?? false,');
+    // What goes out for an account goes with its own token, while it is the one in use (UA-840).
+    expect(main).toContain('token: (account) => identityService.accountToken(account),');
+    expect(main).toMatch(/token: \(partition\) => identityService\.accountToken\(partition\),\s+signedIn: \(partition\) => identityService\.signedInTo\(partition\),/);
+    expect(main).toContain('inUse: (partition) => partition === LOCAL_PARTITION || identityService.inUse(partition),');
+    expect(main.match(/tokenRejected: \(account\) => identityService\.accountTokenRejected\(account\)/g)).toHaveLength(3);
     // A sign-out that waits for it says so.
     expect(main).toContain('waits: () => { if (localAttach()?.syncing) void sendNotice(mainWindow?.webContents ?? null, { code: FACADE_CODES.SIGN_OUT_AFTER_SYNC, params: {} }, config.appOrigins); },');
     expect(main).toContain('attachEnded: (account) => void uploadKeys(account),');

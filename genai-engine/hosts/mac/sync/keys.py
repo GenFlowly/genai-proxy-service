@@ -219,6 +219,9 @@ class CloudKeys:
         self._left.add(partition)
 
     def answered(self, partition: str) -> Optional[bool]:
+        # What was asked is of the account in use.
+        if partition != self._client.in_use():
+            return False
         # Without a run that gets through nothing is asked.
         if self._answered is None and (partition != self._client.partition() or self._client.stalled()):
             return False
@@ -234,7 +237,7 @@ class CloudKeys:
             return False
         if self._task is None:
             self.page_applied(partition, {})
-        return await self.idle(until - time.monotonic()) and self._came
+        return await self.idle(until - time.monotonic()) and self._came and self.answered(partition) is True
 
     def ask_anew(self) -> None:
         if self._answered is False:
@@ -257,8 +260,8 @@ class CloudKeys:
         try:
             came = await self._down(partition)
         finally:
-            self._came = came
             if self._client.partition() == partition:
+                self._came = came
                 self._answered = came or bool(self._answered)
                 self._client._emit()
         if came:
@@ -266,11 +269,11 @@ class CloudKeys:
 
     async def _down(self, partition: str) -> bool:
         """The account's keys set since the last ask, handed to the app; whether the cloud said which there are."""
-        self.unregistered = False
         # The applier hook hands over pages only, so the account's wire and this Mac's id are read off the client here.
         client_wire: Optional[wire.Wire] = getattr(self._client, "_wire", None)
         if client_wire is None or self._client.partition() != partition:
             return False
+        self.unregistered = False
         device_id = self._client.runner_id
         if not device_id:
             logger.warning("The keys pull has no runner id to ask for")
@@ -280,7 +283,8 @@ class CloudKeys:
                                         params={"since": since} if since else None)
         if reply.status != 200 or not isinstance(reply.body, dict):
             logger.info("The keys pull was refused status=%s code=%s", reply.status, reply.code)
-            self.unregistered = reply.code == DEVICE_NOT_FOUND
+            if self._client.partition() == partition:
+                self.unregistered = reply.code == DEVICE_NOT_FOUND
             return False
         raws = reply.body.get("keys") or []
         items = await in_thread(lambda: [item for item in (self._item(partition, raw) for raw in raws) if item])

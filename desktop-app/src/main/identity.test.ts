@@ -415,6 +415,27 @@ describe('IdentityService', () => {
     }
   });
 
+  it('says who is signed in and in use at this moment, and asks for a new token only for that account', async () => {
+    const t = setup();
+    const said = (account: string) => [t.service.signedInTo(account), t.service.inUse(account)];
+    try {
+      await t.service.start();
+      expect([said('cus_1'), said('local')]).toEqual([[false, false], [false, false]]);
+      await t.service.signIn();
+      expect([said('cus_1'), said('cus_2')]).toEqual([[true, true], [false, false]]);
+      await t.service.accountTokenRejected('cus_2');
+      expect(t.auth0.refresh).not.toHaveBeenCalled();
+      t.auth0.refresh.mockRejectedValueOnce(new Auth0Unreachable('no connection'));
+      await t.service.accountTokenRejected('cus_1');
+      expect(t.auth0.refresh).toHaveBeenCalledTimes(1);
+      expect([t.service.state.mode, said('cus_1')]).toEqual(['cached', [false, true]]);
+      await t.service.signOut();
+      expect(said('cus_1')).toEqual([false, false]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
   it('accessToken refreshes a token about to expire, and gives none while cached', async () => {
     const t = setup();
     try {

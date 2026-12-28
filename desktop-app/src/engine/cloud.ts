@@ -54,6 +54,8 @@ export interface CloudGatewayOptions {
   userAgent: string;
   /** The access token of the partition while the app is signed in to that account, fresh; null otherwise. */
   token(partition: string): Promise<string | null>;
+  /** Whether the app is signed in to the partition's account at this moment. */
+  signedIn(partition: string): boolean;
   /** Our API refused this token. */
   tokenRejected(token: string): Promise<void> | void;
   /** Our API answered the sidecar's probe: an account that waits to sign in again can. */
@@ -117,6 +119,10 @@ function counted(limit: number, onBytes: (size: number) => void): Transform {
  * addresses our API answers stay here: the sidecar gets a name for each, good for one transfer of
  * its own partition in one direction. An address that isn't https on our bucket refuses the whole
  * answer. Bytes stream through, at most MAX_FILE_BYTES of them.
+ *
+ * Every call names its account, and goes only while the app is signed in to that one: asked in the
+ * moment the token is added or a file's address is used, since somebody else may have signed in
+ * after the sidecar made the call (UA-840).
  */
 export class CloudGateway {
   private readonly routes: CloudRoute[];
@@ -145,7 +151,7 @@ export class CloudGateway {
     if (body === null) return this.refuse(res, path, method, 413, 'SYNC_TOO_LARGE');
     const health = path === HEALTH_ROUTE;
     const token = health || partition === LOCAL_PARTITION ? null : await this.options.token(partition);
-    if (!health && !token) return this.refuse(res, path, method, 401, CLOUD_CODES.ACCOUNT_NOT_SIGNED_IN);
+    if (!health && (!token || !this.options.signedIn(partition))) return this.refuse(res, path, method, 401, CLOUD_CODES.ACCOUNT_NOT_SIGNED_IN);
     const left = new AbortController();
     res.once('close', () => left.abort());
     if (res.destroyed) return;
@@ -229,6 +235,10 @@ export class CloudGateway {
       return this.refuse(res, 'files', method, 404, CLOUD_CODES.CLOUD_FILE_UNKNOWN);
     }
     this.files.delete(id);
+    if (!this.options.signedIn(partition)) {
+      req.resume();
+      return this.refuse(res, 'files', method, 401, CLOUD_CODES.ACCOUNT_NOT_SIGNED_IN);
+    }
     const up = method === 'PUT';
     const length = Number(req.headers['content-length'] ?? NaN);
     if (up && !(Number.isSafeInteger(length) && length <= MAX_FILE_BYTES)) {

@@ -249,9 +249,9 @@ describe('where the sync client sends the token (probe 6)', () => {
       res.end();
     });
     const client = new SyncClient({ apiOrigin: api.url, token: async () => token, userAgent: 'GenflowlyDesktop/0.0.0 runner/r', timeoutMs: 5_000 });
-    const pushed = await client.push({ projects: [] });
+    const pushed = await client.push({ projects: [] }, 'cus_1');
     expect(pushed.status).toBe(307);
-    const pulled = await client.pull(null);
+    const pulled = await client.pull(null, 200, null, 'cus_1');
     expect(pulled.status).toBe(307);
     expect(api.seen.map((s) => s.url)).toEqual([SYNC_PATH, `${SYNC_PATH}?limit=200`]);
     expect(api.seen.every((s) => s.authorization === `Bearer ${token}`)).toBe(true);
@@ -270,15 +270,35 @@ describe('where the sync client sends the token (probe 6)', () => {
       res.end();
     });
     const client = new SyncClient({ apiOrigin: api.url, token: async () => token, userAgent: 'GenflowlyDesktop/0.0.0 runner/r', timeoutMs: 5_000 });
-    expect((await client.push({})).status).toBe(302);
+    expect((await client.push({}, 'cus_1')).status).toBe(302);
     expect(await client.probe()).toBe(true);
     expect(api.seen).toEqual([{ url: SYNC_PATH, authorization: `Bearer ${token}` }, { url: '/health', authorization: undefined }]);
+  });
+
+  it('every call names its account, goes with the token of that one, and not at all without one (UA-840)', async () => {
+    const api = await serve((_req, res) => res.end('{}'));
+    const tokens: Record<string, string | null> = { cus_1: plant('bearer').token, cus_2: null };
+    const asked: string[] = [];
+    const client = new SyncClient({
+      apiOrigin: api.url, userAgent: 'GenflowlyDesktop/0.0.0 runner/r',
+      token: async (account) => {
+        asked.push(account);
+        return tokens[account];
+      },
+    });
+    const calls: ((account: string) => Promise<{ status: number }>)[] = [
+      (account) => client.push({}, account), (account) => client.pull(null, 200, null, account), (account) => client.sealingKey(account),
+      (account) => client.storeSealed({} as never, account), (account) => client.post('/api/v1/store-api-key', {}, account),
+    ];
+    for (const call of calls) expect([(await call('cus_1')).status, (await call('cus_2')).status]).toEqual([200, 401]);
+    expect(asked).toEqual(calls.flatMap(() => ['cus_1', 'cus_2']));
+    expect(api.seen.map((s) => s.authorization)).toEqual(calls.map(() => `Bearer ${tokens.cus_1}`));
   });
 
   it('with no token no call leaves at all', async () => {
     const api = await serve((_req, res) => res.end('{}'));
     const client = new SyncClient({ apiOrigin: api.url, token: async () => null, userAgent: 'GenflowlyDesktop/0.0.0 runner/r' });
-    expect(await client.push({})).toEqual({ status: 401, body: null });
+    expect(await client.push({}, 'cus_1')).toEqual({ status: 401, body: null });
     expect(api.seen).toEqual([]);
   });
 });

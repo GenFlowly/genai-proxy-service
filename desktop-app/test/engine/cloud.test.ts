@@ -59,6 +59,9 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
   const rejected: string[] = [];
   let reachable = 0;
   let token: string | null = TOKEN;
+  /** The account the app is signed in to, and what happens while a token is read. */
+  let account: string | null = 'cus_1';
+  let meanwhile = (): void => undefined;
   let fileOrigins: string[] = [];
 
   beforeEach(async () => {
@@ -67,6 +70,8 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     for (const list of [lines, asked, rejected]) list.length = 0;
     reachable = 0;
     token = TOKEN;
+    account = 'cus_1';
+    meanwhile = () => undefined;
     api = await serve(json(200, { ok: true }));
     bucket = await serve((_seen, res) => res.writeHead(200).end());
     fileOrigins = ['https://*.s3.amazonaws.com'];
@@ -81,8 +86,10 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
         userAgent: UA,
         token: async (partition) => {
           asked.push(partition);
+          meanwhile();
           return token;
         },
+        signedIn: (partition) => partition === account,
         tokenRejected: (refused) => void rejected.push(refused),
         reachable: () => { reachable++; },
         fetch: (url, init) => fetch(url, init),
@@ -175,6 +182,35 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     api.answerWith(json(426, { code: 'DESKTOP_UPDATE_REQUIRED', params: { minimumVersion: '2.0.0' } }));
     expect(await call('POST', '/cloud/api/v1/sync/build', { body: '{}' })).toMatchObject({ status: 426, body: { params: { minimumVersion: '2.0.0' } } });
     expect(rejected).toEqual([TOKEN]);
+  });
+
+  it.each(cloudRoutes(RUNNER).filter((r) => r.path !== '/health').map((r) => [r.method, r.path] as const))('sends no %s %s for an account once somebody else has signed in, not even with a token that was just read (UA-840)', async (method, route) => {
+    const body = method === 'POST' ? { body: '{}' } : {};
+    for (const next of ['cus_2', null]) {
+      account = 'cus_1';
+      meanwhile = () => { account = next; };
+      expect(await call(method, `/cloud${route}`, body)).toMatchObject({ status: 401, body: { code: 'ACCOUNT_NOT_SIGNED_IN' } });
+    }
+    expect(asked).toEqual(['cus_1', 'cus_1']);
+    // It says nothing of the token of whoever is signed in now.
+    expect([api.seen, rejected]).toEqual([[], []]);
+    account = 'cus_2';
+    meanwhile = () => undefined;
+    expect((await call(method, `/cloud${route}`, { ...body, partition: 'cus_2' })).status).not.toBe(401);
+    expect(api.seen).toHaveLength(1);
+  });
+
+  it("moves no file of an account once somebody else has signed in, and gives the file's name to nobody (UA-840)", async () => {
+    const answer = await names({ put: { [KEY]: `${bucket.url}/up` }, get: { a: `${bucket.url}/down` } });
+    const up = file(answer.body.put[KEY]);
+    const down = file(answer.body.get.a);
+    account = 'cus_2';
+    expect(await call('GET', down, { partition: 'cus_2' })).toMatchObject({ status: 404, body: { code: 'CLOUD_FILE_UNKNOWN' } });
+    expect(await call('GET', down)).toMatchObject({ status: 401, body: { code: 'ACCOUNT_NOT_SIGNED_IN' } });
+    expect(await call('PUT', up, { body: 'pixels', headers: { 'content-length': '6' } })).toMatchObject({ status: 401, body: { code: 'ACCOUNT_NOT_SIGNED_IN' } });
+    account = 'cus_1';
+    expect((await call('GET', down)).status).toBe(404);
+    expect(bucket.seen).toEqual([]);
   });
 
   it('follows no redirect and says no address', async () => {

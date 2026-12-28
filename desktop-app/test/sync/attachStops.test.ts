@@ -155,7 +155,7 @@ class Mac {
       } as never,
       keys: vendorKeys(vault), held: (partition, vendorKey) => client.attach!.holds(partition, { vendorKey }), tokenRejected: async () => undefined, log: () => undefined,
     });
-    const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, notice: () => undefined, log: () => undefined });
+    const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, inUse: (partition) => account() === partition, notice: () => undefined, log: () => undefined });
     const vendorKind = attachableVendorKeys(written, {
       inCloud: async (partition) => ({ keys: this.vendorInCloud(partition), answered: true }),
       quiet: async () => undefined,
@@ -657,7 +657,9 @@ describe("a vendor's key that \"Sync this Mac\" puts in the place of the account
     await mac.add(L, 'GITHUB', 'mac github');
     if (typedFirst) mac.typeOpenAi(L, 'mac openai');
     mac.openAiOnWebsite(A, 'a openai');
+    mac.identity = signedIn(A);
     await mac.vendorRun(A);
+    mac.identity = LOCAL;
     if (!typedFirst) mac.typeOpenAi(L, 'mac openai');
     // The account's row stays where its key left this Mac.
     if (!here) mac.vault.values.delete(`llm:${A}/openai`);

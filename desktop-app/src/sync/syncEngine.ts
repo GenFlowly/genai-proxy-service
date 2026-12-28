@@ -118,8 +118,8 @@ export interface SyncEngineDeps {
     onChange(listener: (identity: HostIdentity) => void): () => void;
     /** Asks for a fresh token: a cached account comes back signed in when it gets one. */
     reconnect(): Promise<void>;
-    /** Our API refused the token. */
-    tokenRejected(): Promise<void>;
+    /** Our API refused the account's token. */
+    tokenRejected(account: string): Promise<void>;
     detached(): boolean;
     signOut(): Promise<void>;
   };
@@ -278,7 +278,7 @@ export class SyncEngine {
       },
       held: (partition, ref) => this.attach.holds(partition, { connectorKey: ref }),
       uploaded: (partition, ref) => deps.store.markKeyInCloud(partition, ref),
-      tokenRejected: () => deps.identity.tokenRejected(),
+      tokenRejected: (account) => deps.identity.tokenRejected(account),
       log: deps.log,
     }) : null;
   }
@@ -616,7 +616,7 @@ export class SyncEngine {
       const due = macKeys && this.macKeysSaid.get(partition) !== macKeys.said ? macKeys : null;
       const batch = this.buildBatch(partition, requeued, due);
       if (!batch) break;
-      const reply = await this.deps.client.push(batch.body);
+      const reply = await this.deps.client.push(batch.body, partition);
       if (reply.status === 200) {
         this.accept(partition, batch, isRecord(reply.body) ? (reply.body as PushReply) : {}, requeued);
         this.emit();
@@ -641,7 +641,7 @@ export class SyncEngine {
         continue;
       }
       if (reply.status === 401) {
-        await this.deps.identity.tokenRejected();
+        await this.deps.identity.tokenRejected(partition);
         throw new SyncError(SYNC_CODES.UNAUTHORIZED);
       }
       if (reply.status >= 500) throw new SyncError(SYNC_CODES.SERVER_ERROR);
@@ -907,7 +907,7 @@ export class SyncEngine {
     let since = this.deps.store.syncState(partition)?.cursor ?? null;
     let restarted = false;
     for (;;) {
-      const reply = await this.deps.client.pull(since, MAX_PULL_LIMIT, this.deps.store.syncState(partition)?.settingsHash ?? null);
+      const reply = await this.deps.client.pull(since, MAX_PULL_LIMIT, this.deps.store.syncState(partition)?.settingsHash ?? null, partition);
       if (reply.status === 200 && isRecord(reply.body)) {
         const page = reply.body as unknown as PullPage;
         const applied = this.deps.store.applyPull(partition, page as PullBatch);
@@ -929,7 +929,7 @@ export class SyncEngine {
         continue;
       }
       if (reply.status === 401) {
-        await this.deps.identity.tokenRejected();
+        await this.deps.identity.tokenRejected(partition);
         throw new SyncError(SYNC_CODES.UNAUTHORIZED);
       }
       if (reply.status >= 500) throw new SyncError(SYNC_CODES.SERVER_ERROR);

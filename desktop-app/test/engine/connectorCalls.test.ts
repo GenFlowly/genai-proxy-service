@@ -43,6 +43,8 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
   let gateway: VendorGateway;
   let server: Awaited<ReturnType<typeof startFakeMcpHttp>>;
   let nas: PrivateMcp;
+  /** The account in use. */
+  let account: string | null;
 
   beforeAll(async () => {
     server = await startFakeMcpHttp({ token: KEY });
@@ -55,6 +57,7 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
     // Allowed to go to the public servers, and to nothing on a private network.
     await keys.set('local', 'KEY', { token: KEY }, [new URL(server.url).origin, API]);
     ask(['deny']);
+    account = 'acct-2';
     remote = { allowLoopbackHttp: true };
     apiFetch = {};
     lines.length = kept.length = server.calls.length = server.headers.length = nas.calls.length = nas.headers.length = nas.dialed.length = 0;
@@ -70,6 +73,7 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
         connector: (...call) => connectorCalls({
           items: { load: async () => undefined, connector: (partition, id) => temp.store.connector(partition, id) },
           connectors: new HeldConnectors(temp.store, keys), addressGate: gate.gate, remote, fetch: apiFetch, kept: (value) => kept.push(value),
+          inUse: (partition) => partition === 'local' || partition === account,
         })(...call),
       },
       runActive: () => undefined, knownPartition: () => true, log,
@@ -207,6 +211,39 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
       expect(await answer).toMatchObject({ isError: true, text: expect.stringContaining("key isn't on this Mac") });
     }
     expect(arrived()).toBe(0);
+  });
+
+  it("calls an account's connector only while that account is the one in use, and This Mac's whoever is (UA-840)", async () => {
+    for (const partition of ['local', 'acct-1']) {
+      saved('notes', server.url, {}, partition);
+      await keys.set(partition, 'KEY', { token: KEY }, [new URL(server.url).origin]);
+    }
+    const left = "Notes wasn't called: the app is no longer signed in to the account it belongs to.";
+    for (const other of ['acct-2', null]) {
+      account = other;
+      expect(await call('notes', { tool: 'authorized' }, 'acct-1')).toMatchObject({ status: 200, isError: true, text: left });
+      expect([server.headers, kept]).toEqual([[], []]);
+    }
+    expect(await call('notes', { tool: 'authorized' })).toMatchObject({ text: 'authorized', isError: false });
+    account = 'acct-1';
+    expect(await call('notes', { tool: 'authorized' }, 'acct-1')).toMatchObject({ text: 'authorized', isError: false });
+  });
+
+  it.each([['with a key', 'KEY', HEADERS], ['without one', '', {}]])("sends nothing for an account that left while the person was asked, to a connector %s (UA-840)", async (_what, credentialRef, headers) => {
+    account = 'acct-1';
+    await keys.set('acct-1', 'KEY', { token: KEY }, [API]);
+    const sent: string[] = [];
+    apiFetch = { lookup: async () => ['93.184.216.34'], fetch: async (url) => { sent.push(url); return new Response('{}'); } };
+    remote = nas.remote;
+    saved('nas', nas.url, { credentialRef, headers }, 'acct-1');
+    let give: (answer: 'always') => void = () => undefined;
+    ask([new Promise((resolve) => { give = resolve; })]);
+    const answer = call('nas', { tool: 'authorized' }, 'acct-1');
+    while (!gate.asked.length) await pause(5);
+    account = 'acct-2';
+    give('always');
+    expect(await answer).toMatchObject({ isError: true, text: "Notes wasn't called: the app is no longer signed in to the account it belongs to." });
+    expect([nas.calls, nas.headers, sent]).toEqual([[], [], []]);
   });
 
   it('a server on a private network is reached once the person allows it, at the address that was checked, and not asked about again until the app quits', async () => {

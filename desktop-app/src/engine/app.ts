@@ -63,6 +63,8 @@ export interface EngineAppDeps {
   vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected' | 'held'>;
   /** Whether a "Sync this Mac" runs, while which no key comes down. */
   syncing(): boolean;
+  /** Whether the partition is This Mac's own or that of the account in use, at this moment. */
+  inUse(partition: string): boolean;
   /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
   syncKeys?(body: Record<string, unknown>): void;
   /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
@@ -225,7 +227,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
   });
-  const connector = connectorCalls({ items, connectors: deps.connectors, addressGate: deps.addressGate, remote: deps.connectorRemote, fetch: deps.connectorFetch, kept: (value) => gateway.scrubAlso(value) });
+  const connector = connectorCalls({ items, connectors: deps.connectors, addressGate: deps.addressGate, remote: deps.connectorRemote, fetch: deps.connectorFetch, inUse: deps.inUse, kept: (value) => gateway.scrubAlso(value) });
   const host = new EngineHost({
     gateway,
     coding: localCodingPort({ jobs: deps.localJobs, store: deps.store, items, connectors: deps.connectors, stopJob: deps.stopJob }),
@@ -255,6 +257,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         deviceId: deps.runnerId,
         privateKey: deps.deviceKey,
         syncing: () => deps.syncing(),
+        inUse: deps.inUse,
         notice: (code, params) => deps.notice?.(code, params),
         kept: (value) => gateway.scrubAlso(value),
         log: deps.log,

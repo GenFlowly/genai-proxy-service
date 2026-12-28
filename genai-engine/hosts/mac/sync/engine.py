@@ -99,12 +99,17 @@ class AppLink(Protocol):
 
 
 async def in_thread(fn: Callable, *args, **kwargs):
-    """asyncio.to_thread, but a cancelled run ends only once the storage call it is in has: `leave` waits for that."""
+    """asyncio.to_thread, but a cancelled run ends only once the storage call it is in has, however often it
+    is cancelled: `leave` waits for that."""
     call = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
     try:
         return await asyncio.shield(call)
     except asyncio.CancelledError:
-        await asyncio.wait([call])
+        while not call.done():
+            try:
+                await asyncio.wait([call])
+            except asyncio.CancelledError:
+                pass
         raise
 
 
@@ -153,16 +158,24 @@ class SyncClient:
                 device_name: str = "") -> None:
         """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
         probing; local or none stops everything. The runner id and the device name are this Mac's
-        in `macKeys`, and the runner id names it to the account's keys route (keys.py)."""
-        if self._account and (mode not in ("signedIn", "cached") or partition != self._account):
+        in `macKeys`, and the runner id names it to the account's keys route (keys.py). What still works
+        for an account the app isn't signed in to any more ends here."""
+        before, was_signed_in = self._account, self.partition() is not None
+        left = bool(before) and (mode not in ("signedIn", "cached") or partition != before)
+        if left:
             for leaver in self.leavers:
-                leaver(self._account)
+                leaver(before)
         self._mode = mode
+        if left or (was_signed_in and mode != "signedIn"):
+            self._end(before)
         self.runner_id = runner_id or None
         self._device = {"id": runner_id, "name": device_name} if runner_id and device_name else None
         if mode in ("signedIn", "cached") and partition:
             if partition != self._account:
                 self._account = partition
+                # What the account before it came to says nothing of this one.
+                self._cancel_run_timers()
+                self._phase = "signedOut"
                 self._attempt = 0
                 self._last_error = None
                 self._minimum_version = None
@@ -190,19 +203,33 @@ class SyncClient:
     async def sync_now(self) -> dict:
         """Sync now: a halted client tries once more too."""
         self._look_again()
-        await self.run("sync-now", force=True)
+        await self._ran("sync-now", force=True)
         return self.status()
+
+    async def _ran(self, reason: str, force: bool = False) -> None:
+        """Until a run of the account in use has ended, whichever way: whoever waits doesn't end with it. One
+        of an account the app left ends first."""
+        waiting = self._running is not None and self._tasks.get(self._running) != self.partition()
+        if waiting:
+            await asyncio.wait({self._running})
+        # The one that was queued behind it has only just begun.
+        await asyncio.wait({self._running if waiting and self._running is not None else self.run(reason, force)})
 
     async def leave(self, account_id: str) -> None:
         """The account's rows are about to go from this Mac (api.py): its sync ends first, an ask for its
         keys too (keys.py), with the write it is in, so nothing of the account comes down after them."""
         if self._account == account_id:
             self.account(mode="none", partition=None, user=None, runner_id=self.runner_id or "")
+        ending = self._end(account_id)
+        if ending:
+            await asyncio.wait(ending)
+
+    def _end(self, account_id: str) -> list[asyncio.Task]:
+        """Ends every task that works for the account, each with the storage call it is in, and says which."""
         ending = [task for task, account in self._tasks.items() if account == account_id]
         for task in ending:
             task.cancel()
-        if ending:
-            await asyncio.wait(ending)
+        return ending
 
     def _look_again(self) -> None:
         from hosts.mac.sync import keys
@@ -221,15 +248,19 @@ class SyncClient:
         if self.partition() != partition or self._phase in ("offline", "halted"):
             return
         row = await in_thread(self._storage.get_item, partition, "Conversation", {"conversationId": conversation_id})
-        if not row or row.get("syncOrigin") != "cloud":
+        if not row or row.get("syncOrigin") != "cloud" or self.partition() != partition:
             return
-        await self.run("turn")
+        await self._ran("turn")
 
     def partition(self) -> Optional[str]:
         return self._account if self._mode == "signedIn" else None
 
+    def in_use(self) -> Optional[str]:
+        """The account the app is signed in to, or remembers while it can't be (cached)."""
+        return self._account if self._mode in ("signedIn", "cached") else None
+
     def status(self) -> dict:
-        account = self._account if self._mode in ("signedIn", "cached") else None
+        account = self.in_use()
         state = self._state.get(account) if account else None
         from hosts.mac.sync import keys
 
@@ -325,7 +356,7 @@ class SyncClient:
 
     def _schedule_probe(self) -> None:
         self._clear("_probe_timer")
-        self._probe_timer = self._timers.later(PROBE_MS / 1000, lambda: self.spawn(self._probe()))
+        self._probe_timer = self._timers.later(PROBE_MS / 1000, lambda: self.spawn(self._probe(), self._account))
 
     async def _probe(self) -> None:
         """While the account is cached or our API can't be reached: does it answer? An offline account
@@ -362,15 +393,17 @@ class SyncClient:
 
     # --- runs --------------------------------------------------------------------
     def run(self, reason: str, force: bool = False) -> Awaitable[None]:
-        """One run at a time; a trigger during a run queues exactly one more after it."""
+        """One run at a time; a trigger during a run queues exactly one more after it. A run is one
+        account's and keeps the line it began with: `account` may give the client another at any moment."""
         if self._running is not None:
             self._again = True
             return self._running
-        if self._phase == "halted" and not force:
+        partition, line = self.partition(), self._wire
+        if not partition or line is None or (self._phase == "halted" and not force):
             done = asyncio.get_running_loop().create_future()
             done.set_result(None)
             return done
-        self._running = self.spawn(self._run_once(reason, force), self.partition())
+        self._running = self.spawn(self._run_once(partition, line, reason, force), partition)
         self._running.add_done_callback(self._run_done)
         return self._running
 
@@ -380,10 +413,7 @@ class SyncClient:
             self._again = False
             self.run("queued")
 
-    async def _run_once(self, reason: str, force: bool) -> None:
-        partition = self.partition()
-        if not partition or self._wire is None:
-            return
+    async def _run_once(self, partition: str, line: wire.Wire, reason: str, force: bool) -> None:
         self._clear("_retry")
         self._clear("_debounce")
         if force:
@@ -393,11 +423,11 @@ class SyncClient:
         logger.info("sync started reason=%s", reason)
         try:
             self._keys_due = None
-            requeued = await self._push(partition)
-            first_history = await self._pull(partition)
+            requeued = await self._push(partition, line)
+            first_history = await self._pull(partition, line)
             # What waited for the pull: a parent the server lacked, or the memory operations the first history pull gated.
             if requeued or first_history:
-                await self._push(partition)
+                await self._push(partition, line)
             self._attempt = 0
             self._last_error = None
             self._minimum_version = None
@@ -413,7 +443,6 @@ class SyncClient:
 
     def _failed(self, partition: str, error: Exception) -> None:
         if self.partition() != partition:
-            self._set_phase("idle" if self.partition() else "signedOut")
             return
         if isinstance(error, UpdateRequired):
             self._last_error = CODES["UPDATE_REQUIRED"]
@@ -452,7 +481,7 @@ class SyncClient:
             raise SyncError(CODES["SERVER_ERROR"])
 
     # --- push ----------------------------------------------------------------------
-    async def _push(self, partition: str) -> bool:
+    async def _push(self, partition: str, line: wire.Wire) -> bool:
         """Everything pending, batch by batch; True when a row waits for the pull (a parent the server lacks)."""
         requeued: set = set()
         mac_keys = await self._mac_keys(partition)
@@ -462,7 +491,7 @@ class SyncClient:
                                             self._push_bytes, wire.MAX_ROWS_PER_TABLE, due)
             if batch is None:
                 break
-            reply = await self._wire.push(batch.body)
+            reply = await line.push(batch.body)
             if reply.status == 200:
                 # Only our API's own answer settles a push: anything else that says 200 took nothing.
                 if not isinstance(reply.body, dict) or not isinstance(reply.body.get("rejected"), list):
@@ -516,7 +545,7 @@ class SyncClient:
             logger.warning("Could not tell the app about the connector keys (%s)", type(e).__name__)
 
     # --- pull ----------------------------------------------------------------------
-    async def _pull(self, partition: str) -> bool:
+    async def _pull(self, partition: str, line: wire.Wire) -> bool:
         """The server's changes from the stored cursor (the whole history on the first pull), page by
         page, each applied as it comes; a refused cursor starts from the beginning once. True when
         this pull brought the account's memory history for the first time."""
@@ -524,7 +553,7 @@ class SyncClient:
         restarted = False
         had_history = self._state.get(partition)["memory_history_pulled"]
         while True:
-            reply = await self._wire.pull(since, wire.MAX_PULL_LIMIT, self._state.get(partition)["settings_hash"])
+            reply = await line.pull(since, wire.MAX_PULL_LIMIT, self._state.get(partition)["settings_hash"])
             if reply.status == 200 and isinstance(reply.body, dict):
                 page = reply.body
                 applied = await in_thread(rows.apply_page, self._storage, self._state, partition, page)

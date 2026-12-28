@@ -140,12 +140,21 @@ export class IdentityService {
     return this.token();
   }
 
+  /** Whether the app is signed in to this account at this moment. */
+  signedInTo(account: string): boolean {
+    return this.current.mode === 'signedIn' && this.current.user.id === account;
+  }
+
+  /** Whether this account is the one in use at this moment: signed in to, or remembered while it can't be. */
+  inUse(account: string): boolean {
+    return (this.current.mode === 'signedIn' || this.current.mode === 'cached') && this.current.user.id === account;
+  }
+
   /** This account's own token, refreshed first when it is about to expire; null unless the app is signed in to it, before and after (the live site's page token is the page's). */
   async accountToken(account: string): Promise<string | null> {
-    const signedIn = () => this.current.mode === 'signedIn' && this.current.user.id === account;
-    if (!signedIn()) return null;
+    if (!this.signedInTo(account)) return null;
     const token = await this.accessToken();
-    return signedIn() && token === this.tokens?.accessToken ? token : null;
+    return this.signedInTo(account) && token === this.tokens?.accessToken ? token : null;
   }
 
   /**
@@ -197,6 +206,11 @@ export class IdentityService {
     const effects = user && this.deps.signedOut ? await this.deps.signedOut(user) : { keysRemoved: 0 };
     this.deps.log('signed out', { keysRemoved: effects.keysRemoved });
     return effects;
+  }
+
+  /** Our API refused this account's token: a new one is asked for, unless the app is on another account by now. */
+  async accountTokenRejected(account: string): Promise<void> {
+    if (this.signedInTo(account)) await this.tokenRejected(this.token());
   }
 
   /** Our API refused this token: a new one is asked for, once, if it is still the one held. */

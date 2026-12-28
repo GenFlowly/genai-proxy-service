@@ -184,6 +184,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
         runnerId: RUNNER,
         userAgent: `GenflowlyDesktop/0.4.0 runner/${RUNNER}`,
         token: async (partition) => (partition === P ? accountSet.token : null),
+        signedIn: (partition) => partition === P,
         tokenRejected: () => undefined,
         // Our API's files route, whose addresses carry a signature: the account's password stands in for one.
         fetch: async (url, init) => {

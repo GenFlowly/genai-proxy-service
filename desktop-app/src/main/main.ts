@@ -507,7 +507,7 @@ function startSync(config: AppConfig, identityService: IdentityService, client: 
       state: () => identityService.state,
       onChange: (listener) => identityService.onChange(listener),
       reconnect: async () => void (await identityService.accessToken()),
-      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      tokenRejected: (account) => identityService.accountTokenRejected(account),
       detached: () => identityService.detached,
       signOut: async () => void (await identityService.signOut()),
     },
@@ -597,7 +597,11 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const device = thisDevice(runnerId, os.hostname());
   devices = new DeviceRegistrar({
     apiOrigin: config.apiOrigin,
-    token: () => identityService.accessToken(),
+    token: async (account) => {
+      // An account that is only remembered may be signed in to by this.
+      await identityService.accessToken();
+      return identityService.accountToken(account);
+    },
     userAgent: desktopMarker(app.getVersion(), runnerId),
     secrets: appSecrets,
     keys: accountKeys(),
@@ -675,7 +679,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // Our API as the sync reaches it: the account's token, refreshed, and the desktop marker; the connector keys' upload uses it too.
   const syncClient = new SyncClient({
     apiOrigin: config.apiOrigin,
-    token: () => identityService.accessToken(),
+    token: (account) => identityService.accountToken(account),
     userAgent: desktopMarker(app.getVersion(), runnerId),
     fetch: (url, init) => net.fetch(url, init),
   });
@@ -818,6 +822,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       apiOrigin: config.apiOrigin,
       userAgent: desktopMarker(app.getVersion(), runnerId),
       token: (partition) => identityService.accountToken(partition),
+      signedIn: (partition) => identityService.signedInTo(partition),
       tokenRejected: (token) => identityService.tokenRejected(token),
       reachable: () => { if (identityService.state.mode === 'cached') void identityService.accessToken(); },
       fetch: (url, init) => net.fetch(url, init),
@@ -832,9 +837,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     vendorKeyUpload: {
       client: syncClient,
       held: async (partition, vendorKey) => (await localAttach()?.holds(partition, { vendorKey })) ?? false,
-      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      tokenRejected: (account) => identityService.accountTokenRejected(account),
     },
     syncing: () => localAttach()?.syncing ?? false,
+    inUse: (partition) => partition === LOCAL_PARTITION || identityService.inUse(partition),
     // Which Mac-run servers this Mac holds every secret of (the sync's macKeys); the sidecar never sees a value.
     macKeys: async (_partition, servers) => {
       const held: string[] = [];
@@ -900,7 +906,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       load: (partition) => engine.items.load(partition),
       connectors: (partition) => engine.items.connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: c.inCloud })),
       held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,
-      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      tokenRejected: (account) => identityService.accountTokenRejected(account),
       log: (event, fields) => log.write(event, fields),
     });
     keyUploader = () => uploader;

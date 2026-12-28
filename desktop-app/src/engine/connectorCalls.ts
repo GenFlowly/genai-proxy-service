@@ -16,6 +16,8 @@ export interface ConnectorCallsDeps {
   addressGate: Pick<ConnectorAddressGate, 'allow'>;
   remote: RemoteOptions;
   fetch: FetchDeps;
+  /** Whether the app works for the partition at this moment: This Mac's own, or that of the account in use. */
+  inUse(partition: string): boolean;
   /** Hears every key read, for the log's scrub list. */
   kept(value: string): void;
 }
@@ -34,7 +36,9 @@ const said = (text: string, isError: boolean): McpCallResult => ({ content: [{ t
  * the key are the saved connector's, put together here, and the call goes to that address alone. A
  * server on a private network is put to the person first (UA-801); an API's address there is always
  * refused. So is a key they never allowed to go to the address, and one that changed since the call
- * began isn't sent (UA-663). The key stays here: it is never in the answer, one that quotes it included.
+ * began isn't sent (UA-663). The key stays here: it is never in the answer, one that quotes it
+ * included. An account's connector is called while that account is the one in use, which is asked
+ * again in the moment before anything is sent (UA-840).
  */
 export function connectorCalls(deps: ConnectorCallsDeps): McpPort['connector'] {
   const { items, connectors, addressGate } = deps;
@@ -42,6 +46,9 @@ export function connectorCalls(deps: ConnectorCallsDeps): McpPort['connector'] {
     await items.load(partition);
     const connector = items.connector(partition, id);
     if (!connector) return null;
+    const signedOut = () => (deps.inUse(partition) ? null : said(`${connector.label} wasn't called: the app is no longer signed in to the account it belongs to.`, true));
+    const left = signedOut();
+    if (left) return left;
     let secrets: string[] = [];
     const permit: Permit = async (server) => {
       let until = '';
@@ -60,7 +67,7 @@ export function connectorCalls(deps: ConnectorCallsDeps): McpPort['connector'] {
         const key = connectors.holdsKey(connector) ? await connectors.key(connector) : null;
         secrets = Object.values(key?.credentials ?? {});
         secrets.forEach((value) => deps.kept(value));
-        return key;
+        return key && { ...key, unchanged: () => deps.inUse(partition) && key.unchanged() };
       },
       permit,
       remote: { ...deps.remote, signal: waiting },
@@ -73,6 +80,8 @@ export function connectorCalls(deps: ConnectorCallsDeps): McpPort['connector'] {
       const text = scrubbed(answer.text, secrets);
       return said(text.length > MAX_CONNECTOR_RESULT_CHARS ? `${text.slice(0, MAX_CONNECTOR_RESULT_CHARS)}\n\n[truncated]` : text, answer.isError);
     } catch (error) {
+      const gone = signedOut();
+      if (gone) return gone;
       const denied = error instanceof ConnectorCallError && DENIED_WORDS[error.code];
       if (denied) return said(deniedText(denied(error.params.address), new Date(error.params.until)), true);
       return said(callFailure(error, connector.label, tool).text, true);

@@ -107,9 +107,28 @@ class FakeCloud:
         self.calls: list[str] = []
         self.refused: list[str] = []
         self._files: dict[str, tuple[str, str, str]] = {}
+        # What our API has of further accounts; `api` is the first one's. And every call with its partition.
+        self.others: dict[str, object] = {}
+        self.seen: list[tuple[str, str]] = []
+        self._holds: dict[tuple[str, str], tuple[threading.Event, threading.Event]] = {}
+
+    def hold(self, partition: str, call: str) -> tuple[threading.Event, threading.Event]:
+        """The partition's next `call` ("GET /api/v1/sync/build") waits: set once it is here, and to be set to go on."""
+        held = self._holds[(partition, call)] = (threading.Event(), threading.Event())
+        return held
+
+    async def arrive(self, partition: str, call: str) -> None:
+        arrived, go_on = self._holds.pop((partition, call), (None, None))
+        if arrived is None:
+            return
+        arrived.set()
+        while not go_on.is_set():
+            await asyncio.sleep(0.005)
 
     def respond(self, method: str, path: str, query: dict, headers: dict, raw: bytes):
         partition = headers["x-engine-partition"]
+        self.seen.append((partition, f"{method} {path}"))
+        api = self.others.get(partition, self.api)
         if path == "/file":
             return self._file(method, query.get("name"), headers, raw)
         self.calls.append(f"{method} {path}")
@@ -121,7 +140,7 @@ class FakeCloud:
             if self.token is None:
                 return 401, {"code": "ACCOUNT_NOT_SIGNED_IN"}
             sent["authorization"] = f"Bearer {self.token}"
-        answer = None if self.api.dropped() else self.api.respond(method, path, query, sent, raw.decode("utf-8"))
+        answer = None if api.dropped() else api.respond(method, path, query, sent, raw.decode("utf-8"))
         if answer is None:
             return 502, {"code": "CLOUD_UNREACHABLE"}
         status, body = answer
@@ -146,7 +165,7 @@ class FakeCloud:
             return 404, {"code": "CLOUD_FILE_UNKNOWN"}
         if method == "PUT" and int(headers.get("content-length") or self.MAX_FILE_BYTES + 1) > self.MAX_FILE_BYTES:
             return 413, {"code": "CLOUD_FILE_TOO_LARGE"}
-        return self.api.respond_s3(method, address[len(BUCKET):], headers, raw)
+        return self.others.get(partition, self.api).respond_s3(method, address[len(BUCKET):], headers, raw)
 
 
 def _last_user_text(body: dict) -> str:
@@ -435,7 +454,9 @@ def build_fake_host(token: bytes, script: Script):
     async def cloud(path: str, request: Request):
         if script.cloud is None:
             return JSONResponse({"code": "CLOUD_NOT_ALLOWED"}, status_code=404)
-        status, body = script.cloud.respond(request.method, f"/{path}", dict(request.query_params), dict(request.headers), await request.body())
+        raw = await request.body()
+        await script.cloud.arrive(request.headers["x-engine-partition"], f"{request.method} /{path}")
+        status, body = script.cloud.respond(request.method, f"/{path}", dict(request.query_params), dict(request.headers), raw)
         if isinstance(body, bytes):
             return Response(body, status_code=status, media_type="application/octet-stream")
         return JSONResponse(body, status_code=status)

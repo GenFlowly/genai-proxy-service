@@ -32,11 +32,13 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
   let keyId = 'kms-key-1';
   const replies: { sealing?: ApiReply[]; store?: ApiReply[] } = {};
   const client = {
-    sealingKey: async (): Promise<ApiReply> => {
+    sealingKey: async (account: string): Promise<ApiReply> => {
+      accounts.push(account);
       calls.push('sealing-key');
       return replies.sealing?.shift() ?? { status: 200, body: { keyId, algorithm: SEALING_ALGORITHM, publicKey: PUBLIC_KEY } };
     },
-    storeSealed: async (body: { toolType: string; authType: string; sealed: Sealed }): Promise<ApiReply> => {
+    storeSealed: async (body: { toolType: string; authType: string; sealed: Sealed }, account: string): Promise<ApiReply> => {
+      accounts.push(account);
       calls.push(`store ${body.toolType}`);
       const next = replies.store?.shift();
       if (next) return next;
@@ -45,6 +47,7 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
       return { status: 200, body: {} };
     },
   };
+  const accounts: string[] = [];
   const uploaded: string[] = [];
   const who = { account: P as string | null };
   const looked = { now: (): void => undefined };
@@ -68,7 +71,7 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
     tokenRejected,
     log,
   });
-  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, looked, who, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
+  return { uploader, stored, calls, accounts, log, tokenRejected, uploaded, replies, looked, who, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
 }
 
 describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
@@ -123,7 +126,8 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
     const refused = harness([due('GOOD')], { GOOD: { token: 'y' } });
     refused.replies.store = [{ status: 401, body: null }];
     await expect(refused.uploader.upload(P)).rejects.toBeInstanceOf(SyncError);
-    expect(refused.tokenRejected).toHaveBeenCalledTimes(1);
+    expect(refused.tokenRejected.mock.calls).toEqual([[P]]);
+    expect(new Set([...h.accounts, ...refused.accounts])).toEqual(new Set([P]));
   });
 
   describe('a key only leaves for addresses the person allowed it to go to on this Mac (UA-663)', () => {
@@ -153,9 +157,9 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       const { sealingKey } = h.client;
       for (const account of [null, 'cus_2']) {
         h.who.account = P;
-        h.client.sealingKey = async () => {
+        h.client.sealingKey = async (given) => {
           h.who.account = account;
-          return sealingKey();
+          return sealingKey(given);
         };
         await h.uploader.upload(P);
       }
@@ -165,9 +169,9 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
     it('nor when an address was taken back, or the key changed, while the cloud was asked', async () => {
       const h = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
       const sealingKey = h.client.sealingKey;
-      h.client.sealingKey = async () => {
+      h.client.sealingKey = async (account) => {
         h.allowed.set('GITHUB', []);
-        return sealingKey();
+        return sealingKey(account);
       };
       await h.uploader.upload(P);
       expect(h.calls).toEqual(['sealing-key']);
@@ -185,8 +189,8 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       const changed = harness([due('GITHUB')], { GITHUB: { token: 'gh-key' } });
       changed.replies.store = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }];
       const store = changed.client.storeSealed;
-      changed.client.storeSealed = async (body) => {
-        const reply = await store(body);
+      changed.client.storeSealed = async (body, account) => {
+        const reply = await store(body, account);
         changed.change();
         return reply;
       };

@@ -26,7 +26,7 @@ import httpx
 from hosts.mac.blobs import sniff
 from hosts.mac.config import env_float, env_int
 from hosts.mac.sync import wire
-from hosts.mac.sync.engine import UNSYNCED_PARTITIONS
+from hosts.mac.sync.engine import UNSYNCED_PARTITIONS, in_thread
 from hosts.mac.sync.state import iso
 
 logger = logging.getLogger(__name__)
@@ -85,7 +85,7 @@ class TooLarge(Exception):
 
 async def _chunks(path: str) -> AsyncIterator[bytes]:
     with open(path, "rb") as f:
-        while chunk := await asyncio.to_thread(f.read, CHUNK_BYTES):
+        while chunk := await in_thread(f.read, CHUNK_BYTES):
             yield chunk
 
 
@@ -228,7 +228,9 @@ class BlobSync:
 
     # --- the pass ------------------------------------------------------------------------
     def schedule(self, account_id: str) -> None:
-        """One pass at a time; a page landing during one queues one more after it."""
+        """One pass at a time; a page landing during one queues one more after it. Only the account in use has one."""
+        if self._client.partition() != account_id:
+            return
         if self._pass is not None and not self._pass.done():
             self._again.add(account_id)
             return
@@ -310,7 +312,7 @@ class BlobSync:
                 if name is None:
                     done.append(key)
                     continue
-                head = await asyncio.to_thread(blobs.read, key, 0, 15)
+                head = await in_thread(blobs.read, key, 0, 15)
                 try:
                     response = await client.put(FILE_PATH, params={"name": name}, content=_chunks(blobs.path(key)),
                                                 headers={"content-type": sniff(head), "content-length": str(size)})
@@ -355,8 +357,17 @@ class BlobSync:
             logger.info("blob sync fetched %s blobs, %s not in the cloud yet", len(fetched), len(missing))
 
     async def fetch(self, partition: str, key: str) -> bool:
+        """The file on demand; one the account left, or was removed, in the middle of isn't had."""
         if not self.marks.is_wanted(partition, key):
             return False
+        fetching = self._client.spawn(self._fetch(partition, key), partition)
+        try:
+            await asyncio.wait({fetching})
+        finally:
+            fetching.cancel()
+        return not fetching.cancelled() and fetching.result()
+
+    async def _fetch(self, partition: str, key: str) -> bool:
         answer = await self._urls(partition, [], [key])
         name = (answer or {}).get("get", {}).get(key) if isinstance((answer or {}).get("get"), dict) else None
         if not isinstance(name, str):
@@ -387,7 +398,7 @@ class BlobSync:
                         size += len(chunk)
                         if size > self._max_blob_bytes:
                             raise TooLarge
-                        await asyncio.to_thread(f.write, chunk)
+                        await in_thread(f.write, chunk)
         except TooLarge:
             logger.warning("blob sync: %s is over the %s byte cap; it stays in the cloud", key, self._max_blob_bytes)
             self.marks.skip(account_id, key, SKIPPED_TOO_LARGE)
