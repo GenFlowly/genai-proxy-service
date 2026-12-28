@@ -388,13 +388,13 @@ def _needles(secrets) -> list[str]:
     return sorted({form for part in parts for form in _spellings(part)}, key=len, reverse=True)
 
 
-_MARKER = "[redacted]"
+MARKER = "[redacted]"
 _NUMBER = re.compile(r"[-+.0-9eE]+")
 
 
 def _without(text: str, needles: list[str], cut_off: bool = False) -> str:
     for needle in needles:
-        text = text.replace(needle, _MARKER)
+        text = text.replace(needle, MARKER)
     if cut_off:
         started = (n for needle in needles for n in range(4, len(needle)) if text.endswith(needle[:n]))
         text = text[:len(text) - max(started, default=0)]
@@ -425,7 +425,7 @@ def redact_all(value, secrets):
         if isinstance(part, str):
             return _without(part, needles) if len(part) >= shortest else part
         if numbers and isinstance(part, (int, float)):
-            return _MARKER if any(needle in str(part) for needle in numbers) else part
+            return MARKER if any(needle in str(part) for needle in numbers) else part
         if isinstance(part, dict):
             return {clean(key): clean(inner) for key, inner in part.items()}
         if isinstance(part, (list, tuple)):

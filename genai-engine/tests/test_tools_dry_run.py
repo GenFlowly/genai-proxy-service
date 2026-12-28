@@ -135,6 +135,18 @@ class ThreePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out.ok)
         self.assertIn("did not contain", out.model_sees)
 
+    async def test_a_result_with_a_value_taken_out_says_what_the_marker_stands_for(self):
+        tool = _tool(responseTransform={"mode": "json_path", "path": "name"})
+        response = HttpResponse(200, {}, f'{{"name": "projects/{SECRET}/instances/db1"}}')
+        with _creds(), _responds(response):
+            out = await signed_call(dry_run, DryRunRequest(customer_id="c1", tool=tool, args={"q": "x"}))
+
+        self.assertEqual(
+            "projects/[redacted]/instances/db1\n\n[redacted] stands for a value stored with this connector's key.",
+            out.model_sees,
+        )
+        self.assertNotIn(SECRET, repr(out))
+
     async def test_an_upstream_error_reports_the_status_and_body(self):
         response = HttpResponse(401, {}, '{"error": "bad token"}')
         with _creds(), _responds(response):

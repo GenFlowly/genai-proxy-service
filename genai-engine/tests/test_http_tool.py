@@ -21,6 +21,8 @@ from graph_tools.providers.keys import GATEWAY
 from graph_tools.providers.safe_client import HttpResponse
 from graph_tools.providers.template import TemplateError
 
+NOTE = "[redacted] stands for a value stored with this connector's key."
+
 
 def _record(**overrides):
     record = {
@@ -354,7 +356,39 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         ):
             with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=HttpResponse(200, {}, body))):
                 result = await HttpTool(_record(responseTransform=transform)).run({"title": "x"}, _ctx({"TRACKER": {"api_key": "8800555123"}}))
-            self.assertEqual(shown, json.loads(result.content))
+            self.assertEqual(shown, json.loads(result.content.removesuffix(f"\n\n{NOTE}")))
+
+    async def test_a_result_with_a_value_taken_out_says_once_what_the_marker_stands_for(self):
+        key = "tenant-key-0815"
+        for transform, body, shown in (
+            ({"mode": "text"}, f"projects/{key}/instances/{key}", "projects/[redacted]/instances/[redacted]"),
+            ({"mode": "json"}, json.dumps([key, {key: key}]), '[\n  "[redacted]",\n  {\n    "[redacted]": "[redacted]"\n  }\n]'),
+            ({"mode": "json"}, f"<p>{key}</p>", "The response was not valid JSON. Raw body:\n<p>[redacted]</p>"),
+            ({"mode": "json_path", "path": "data.id"}, json.dumps({"data": {"id": f"projects/{key}/instances/db1"}}), "projects/[redacted]/instances/db1"),
+            ({"mode": "text", "maxChars": 100}, key + "x" * 200, "[redacted]" + "x" * 90 + "\n\n[truncated]"),
+            ({"mode": "text"}, f"[redacted] by the server, {key} here", "[redacted] by the server, [redacted] here"),
+        ):
+            with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=HttpResponse(200, {}, body))):
+                result = await HttpTool(_record(responseTransform=transform)).run({"title": "x"}, _ctx({"TRACKER": {"api_key": key}}))
+            self.assertEqual(f"{shown}\n\n{NOTE}", result.content)
+
+    async def test_a_result_without_a_marker_put_in_says_nothing_of_one(self):
+        key = "tenant-key-0815"
+        for transform, response in (
+            ({"mode": "text"}, HttpResponse(200, {}, "nothing to hide")),
+            # The server's own word, alone and before a value that the cut takes off, whole or in its middle.
+            ({"mode": "text"}, HttpResponse(200, {}, "the card is [redacted]")),
+            ({"mode": "json"}, HttpResponse(200, {}, '{"card": "[redacted]"}')),
+            ({"mode": "text", "maxChars": 100}, HttpResponse(200, {}, "[redacted]" + "x" * 90 + key)),
+            ({"mode": "text", "maxChars": 100}, HttpResponse(200, {}, "[redacted]" + "x" * 85 + key)),
+            # The start of a value at the end of an answer the client cut is taken off, with no marker for it.
+            ({"mode": "text"}, HttpResponse(200, {}, f"you sent {key[:9]}", truncated=True)),
+            ({"mode": "json_path", "path": "data.gone"}, HttpResponse(200, {}, json.dumps({"data": key}))),
+        ):
+            with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=response)):
+                result = await HttpTool(_record(responseTransform=transform)).run({"title": "x"}, _ctx({"TRACKER": {"api_key": key}}))
+            self.assertNotIn("stands for", result.content)
+            self.assertNotIn(key[:9], result.content)
 
     async def test_the_stand_in_for_a_key_is_no_secret(self):
         # On the Mac every key is this word, and the real one is elsewhere (ports/credentials.py).

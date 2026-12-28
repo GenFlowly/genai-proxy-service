@@ -42,6 +42,10 @@ MAX_MAX_CHARS = 32000
 
 _ALLOWED_BODY_TYPES = frozenset({"json", "form"})
 
+# Goes with an answer that a stored value was taken out of. The model may repeat it anywhere, so it
+# names neither the value nor the field it is stored under.
+REDACTED_NOTE = f"{safe_client.MARKER} stands for a value stored with this connector's key."
+
 
 class ToolDefinitionError(CodedMessage, ValueError):
     """The stored record is not a usable tool definition. str(e) is a
@@ -107,6 +111,17 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return text[:limit], True
+
+
+def _rendered(data) -> str:
+    return data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
+
+
+def _shows_a_marker(text: str, answer: str) -> bool:
+    """Whether `text`, the start of the cleaned `answer`, has a marker in it that `answer` hasn't:
+    a server may write the same word itself, and what was cut off is of no use to anyone."""
+    last = text.rfind(safe_client.MARKER)
+    return last >= 0 and not answer.startswith(text[:last + len(safe_client.MARKER)])
 
 
 def _walk_path(data, path: str):
@@ -247,20 +262,19 @@ class HttpTool(GraphTool):
 
     def transform_response(self, response: safe_client.HttpResponse, credentials: dict) -> str:
         """Turn the HTTP response into the string the model will read, without the secrets the
-        request was made with. JSON is read first and cleaned then: a key that is a number would
-        take the text apart, and JSON may spell any character of one as an escape."""
+        request was made with; REDACTED_NOTE says so where one was in it. JSON is read first and
+        cleaned then: a key that is a number would take the text apart, and JSON may spell any
+        character of one as an escape."""
         secrets = secret_values(credentials)
         if self.response_mode == "text":
-            text, cut = _truncate(safe_client.redact(response.text, secrets, cut_off=response.truncated), self.max_chars)
-            return text + ("\n\n[truncated]" if cut or response.truncated else "")
+            return self._shown(safe_client.redact(response.text, secrets, cut_off=response.truncated), response.text, response.truncated)
 
         try:
             data = json.loads(response.text) if response.text.strip() else None
         except ValueError:
-            text, cut = _truncate(safe_client.redact(response.text, secrets, cut_off=response.truncated), self.max_chars)
             return (
                 "The response was not valid JSON. Raw body:\n"
-                + text + ("\n\n[truncated]" if cut else "")
+                + self._shown(safe_client.redact(response.text, secrets, cut_off=response.truncated), response.text)
             )
 
         if self.response_mode == "json_path":
@@ -272,10 +286,19 @@ class HttpTool(GraphTool):
                 )
             data = value
 
-        data = safe_client.redact_all(data, secrets)
-        rendered = data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
-        text, cut = _truncate(rendered, self.max_chars)
-        return text + ("\n\n[truncated]" if cut or response.truncated else "")
+        cleaned = safe_client.redact_all(data, secrets)
+        rendered = _rendered(cleaned)
+        return self._shown(rendered, rendered if cleaned == data else _rendered(data), response.truncated)
+
+    def _shown(self, cleaned: str, answer: str, truncated: bool = False) -> str:
+        """As much of `cleaned` as the model gets, and what there is to say of it. `answer` is the
+        same before the stored values were taken out."""
+        text, cut = _truncate(cleaned, self.max_chars)
+        return (
+            text
+            + ("\n\n[truncated]" if cut or truncated else "")
+            + (f"\n\n{REDACTED_NOTE}" if _shows_a_marker(text, answer) else "")
+        )
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
         try:
