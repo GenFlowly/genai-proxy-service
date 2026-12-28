@@ -21,6 +21,7 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.LocalMcpServerRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SequenceClock
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -59,7 +60,7 @@ class BuildSyncSettingsTest {
     private val logger = KotlinLogging.logger {}
     private val cid = "CU-ada"
 
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = SequenceClock())
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val tools = CustomerToolsRepository(ddb, logger)

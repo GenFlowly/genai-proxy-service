@@ -1066,9 +1066,9 @@ class BuildSyncService(
      * Where the numbered Build feed stands: read up to [seq] and, on the way through a page's worth
      * of changes, inside a conversation ([at]). [floor] is the number the way began at: a
      * conversation numbered late can hold messages numbered early, so every page of it carries the
-     * messages after [floor], not after [seq]. After a history of several pages that is
-     * [WHOLE_CONVERSATIONS]: one written to between two of them can have left its place in the listing
-     * before the listing reached it, and then the Mac has none of its messages.
+     * messages after [floor], not after [seq]. After a history that is [WHOLE_CONVERSATIONS]: one
+     * written to just before or during it can be missing where the history looked for it, and then the
+     * Mac has none of its messages.
      */
     private data class Feed(val seq: Long, val floor: Long? = null, val at: Position? = null) {
         val messagesAfter get() = floor ?: seq
@@ -1092,7 +1092,10 @@ class BuildSyncService(
      */
     private sealed class Cursor {
         abstract val memories: Memories
-        /** The first pull, page by page over the Build listing after the items; [seq] is the sequence when it began. */
+        /**
+         * The first pull, page by page over the Build listing after the items. [seq] is the last number every index
+         * showed when it began ([SyncPosition.shown]): what is numbered after it comes with the changes, in the history or not.
+         */
         data class History(
             val seq: Long, val key: Map<String, String>? = null, val at: Position? = null, val items: ItemsAt? = ItemsAt(ItemKind.PROJECT),
             override val memories: Memories = Memories(),
@@ -1199,7 +1202,7 @@ class BuildSyncService(
                 if (key != null && key[BUILD_CUSTOMER_ID_KEY] != customerId) invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
                 Cursor.History(seq, key, at, items, memories)
             }
-            // One from before [WHOLE_CONVERSATIONS] doesn't say how many pages the Build history took.
+            // One from before [WHOLE_CONVERSATIONS] doesn't say whether the Build history missed any.
             CHAT -> Cursor.ChatHistory(feed.copy(floor = feed.floor ?: WHOLE_CONVERSATIONS), key, watermark, at, items, memories)
             CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(feed, memories = memories)
                 else Cursor.Changes(feed, watermark, key, at, items.takeIf { ITEMS in values }, instant(CHAT_PROJECTS_AT), instant(CHAT_HISTORY_TO), memories)
@@ -1228,7 +1231,7 @@ class BuildSyncService(
         kinds: Set<SyncKind> = emptySet(),
     ): JsonObject = reads.gather(customerId, tooLarge = { ConversationRefusedException.tooLarge() }) { gathering ->
         val chat = Space.CHAT in spaces
-        val start = decode(customerId, since, chat) ?: Cursor.History(sequence.current(customerId))
+        val start = decode(customerId, since, chat) ?: Cursor.History(sequence.position(customerId).shown)
         val out = PullPage(customerId, gathering)
         val ops = SyncKind.MEMORY_OPS in kinds && memorySync != null
         out.includeMemoryOps = ops
@@ -1258,7 +1261,7 @@ class BuildSyncService(
                 val page = conversations.listBuildRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit)
                 val stop = out.fill(page.rows, Space.BUILD, cursor.at, unversioned) { true }
                 val nextKey = page.keyAt(stop, cursor.key)
-                val feed = Feed(cursor.seq, WHOLE_CONVERSATIONS.takeIf { cursor.key != null })
+                val feed = Feed(cursor.seq, WHOLE_CONVERSATIONS)
                 val chatHistory = Cursor.ChatHistory(feed)
                 when {
                     stop != null || nextKey != null -> { out.hasMore = true; Cursor.History(cursor.seq, nextKey, stop?.at, items = null) }
@@ -1302,6 +1305,8 @@ class BuildSyncService(
      */
     private suspend fun buildChanges(customerId: String, feed: Feed, position: SyncPosition, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
         val upper = position.seq
+        // Nothing is numbered after the feed, and so neither is a conversation that an earlier way or a history missed.
+        if (feed.seq == upper && feed.at == null) return Feed(upper)
         val items = feedItems(customerId, feed.seq, position, memoryOps, out)
         val waiting = ArrayDeque(items.rows)
         var sent = feed.seq

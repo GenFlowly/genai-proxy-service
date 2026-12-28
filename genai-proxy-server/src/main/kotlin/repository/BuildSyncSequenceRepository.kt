@@ -2,6 +2,7 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.BUILD_SYNC_RECENT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.BUILD_SYNC_TIMES_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
@@ -21,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import mu.KLogger
@@ -35,8 +37,9 @@ import software.amazon.awssdk.services.dynamodb.model.Update
 /**
  * Where an account's sequence stood when it was read: the highest number taken, and by id the
  * numbers of the conversations and agents among the last [BuildSyncSequenceRepository.RECENT_NUMBERS].
+ * What is numbered up to [shown] was written long enough ago for every index to show it.
  */
-class SyncPosition(val seq: Long, val conversations: Map<String, Long> = emptyMap(), val agents: Map<String, Long> = emptyMap())
+class SyncPosition(val seq: Long, val conversations: Map<String, Long> = emptyMap(), val agents: Map<String, Long> = emptyMap(), val shown: Long = seq)
 
 /**
  * The per-customer sequence behind the Build sync's total order: the
@@ -62,6 +65,7 @@ class BuildSyncSequenceRepository(
     private val logger: KLogger,
     private val random: Random = Random.Default,
     private val background: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val now: () -> Instant = Instant::now,
 ) {
     /** The accounts with a writer under way: one of an account at a time. */
     private val turns = ConcurrentHashMap<String, Turn>()
@@ -75,23 +79,34 @@ class BuildSyncSequenceRepository(
 
     /** [current], with what the indexes may not show at its number yet. */
     suspend fun position(customerId: String): SyncPosition {
-        val (seq, recent) = withContext(Dispatchers.IO) { read(customerId) }
-        fun of(table: String) = recent.filterKeys { it.startsWith("$table#") }.mapKeys { it.key.substringAfter('#') }
-        return SyncPosition(seq, of(CONVERSATION_TABLE), of(CUSTOMER_GRAPHS_TABLE))
+        val counter = withContext(Dispatchers.IO) { read(customerId) }
+        fun of(table: String) = counter.recent.filterKeys { it.startsWith("$table#") }.mapKeys { it.key.substringAfter('#') }
+        return SyncPosition(counter.seq, of(CONVERSATION_TABLE), of(CUSTOMER_GRAPHS_TABLE), shown = counter.takenBy(now().epochSecond - SHOWN_AFTER_S))
     }
 
-    /** The counter, and the [BUILD_SYNC_RECENT_KEY] beside it. */
-    private fun read(customerId: String): Pair<Long, Map<String, Long>> {
+    /** The counter with the [BUILD_SYNC_RECENT_KEY] and [BUILD_SYNC_TIMES_KEY] beside it. */
+    private class Counter(val seq: Long, val recent: Map<String, Long>, val times: Map<Long, Long>) {
+        /** The highest number taken up to [second]. */
+        fun takenBy(second: Long): Long = times.filterKeys { it <= second }.values.maxOrNull() ?: 0
+    }
+
+    private fun read(customerId: String): Counter {
         val item = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(CUSTOMER_PREFERENCES_TABLE)
                 .key(key(customerId))
-                .projectionExpression("#c, #r")
+                .projectionExpression("#c, #r, #t")
                 .expressionAttributeNames(NAMES)
                 .consistentRead(true)
                 .build()
         ).item().orEmpty()
-        return (item[BUILD_SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: 0L) to item[BUILD_SYNC_RECENT_KEY]?.m().orEmpty().mapValues { it.value.n().toLong() }
+        val seq = item[BUILD_SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: 0L
+        val times = item[BUILD_SYNC_TIMES_KEY]?.m().orEmpty().entries.associate { (second, number) -> second.toLong() to number.n().toLong() }
+        // A server from before the times moves the counter alone. Nothing says when, so its number counts as an old one.
+        return Counter(
+            seq, item[BUILD_SYNC_RECENT_KEY]?.m().orEmpty().mapValues { it.value.n().toLong() },
+            if (times.values.maxOrNull() == seq) times else times + (0L to seq),
+        )
     }
 
     /**
@@ -154,23 +169,31 @@ class BuildSyncSequenceRepository(
 
     /** One try to take the next number; null when it lost to another writer, or the table wouldn't take it now. */
     private fun take(customerId: String, items: (seq: Long) -> List<TransactWriteItem>): Settled? {
-        val (taken, recent) = read(customerId)
-        val next = taken + 1
+        val counter = read(customerId)
+        val next = counter.seq + 1
         val writes = items(next)
         require(writes.size <= MAX_ITEMS) { "A sync write holds at most $MAX_ITEMS items; got ${writes.size}" }
-        val named = recent.filterValues { it > next - RECENT_NUMBERS } + writes.mapNotNull(::indexed).associateWith { next }
-        val counter = Update.builder()
+        val recent = counter.recent.filterValues { it > next - RECENT_NUMBERS } + writes.mapNotNull(::indexed).associateWith { next }
+        val second = now().epochSecond
+        val shown = counter.takenBy(second - SHOWN_AFTER_S)
+        val times = counter.times.filterValues { it >= shown } + (second to next)
+        val update = Update.builder()
             .tableName(CUSTOMER_PREFERENCES_TABLE)
             .key(key(customerId))
-            .updateExpression("SET #c = :next, #r = :recent")
+            .updateExpression("SET #c = :next, #r = :recent, #t = :times")
             .conditionExpression("attribute_not_exists(#c) OR #c = :taken")
             .expressionAttributeNames(NAMES)
-            .expressionAttributeValues(mapOf(":next" to n(next), ":taken" to n(taken), ":recent" to AttributeValue.fromM(named.mapValues { n(it.value) })))
+            .expressionAttributeValues(
+                mapOf(
+                    ":next" to n(next), ":taken" to n(counter.seq), ":recent" to AttributeValue.fromM(recent.mapValues { n(it.value) }),
+                    ":times" to AttributeValue.fromM(times.entries.associate { "${it.key}" to n(it.value) }),
+                )
+            )
             .build()
         try {
             dynamoDbClient.transactWriteItems(
                 TransactWriteItemsRequest.builder()
-                    .transactItems(listOf(TransactWriteItem.builder().update(counter).build()) + writes)
+                    .transactItems(listOf(TransactWriteItem.builder().update(update).build()) + writes)
                     .build()
             )
             return Settled(next)
@@ -211,7 +234,9 @@ class BuildSyncSequenceRepository(
         const val RECENT_NUMBERS = 100
         /** Each table whose numbered rows the pull finds through an index, and what they are named by. */
         private val INDEXED = mapOf(CONVERSATION_TABLE to CONVERSATION_ID_KEY, CUSTOMER_GRAPHS_TABLE to GRAPH_ID_KEY)
-        private val NAMES = mapOf("#c" to BUILD_SYNC_SEQ_KEY, "#r" to BUILD_SYNC_RECENT_KEY)
+        private val NAMES = mapOf("#c" to BUILD_SYNC_SEQ_KEY, "#r" to BUILD_SYNC_RECENT_KEY, "#t" to BUILD_SYNC_TIMES_KEY)
+        /** Every index shows what was written this long ago: they lag by a moment, seconds at the worst. */
+        private const val SHOWN_AFTER_S = 30L
         /** Tries against the other servers' one writer each. A message whose number isn't taken in the end reaches no Mac. */
         private const val ATTEMPTS = 40
         private const val BACKOFF_MS = 20L

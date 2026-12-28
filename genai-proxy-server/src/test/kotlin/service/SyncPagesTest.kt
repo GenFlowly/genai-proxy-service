@@ -45,6 +45,7 @@ import com.genflowly.repository.MemoryOp
 import com.genflowly.repository.MemoryOpLog
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.utils.HeapWeight
 import io.mockk.every
@@ -63,7 +64,6 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -137,7 +137,8 @@ class SyncPagesTest {
 
     private val logger = KotlinLogging.logger("SyncPagesTest")
     private val reads = ConversationReads(limits)
-    private val sequence = BuildSyncSequenceRepository(ddb, logger, background = CoroutineScope(Dispatchers.IO))
+    private val sequenceClock = SequenceClock()
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = sequenceClock)
     private val feed = SyncChangeRepository(ddb, sequence)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, reads)
     private val projects = ProjectRepository(ddb, logger, sequence)
@@ -311,6 +312,9 @@ class SyncPagesTest {
             between(mac.pages.size)
         }
     }
+
+    /** The cursor of a Mac that has all there is. The first changes after a history still come whole. */
+    private suspend fun upToDate(): String = pullAll(pullAll().second).second
 
     private fun String.fields(): Map<String, String> = Json.decodeFromString(String(Base64.getUrlDecoder().decode(this)))
     private fun Map<String, String>.cursor(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(JsonObject(mapValues { JsonPrimitive(it.value) }).toString().toByteArray())
@@ -621,10 +625,26 @@ class SyncPagesTest {
     }
 
     @Test
+    fun `what no index shows yet when a first pull begins comes with the pull after it, whole`() = runBlocking<Unit> {
+        conversation("conv-old"); conversation("conv-1"); agent("GRP-old", size = 10)
+        sequenceClock.stopped = true
+        say("conv-1", "late"); conversation("conv-new"); agent("GRP-new", size = 10)
+        unlisted = setOf("conv-1", "conv-new", "GRP-new")
+
+        val (mac, cursor) = pullAll()
+        assertEquals(listOf("conv-old") to listOf("GRP-old"), mac.ids("conversations") to mac.ids("agents"))
+        unlisted = emptySet()
+        pullAll(cursor, mac = mac)
+
+        assertEquals(setOf("conv-old-m", "conv-1-m", "late", "conv-new-m"), mac.ids("messages").toSet())
+        assertEquals(setOf("GRP-old", "GRP-new"), mac.ids("agents").toSet())
+    }
+
+    @Test
     fun `what the indexes don't show yet comes with the pull all the same, and only once`() = runBlocking<Unit> {
         for (id in listOf("conv-1", "conv-2")) conversation(id)
         agent("GRP-1", size = 10)
-        val (_, cursor) = pullAll()
+        val cursor = upToDate()
         say("conv-1", "late-1"); conversation("conv-new"); say("conv-2", "late-2")
         touchAgent("GRP-1"); agent("GRP-new", size = 10)
         unlisted = setOf("conv-1", "conv-new", "GRP-1", "GRP-new")
@@ -643,7 +663,7 @@ class SyncPagesTest {
     fun `pages stay as long as they were asked for, whichever of their conversations the index shows`() = runBlocking<Unit> {
         val all = List(6) { "conv-$it" }
         all.forEach { conversation(it) }
-        val (_, cursor) = pullAll()
+        val cursor = upToDate()
         all.forEach { say(it, "$it-late") }
 
         for (hidden in listOf(setOf("conv-0", "conv-3"), setOf("conv-5"), setOf("conv-1", "conv-2", "conv-4"), all.toSet())) for (limit in 1..3) {
@@ -694,7 +714,7 @@ class SyncPagesTest {
     @Test
     fun `a message is numbered though its request ends the moment it is stored`() = runBlocking<Unit> {
         conversation("conv-1")
-        val (_, cursor) = pullAll()
+        val cursor = upToDate()
         val chat = ConversationService(conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
 
         val request = launch(Dispatchers.IO, CoroutineStart.LAZY) { chat.addMessageInConversation(message("conv-1", "question")) }
@@ -727,7 +747,7 @@ class SyncPagesTest {
     fun `a message, a project and a part whose numbers can't be taken at once come with a later pull`() = runBlocking<Unit> {
         conversation("conv-1")
         val project = projects.createProject(ada, "P", Space.BUILD).projectId
-        val (_, cursor) = pullAll()
+        val cursor = upToDate()
         val numbered = sequence.current(ada)
         refusing = true
         say("conv-1", "late"); projects.renameProject(ada, project, "Renamed"); feed.mark(listOf(ada), "parts", "PRT-gone")

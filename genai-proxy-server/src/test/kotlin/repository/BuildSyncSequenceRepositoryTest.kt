@@ -38,6 +38,7 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import java.lang.reflect.Proxy
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
@@ -124,6 +125,54 @@ class BuildSyncSequenceRepositoryTest {
         sequence.allocate("CU1") { emptyList() }
         assertEquals(mapOf("c2" to 5L), position().second)
         assertEquals(emptyMap(), position().third)
+    }
+
+    @Test
+    @Tag("contract")
+    fun `the counter says up to where every index shows what it numbered`() = runBlocking<Unit> {
+        DynamoDbLocal.recreate(CUSTOMER_PREFERENCES_TABLE)
+        var now = Instant.parse("2026-01-01T00:00:00Z")
+        val sequence = BuildSyncSequenceRepository(DynamoDbLocal.client, logger, now = { now })
+        suspend fun take(count: Int = 1) = repeat(count) { sequence.allocate("CU1") { emptyList() } }
+        suspend fun shown() = sequence.position("CU1").let { it.shown to it.seq }
+        fun times() = DynamoDbLocal.client.getItem { it.tableName(CUSTOMER_PREFERENCES_TABLE).key(mapOf("customerId" to AttributeValue.fromS("CU1"))) }.item()["buildSyncTimes"]!!.m()
+        assertEquals(0L to 0L, shown())
+
+        take(3)
+        now = now.plusSeconds(20); take(2)
+        assertEquals(0L to 5L, shown())
+        now = now.plusSeconds(9)
+        assertEquals(0L to 5L, shown())
+        now = now.plusSeconds(1)
+        assertEquals(3L to 5L, shown())
+        // Another server's clock is a little behind.
+        now = now.minusSeconds(2); take(); now = now.plusSeconds(2)
+        assertEquals(3L to 6L, shown())
+
+        // Half a minute of seconds is all it keeps, however long and often numbers are taken.
+        repeat(100) { now = now.plusSeconds(1); take(2) }
+        assertEquals(206L - 60 to 206L, shown())
+        assertTrue(times().size <= 32, "${times()}")
+        now = now.plusSeconds(3_600); take()
+        assertEquals(206L to 207L, shown())
+        assertEquals(2, times().size)
+    }
+
+    @Test
+    @Tag("contract")
+    fun `a counter moved by a server that doesn't say when is taken as it stands`() = runBlocking<Unit> {
+        DynamoDbLocal.recreate(CUSTOMER_PREFERENCES_TABLE)
+        val sequence = BuildSyncSequenceRepository(DynamoDbLocal.client, logger, now = { Instant.parse("2026-01-01T00:00:00Z") })
+        fun older(number: Int) = DynamoDbLocal.client.updateItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(mapOf("customerId" to AttributeValue.fromS("CU1")))
+                .updateExpression("SET buildSyncSeq = :n").expressionAttributeValues(mapOf(":n" to AttributeValue.fromN("$number")))
+        }
+        for (number in listOf(40, 50)) {
+            older(number)
+            assertEquals(number.toLong(), sequence.position("CU1").shown)
+            sequence.allocate("CU1") { emptyList() }
+            assertEquals(number.toLong(), sequence.position("CU1").shown)
+        }
     }
 
     @Test
