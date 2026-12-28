@@ -1266,9 +1266,17 @@ class BuildSyncService(
     }
 
     /**
-     * One page of the Build rows numbered after [feed] and up to [upper], conversations, projects, agents, parts,
+     * One page of the Build rows numbered after [feed], conversations, projects, agents, parts,
      * instructions and ([memoryOps]) memory operations in the order of their numbers; answers where
-     * the feed stands now: everything numbered up to it went.
+     * the feed stands now: everything numbered up to it went, and it is never past [upper], the
+     * counter as it was before any of them was read.
+     *
+     * A conversation has one number, the last it was written at, while its messages keep theirs. So
+     * once the items reach [upper] the conversations are listed past it too: one written again since
+     * the counter was read is at a later number, and is the only way to its earlier messages. The feed
+     * moves by the number a conversation was listed at: its row is read later, and whatever was
+     * numbered between the two wasn't listed. Until the listing is over the floor stays, for those
+     * still to come.
      */
     private suspend fun buildChanges(customerId: String, feed: Feed, upper: Long, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
         val items = feedItems(customerId, feed.seq, upper, memoryOps, out)
@@ -1286,13 +1294,14 @@ class BuildSyncService(
             sent = maxOf(sent, to)
             return true
         }
-        val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end, limit)
+        val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end.takeIf { it < upper }, limit)
         val stop = out.fill(
             page.rows, Space.BUILD, feed.at, numbered,
-            before = { row -> itemsTo((row.seq() ?: feed.seq) - 1) }, after = { row -> sent = maxOf(sent, row.seq() ?: sent) },
+            before = { row -> itemsTo(minOf(page.numberOf(row) - 1, items.end)) },
+            after = { row -> sent = maxOf(sent, minOf(page.numberOf(row), items.end)) },
         ) { (it.syncSeq ?: -1) > feed.messagesAfter }
-        val last = if (page.nextKey != null) page.rows.lastOrNull()?.seq() ?: feed.seq else items.end
-        out.hasMore = stop != null || !itemsTo(last) || last < upper
+        val listedTo = if (page.nextKey != null) minOf(page.lastNumber ?: feed.seq, items.end) else items.end
+        out.hasMore = stop != null || !itemsTo(listedTo) || listedTo < upper || page.nextKey != null
         return if (out.hasMore) Feed(sent, feed.messagesAfter, stop?.at) else Feed(sent)
     }
 
@@ -1678,7 +1687,8 @@ class BuildSyncService(
             }
             val rowBytes = HeapWeight.ofRow(row)
             gathering.take(rowBytes)
-            val page = this@BuildSyncService.conversations.getMessagesPage(id, after, heapLeft, readLeft, gathering::take) { message ->
+            // The Build feed passes a number once: a message a lagging replica left out would never come. A Chat pull looks back an hour.
+            val page = this@BuildSyncService.conversations.getMessagesPage(id, after, heapLeft, readLeft, gathering::take, consistent = space == Space.BUILD) { message ->
                 if (carries(message)) (message.sequence ?: 0) to messageJson(message, space, customerId) else null
             }
             heapLeft -= page.heapBytes + rowBytes

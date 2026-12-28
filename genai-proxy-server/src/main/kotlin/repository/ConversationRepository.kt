@@ -1342,15 +1342,17 @@ class ConversationRepository(
      * What [pick] makes of the conversation's messages after [after] (from the first when null), none of one it answers null for, in
      * messageId order, until they take [heapBytes] or [readBytes] were read; the first one always
      * comes, so a caller that reads on from [MessagesPage.next] gets through a conversation of any
-     * size. [take] counts each before it is kept.
+     * size. [take] counts each before it is kept. [consistent] answers every message written before
+     * the call, at twice the read capacity.
      */
     suspend fun <T : Any> getMessagesPage(
-        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, take: (Long) -> Unit, pick: (Message) -> T?,
-    ): MessagesPage<T> = withContext(Dispatchers.IO) { readMessagesPage(conversationId, after, heapBytes, readBytes, take, pick) }
+        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, take: (Long) -> Unit, consistent: Boolean, pick: (Message) -> T?,
+    ): MessagesPage<T> = withContext(Dispatchers.IO) { readMessagesPage(conversationId, after, heapBytes, readBytes, take, consistent, pick) }
 
     private fun <T : Any> readMessagesPage(
-        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, take: (Long) -> Unit, pick: (Message) -> T?,
+        conversationId: String, after: String?, heapBytes: Long, readBytes: Long, take: (Long) -> Unit, consistent: Boolean, pick: (Message) -> T?,
     ): MessagesPage<T> {
+        val unitBytes = if (consistent) EVENTUAL_READ_UNIT_BYTES / 2 else EVENTUAL_READ_UNIT_BYTES
         val messages = mutableListOf<T>()
         var heap = 0L
         var read = 0L
@@ -1361,6 +1363,7 @@ class ConversationRepository(
                     .tableName(MESSAGE_TABLE)
                     .keyConditionExpression("conversationId = :cid")
                     .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
+                    .consistentRead(consistent)
                     .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
                     .limit(PAGE_ROWS)
                     .apply { last?.let { exclusiveStartKey(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(it))) } }
@@ -1377,7 +1380,7 @@ class ConversationRepository(
                 }
                 last = row[MESSAGE_ID_SORT_KEY]?.s()
             }
-            read += ((response.consumedCapacity()?.capacityUnits() ?: 0.0) * EVENTUAL_READ_UNIT_BYTES).toLong()
+            read += ((response.consumedCapacity()?.capacityUnits() ?: 0.0) * unitBytes).toLong()
             last = response.nextKey()?.get(MESSAGE_ID_SORT_KEY)?.s() ?: return MessagesPage(messages, heap, read, null)
             if (heap >= heapBytes || read >= readBytes) return MessagesPage(messages, heap, read, last)
         }
@@ -1646,13 +1649,22 @@ class ConversationRepository(
     /**
      * A page of synced rows of one space, each the table's whole row, and where the next page
      * starts. [keys] holds each row's place in the listing it came from, so a caller can also read
-     * on from after any of them.
+     * on from after any of them. [numbers] holds, by conversation, the numbers a listing by number
+     * found them at, those gone since included: a row is read after it was listed, so its own number
+     * may be a later one.
      */
     class BuildRowsPage(
         val rows: List<Map<String, AttributeValue>>,
         val nextKey: Map<String, AttributeValue>?,
         val keys: List<Map<String, AttributeValue>> = emptyList(),
-    )
+        private val numbers: Map<String, Long> = emptyMap(),
+    ) {
+        /** The number [row] was listed at. */
+        fun numberOf(row: Map<String, AttributeValue>): Long = numbers.getValue(row.getValue(CONVERSATION_ID_KEY).s())
+
+        /** The highest number listed; null when nothing was. */
+        val lastNumber: Long? get() = numbers.values.maxOrNull()
+    }
 
     private fun requireSync(): BuildSyncSequenceRepository = syncSequence ?: error("Build sync is not configured")
 
@@ -1959,23 +1971,26 @@ class ConversationRepository(
     }
 
     /**
-     * The customer's build rows numbered in ([since], [upper]], lowest number first, at most
-     * [limit]: the sync index's page, each row then read whole from the table.
+     * The customer's build rows numbered after [since] and, unless it is null, up to [upper], lowest
+     * number first, at most [limit]: the sync index's page, each row then read whole from the table.
      */
-    suspend fun listBuildRowsBySequence(customerId: String, since: Long, upper: Long, limit: Int): BuildRowsPage = withContext(Dispatchers.IO) {
-        if (upper <= since) return@withContext BuildRowsPage(emptyList(), null)
+    suspend fun listBuildRowsBySequence(customerId: String, since: Long, upper: Long?, limit: Int): BuildRowsPage = withContext(Dispatchers.IO) {
+        if (upper != null && upper <= since) return@withContext BuildRowsPage(emptyList(), null)
         val response = dynamoDbClient.query(
             QueryRequest.builder()
                 .tableName(CONVERSATION_TABLE)
                 .indexName(CONVERSATION_SYNC_GSI_KEY)
-                .keyConditionExpression("#b = :cid AND #ss BETWEEN :from AND :to")
+                .keyConditionExpression("#b = :cid AND " + if (upper == null) "#ss >= :from" else "#ss BETWEEN :from AND :to")
                 .expressionAttributeNames(mapOf("#b" to BUILD_CUSTOMER_ID_KEY, "#ss" to SYNC_SEQ_KEY))
-                .expressionAttributeValues(mapOf(":cid" to s(customerId), ":from" to n(since + 1), ":to" to n(upper)))
+                .expressionAttributeValues(mapOf(":cid" to s(customerId), ":from" to n(since + 1)) + listOfNotNull(upper?.let { ":to" to n(it) }))
                 .scanIndexForward(true)
                 .limit(limit)
                 .build()
         )
-        BuildRowsPage(wholeRows(customerId, response.items()), response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() })
+        BuildRowsPage(
+            wholeRows(customerId, response.items()), response.nextKey(),
+            numbers = response.items().associate { it.getValue(CONVERSATION_ID_KEY).s() to it.getValue(SYNC_SEQ_KEY).n().toLong() },
+        )
     }
 
     /**
@@ -2064,7 +2079,7 @@ class ConversationRepository(
     private companion object {
         /** The most messages one page holds: the smallest take ten times their stored size once parsed, so DynamoDB's 1 MB alone is no bound. */
         const val PAGE_ROWS = 1000
-        /** What one read capacity unit reads eventually consistent: two items of 4 KB. */
+        /** What one read capacity unit reads eventually consistent: two items of 4 KB. A consistent read gets half. */
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024
         /** A condition's clause for a row of the chat space: no space, or not the build one. */
         const val CHAT_ROW = "(attribute_not_exists(#sp) OR #sp <> :build)"
