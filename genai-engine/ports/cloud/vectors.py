@@ -5,18 +5,19 @@ partition key.
 A part's rows live in the instructions collections, as the library's
 PartProcessor writes them, and the row says which of the two it is: a part's
 `instruction_key` is empty and its `part_key`, a dynamic field, names the part.
-A `parts_{model}` collection is an earlier one: its rows are still found, moved
-and deleted, but none is made.
+A `parts_{model}` collection is an earlier one: its rows are still found and
+deleted, and moved to another model, but none is made.
 
 A collection the engine creates describes itself as the library's
 collections do (model_type, model_name, dim) plus the model's
-`model_revision` and the chunker's `chunk_params` (graph.embedder.index_params):
-rows of another revision or chunking are refused (CollectionStale) so an
-index is never a mix; the cloud re-embeds such a collection in the background
-(ports.cloud.reembed). Rows come from the Mac's push
-(hosts/cloud/routes/vectors.py) and from the re-embed; an upsert replaces
-every chunk of the items it carries, so an item embedded on both sides is
-stored once.
+`model_revision` and the chunker's `chunk_params` (graph.embedder.index_params).
+Vectors of one model at one revision compare with each other however their
+texts were cut, so a collection takes them whoever made it, the encoding
+pipeline too: no text is paid for again because of its chunks. Rows of another
+revision or of another size are refused (CollectionStale). Rows come from the
+Mac's push (hosts/cloud/routes/vectors.py) and from the re-embed
+(ports.cloud.reembed); an upsert replaces every chunk of the items it carries,
+so an item embedded on both sides is stored once.
 
 pymilvus and boto3 are imported on first use, and the shared collections'
 naming and customer filter are spelled here exactly as
@@ -55,10 +56,10 @@ DELETE_KEYS_PER_CALL = 500
 
 
 class CollectionStale(Exception):
-    """The collection holds another model revision or chunking than the rows: a re-embed, never a mix."""
+    """The collection holds vectors these don't compare with: of another model revision, or of another size."""
 
     def __init__(self, collection: str, found: Optional[dict]):
-        super().__init__(f"{collection} is indexed at another revision or chunking")
+        super().__init__(f"{collection} holds vectors of another revision or size")
         self.collection = collection
         self.found = found or {}
 
@@ -138,13 +139,12 @@ def parse_description(description: Optional[str]) -> Optional[dict]:
     return parse_collection_description(description)
 
 
-def collection_matches(meta: Optional[dict], model_revision: Optional[str], chunk_params: Optional[dict]) -> bool:
-    """Whether a collection's metadata names this revision and chunking. A
-    collection without them (the encoding pipeline's) matches nothing: it is
-    the old chunking by definition."""
-    if not meta or "chunk_params" not in meta:
-        return False
-    return meta.get("model_revision") == model_revision and (meta.get("chunk_params") or {}) == dict(chunk_params or {})
+def collection_takes(meta: Optional[dict], model_revision: Optional[str], dim: int) -> bool:
+    """Whether vectors of this revision and size compare with those of the
+    model's collection. One that names no revision (the encoding pipeline's)
+    holds a vendor's model, which has none."""
+    meta = meta or {}
+    return meta.get("model_revision") == model_revision and meta.get("dim", dim) == dim
 
 
 def schema_for(client, type_token: str, dim: int, description: str):
@@ -263,14 +263,14 @@ class ZillizVectors:
     def ensure_collection(self, client, type_token: str, model: str, dim: int, model_revision: Optional[str],
                           chunk_params: Optional[dict]) -> str:
         """The collection the type's rows go to for the model, created with its metadata when
-        missing; CollectionStale when it exists at another revision or chunking."""
+        missing; CollectionStale when it exists and doesn't take them."""
         model_type, model_name = model_parts(model)
         type_token = collection_type_of(type_token)
         name = shared_collection_name(type_token, model_name)
         description = collection_description(model_type, model_name, dim, model_revision, chunk_params)
         if client.has_collection(name):
             meta = parse_description(client.describe_collection(name).get("description"))
-            if not collection_matches(meta, model_revision, chunk_params):
+            if not collection_takes(meta, model_revision, dim):
                 raise CollectionStale(name, meta)
             return name
         schema, index_params = schema_for(client, type_token, dim, description)

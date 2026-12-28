@@ -320,24 +320,25 @@ class ReembedTest(_Stored):
         self.assertEqual(held(self.milvus), ALL_FOUR[:2])
         self.assertEqual(self.milvus.collections[old]["rows"], {})
 
-    def test_rows_rewritten_in_place_stay_what_they_are(self):
-        self.fill(**{SHARED: (PIPELINE_MADE, [*both(ME), *both(THEM)])})
-        status = self.move()
-        self.assertEqual((status["items"], status["collections"]), (2, 1))
-        self.assertEqual(held(self.milvus), ALL_FOUR)
-        mine = sorted(r["id"] for r in self.milvus.collections[SHARED]["rows"].values() if r["customer_id"] == ME)
-        self.assertEqual(mine, [f"{SAME_ID}#0", f"part:{SAME_ID}#0"])
+    def test_a_part_in_both_kinds_of_collection_moves_once_with_its_newer_text(self):
+        for parts_first in (False, True):
+            with self.subTest(parts_first=parts_first):
+                self.milvus.collections.clear()
+                self.embedded.clear()
+                self.fill(**{f"instructions_{OLD_MODEL}": (OLD, [made("parts", SAME_ID, text="the newer text")]),
+                             f"parts_{OLD_MODEL}": (OLD, [earlier(SAME_ID, text="the older text"), earlier(SAME_ID, THEM)])})
+                with patch.object(self.milvus, "list_collections", lambda: sorted(self.milvus.collections, reverse=parts_first)):
+                    self.move()
+                self.assertEqual(self.embedded, ["the newer text"])
+                self.assertEqual([r["note_value"] for r in self.milvus.collections[SHARED]["rows"].values()], ["the newer text"])
+                self.assertEqual([r["customer_id"] for r in self.milvus.collections[f"parts_{OLD_MODEL}"]["rows"].values()], [THEM])
 
-    def test_the_rows_of_a_parts_collection_move_to_the_instructions_collection_and_are_embedded_once(self):
-        # As the pipeline left them: neither collection names its chunking, so both are rewritten.
-        self.fill(**{EARLIER: (PIPELINE_MADE, [earlier(SAME_ID, text="the part"), earlier(SAME_ID, THEM)]),
-                     SHARED: (PIPELINE_MADE, [made("instructions", SAME_ID)])})
-        self.milvus.collections = dict(sorted(self.milvus.collections.items(), reverse=True))
-        with patch.object(self.milvus, "list_collections", lambda: list(self.milvus.collections)):
-            self.move()
-        self.assertEqual(sorted(self.embedded), ["cite every source", "the part"])
-        self.assertEqual(held(self.milvus), ALL_FOUR[:2])
-        self.assertEqual([r["customer_id"] for r in self.milvus.collections[EARLIER]["rows"].values()], [THEM])
+    def test_a_parts_collection_of_the_model_itself_is_left_alone(self):
+        self.fill(**{EARLIER: (PIPELINE_MADE, [earlier(SAME_ID), earlier(SAME_ID, THEM)]), SHARED: (PIPELINE_MADE, both(THEM))})
+        status = self.move()
+        self.assertEqual((status["items"], self.embedded), (0, []))
+        self.assertEqual(len(self.milvus.collections[EARLIER]["rows"]), 2)
+        self.assertEqual(held(self.milvus), ALL_FOUR[2:])
 
     def test_no_parts_collection_is_made_for_another_model(self):
         self.fill(**{f"parts_{OLD_MODEL}": (OLD, [earlier("PRT-3"), earlier("PRT-3", THEM)])})

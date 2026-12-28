@@ -1,21 +1,24 @@
 """The cloud's re-embed (UA-637): an account's vectors moved to its current
 embedding model, in the background, on the account's own key.
 
-Run after an embedding key change (the proxy calls `POST /vectors/reembed`)
-or when a push meets a collection at another revision or chunking. For every
-type the account has rows of in another model's collection, or in this
-model's collection at another revision or chunking: the customer's chunks
-are read, each item's text put back together from them (the old chunker
-overlapped its chunks; the overlap is a literal repeat, so the longest
-suffix-prefix match stitches the text exactly), cut by the one chunker
+Run after an embedding key change (the proxy calls `POST /vectors/reembed`).
+For every type the account has rows of in another model's collection, the
+customer's chunks are read, each item's text put back together from them (the
+old chunker overlapped its chunks; the overlap is a literal repeat, so the
+longest suffix-prefix match stitches the text exactly), cut by the one chunker
 (graph.chunker) and embedded on the account's model (graph.embedder), then
 written to the model's collection with its metadata; the account's rows in
 the old collection go once the type is through. The collections are shared
 by every customer on the cluster, so only the account's rows ever go.
 
+What the account has in the model's own collections is left alone, whoever wrote
+it and however it was chunked: its vectors already compare with the model's, and
+embedding it again would be paid for on every run. So a run is done for the
+account whose rows it moved, and says nothing of another account's.
+
 An instructions collection holds parts too (ports.cloud.vectors): each of the
 two moves by itself, and only its own rows go. The rows of a `parts_…`
-collection move to the model's instructions collection.
+collection move to the new model's instructions collection.
 
 Chats move only while the account indexes its chats (CustomerPreferences.indexChats),
 read here, by the run itself, because every way to start one ends here, and again before
@@ -25,9 +28,11 @@ preference can't be read the rest moves and the run ends failed (CHAT_PREFERENCE
 never done: the chats are still on the old model.
 
 Resumable: an item already in the new collection is skipped, so a run cut
-short picks up where it was. One run per account at a time; a second ask
-while one runs is answered with its status. The cloud never embeds without
-the account's own key: without one the run refuses (EMBEDDING_KEY_MISSING).
+short picks up where it was. Whether the new collection can be made and takes
+the vectors is asked before the first of them is paid for. One run per account
+at a time; a second ask while one runs is answered with its status. The cloud
+never embeds without the account's own key: without one the run refuses
+(EMBEDDING_KEY_MISSING).
 """
 import logging
 import os
@@ -176,26 +181,19 @@ class Reembed:
         self.collections = 0
 
     def run(self) -> None:
-        from graph import chunker
-        from graph.embedder import index_params
-
         embedder = self._embedder_for(self.account_id, self.model)
-        params = index_params(embedder)
         _, model_name = cloud_vectors.model_parts(self.model)
         client = self.vectors._client(self.account_id)
-        stale = [c for c in self.vectors.collections(self.account_id)
-                 if c["model_name"] != model_name
-                 or not cloud_vectors.collection_matches(c["meta"], params["model_revision"], chunker.PARAMS)]
-        # A parts collection's rows go into an instructions collection: after that one's own rewrite, so
-        # they are embedded once.
-        stale.sort(key=lambda c: c["type"] == cloud_vectors.PARTS)
-        rewritten = {c["name"] for c in stale}
+        # By its name, which every collection has: a description can be missing or fail to be read, and what
+        # is taken for another model's loses the account's rows at the end.
+        others = [c for c in self.vectors.collections(self.account_id)
+                  if c["type"] in cloud_vectors.GROUP_FIELDS and c["name"] != shared_collection_name(c["type"], model_name)]
+        # Parts collections last: a part that is in an instructions collection too is newer there.
+        others.sort(key=lambda c: c["type"] == cloud_vectors.PARTS)
         unread: Optional[PreferenceUnreadable] = None
-        for collection in stale:
-            if collection["type"] not in cloud_vectors.GROUP_FIELDS:
-                continue
+        for collection in others:
             try:
-                through = [self._move(client, collection, data_type, embedder, params, rewritten)
+                through = [self._move(client, collection, data_type, embedder)
                            for data_type in cloud_vectors.data_types_in(collection["type"])]
                 if all(through):
                     self.collections += 1
@@ -211,24 +209,22 @@ class Reembed:
         logger.info("Chats of %s stay in %s: chat indexing is off", self.account_id, collection["name"])
         return False
 
-    def _move(self, client, collection: dict, type_token: str, embedder, params: dict, rewritten: set[str]) -> bool:
-        """The account's rows of one data type, out of one collection; whether all of them are through.
-        `rewritten`: the collections this run brings to the current revision and chunking."""
+    def _move(self, client, collection: dict, type_token: str, embedder) -> bool:
+        """The account's rows of one data type, out of another model's collection; whether all of them are through."""
+        from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
         from graph import chunker
 
         if not self._may_move(collection):
             return False
         target_type = cloud_vectors.collection_type_of(type_token)
         target = shared_collection_name(target_type, cloud_vectors.model_parts(self.model)[1])
-        same_collection = target == collection["name"]
-        if same_collection:
-            # The same name at another revision or chunking: its rows are rewritten in place, item by item.
-            logger.info("Re-embedding %s of %s in place (%s)", type_token, self.account_id, collection["name"])
-        in_place = same_collection or (type_token == cloud_vectors.PARTS and target in rewritten)
-        done = set() if same_collection else self._items_in(client, target, target_type, type_token)
-        for item, chunks in self._items(client, collection["name"], collection["type"], type_token).items():
-            if item in done:
-                continue
+        done = self._items_in(client, target, target_type, type_token)
+        left = {item: chunks for item, chunks in self._items(client, collection["name"], collection["type"], type_token).items()
+                if item not in done}
+        dim = EMBEDDING_MODEL_DIMENSIONS.get(cloud_vectors.model_parts(self.model))
+        if left and dim:
+            self.vectors.ensure_collection(client, type_token, self.model, dim, embedder.model_revision, chunker.PARAMS)
+        for item, chunks in left.items():
             if not self._may_move(collection):
                 return False
             text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: _chunk_number(c["id"]))])
@@ -240,22 +236,13 @@ class Reembed:
             vectors = embedder.embed([p["text"] for p in pieces]) if pieces else []
             rows = [{"id": p["id"], "item_id": item, "chunk": p["chunk"], "data_type": type_token, "text": p["text"],
                      "metadata": meta, "vector": v} for p, v in zip(pieces, vectors)]
-            if in_place:
-                self._rewrite_in_place(client, target, type_token, item, rows)
-            elif rows:
-                self.vectors.upsert(self.model, rows, model_revision=params["model_revision"], chunk_params=chunker.PARAMS,
+            if rows:
+                self.vectors.upsert(self.model, rows, model_revision=embedder.model_revision, chunk_params=chunker.PARAMS,
                                     account_id=self.account_id)
             self.items += 1
-        if not same_collection:
-            client.delete(collection_name=collection["name"],
-                          filter=customer_filter(self.account_id, cloud_vectors.rows_of(collection["type"], type_token)))
+        client.delete(collection_name=collection["name"],
+                      filter=customer_filter(self.account_id, cloud_vectors.rows_of(collection["type"], type_token)))
         return True
-
-    def _rewrite_in_place(self, client, name: str, type_token: str, item: str, rows: list[dict]) -> None:
-        field = item_field(type_token)
-        client.delete(collection_name=name, filter=cloud_vectors.keyed_filter(self.account_id, field, [item]))
-        if rows:
-            client.insert(collection_name=name, data=[cloud_vectors.record_for(type_token, r, self.account_id) for r in rows])
 
     def _items_in(self, client, name: str, collection_type: str, type_token: str) -> set[str]:
         if not client.has_collection(name):

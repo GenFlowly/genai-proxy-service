@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-
+from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
 from graph import chunker
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
@@ -120,6 +120,10 @@ class _Routes(unittest.TestCase):
         patcher = patch.object(route, "_vectors", self.vectors)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The size of the vectors these tests write.
+        sizes = patch.dict(EMBEDDING_MODEL_DIMENSIONS, {("voyage", "voyage-4-large"): 2})
+        sizes.start()
+        self.addCleanup(sizes.stop)
         reembed._runs.clear()
         self.client = signed_client(guarded_app(route.router))
 
@@ -162,25 +166,17 @@ class UpsertTest(_Routes):
         rows = self.milvus.collections["conversation_voyage_4_large"]["rows"]
         self.assertEqual(sorted(rows), ["message:M1#0"])
 
-    def test_a_collection_at_another_revision_or_chunking_refuses_the_rows_and_starts_the_re_embed(self):
+    def test_a_collection_of_another_revision_or_size_refuses_the_rows_and_starts_no_re_embed(self):
         self.upsert([row("memory:MEM#1#0", "MEM#1", "memory", "likes jazz")])
-        started = []
-        with patch.object(reembed, "start", side_effect=lambda *a, **k: started.append(a) or {"state": "running"}):
-            response = self.upsert([row("memory:MEM#2#0", "MEM#2", "memory", "peanuts")],
-                                   chunkParams={**chunker.PARAMS, "chunk_chars": 999})
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
-        self.assertEqual(response.json()["params"]["collection"], "memory_voyage_4_large")
-        self.assertEqual(started, [(CUSTOMER, MODEL)])
-        self.assertNotIn("memory:MEM#2#0", self.milvus.collections["memory_voyage_4_large"]["rows"])
-
-    def test_the_encoding_pipelines_collection_counts_as_stale(self):
-        self.milvus.collections["notes_voyage_4_large"] = {
-            "description": json.dumps({"v": 1, "model_type": "voyage", "model_name": "voyage-4-large", "dim": 2}),
-            "rows": {}, "fields": []}
-        with patch.object(reembed, "start", return_value={"state": "running"}):
-            response = self.upsert([row("note:N1#0", "N1", "notes", "a note")])
-        self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
+        for case in ({"rows": [row("memory:MEM#2#0", "MEM#2", "memory", "peanuts")], "modelRevision": "r2"},
+                     {"rows": [row("memory:MEM#2#0", "MEM#2", "memory", "peanuts", vector=(0.1, 0.2, 0.3))]}):
+            with self.subTest(case=case), patch.object(reembed, "start") as start:
+                response = self.upsert(**case)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
+                self.assertEqual(response.json()["params"]["collection"], "memory_voyage_4_large")
+                start.assert_not_called()
+                self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["memory:MEM#1#0"])
 
     def test_without_a_vector_db_the_rows_are_refused_with_the_clouds_code(self):
         def missing(customer_id):
@@ -344,12 +340,14 @@ class ReembedChatsTest(_Routes):
                 self.assert_chats_untouched_and_memories_moved()
         self.assertEqual(self.reads, [{"Key": {"customerId": CUSTOMER}, "ProjectionExpression": "indexChats", "ConsistentRead": True}])
 
-    def test_a_stale_collection_met_by_a_push_leaves_chats_out_too(self):
+    def test_a_push_moves_nothing_whether_its_rows_are_taken_or_refused(self):
         self.upsert([row("part:P1#0", "P1", "parts", "tone")])
-        with self.preferences({"indexChats": False}), self.running_inline():
-            response = self.upsert([row("part:P2#0", "P2", "parts", "style")], chunkParams={**chunker.PARAMS, "chunk_chars": 999})
-        self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
-        self.assert_chats_untouched_and_memories_moved()
+        with self.preferences({"indexChats": True}), self.running_inline():
+            for extra, code in (({"chunkParams": {**chunker.PARAMS, "chunk_chars": 999}}, 200), ({"modelRevision": "r2"}, 409)):
+                self.assertEqual(self.upsert([row("part:P2#0", "P2", "parts", "style")], **extra).status_code, code)
+        self.assertEqual((self.embedder.texts, self.reads), ([], []))
+        self.assertEqual(sorted(self.milvus.collections[self.OLD_CHATS]["rows"]), ["M1_0"])
+        self.assertEqual(sorted(self.milvus.collections[self.OLD_MEMORIES]["rows"]), ["MEM#1_0"])
 
     def test_a_preference_that_cannot_be_read_leaves_chats_out_and_the_run_is_not_done(self):
         with self.preferences(error=RuntimeError("throttled")), self.running_inline(), patch.object(reembed.time, "sleep") as sleep:
@@ -405,13 +403,18 @@ class ReembedChatsTest(_Routes):
 
 
 class DescriptionTest(unittest.TestCase):
-    def test_a_collection_matches_only_its_own_revision_and_chunking(self):
+    def test_a_collection_takes_only_vectors_of_its_own_revision_and_size(self):
         meta = json.loads(cloud_vectors.collection_description("voyage", "voyage-4", 1024, "r1", chunker.PARAMS))
-        self.assertTrue(cloud_vectors.collection_matches(meta, "r1", chunker.PARAMS))
-        self.assertFalse(cloud_vectors.collection_matches(meta, "r2", chunker.PARAMS))
-        self.assertFalse(cloud_vectors.collection_matches(meta, "r1", {**chunker.PARAMS, "overlap": 100}))
-        self.assertFalse(cloud_vectors.collection_matches({"model_name": "voyage-4"}, None, chunker.PARAMS))
-        self.assertFalse(cloud_vectors.collection_matches(None, None, chunker.PARAMS))
+        self.assertTrue(cloud_vectors.collection_takes(meta, "r1", 1024))
+        self.assertFalse(cloud_vectors.collection_takes(meta, "r2", 1024))
+        self.assertFalse(cloud_vectors.collection_takes(meta, None, 1024))
+        self.assertFalse(cloud_vectors.collection_takes(meta, "r1", 512))
+
+    def test_a_collection_that_names_no_revision_holds_a_vendors_model(self):
+        for meta in ({"model_name": "voyage-4", "dim": 1024}, {}, None):
+            with self.subTest(meta=meta):
+                self.assertTrue(cloud_vectors.collection_takes(meta, None, 1024))
+                self.assertFalse(cloud_vectors.collection_takes(meta, "r1", 1024))
 
 
 if __name__ == "__main__":
