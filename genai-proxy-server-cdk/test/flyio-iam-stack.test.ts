@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
-import { GITHUB_ACTIONS_IAM_USER } from '@genflowly/cdk-commons';
 import { ADMIN_AUDIT_LOG_TABLE, FLY_ACCESS_KEY_GENERATIONS, flyioSecretNames } from '../lib/flyio-iam-stack';
 import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
@@ -87,7 +86,14 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.deepEqual(secretBearingOutputs(template), []);
     assert.deepEqual(secretBearingOutputs(bootstrapTemplate), []);
     assert.ok(Object.keys(template.Outputs).every((name) => !/SecretAccessKey/.test(name)));
-    assert.ok(Object.keys(bootstrapTemplate.Outputs).every((name) => !/SECRET/.test(name)));
+    assert.ok(Object.keys(bootstrapTemplate.Outputs ?? {}).every((name) => !/SECRET/.test(name)));
+  });
+
+  test(`${stage}: the bootstrap stack creates no IAM user or access key; GitHub Actions uses the OIDC roles (UA-694)`, () => {
+    assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::IAM::User'), []);
+    assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::IAM::AccessKey'), []);
+    assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::SecretsManager::Secret'), []);
+    assert.equal(resourcesOfType(bootstrapTemplate, 'AWS::IAM::RolePolicy').length, 1);
   });
 
   const secretOf = (name: string) => {
@@ -111,22 +117,12 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.ok(names.proxyAwsAccessKey.includes(`-${stage}-`));
   });
 
-  test(`${stage}: only the GitHub deploy user may read the Fly secrets, by their exact ARNs (UA-678, UA-679)`, () => {
-    const names = flyioSecretNames(stage);
-    const secretRefs = [names.proxyAwsAccessKey, names.retrievalAwsAccessKey, names.engineServiceKey].map((n) => ({
-      Ref: secretOf(n)[0],
-    }));
+  test(`${stage}: no IAM user may read the Fly secrets; only the OIDC deploy role in GitHubOidcStack does (UA-678, UA-694)`, () => {
     const grants = statements(template).filter((s) =>
       list<string>(s.statement.Action).some((a) => a.startsWith('secretsmanager:'))
     );
-    assert.equal(grants.length, 1);
-    assert.deepEqual(grants[0].users, [GITHUB_ACTIONS_IAM_USER]);
-    assert.equal(grants[0].statement.Effect, 'Allow');
-    assert.deepEqual(list(grants[0].statement.Action), ['secretsmanager:GetSecretValue']);
-    assert.deepEqual(
-      list<any>(grants[0].statement.Resource).map((r) => JSON.stringify(r)).sort(),
-      secretRefs.map((r) => JSON.stringify(r)).sort()
-    );
+    assert.deepEqual(grants, []);
+    assert.equal(resourcesOfType(template, 'AWS::IAM::ManagedPolicy').filter(([id]) => id.startsWith('GitHubActions')).length, 0);
   });
 
   test(`${stage}: the engine service key is a generated 64-character secret with no punctuation, never in the template (UA-679)`, () => {

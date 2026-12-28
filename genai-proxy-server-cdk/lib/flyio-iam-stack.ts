@@ -6,7 +6,7 @@ import { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import { IKey } from 'aws-cdk-lib/aws-kms';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { RESOURCE_NAMES } from './constants';
-import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
+import { STAGES } from '@genflowly/cdk-commons';
 
 // IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
 const DYNAMODB_TABLES_PER_POLICY = 40;
@@ -292,17 +292,6 @@ export class FlyioIamStack extends cdk.Stack {
                 excludePunctuation: true,
                 includeSpace: false,
             },
-        });
-
-        // The deploy workflows read these secrets, and only these, to set the Fly apps' keys.
-        new iam.ManagedPolicy(this, 'GitHubActionsFlyioSecretsRead', {
-            users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
-            statements: [
-                new iam.PolicyStatement({
-                    actions: ['secretsmanager:GetSecretValue'],
-                    resources: [proxyKeySecret.secretArn, retrievalKeySecret.secretArn, engineServiceKeySecret.secretArn],
-                }),
-            ],
         });
 
         // Not secret: the workflows find the secrets by these ARNs, and a changed key id
