@@ -133,6 +133,12 @@ describe('findLostTurn', () => {
             expect(await look(again())).toMatchObject({ reply: { messageId: 'r1', previousMessageId: 'u1' }, runId: 'run-1' })
         })
 
+        test('while another device asks something new, and another model is made again too, listed there under its old id', async () => {
+            const elsewhere = block('Tell me about cats', running('r9', 'u9'), running('x1', 'u9', AIVendor.CLAUDE))
+            chats.mockResolvedValue(chat('c1', [block('Go on', old(), other), elsewhere], [{ messageId: 'r9', runId: 'run-9' }, { messageId: 'x1', runId: 'run-x' }]))
+            expect(await look(again({ shownMessageIds: new Set(['r1', 'x1']), siblingsAtWork: true }))).toBeNull()
+        })
+
         test('the stopped reply it replaces is not the new one, also when the server had more of it than the page', async () => {
             chats.mockResolvedValue(chat('c1', [block('Go on', old({ text: 'Earlier and more', stopReason: 'cancelled' }))]))
             expect(await look(again())).toBeNull()

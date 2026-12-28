@@ -86,9 +86,10 @@ function replyOf(chat: GetConversationResponse, turn: LostTurn): FoundTurn | nul
     const replaces = (m: Message) => m.messageId === turn.replaced?.messageId
 
     // The last message carries every run, also one that answers an earlier message again. With a last message that the
-    // page doesn't know, a run under a new id is the answer to that one.
+    // page doesn't know, a run under a new id is the answer to that one. The page knows it by a saved reply: another
+    // model's run, too, is listed there under the id of the reply that it replaces.
     const last = blocks[blocks.length - 1]
-    const mayBeNew = !turn.messageId || last === message || isShown(last, turn)
+    const mayBeNew = !turn.messageId || last === message || last.responseMessages.some(m => !m.isLoading && turn.shownMessageIds.has(m.messageId))
     const runs = (turn.messageId ? blocks : [message!]).flatMap(b => b.responseMessages).filter(m => m.isLoading && m.aiVendor === turn.vendor)
     const running = runs.find(replaces) ?? (mayBeNew ? runs.find(isNew) : undefined)
     if (running) {
