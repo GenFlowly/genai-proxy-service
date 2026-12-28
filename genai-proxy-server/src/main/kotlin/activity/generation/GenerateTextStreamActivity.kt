@@ -121,6 +121,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     generationOrchestrator.validateCallerInput(
                         customerId, listOf(request.aiConfig), request.prompt.attachments, request.tools,
                         request.toolResults, request.responseSchema, request.agentId, request.conversationId,
+                        request.prompt, request.selectedResponseId,
                     )
                 }
 

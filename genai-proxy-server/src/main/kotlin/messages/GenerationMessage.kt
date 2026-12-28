@@ -3,6 +3,8 @@ package com.genflowly.messages
 /** Generating a reply, durable runs, AI usage and the AI config preferences. */
 enum class GenerationMessage(override val english: String) : ServerMessage {
     GENERATION_NO_AI_VENDOR("At least one AI vendor must be provided"),
+    GENERATION_TOO_MANY_MODELS("A message can be sent to at most {max} models."),
+    GENERATION_FIELD_TOO_LONG("{field} can be at most {max} characters."),
     GENERATION_USAGE_NOT_FOUND("Message not found or usage not available"),
     GENERATION_RUN_NOT_ACTIVE("run is not active for this conversation"),
     GENERATION_RUN_NOT_FOUND("run not found"),

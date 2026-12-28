@@ -47,7 +47,7 @@ fun orchestratorOver(
         coEvery { resolveMaxTokens(any(), any(), any(), any()) } returns 4_000
     }
     return GenerationOrchestrator(
-        mockk { coEvery { hasCustomerApiKey(any(), any()) } returns true }, mockk(relaxed = true), service, retrieval, mockk(relaxed = true), catalog,
+        mockk { coEvery { hasCustomerApiKey(any(), any()) } returns true }, mockk(relaxed = true), service, retrieval, GenerationRequestValidator(mockk()), catalog,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(), runs, mockk(relaxed = true), entitlementServiceWith(),
         contextSnapshots = ContextSnapshotService(
             mockk(relaxed = true) { coEvery { get(any(), any()) } returns null; coEvery { claimPending(any(), any(), any(), any()) } returns false },

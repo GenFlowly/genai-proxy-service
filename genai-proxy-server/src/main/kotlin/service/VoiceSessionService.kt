@@ -7,6 +7,7 @@ import com.genflowly.messages.params
 import com.genflowly.messages.VoiceMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.requireInput
@@ -227,6 +228,11 @@ class VoiceSessionService(
         val promptJson = init["prompt"]?.jsonObject
         val instructionId = promptJson?.get("instructionId")?.jsonPrimitive?.content ?: ""
         val instructionVersion = promptJson?.get("instructionVersion")?.jsonPrimitive?.content ?: ""
+        listOf("aiConfig.model" to model, "prompt.instructionId" to instructionId, "prompt.instructionVersion" to instructionVersion)
+            .firstOrNull { (_, value) -> value.length > MAX_TURN_FIELD_CHARS }
+            ?.let { (field, _) ->
+                return SessionInitResult.Rejected(GenerationMessage.GENERATION_FIELD_TOO_LONG, params("field" to field, "max" to MAX_TURN_FIELD_CHARS))
+            }
         val systemPrompt = if (instructionId.isNotBlank()) {
             instructionService.getInstructionVersion(
                 customerId, instructionId, instructionVersion.toIntOrNull() ?: 1

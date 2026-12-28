@@ -11,6 +11,7 @@ import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
+import com.genflowly.models.Prompt
 import com.genflowly.models.ToolDefinition
 import com.genflowly.models.ToolResult
 import com.genflowly.models.retrieval.STOP_REASON_INTERRUPTED
@@ -305,7 +306,7 @@ class GenerationOrchestrator(
      * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
      * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
      * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
-     * is the caller's or a System one; a PAYGO FREE caller is within the caps; and the conversation
+     * is the caller's or a System one; no field is longer than a message keeps; a PAYGO FREE caller is within the caps; and the conversation
      * takes another turn. Throws what those flows throw, so the routes answer it the same way.
      */
     suspend fun validateCallerInput(
@@ -317,7 +318,10 @@ class GenerationOrchestrator(
         responseSchema: kotlinx.serialization.json.JsonObject?,
         agentId: String?,
         conversationId: String?,
+        prompt: Prompt? = null,
+        selectedResponseId: String? = null,
     ) {
+        requireShortFields(aiConfig, prompt?.instructionId, prompt?.instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
@@ -325,6 +329,11 @@ class GenerationOrchestrator(
         paygoCaps?.requireWithinCaps(customerId)
         conversationId?.takeIf { it.isNotBlank() }?.let { conversationService.requireRoomForTurn(it, customerId) }
     }
+
+    private fun requireShortFields(aiConfig: List<AIConfig>, instructionId: String?, instructionVersion: String?, selectedResponseId: String?) =
+        requestValidator.validateLengths(
+            aiConfig, "instructionId" to instructionId, "instructionVersion" to instructionVersion, "selectedResponseId" to selectedResponseId,
+        )
 
     /**
      * Validates an explicitly requested agent (graph): it must exist, not be
@@ -419,6 +428,7 @@ class GenerationOrchestrator(
         adminPanel: Boolean = false,
     ): List<Message> {
 
+        requireShortFields(aiConfig, instructionId, instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
@@ -735,6 +745,7 @@ class GenerationOrchestrator(
                 GenerationMessage.GENERATION_TEST_RUN_IN_CONVERSATION,
             )
         }
+        requireShortFields(aiConfig, instructionId, instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)

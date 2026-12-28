@@ -92,7 +92,7 @@ class EnginePathRoutesTest {
             )
         } returns GenerationOrchestrator.StreamExecutionResult("CONV-K", "MSG-K", flowOf("from kotlin"), "RESP-K")
         coEvery { orchestrator.cancelGeneration(any(), any()) } returns false
-        coEvery { orchestrator.validateCallerInput(any(), any(), any(), any(), any(), any(), any(), any()) } returns Unit
+        coEvery { orchestrator.validateCallerInput(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns Unit
     }
 
     /** [session]: the caller is a signed-in session of [caller]'s, as the Mac app is; else a developer key of theirs. */
@@ -147,7 +147,7 @@ class EnginePathRoutesTest {
 
     @Test
     fun `a turn the checks refuse never reaches the engine, on either route`() = testApplication {
-        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-FULL") } throws ConversationRefusedException.full()
+        coEvery { orchestrator.validateCallerInput(customer, any(), any(), any(), any(), any(), any(), "CONV-FULL", any(), any()) } throws ConversationRefusedException.full()
         app(onEngine)
         application { configureRequestErrors() }
         val full = requestJson.replace("\"conversationId\":null", "\"conversationId\":\"CONV-FULL\"")
