@@ -14,8 +14,11 @@ export interface OlderTurnsContextValue {
     isLoading: boolean
     /** The page before couldn't be loaded, after the quiet retries. */
     hasFailed: boolean
-    /** Loads the page before the loaded turns. One at a time: a call while one loads does nothing. */
-    loadOlderTurns: () => Promise<void>
+    /**
+     * Loads the page before the loaded turns. One at a time: a call while one loads does nothing.
+     * A page that is there waits for `whenAtRest` before it comes on screen.
+     */
+    loadOlderTurns: (whenAtRest?: () => Promise<void>) => Promise<void>
     /** The turn to load back to and show; null when none is asked for. */
     soughtTurn: SoughtTurn | null
     seekTurn: (turn: SoughtTurn | null) => void
@@ -120,7 +123,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
         setOutline(null)
     }, [])
 
-    const loadOlderTurns = useCallback(async () => {
+    const loadOlderTurns = useCallback(async (whenAtRest?: () => Promise<void>) => {
         const chat = chatRef.current
         if (!chat.older || chat.isLoading) return
         const isOnScreen = () => chatRef.current === chat
@@ -129,6 +132,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
         setFailed(false)
         try {
             const page = await ownerRef.current.fetchPage(chat.conversationId, chat.older.cursor)
+            await whenAtRest?.()
             if (!isOnScreen()) return
             ownerRef.current.prepend(page.blocks)
             chat.older = page.older

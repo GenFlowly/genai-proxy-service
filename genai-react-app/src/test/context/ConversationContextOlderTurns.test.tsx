@@ -179,6 +179,25 @@ describe('loading the page before', () => {
         expect(mockGet).toHaveBeenCalledTimes(3)
     })
 
+    test('a page that is there waits until the view rests, and is dropped when the chat is left meanwhile', async () => {
+        const rest = later<void>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(page(26, 50))
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { void result.current.older.loadOlderTurns(() => rest.promise) })
+        expect(numbers(result)[0]).toBe('51')
+        expect(result.current.older.isLoading).toBe(true)
+        await act(async () => rest.resolve())
+        expect(numbers(result)[0]).toBe('26')
+
+        const other = later<void>()
+        mockGet.mockResolvedValueOnce(page(1, 25)).mockResolvedValueOnce(page(1, 2, { conversationId: 'c2' }))
+        await act(async () => { void result.current.older.loadOlderTurns(() => other.promise) })
+        await open(result, 'c2')
+        await act(async () => other.resolve())
+        expect(numbers(result)).toEqual(['1', '2'])
+    })
+
     test('it touches nothing else of the chat', async () => {
         mockGet.mockResolvedValueOnce(page(51, 75))
             .mockResolvedValueOnce(page(26, 50, { title: 'Other', role: 'VIEW', instructionId: 'I-9', space: 'build' }))

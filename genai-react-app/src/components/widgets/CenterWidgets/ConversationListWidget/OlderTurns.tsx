@@ -5,6 +5,7 @@ import { useConversation } from '../../../../context/ConversationContext'
 import { findTurn, SoughtTurn, useOlderTurns } from '../../../../context/OlderTurnsContext'
 import { ConversationTurn } from '../../../../models/conversation.models'
 import { useKeptView } from './useKeptView'
+import { useScrollRest } from './useScrollRest'
 import styles from './OlderTurns.module.scss'
 
 /** How far above the view the start of the loaded turns may be when the page before is asked for: two views. */
@@ -27,6 +28,9 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
     }, [soughtTurn, seekTurn])
     const { isSettled, showTurn, holdTurn } = useKeptView(rowRef, isPaged, `${opening} ${revealMessageId ?? ''}`, forget)
 
+    const whenAtRest = useScrollRest(rowRef, isPaged)
+    const loadPage = useCallback(() => loadOlderTurns(whenAtRest), [loadOlderTurns, whenAtRest])
+
     // The turn that needed loading: the way to it is too long to scroll
     const loadedForRef = useRef<SoughtTurn | null>(null)
     useEffect(() => {
@@ -39,9 +43,9 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
             seekTurn(null)
         } else if (!isLoading && !hasFailed) {
             loadedForRef.current = soughtTurn
-            loadOlderTurns()
+            loadPage()
         }
-    }, [soughtTurn, conversationBlockList, older, isLoading, hasFailed, loadOlderTurns, showTurn, seekTurn])
+    }, [soughtTurn, conversationBlockList, older, isLoading, hasFailed, loadPage, showTurn, seekTurn])
 
     // The library scrolls to a turn just sent; a server's turn has its prompt's id, one sent here doesn't
     const sentBlockId = conversationBlockList
@@ -55,11 +59,11 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
         const row = rowRef.current
         if (!row || !older || isLoading || hasFailed || !isSettled || soughtTurn) return undefined
         const observer = new IntersectionObserver(entries => {
-            if (entries[entries.length - 1]?.isIntersecting) loadOlderTurns()
+            if (entries[entries.length - 1]?.isIntersecting) loadPage()
         }, { root: row.closest('[data-testid="center-section-scroll"]'), rootMargin: LOAD_AHEAD })
         observer.observe(row)
         return () => observer.disconnect()
-    }, [older, isLoading, hasFailed, isSettled, soughtTurn, loadOlderTurns])
+    }, [older, isLoading, hasFailed, isSettled, soughtTurn, loadPage])
 
     if (!isPaged) return null
     return (
@@ -78,7 +82,7 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
                         variant="secondary"
                         size="sm"
                         label={t('conversation.openFailure.retry')}
-                        onClick={loadOlderTurns}
+                        onClick={loadPage}
                         data-testid="older-turns-retry"
                     />
                 </>

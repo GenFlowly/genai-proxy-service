@@ -2,6 +2,7 @@ import React from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import OlderTurns from '../../../../../components/widgets/CenterWidgets/ConversationListWidget/OlderTurns'
 import { LANDING_MS } from '../../../../../components/widgets/CenterWidgets/ConversationListWidget/useKeptView'
+import { REST_MS } from '../../../../../components/widgets/CenterWidgets/ConversationListWidget/useScrollRest'
 import { OlderTurnsContext, OlderTurnsContextValue } from '../../../../../context/OlderTurnsContext'
 import { ConversationTurn } from '../../../../../models/conversation.models'
 
@@ -170,6 +171,25 @@ describe('asking for the page before', () => {
         expect(loadOlderTurns).not.toHaveBeenCalled()
         watched[0].fire(true)
         expect(loadOlderTurns).toHaveBeenCalledTimes(1)
+    })
+
+    test('a page asked for during a fling waits for its end', async () => {
+        Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 })
+        try {
+            show()
+            landingOver()
+            fireEvent.scroll(scroller())
+            watched[0].fire(true)
+            const [whenAtRest] = loadOlderTurns.mock.calls[0]
+            const comesOnScreen = jest.fn()
+            whenAtRest().then(comesOnScreen)
+            await act(async () => undefined)
+            expect(comesOnScreen).not.toHaveBeenCalled()
+            await act(async () => { jest.advanceTimersByTime(REST_MS) })
+            expect(comesOnScreen).toHaveBeenCalled()
+        } finally {
+            Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 0 })
+        }
     })
 
     test('a person who scrolls at once does not wait for the opening', () => {
