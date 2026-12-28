@@ -15,6 +15,7 @@ import com.genflowly.config.ConversationLimits
 import com.genflowly.config.ConversationReads
 import com.genflowly.config.configureRequestErrors
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Conversation
@@ -32,7 +33,9 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PendingRun
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
+import com.genflowly.repository.RecentMessage
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.HeapWeight
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -57,6 +60,7 @@ import kotlin.random.Random
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -67,11 +71,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest
 import software.amazon.awssdk.services.dynamodb.model.DescribeTableResponse
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GlobalSecondaryIndexDescription
 import software.amazon.awssdk.services.dynamodb.model.IndexStatus
 import software.amazon.awssdk.services.dynamodb.model.PutRequest
@@ -492,6 +499,56 @@ class ConversationPagesTest {
         serve(Instance(seeing(IndexStatus.ACTIVE))) { assertEquals(prompts(0..59), joined(walk()).map { it.promptMessageId }) }
     }
 
+    /** A client whose index works as DescribeTable says, but whose queries of it fail with [code] from the [from]th on. */
+    private fun failingIndex(code: String, from: Int = 1): DynamoDbClient = spyk(ddb).also { client ->
+        var asked = 0
+        every { client.query(any<QueryRequest>()) } answers {
+            val request = firstArg<QueryRequest>()
+            if (request.indexName() != MESSAGE_SEQUENCE_GSI_KEY) return@answers ddb.query(request)
+            if (++asked >= from) throw DynamoDbException.builder().message(code).awsErrorDetails(AwsErrorDetails.builder().errorCode(code).build()).build()
+            // More pages than one.
+            ddb.query(request.toBuilder().limit(10).build())
+        }
+    }
+
+    @Test
+    fun `while the index can't be queried the chat comes from the table, and a long one is asked for again later`() {
+        runBlocking { plainChat(60); plainChat(30, "long", size = 200_000) }
+        val limits = ConversationLimits(readHeapBytes = 11 * mib)
+        for (code in listOf("ThrottlingException", "InternalServerError")) {
+            serve(Instance(failingIndex(code), limits)) {
+                assertEquals(prompts(0..59), joined(walk()).map { it.promptMessageId }, code)
+                assertEquals(prompts(0..59), get(view = "outline").outline.map { it.promptMessageId }, code)
+                assertEquals(503 to "SERVER_BUSY", get(conversationId = "long", limit = 50).refusal, "$code: it isn't too long")
+            }
+            // What was read before it is passed on already.
+            serve(Instance(failingIndex(code, from = 3), limits)) { assertEquals(503 to "SERVER_BUSY", get(limit = 50).refusal, code) }
+        }
+        val service = Instance(failingIndex("ThrottlingException"), limits).service
+        runBlocking {
+            service.addMessageInConversation(message("new", "user", "And now?", "$chat-r59"))
+            assertEquals("new", service.getLatestMessageId(chat, ada))
+            assertEquals(503, assertFailsWith<ConversationRefusedException> { service.getLatestMessageId("long", ada) }.status.value)
+        }
+    }
+
+    @Test
+    fun `the row, and the table while there is no index, are read as they are now`() {
+        runBlocking { plainChat(3) }
+        val asked = mutableListOf<Pair<String, Boolean?>>()
+        val watching = seeing(null)
+        every { watching.getItem(any<GetItemRequest>()) } answers { firstArg<GetItemRequest>().let { asked += it.tableName() + it.projectionExpression() to it.consistentRead(); ddb.getItem(it) } }
+        every { watching.query(any<QueryRequest>()) } answers { firstArg<QueryRequest>().let { if (it.tableName() == MESSAGE_TABLE) asked += it.projectionExpression() to it.consistentRead(); ddb.query(it) } }
+        val conversations = Instance(watching).conversations
+        runBlocking {
+            conversations.getConversationHead(ada, chat)
+            conversations.messageHeads(chat, usageOf = ada).toList()
+            conversations.getNewestMessages(chat, emptyList())
+        }
+        assertEquals(3, asked.size)
+        assertEquals(setOf<Boolean?>(true), asked.map { it.second }.toSet(), "$asked")
+    }
+
     @Test
     fun `without the index a chat past today's limit is refused, never cut without a word`() {
         runBlocking { plainChat(30, size = 200_000) }
@@ -557,23 +614,49 @@ class ConversationPagesTest {
         val instance = Instance()
         repeat(70) { i -> instance.service.addMessageInConversation(message("m%02d".format(i), if (i % 2 == 0) "user" else "assistant", "text $i")) }
         val named = instance.conversations.getConversationHead(ada, chat).recentMessageIds
-        assertTrue(named.size in 16..32, "${named.size}")
-        assertTrue(named.containsAll((54..69).map { "m%02d".format(it) }))
+        assertTrue(named.containsAll((54..69).map { "m%02d".format(it) }), "$named")
+
+        // An hour later.
+        fun renamed(entries: List<String>) = ddb.updateItem { u ->
+            u.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to s(ada), "conversationId" to s(chat)))
+                .updateExpression("SET recentMessages = :r").expressionAttributeValues(mapOf(":r" to AttributeValue.fromSs(entries)))
+        }
+        val hourAgo = System.currentTimeMillis() - 3_600_000
+        renamed((0..69).map { RecentMessage(hourAgo + it, "m%02d".format(it)).encode() })
+        instance.service.addMessageInConversation(message("m70", "user", "text 70"))
+        assertEquals((55..70).map { "m%02d".format(it) }, instance.conversations.getConversationHead(ada, chat).recentMessageIds.sorted())
+    }
+
+    @Test
+    fun `a row drops the names that are old, those it can't read, and never holds more than 200`() {
+        val now = 1_766_800_000_000
+        fun names(count: Int, age: Long) = List(count) { RecentMessage(now - age - it, "$age-$it").encode() }
+        fun left(entries: List<String>) = (entries - RecentMessage.surplus(entries, now).toSet()).map { RecentMessage.decode(it)?.messageId }
+        assertEquals(32, left(names(32, 60_000)).size)
+        assertEquals((0..15).map { "60000-$it" }, left(names(33, 60_000)))
+        assertEquals((0..19).map { "0-$it" }, left(names(20, 0) + names(30, 60_000)))
+        assertEquals((0..9).map { "0-$it" } + (0..5).map { "60000-$it" }, left(names(10, 0) + names(30, 60_000) + "nonsense"))
+        assertEquals((0..199).map { "0-$it" }, left(names(500, 0)))
     }
 
     @Test
     fun `what a Mac pushed is on the newest page before the index lists it`() {
         runBlocking { plainChat(2) }
-        val lagging = Instance(seeing(IndexStatus.ACTIVE, hides = { row -> !row.getValue("messageId").s().startsWith(chat) }))
+        // The index lists each only some seconds after it was saved.
+        val savedAt = mutableMapOf<String, Long>()
+        val lagging = Instance(seeing(IndexStatus.ACTIVE, hides = { row -> savedAt[row.getValue("messageId").s()]?.let { System.currentTimeMillis() - it < 9_000 } ?: false }))
         serve(lagging) {
             suspend fun push(numbers: IntRange) = numbers.forEach { i ->
+                savedAt["m$i"] = System.currentTimeMillis()
                 val sent = message("m$i", if (i % 2 == 0) "user" else "assistant", "text $i", if (i == 4) "$chat-r1" else "m${i - 1}").copy(sequence = i)
                 assertTrue(lagging.conversations.insertSyncedMessage(ada, sent, Space.CHAT))
             }
             push(4..7)
             assertEquals(listOf<String?>("m4", "m6"), promptIds(get(limit = 4).chat))
             push(8..60)
-            assertTrue(lagging.conversations.getConversationHead(ada, chat).recentMessageIds.let { it.size in 16..32 && "m60" in it && "m4" !in it }, "and the row stays small")
+            val all = joined(walk())
+            assertEquals(prompts(0..1) + (4..60 step 2).map { "m$it" }, all.map { it.promptMessageId }, "all of a burst")
+            assertEquals((5..59 step 2).map { "m$it" }, all.drop(2).flatMap { turn -> turn.responses!!.map { it.messageId } })
         }
     }
 
@@ -588,6 +671,15 @@ class ConversationPagesTest {
         }))
         val fork = lagging.management.forkConversation(chat, "$chat-r19", ada).conversationId
         serve(lagging) { assertEquals(20, joined(walk(conversationId = fork)).size) }
+    }
+
+    @Test
+    fun `a fork that was made is answered even when nobody can say what the index lists of it`() = runBlocking<Unit> {
+        plainChat(3)
+        val broken = seeing(IndexStatus.ACTIVE)
+        every { broken.query(match<QueryRequest> { r -> r.tableName() == MESSAGE_TABLE && r.expressionAttributeValues()[":cid"]?.s() != chat }) } throws IllegalStateException("no connection")
+        val fork = Instance(broken).management.forkConversation(chat, "$chat-r2", ada).conversationId
+        serve { assertEquals(3, joined(walk(conversationId = fork)).size) }
     }
 
     // ─── Who may read ─────────────────────────────────────────────────────────
@@ -735,7 +827,123 @@ class ConversationPagesTest {
         }
     }
 
+    // ─── Copies of a prompt ───────────────────────────────────────────────────
+
+    /** [turns] turns as an old app left them: the prompt once more for each of the other vendors, each copy in answer to the one before, and a reply to each. */
+    private suspend fun chatOfCopies(turns: Int, copies: Int, size: Int = 20) {
+        conversation()
+        var sequence = 0
+        var last: String? = null
+        store((0 until turns).flatMap { t ->
+            (0..copies).flatMap { c ->
+                val prompt = row("p$t-$c", "user", sequence++, "question $t ".padEnd(size, '.'), previous = if (c == 0) last else "p$t-${c - 1}")
+                val reply = row("r$t-$c", "assistant", sequence++, "answer $t from $c", previous = "p$t-$c")
+                last = "r$t-$c"
+                listOf(prompt, reply)
+            }
+        })
+    }
+
+    /** Counts what the message table is asked for; what a read of the whole chat took is multiplied by [cost], and [hidden] isn't in it. */
+    private inner class Counting(cost: Double = 1.0, hidden: String? = null) {
+        var byId = 0
+        var passes = 0
+        val client: DynamoDbClient = spyk(ddb).also { client ->
+            every { client.batchGetItem(any<BatchGetItemRequest>()) } answers { byId++; ddb.batchGetItem(firstArg<BatchGetItemRequest>()) }
+            every { client.query(any<QueryRequest>()) } answers {
+                val request = firstArg<QueryRequest>()
+                if (request.tableName() != MESSAGE_TABLE || request.indexName() != null) return@answers ddb.query(request)
+                passes++
+                // A page at a time, so an end can come between two.
+                val page = ddb.query(request.toBuilder().limit(200).build())
+                page.toBuilder().items(page.items().filterNot { it["messageId"]?.s() == hidden })
+                    .consumedCapacity(page.consumedCapacity().toBuilder().capacityUnits(page.consumedCapacity().capacityUnits() * cost).build()).build()
+            }
+        }
+    }
+
+    @Test
+    fun `a chat with a copy of every prompt per vendor is read through once for them, not asked for ten at a time`() {
+        runBlocking { chatOfCopies(turns = 120, copies = 3) }
+        // The newest copy is too new for the replica that is read through.
+        val counting = Counting(hidden = "p119-3")
+        serve(Instance(counting.client)) {
+            val page = get(limit = 50)
+            assertEquals((114..119).map { "p$it-0" }, promptIds(page.chat))
+            assertEquals(List(6) { 4 }, page.chat.promptAndResponseList.map { it.responses!!.size })
+            assertEquals(114, page.chat.older!!.turns)
+            assertTrue(counting.byId <= 10 && counting.passes <= 6, "${counting.byId} requests by id, ${counting.passes} pages read through")
+        }
+        serve { assertEquals((0..119).map { "p$it-0" }, joined(walk()).map { it.promptMessageId }) }
+    }
+
+    @Test
+    fun `reading through for copies ends, and the prompts it didn't reach count as different ones`() {
+        runBlocking { chatOfCopies(turns = 120, copies = 3) }
+        val dear = Counting(cost = 1_000.0)
+        serve(Instance(dear.client)) {
+            val turns = get(view = "outline").outline
+            assertTrue(turns.size in 200..470, "${turns.size} turns of 480 prompts")
+            assertEquals(480, turns.sumOf { it.responseMessageIds.size })
+        }
+        assertTrue(dear.passes <= 6, "${dear.passes} pages read through, of 5 for each of two whole passes")
+    }
+
+    @Test
+    fun `no more than 8 MB of prompts are compared`() {
+        // 21 of these are 8 MB.
+        runBlocking { conversation(); store((0 until 24).map { row("p%02d".format(it), "user", it, "x".repeat(390_000), previous = if (it == 0) null else "p%02d".format(it - 1)) }) }
+        serve { assertEquals(listOf("p00", "p21", "p22", "p23"), get(view = "outline").outline.map { it.promptMessageId }) }
+    }
+
+    // ─── What a read may hold ─────────────────────────────────────────────────
+
+    @Test
+    fun `everything an outline and a page's map keep is counted, however small each is`() {
+        val turns = 1_500
+        runBlocking { plainChat(turns, size = PREVIEW) }
+        val heads = runBlocking { Instance().conversations.messageHeads(chat, usageOf = ada).toList() }.sumOf { HeapWeight.ofHead(it) }
+        val outline = turns * (HeapWeight.ofOutlineTurn(1) + HeapWeight.ofText("x".repeat(PREVIEW), parsed = false))
+        serve(Instance(limits = ConversationLimits(readHeapBytes = heads + outline))) { assertEquals(turns, get(view = "outline").outline.size) }
+        // Any of the three left out would leave room.
+        serve(Instance(limits = ConversationLimits(readHeapBytes = heads + outline - 1))) { assertEquals(413 to "CONVERSATION_TOO_LARGE", get(view = "outline").refusal) }
+        serve(Instance(limits = ConversationLimits(readHeapBytes = heads - 1))) { assertEquals(413 to "CONVERSATION_TOO_LARGE", get(limit = 1).refusal) }
+    }
+
+    @Test
+    fun `what a read by id doesn't bring is asked for again, one by one`() {
+        runBlocking { plainChat(20) }
+        val missing = spyk(ddb)
+        every { missing.batchGetItem(any<BatchGetItemRequest>()) } answers {
+            val answer = ddb.batchGetItem(firstArg<BatchGetItemRequest>())
+            answer.toBuilder().responses(answer.responses().mapValues { it.value.drop(1) }).build()
+        }
+        serve(Instance(missing)) {
+            val pages = joined(walk { 10 })
+            assertEquals(prompts(0..19), pages.map { it.promptMessageId })
+            assertEquals((0..19).map { listOf("$chat-r$it") }, pages.map { turn -> turn.responses!!.map { it.messageId } })
+        }
+    }
+
     // ─── The outline ──────────────────────────────────────────────────────────
+
+    @Test
+    fun `a prompt without its app or its text is a turn on its page as in the outline`() {
+        runBlocking {
+            conversation()
+            store(listOf(
+                row("p0", "user", 0, "first"), row("r0", "assistant", 1, "one", previous = "p0"),
+                row("p1", "user", 2, "no app", previous = "r0") - "client", row("r1", "assistant", 3, "two", previous = "p1") - "client",
+                row("p2", "user", 4, "", previous = "r1") - "text", row("r2", "assistant", 5, "three", previous = "p2"),
+            ))
+        }
+        serve {
+            val turns = get(view = "outline").outline
+            assertEquals(listOf("p0" to listOf("r0"), "p1" to listOf("r1"), "p2" to listOf("r2")), turns.map { it.promptMessageId to it.responseMessageIds })
+            assertEquals(turns.map { it.promptMessageId }, joined(walk()).map { it.promptMessageId })
+            assertEquals(turns.map { it.promptMessageId }, promptIds(get().chat))
+        }
+    }
 
     @Test
     fun `the outline has the start of every prompt, and never half a character`() {
@@ -794,5 +1002,7 @@ class ConversationPagesTest {
 
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
+        /** A prompt that is its own preview. */
+        const val PREVIEW = 100
     }
 }

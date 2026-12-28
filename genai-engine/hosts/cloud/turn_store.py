@@ -18,6 +18,8 @@ _CATALOG_TTL_SEC = 300.0
 _RECENT_DELIM = "\x1f"
 _RECENT_KEPT = 16
 _RECENT_MOST = 32
+_RECENT_YOUNG_MS = 10_000
+_RECENT_MOST_YOUNG = 200
 _RATE_FIELDS = {
     "input": "inputCostPerMTok", "output": "outputCostPerMTok", "cache_read": "cacheReadCostPerMTok",
     "cache_write": "cacheWriteCostPerMTok", "input_audio": "inputAudioCostPerMTok",
@@ -38,8 +40,9 @@ def _dynamo(value):
     return value
 
 
-def _surplus(entries) -> set:
-    """The recentMessages to drop so the newest stay; none while there are few."""
+def _surplus(entries, now_ms: int) -> set:
+    """The recentMessages to drop so the newest stay, and those the proxy's
+    message index may not list yet; none while there are few."""
     if len(entries) <= _RECENT_MOST:
         return set()
 
@@ -47,7 +50,9 @@ def _surplus(entries) -> set:
         at = entry.partition(_RECENT_DELIM)[0]
         return int(at) if at.isdecimal() else 0
 
-    return set(sorted(entries, key=saved_at, reverse=True)[_RECENT_KEPT:])
+    newest_first = sorted(entries, key=saved_at, reverse=True)
+    old = {e for e in newest_first[_RECENT_KEPT:] if saved_at(e) < now_ms - _RECENT_YOUNG_MS}
+    return old | set(newest_first[_RECENT_MOST_YOUNG:])
 
 
 def _plain(value):
@@ -112,9 +117,10 @@ class DynamoTurnStore:
         """Names the message on its conversation's row: the proxy opens a chat
         from an index that lists a message only some moments after it is saved."""
         names = {"#rm": "recentMessages"}
-        entry = f"{int(time.time() * 1000)}{_RECENT_DELIM}{message_id}"
+        now_ms = int(time.time() * 1000)
+        entry = f"{now_ms}{_RECENT_DELIM}{message_id}"
         row = self._update(account_id, conversation_id, "ADD #rm :e", names, {":e": {entry}})
-        old = _surplus(row.get("recentMessages") or ())
+        old = _surplus(row.get("recentMessages") or (), now_ms)
         if old:
             self._update(account_id, conversation_id, "DELETE #rm :e", names, {":e": old})
 

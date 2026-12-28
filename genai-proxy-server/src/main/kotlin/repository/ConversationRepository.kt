@@ -36,6 +36,7 @@ import com.genflowly.utils.redactedForLog
 import java.time.Instant
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -1400,17 +1401,25 @@ class ConversationRepository(
 
     /**
      * Returns once the message index lists all [count] messages of a conversation whose copies were just written, so its first
-     * opening shows them; gives up after [LISTED_WITHIN]. Nothing to wait for while the index isn't read.
+     * opening shows them; gives up after [LISTED_WITHIN] or when the index can't be read, since the copies are there either way. Nothing to
+     * wait for while the index isn't read.
      */
     suspend fun awaitListed(conversationId: String, count: Int) {
         if (!sequenceIndex.isFilled()) return
-        val listed = withTimeoutOrNull(LISTED_WITHIN) {
-            var pause = 20.milliseconds
-            while (messageHeads(conversationId, usageOf = "").count() < count) {
-                delay(pause)
-                pause = (pause * 2).coerceAtMost(500.milliseconds)
+        val listed = try {
+            withTimeoutOrNull(LISTED_WITHIN) {
+                var pause = 20.milliseconds
+                while (messageHeads(conversationId, usageOf = "").count() < count) {
+                    delay(pause)
+                    pause = (pause * 2).coerceAtMost(500.milliseconds)
+                }
+                true
             }
-            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Could not ask what the message index lists of conversation $conversationId", e.redactedForLog())
+            null
         }
         if (listed == null) {
             Metrics.count("conversation_index_lag_total")
@@ -1773,9 +1782,10 @@ class ConversationRepository(
     }
 
     private fun itemToMessage(item: Map<String, AttributeValue>): Message? {
-        val text = item["text"]?.s() ?: return null
+        // The message index has neither: were a row without one no message, its turn would be in the outline and on no page.
+        val text = item["text"]?.s().orEmpty()
+        val client = item["client"]?.s().orEmpty()
         val sequenceStr = item["sequence"]?.n() ?: return null
-        val client = item["client"]?.s() ?: return null
         val role = item["role"]?.s() ?: return null
         val customerId = item["customerId"]?.s() ?: return null
         val systemPrompt = item["systemPrompt"]?.s() ?: return null

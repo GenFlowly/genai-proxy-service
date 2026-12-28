@@ -36,18 +36,31 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.assertEqual(call["ConditionExpression"], "attribute_exists(#cid)")
 
     def test_the_row_keeps_only_the_newest_messages_once_it_names_many(self):
-        named = {f"{at}\x1fm{at}" for at in range(100, 133)}
+        now = 1766800000000
+        named = {f"{now - 60_000 + at}\x1fm{at}" for at in range(33)}
         update = self.store._conversations().update_item
         update.return_value = {"Attributes": {"recentMessages": named}}
-        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+        with patch.object(turn_store.time, "time", return_value=now / 1000):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
         dropped = update.call_args.kwargs
         self.assertEqual(dropped["UpdateExpression"], "DELETE #rm :e")
-        self.assertEqual(named - dropped["ExpressionAttributeValues"][":e"], {f"{at}\x1fm{at}" for at in range(117, 133)})
+        self.assertEqual(named - dropped["ExpressionAttributeValues"][":e"], {f"{now - 60_000 + at}\x1fm{at}" for at in range(17, 33)})
 
         update.reset_mock()
         update.return_value = {"Attributes": {"recentMessages": set(list(named)[:32])}}
         self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
         update.assert_called_once()
+
+    def test_a_message_the_index_may_not_list_yet_stays_named_up_to_200(self):
+        now = 1766800000000
+
+        def left(young, old):
+            entries = {f"{now - at}\x1fy{at}" for at in range(young)} | {f"{now - 60_000 - at}\x1fo{at}" for at in range(old)}
+            return {e.partition("\x1f")[2] for e in entries - turn_store._surplus(entries, now)}
+
+        self.assertEqual(left(20, 30), {f"y{at}" for at in range(20)})
+        self.assertEqual(left(10, 30), {f"y{at}" for at in range(10)} | {f"o{at}" for at in range(6)})
+        self.assertEqual(left(500, 0), {f"y{at}" for at in range(200)})
 
     def test_a_message_that_cant_be_named_on_the_row_is_still_saved(self):
         self.store._conversations().update_item.side_effect = RuntimeError("throttled")

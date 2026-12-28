@@ -27,8 +27,9 @@ ENGINE_RUN_PREFIX = "eng_"
 # The run's id for the proxy, which cancels by it and never passes it on.
 RUN_ID_HEADER = "X-Engine-Run-Id"
 _CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
-# The proxy's constant of the same name.
+# The proxy's constants of the same names.
 MAX_TURN_FIELD_CHARS = 200
+MAX_TURN_MODELS = 50
 _store = None
 
 
@@ -131,6 +132,8 @@ async def generate_text(request: Request):
     configs = body.get("aiConfig") if isinstance(body.get("aiConfig"), list) else []
     if not configs:
         return _refused(400, "GENERATION_NO_AI_VENDOR")
+    if len(configs) > MAX_TURN_MODELS:
+        return JSONResponse(turns.TurnRefused(400, "GENERATION_TOO_MANY_MODELS", max=MAX_TURN_MODELS).body(), status_code=400)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
     results = []

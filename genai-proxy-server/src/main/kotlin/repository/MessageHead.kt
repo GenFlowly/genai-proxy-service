@@ -136,16 +136,20 @@ internal data class RecentMessage(val savedAtMs: Long, val messageId: String) {
         /** How many a row keeps when it drops the older ones, which it does once it names more than [MOST]. */
         const val KEPT = 16
         const val MOST = 32
+        /** The message index may not list a message this young: a burst of them all stay named, up to [MOST_YOUNG]. */
+        const val YOUNG_MS = 10_000L
+        const val MOST_YOUNG = 200
 
         fun decode(entry: String): RecentMessage? {
             val at = entry.substringBefore(DELIM, "").toLongOrNull() ?: return null
             return RecentMessage(at, entry.substringAfter(DELIM)).takeIf { it.messageId.isNotEmpty() }
         }
 
-        /** The entries to drop so the newest [KEPT] stay, and any that can't be read; none while there are at most [MOST]. */
-        fun surplus(entries: Collection<String>): List<String> {
+        /** The entries to drop at [nowMs] so the newest [KEPT] stay and the young ones, and any that can't be read; none while there are at most [MOST]. */
+        fun surplus(entries: Collection<String>, nowMs: Long = System.currentTimeMillis()): List<String> {
             if (entries.size <= MOST) return emptyList()
-            return entries.sortedByDescending { decode(it)?.savedAtMs ?: 0 }.drop(KEPT)
+            return entries.map { it to (decode(it)?.savedAtMs ?: 0) }.sortedByDescending { it.second }
+                .filterIndexed { place, (_, savedAt) -> place >= MOST_YOUNG || place >= KEPT && savedAt < nowMs - YOUNG_MS }.map { it.first }
         }
     }
 }

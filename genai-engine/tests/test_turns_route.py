@@ -51,6 +51,17 @@ class TurnsRouteTest(unittest.TestCase):
             client().post("/turns/generate-text-stream", json={**BODY, "selectedResponseId": longest}, headers={"X-Customer-Id": "cust-1"})
             start.assert_called_once()
 
+    def test_a_request_for_more_models_than_the_proxy_takes_is_refused_before_anything_is_saved(self):
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                patch.object(turns, "start", AsyncMock(side_effect=turns.TurnRefused(403, "STARTED"))) as start:
+            def ask(models):
+                return client().post("/turns/generate-text", json={**BODY, "aiConfig": [BODY["aiConfig"]] * models}, headers={"X-Customer-Id": "cust-1"})
+
+            response = ask(route.MAX_TURN_MODELS + 1)
+            self.assertEqual((response.status_code, response.json()), (400, {"code": "GENERATION_TOO_MANY_MODELS", "params": {"max": "50"}}))
+            start.assert_not_called()
+            self.assertEqual(ask(route.MAX_TURN_MODELS).json()["code"], "STARTED")
+
     def test_a_run_is_started_under_an_id_that_names_its_owner_and_streams_with_the_headers(self):
         started = turns.Turn("eng_cust-1_x", "cust-1", "conv", "m", "r", "OPENAI", "gpt-5.4-nano", "REACT_APP", None)
 
