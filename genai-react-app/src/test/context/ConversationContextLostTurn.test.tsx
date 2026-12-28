@@ -184,6 +184,29 @@ describe('a message whose answer never came (UA-851)', () => {
             expect(told()).toMatchObject({ conversationId: 'c1', messageId: 'u1', replaced: { messageId: 'r1', text: 'Hello back' }, sameWordsSentAt: [], siblingsAtWork: false });
         });
 
+        test('of a reply made again more than once: every version that the page has shown', async () => {
+            const versions = ['r1', 'r2'];
+            send.mockImplementation(async (...args: any[]) => {
+                const responseMessageId = versions.shift();
+                if (!responseMessageId) throw lost();
+                args[3]({ conversationId: 'c1', messageId: 'u1', responseMessageId });
+                args[2](`Answer ${responseMessageId}`);
+            });
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            await again();
+            await again();
+            expect(told()).toMatchObject({ messageId: 'u1', replaced: { messageId: 'r2', text: 'Answer r2' } });
+            expect(Array.from(told().shownMessageIds)).toEqual(expect.arrayContaining(['r1', 'r2']));
+            expect(card()).toMatchObject({ error: LOST });
+
+            await again();
+            expect(lookFor).toHaveBeenCalledTimes(2);
+            expect(told()).toMatchObject({ messageId: 'u1', replaced: { messageId: 'r2', text: 'Answer r2' } });
+            expect(Array.from(told().shownMessageIds)).toEqual(expect.arrayContaining(['r1', 'r2']));
+        });
+
         test('of a message tried again: when it first went out', async () => {
             send.mockRejectedValue(lost());
             lookFor.mockResolvedValue(null);

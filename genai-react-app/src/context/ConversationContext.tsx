@@ -190,6 +190,9 @@ async function fetchPersistedResponse(
     }
 }
 
+/** Whether the server has named no reply for a card yet: it still has the id that the page gave it. */
+const isUnnamed = (card: Message) => card.messageId.startsWith('resp-')
+
 /** The composer's own block, while its prompt isn't sent. */
 const composerBlocks = (blocks: ConversationBlock[]) =>
     blocks.slice(-1).filter(b => b.status === 'draft' && !b.isLoading && b.responseMessages.length === 0)
@@ -354,6 +357,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     // Counts what makes an opening answer still on its way out of date: a chat that came on
     // screen, a turn sent.
     const chatChangesRef = useRef(0)
+
+    // Every reply that the page has shown, also one that was made again since: the server keeps them all.
+    const shownRepliesRef = useRef(new Set<string>())
+    // The last reply that the server named on a card made again, by chat, turn and model.
+    const replacedRepliesRef = useRef(new Map<string, Message>())
 
     useEffect(() => {
         onPageRef.current = true
@@ -1113,7 +1121,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         }
 
         const timestamp = Date.now()
-        const shownMessageIds = new Set(conversationBlockList.flatMap(b => b.responseMessages.map(m => m.messageId)))
+        conversationBlockList.forEach(b => b.responseMessages.forEach(m => shownRepliesRef.current.add(m.messageId)))
+        const shownMessageIds = new Set(shownRepliesRef.current)
         const history = loadHistoryCache(customerId, space)
         const knownConversationIds = new Set(
             [...(history?.items ?? []), ...(history?.pinned ?? []), ...Object.values(history?.projectItems ?? {}).flat()]
@@ -1123,9 +1132,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         const sameWordsSentAt = conversationBlockList
             .filter(b => b.conversationBlockId !== id && b.prompt === promptToUse && sameFiles(attachmentIdsOf(b), attachmentIds) && !b.responseMessages.some(m => m.previousMessageId))
             .flatMap(b => b.sentAt ?? [])
-        const replaced = vendorToRegenerate
-            ? prep.conversationBlock.responseMessages.find(m => m.aiVendor === vendorToRegenerate)
-            : undefined
+        const cardMadeAgain = vendorToRegenerate && prep.conversationBlock.responseMessages.find(m => m.aiVendor === vendorToRegenerate)
+        const cardKey = `${conversationIdRef.current}-${id}-${vendorToRegenerate}`
+        if (cardMadeAgain && !isUnnamed(cardMadeAgain)) replacedRepliesRef.current.set(cardKey, cardMadeAgain)
+        const replaced = cardMadeAgain ? replacedRepliesRef.current.get(cardKey) ?? cardMadeAgain : undefined
 
         // Ensure we conditionally scope message injections (avoid overriding siblings)
         let initialResponseMessages: Message[] = []

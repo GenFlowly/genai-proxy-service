@@ -111,6 +111,15 @@ describe('findLostTurn', () => {
             expect(await look(again())).toBeNull()
         })
 
+        test('for the third time: the first answer, which the page shows no more, is not the new one', async () => {
+            const second = reply('r2', 'Better', AIVendor.OPENAI, { previousMessageId: 'u1' })
+            const thirdTime = again({ replaced: { messageId: 'r2', text: 'Better' }, shownMessageIds: new Set(['r1', 'r2']) })
+            chats.mockResolvedValue(chat('c1', [block('Go on', old(), second)]))
+            expect(await look(thirdTime)).toBeNull()
+            chats.mockResolvedValue(chat('c1', [block('Go on', old(), second, reply('r3', 'Best', AIVendor.OPENAI, { previousMessageId: 'u1' }))]))
+            expect(await look(thirdTime)).toMatchObject({ reply: { messageId: 'r3', text: 'Best' } })
+        })
+
         test('after a try that failed: the page showed only the failure', async () => {
             chats.mockResolvedValue(chat('c1', [block('Go on', running('r1', 'u1'))], [{ messageId: 'r1', runId: 'run-1' }]))
             const failed = { messageId: 'resp-1-regen', text: '' }

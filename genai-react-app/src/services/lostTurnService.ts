@@ -32,11 +32,11 @@ export interface LostTurn {
     sameWordsSentAt: readonly number[]
     /** The chats the page knew of when it was sent. */
     knownConversationIds: ReadonlySet<string>
-    /** The replies the page showed when it was sent. */
+    /** Every reply that the page had shown by then, earlier versions of one made again included. */
     shownMessageIds: ReadonlySet<string>
     /** The message it answers again, when the page knows its id. */
     messageId?: string
-    /** The reply it makes again. */
+    /** The reply it makes again: the last one that the server named, not a try that got no answer. */
     replaced?: Pick<Message, 'messageId' | 'text'>
     /** Whether the page is at work on other replies to the same message. */
     siblingsAtWork: boolean
