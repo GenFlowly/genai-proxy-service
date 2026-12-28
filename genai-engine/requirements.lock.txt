@@ -3643,9 +3643,9 @@ starlette==1.10.0 \
     #   mcp
     #   prometheus-fastapi-instrumentator
     #   sse-starlette
-svglib==2.3.2 \
-    --hash=sha256:625b62cf440ab57f5def42d5be47a0d6b73c02711ef86ab1545650a98ac1ad5f \
-    --hash=sha256:ac27ab2b72afe0136d83a1a51046a83268be0cdb915156efa090ee58e60b669e
+svglib==2.5.0 \
+    --hash=sha256:778a111c63100504c0b10381efdd999bf140cf96585c51714d407813ae1d54c5 \
+    --hash=sha256:d7c908f6c942ba0b60f494939a80a6f5db35d28f73dffcfbc4ecabc58a2c6394
     # via
     #   xhtml2pdf
 tenacity==9.1.4 \
