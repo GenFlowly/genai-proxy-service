@@ -258,12 +258,17 @@ export function useDraftAutosave<T>({
         }
     }, [removing, schedule])
 
-    /** Removes the draft as this page saved it last, and no other; whether there was one. */
-    const discardSaved = useCallback(async (): Promise<boolean> => {
+    /**
+     * Removes the draft of an item without a version, when it holds [empty] and is the one this page saved last; whether
+     * it did. The revision alone doesn't say so: the draft that follows a commit counts from 1 again.
+     */
+    const discardEmpty = useCallback(async (empty: T): Promise<boolean> => {
         const at = await flush()
-        const { type: kind, id: itemId, getToken: token } = latest.current
+        const { type: kind, id: itemId, getToken: token, same: equal } = latest.current
         if (!itemId || at == null) return false
         const auth = await token()
+        const { publishedVersion, snapshot } = await getDraft<T>(auth, kind, itemId)
+        if (publishedVersion > 0 || !snapshot || !equal(snapshot, empty)) return false
         await removing('discard', () => discardDraft(auth, kind, itemId, at))
         return true
     }, [flush, removing])
@@ -287,5 +292,5 @@ export function useDraftAutosave<T>({
         start()
     }, [start])
 
-    return { status, error, hasDraft, schedule, flush, reset, commit, discard, discardSaved, settleCommit, unsaved, rev }
+    return { status, error, hasDraft, schedule, flush, reset, commit, discard, discardEmpty, settleCommit, unsaved, rev }
 }

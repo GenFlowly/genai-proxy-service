@@ -13,7 +13,7 @@ import { ServerMessageError, serverMessageText } from '../../../utils/serverMess
 import { InstructionResponse } from '../../../models/instruction.models'
 import { sheetBlocks } from '../../utils/blockEditorSpy'
 import { clearEditor, editorView, selectInEditor, typeInEditor } from '../../utils/codeMirror'
-import { CITATIONS_TEXT, GPA, SHARED, VC, desktop, mockAuth, mockRefresh, part, renderAt, seedStore } from './instructionsPageHarness'
+import { CITATIONS_TEXT, GPA, SHARED, VC, desktop, keepDrafts, mockAuth, mockRefresh, part, renderAt, seedStore } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
 jest.mock('../../../context/AuthContext', () => ({ useAuth: jest.fn() }))
@@ -175,6 +175,7 @@ describe('a new instruction, from empty to committed', () => {
 })
 
 test('a new instruction emptied after its first save stays, and is saved again; left empty, it goes (UA-861)', async () => {
+    keepDrafts()
     const saves = () => (versioningService.saveDraft as jest.Mock).mock.calls.map(([, , id, req]) => [id, req.snapshot])
     renderAt('/instructions/new')
     await screen.findByTestId('instruction-sheet-title')

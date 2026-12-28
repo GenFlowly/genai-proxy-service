@@ -76,6 +76,42 @@ describe('an item without a version is emptied (UA-861)', () => {
         expect(onLeftEmpty).not.toHaveBeenCalled()
     })
 
+    describe('committed somewhere else meanwhile, where the next draft has reached the same revision: that stays', () => {
+        test.each([['with something in it', 'theirs, more'], ['emptied too', '']])('%s', async (_what, text) => {
+            const { server, page, onLeftEmpty } = await uncommitted()
+            await page.type('')
+            const { rev } = server.draft!
+            server.savedElsewhere(note('theirs'))
+            server.committedElsewhere()
+            server.savedElsewhere(note('theirs, more'))
+            server.savedElsewhere(note(text))
+            expect(server.draft?.rev).toBe(rev)
+            page.unmount()
+            await pass(OUTAGE)
+            expect(server.draft?.snapshot).toEqual(note(text))
+            expect(onLeftEmpty).not.toHaveBeenCalled()
+        })
+    })
+
+    test('saved empty somewhere else since: that window has it open, and it stays', async () => {
+        const { server, page, onLeftEmpty } = await uncommitted('')
+        server.savedElsewhere(NOTHING)
+        page.unmount()
+        await pass(OUTAGE)
+        expect(server.draft?.rev).toBe(2)
+        expect(onLeftEmpty).not.toHaveBeenCalled()
+    })
+
+    test('something else is in it at the revision that was empty here: it stays', async () => {
+        const { server, page, onLeftEmpty } = await uncommitted('')
+        server.discardedElsewhere()
+        server.make(note('theirs'))
+        page.unmount()
+        await pass(OUTAGE)
+        expect(server.draft?.snapshot).toEqual(note('theirs'))
+        expect(onLeftEmpty).not.toHaveBeenCalled()
+    })
+
     test('its draft could not be read, so the sheet is blank: left, it stays', async () => {
         const server = draftServer({ version: 0, snapshot: NOTHING, draft: { rev: 1, baseVersion: 0, snapshot: note('first') } })
         server.lose('read', 'call', 'call', 'call', 'call', 'call', 'call')

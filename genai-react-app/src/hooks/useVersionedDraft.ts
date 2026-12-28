@@ -233,7 +233,7 @@ export function useVersionedDraft<T>({
     const leaving = useRef<() => void>(() => { })
     leaving.current = () => {
         if (!id || !snapshot || publishedVersion > 0 || !same(snapshot, published)) return
-        autosave.discardSaved().then(gone => { if (gone) onLeftEmpty?.(id) }).catch(() => undefined)
+        autosave.discardEmpty(published).then(gone => { if (gone) onLeftEmpty?.(id) }).catch(() => undefined)
     }
     useEffect(() => () => leaving.current(), [])
 

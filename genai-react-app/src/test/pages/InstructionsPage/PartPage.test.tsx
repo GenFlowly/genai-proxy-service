@@ -15,7 +15,7 @@ import { PartFollowersResponse } from '../../../models/part.models'
 import { clearEditor, editorView, typeInEditor } from '../../utils/codeMirror'
 import { replaceInstructions } from '../../../stores/instructionsStore'
 import {
-    ALL, CITATIONS_TEXT, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, desktop, mockAuth, mockRefresh, part, phone, renderAt, seedStore,
+    ALL, CITATIONS_TEXT, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, desktop, keepDrafts, mockAuth, mockRefresh, part, phone, renderAt, seedStore,
 } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -357,6 +357,7 @@ describe('a new part', () => {
     })
 
     test('emptied after its first save, the part stays, and what is typed next is saved into it; left empty, it goes (UA-861)', async () => {
+        keepDrafts()
         const removed = jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 0, draft: null })
         const saves = () => (versioningService.saveDraft as jest.Mock).mock.calls.map(([, , id, req]) => [id, req.snapshot])
         renderAt('/instructions/parts/new')

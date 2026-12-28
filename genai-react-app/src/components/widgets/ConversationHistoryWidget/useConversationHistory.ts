@@ -65,10 +65,10 @@ const RECENTS = 'recents'
 const PINNED = 'pinned'
 const PROJECTS = 'projects'
 
-/** A project with its own pinned and recent conversations. */
 /** The project a chat is in; both null for none. */
 type ProjectPlace = Record<'projectId' | 'projectName', string | null>
 
+/** A project with its own pinned and recent conversations. */
 export interface ProjectBucket {
     id: string
     name: string
