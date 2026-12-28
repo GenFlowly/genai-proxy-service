@@ -66,8 +66,9 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     /**
      * Stores [job] unless one still to finish exists under its key; it replaces a finished one, so
      * whatever came back since is deleted too. One conditional write: of any requests at once, on
-     * any instance, one gets true and starts the job. Vectors an admin waived stay waived: the
-     * vector DB that held them is still gone.
+     * any instance, one gets true and starts the job. Vectors an admin waived of a conversation stay
+     * waived: it gets no new ones once it was deleted, and the vector DB that held them is still gone.
+     * A note can be saved again under its key, so its new vectors go like any other's.
      */
     suspend fun createOrRestart(job: PurgeJob, dueAt: Instant): Boolean = create(job, dueAt, restartFinished = true)
 
@@ -75,7 +76,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         val finished = if (restartFinished) row(job.jobKey) else null
         if (finished != null && finished[STATE]?.s() != STATE_DONE) return@withContext false
         val item = buildMap {
-            putAll(finished.orEmpty().filterKeys { it in WAIVER })
+            if (job.type == PurgeJobType.CONVERSATION) putAll(finished.orEmpty().filterKeys { it in WAIVER })
             put(JOB_KEY, s(job.jobKey))
             put(TYPE, s(job.type.name))
             put(DynamoDBConstants.CUSTOMER_ID_KEY, s(job.customerId))
