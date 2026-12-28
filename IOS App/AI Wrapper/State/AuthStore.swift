@@ -147,6 +147,9 @@ final class AuthStore: ObservableObject {
     /// The last session that the server ended. Not one that the person signed out of.
     private(set) var expiredSession: Int?
 
+    /// Whether the server ended `session`, and nobody has signed in since.
+    func hasExpired(_ session: Int) -> Bool { expiredSession == session && !isAuth0Authenticated }
+
     /// Signs out when `session`, which the server refused, is still the one that is there.
     func endSession(_ session: Int) {
         guard session == self.session else { return }

@@ -2599,18 +2599,6 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
-    @Test func signingOutReturnsToTheLandingPage() {
-        let router = AppRouter()
-        router.openWithL2Menu(.settings(.account))
-
-        router.showLanding()
-
-        #expect(router.route == .chat)
-        #expect(!router.hasEnteredPage)
-        #expect(router.isAppMenuOpen)
-        #expect(!router.isMobileMenuOpen)
-    }
-
     @Test func theL1MenuIsADrawerOverAPageAndTheWholeScreenSignedOut() {
         let router = AppRouter(signedIn: false)
         #expect(!router.l1MenuIsDrawer)
@@ -2618,9 +2606,6 @@ struct MenuFlowTests {
         router.openWithL2Menu(.chat)
         router.isAppMenuOpen = true
         #expect(router.l1MenuIsDrawer)
-
-        router.showLanding()
-        #expect(!router.l1MenuIsDrawer)
     }
 
     @Test func aTapBesideTheDrawerLeavesTheL2MenuUnderneathOpen() {

@@ -50,6 +50,20 @@ nonisolated enum AttachmentFiles {
         return file
     }
 
+    /// The same for the person signed in now, by the `link` that the server gives them. Nil once they have signed out: every
+    /// file of theirs is deleted by then, and this one too.
+    @MainActor static func download(
+        for auth: AuthStore, named name: String, session: URLSession = session, root: URL = root, link: (_ token: String) async throws -> URL
+    ) async throws -> URL? {
+        var file: URL?
+        guard let answer = await auth.ask({ file = try await download(try await link($0), named: name, session: session, root: root) }) else {
+            if let file { remove(file, root: root) }
+            return nil
+        }
+        try answer.get()
+        return file
+    }
+
     /// Deletes a downloaded file's folder.
     static func remove(_ file: URL, root: URL = root) {
         let folder = file.deletingLastPathComponent()

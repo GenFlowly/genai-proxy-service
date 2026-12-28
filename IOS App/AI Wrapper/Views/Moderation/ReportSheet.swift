@@ -227,9 +227,10 @@ struct ReportSheet: View {
     private func send() async {
         guard let reason = form.reason, let item = moderation.item else { return }
         phase = .sending
+        let details = form.trimmedDetails
+        guard let answer = await auth.ask({ try await ModerationService.report(token: $0, item: item, reason: reason, details: details) }) else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.report(token: token, item: item, reason: reason, details: form.trimmedDetails)
+            try answer.get()
             phase = .sent
         } catch {
             phase = .failed(error.changeFailure(L("moderation.report.failed")))

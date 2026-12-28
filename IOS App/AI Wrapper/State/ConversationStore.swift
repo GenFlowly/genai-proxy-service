@@ -1170,7 +1170,7 @@ final class ConversationStore: ObservableObject {
             // The end of a session wipes the device, what the person wrote included. A question that is asked again is in the
             // chat, and somebody who signed out knows it.
             auth.endSession(signIn)
-            if auth.expiredSession == signIn, !auth.isAuth0Authenticated {
+            if auth.hasExpired(signIn) {
                 toasts?.showToast(L(regenerateMessageId == nil ? "toasts.auth.sessionExpiredMessageLost" : "toasts.auth.sessionExpiredNotRegenerated"), duration: 8)
             }
         } catch {

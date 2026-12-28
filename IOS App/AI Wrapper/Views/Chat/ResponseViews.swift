@@ -989,10 +989,10 @@ struct AttachmentCard: View {
         Task {
             defer { isLoading = false }
             do {
-                let token = try await auth.getAccessTokenSilently()
-                let url = try await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId)
                 let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: fallbackName)
-                preview = try await AttachmentFiles.download(url, named: name)
+                preview = try await AttachmentFiles.download(for: auth, named: name) {
+                    try await AttachmentService.viewURL(token: $0, attachmentId: attachment.attachmentId)
+                }
             } catch {
                 failed = true
             }
@@ -1062,7 +1062,7 @@ struct ResolvedAttachmentThumbnails: View {
 
     private func open(_ attachment: AttachmentRef, from url: URL) async {
         let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: "image")
-        preview = try? await AttachmentFiles.download(url, named: name)
+        preview = try? await AttachmentFiles.download(for: auth, named: name) { _ in url }
     }
 
     /// `frame` is where the images are, from the top of the page.

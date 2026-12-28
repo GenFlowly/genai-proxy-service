@@ -61,12 +61,7 @@ struct AI_WrapperApp: App {
                     ai.configure(auth: auth)
                     history.configure(auth: auth, toasts: toasts)
                     memories.configure(auth: auth, history: history)
-                    auth.onLogout = { [ai, conversation, history, memories] in
-                        conversation.resetConversation()
-                        history.clear()
-                        memories.clear()
-                        ai.attach(customerId: nil)
-                    }
+                    auth.forgetOnLogout(ai: ai, conversation: conversation, history: history, memories: memories, toasts: toasts) { router = $0 }
                     ai.attach(customerId: auth.customerId)
                     #if DEBUG
                     applyDebugAgentPick()
