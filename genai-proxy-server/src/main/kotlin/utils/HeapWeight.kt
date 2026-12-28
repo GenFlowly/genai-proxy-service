@@ -60,8 +60,8 @@ object HeapWeight {
     fun ofHead(head: MessageHead): Long = MAP_ENTRY_BYTES + (head.usage?.shares?.size ?: 0) * BLOCK_BYTES +
         listOfNotNull(head.previousMessageId, head.instructionId, head.instructionVersion).sumOf { it.length.toLong() }
 
-    /** A turn of an outline while it is answered: its [replies]' ids and the start of its prompt. */
-    fun ofOutlineTurn(replies: Int, preview: String): Long = OUTLINE_TURN_BYTES + replies * VALUE_BYTES + ofText(preview, parsed = false)
+    /** A turn of an outline while it is answered, without the start of its prompt: the ids of it and its [replies]. */
+    fun ofOutlineTurn(replies: Int): Long = OUTLINE_TURN_BYTES + replies * VALUE_BYTES
 
     /** A thread a generation keeps while it runs: its texts, tool exchanges and what is left of its logs, and once the request they are sent in. */
     fun ofThread(messages: List<Message>): Long = messages.sumOf { message ->

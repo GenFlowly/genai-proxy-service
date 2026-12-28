@@ -39,6 +39,9 @@ import com.genflowly.utils.StoredJson
 import com.genflowly.utils.StoredTextScrub
 import java.security.MessageDigest
 import java.util.HexFormat
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import org.slf4j.LoggerFactory
 
 class ConversationAccessDeniedException(
@@ -77,7 +80,9 @@ private const val COMPARED_BYTES = 8L * 1024 * 1024
 private const val SMALLEST_ROW_BYTES = 512
 
 private const val PREVIEW_CHARS = 120
-/** What an outline may read for its previews, in bytes DynamoDB reads: every prompt of 10,000 turns at 4 KB, and room to spare. */
+/** The most prompts an outline reads by id, [READ_BATCH] a request. */
+const val PROMPTS_BY_ID = 200
+/** What an outline may read for its previews, in bytes DynamoDB reads. */
 private const val OUTLINE_READ_BYTES = 64L * 1024 * 1024
 
 private val webSourcesJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
@@ -367,23 +372,37 @@ class ConversationService(
         val head = conversationRepository.getConversationHead(reader.conversation.customerId, conversationId)
         return conversationRepository.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
             val map = mapOf(reader, head, room)
-            val previews = mutableMapOf<String, String>()
-            var readBytes = 0L
-            for (batch in map.turns.asReversed().chunked(READ_BATCH)) {
-                // The newest turns' prompts first: where the text is too much to read for one line each, the oldest go without.
-                val texts = if (readBytes < OUTLINE_READ_BYTES) conversationRepository.getTexts(conversationId, batch.map { it.prompt.messageId }) else null
-                readBytes += texts?.readBytes ?: 0
-                for (turn in batch) {
-                    val preview = startOf(texts?.byId?.get(turn.prompt.messageId).orEmpty())
-                    room.take(HeapWeight.ofOutlineTurn(turn.replies.size, preview))
-                    previews[turn.prompt.messageId] = preview
-                }
-            }
+            map.turns.forEach { room.take(HeapWeight.ofOutlineTurn(it.replies.size)) }
+            val previews = previewsOf(conversationId, map.turns, room)
             val senders = mutableMapOf<String, MessageSender>()
             ConversationOutlineResponse(map.turns.map { turn ->
-                OutlineTurn(turn.prompt.messageId, turn.replies.map { it.messageId }, previews.getValue(turn.prompt.messageId), senderOf(turn.prompt.author, reader, map, senders))
+                OutlineTurn(turn.prompt.messageId, turn.replies.map { it.messageId }, previews[turn.prompt.messageId].orEmpty(), senderOf(turn.prompt.author, reader, map, senders))
             })
         }
+    }
+
+    /**
+     * The start of each prompt of [turns], by its id. A few are read by id, the newest first; for more than [PROMPTS_BY_ID]
+     * the whole conversation is read through, which takes far fewer requests. Past [OUTLINE_READ_BYTES] the rest go without.
+     */
+    private suspend fun previewsOf(conversationId: String, turns: List<ChatTurn>, room: ConversationReads.Gathering): Map<String, String> {
+        val prompts = turns.map { it.prompt.messageId }
+        val previews = mutableMapOf<String, String>()
+        fun keep(texts: ConversationRepository.MessageTexts) = texts.byId.forEach { (id, text) ->
+            val preview = startOf(text)
+            room.take(HeapWeight.ofText(preview, parsed = false))
+            previews[id] = preview
+        }
+        val pages = if (prompts.size > PROMPTS_BY_ID) conversationRepository.promptTexts(conversationId)
+        else prompts.asReversed().chunked(READ_BATCH).asFlow().map { conversationRepository.getTexts(conversationId, it) }
+        var readBytes = 0L
+        pages.takeWhile { readBytes < OUTLINE_READ_BYTES }.collect { page ->
+            readBytes += page.readBytes
+            keep(page)
+        }
+        // Reading through is eventually consistent: a prompt sent a moment ago can be missing.
+        prompts.takeLast(READ_BATCH).filter { it !in previews }.ifEmpty { null }?.let { keep(conversationRepository.getTexts(conversationId, it)) }
+        return previews
     }
 
     /** The first [PREVIEW_CHARS] of [prompt], without half a character at the end. */

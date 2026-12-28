@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.count
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1285,8 +1286,24 @@ class ConversationRepository(
     /** The texts of [messageIds]; one that is gone is absent. The caller asks for as many as it has room for at 400 KB each. */
     suspend fun getTexts(conversationId: String, messageIds: List<String>): MessageTexts {
         val read = rowsById(conversationId, messageIds, listOf("messageId", "text"))
-        return MessageTexts(read.rows.mapNotNull { row -> (row["messageId"]?.s() ?: return@mapNotNull null) to (row["text"]?.s() ?: return@mapNotNull null) }.toMap(), read.readBytes)
+        return MessageTexts(textsOf(read.rows), read.readBytes)
     }
+
+    /** The texts of every prompt of the conversation, in no order: a Query on the table key that reads all of it, 1 MB a page, and brings the prompts only. */
+    fun promptTexts(conversationId: String): Flow<MessageTexts> = dynamoDbClient.queryPages(
+        QueryRequest.builder()
+            .tableName(MESSAGE_TABLE)
+            .keyConditionExpression("#conversationId = :cid")
+            .filterExpression("#role = :user")
+            .projectionExpression("#messageId, #text")
+            .expressionAttributeNames(listOf(CONVERSATION_ID_KEY, "role", "messageId", "text").associateBy { "#$it" })
+            .expressionAttributeValues(mapOf(":cid" to s(conversationId), ":user" to s(MessageHead.USER)))
+            .returnConsumedCapacity(ReturnConsumedCapacity.TOTAL)
+            .build()
+    ).map { page -> MessageTexts(textsOf(page.items()), ((page.consumedCapacity()?.capacityUnits() ?: 0.0) * EVENTUAL_READ_UNIT_BYTES).toLong()) }
+
+    private fun textsOf(rows: List<Map<String, AttributeValue>>): Map<String, String> =
+        rows.mapNotNull { row -> (row["messageId"]?.s() ?: return@mapNotNull null) to (row["text"]?.s() ?: return@mapNotNull null) }.toMap()
 
     private class RowsById(val rows: List<Map<String, AttributeValue>>, val readBytes: Long)
 

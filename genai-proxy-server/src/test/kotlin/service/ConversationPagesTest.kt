@@ -721,6 +721,39 @@ class ConversationPagesTest {
     }
 
     @Test
+    fun `an outline of many turns reads through the chat instead of asking for every prompt`() {
+        val turns = PROMPTS_BY_ID + 100
+        runBlocking { plainChat(turns) }
+        var asked = 0
+        val watching = spyk(ddb)
+        every { watching.batchGetItem(any<BatchGetItemRequest>()) } answers { asked++; ddb.batchGetItem(firstArg<BatchGetItemRequest>()) }
+        every { watching.query(any<QueryRequest>()) } answers {
+            val page = ddb.query(firstArg<QueryRequest>())
+            // The newest prompt is too new for the replica that is read through.
+            if (firstArg<QueryRequest>().let { it.tableName() != MESSAGE_TABLE || it.indexName() != null }) page
+            else page.toBuilder().items(page.items().filterNot { it["messageId"]?.s() == "$chat-p${turns - 1}" }).build()
+        }
+        serve(Instance(watching)) {
+            assertEquals((0 until turns).map { "question $it ".padEnd(20, '.') }, get(view = "outline").outline.map { it.preview })
+            assertEquals(1, asked, "for the newest prompt alone")
+        }
+    }
+
+    @Test
+    fun `an outline that has read enough leaves the oldest turns without a preview`() {
+        runBlocking { plainChat(30) }
+        val costly = spyk(ddb)
+        every { costly.batchGetItem(any<BatchGetItemRequest>()) } answers {
+            ddb.batchGetItem(firstArg<BatchGetItemRequest>()).toBuilder().consumedCapacity({ it.tableName(MESSAGE_TABLE).capacityUnits(10_000.0) }).build()
+        }
+        serve(Instance(costly)) {
+            val outline = get(view = "outline").outline
+            assertEquals(prompts(0..29), outline.map { it.promptMessageId })
+            assertEquals(List(20) { true } + List(10) { false }, outline.map { it.preview.isEmpty() })
+        }
+    }
+
+    @Test
     fun `a page's turn numbers count what the pages before it hold`() {
         runBlocking { plainChat(12) }
         serve {
