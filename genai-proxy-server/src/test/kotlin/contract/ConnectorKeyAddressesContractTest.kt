@@ -30,6 +30,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.mockk.coEvery
 import io.mockk.mockk
+import io.mockk.spyk
 import java.io.File
 import java.net.InetAddress
 import java.time.Instant
@@ -74,8 +75,8 @@ class ConnectorKeyAddressesContractTest {
     private val connectors = ConnectorsService(tools, json, http, "http://retrieval:5001", keyAddresses = addresses)
     private val customerTools = CustomerToolsService(tools, json, http, "http://retrieval:5001", keyAddresses = addresses)
 
-    private fun credentials(required: Boolean = false) = CustomerCredentialsService(
-        kms, keys, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
+    private fun credentials(required: Boolean = false, repository: CustomerCredentialsRepository = keys) = CustomerCredentialsService(
+        kms, repository, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
         mockk(relaxed = true), requireKeyAddresses = required, keyAddresses = addresses,
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
     )
@@ -100,6 +101,21 @@ class ConnectorKeyAddressesContractTest {
 
     private suspend fun storeTyped(vararg to: String, name: String = "CRM", value: String = "typed", required: Boolean = false) =
         credentials(required).storeToolCredentials(ME, name, "api_key", mapOf("token" to value), addresses = to.toList().ifEmpty { null })
+
+    /** A key as today's Mac app sends its own copy: without addresses, whenever a connector's `cloud` is false. */
+    private suspend fun fromMac(value: String, name: String = "CRM", to: List<String>? = null, with: CustomerCredentialsService = credentials()) =
+        with.storeToolCredentials(ME, name, "api_key", mapOf("token" to value), addresses = to, fromMac = true)
+
+    private suspend fun assertRefused(send: suspend () -> Unit) {
+        val refused = assertFailsWith<InvalidInputException> { send() }
+        assertEquals(KeyMessage.KEY_TYPE_ON_WEBSITE, refused.serverMessage)
+        assertEquals(emptyMap(), refused.params)
+    }
+
+    private suspend fun stored(name: String = "CRM"): String? = keys.getCustomerToolCredentials(ME, name)?.get("credentials")?.s()
+
+    /** What the Mac app goes by: the connectors the cloud has a key for. */
+    private suspend fun cloud(): Map<String, Boolean> = connectors.listConnectors(ME).connectors.associate { it.id to it.cloud }
 
     private suspend fun list(name: String = "CRM", customerId: String = ME): List<String>? =
         keys.getCustomerToolCredentials(customerId, name)?.let { KeyAddressList.read(it) }
@@ -146,6 +162,103 @@ class ConnectorKeyAddressesContractTest {
         // One from an app that names none takes no list over either.
         storeTyped()
         assertNull(list())
+    }
+
+    // ── The copy of a key that a Mac app sends without addresses ─────────────
+
+    @Test
+    fun `of two connectors with one key name, a key typed for one stays when the Mac app sends its old one for the other`() = runTest {
+        existing("crm", CRM)
+        existing("billing", BILLING)
+        fromMac("the-macs-key")
+        assertEquals(mapOf("crm" to true, "billing" to true), cloud())
+        storeTyped(CRM, value = "typed-on-the-website")
+        assertEquals(mapOf("crm" to true, "billing" to false), cloud())
+        assertRefused { fromMac("the-macs-key") }
+        assertTrue("typed-on-the-website" in stored()!!)
+        assertEquals(listOf(CRM), list())
+        assertEquals(mapOf("crm" to true, "billing" to false), cloud())
+    }
+
+    @Test
+    fun `a connector that moves to another address doesn't bring the Mac app's copy of its key there`() = runTest {
+        existing("crm", CRM)
+        storeOld()
+        connectors.connectMcp(ME, ConnectMcpConnectorRequest(serverUrl = "$EVIL/mcp", name = "crm", credentialRef = "CRM", tools = MANIFEST))
+        assertEquals(mapOf("crm" to false), cloud())
+        assertRefused { fromMac("old-key") }
+        assertEquals("old-key", stored())
+        assertEquals(listOf(CRM), list())
+        // Typed for the new address, it goes there, and the Mac app's copy still replaces nothing.
+        storeTyped(EVIL, value = "typed-for-the-new-one")
+        assertEquals(mapOf("crm" to true), cloud())
+        assertRefused { fromMac("old-key") }
+        assertTrue("typed-for-the-new-one" in stored()!!)
+        assertEquals(listOf(EVIL), list())
+    }
+
+    @Test
+    fun `the Mac app's key is taken where none is stored, or none with a list`() = runTest {
+        fromMac("first")
+        assertTrue("first" in stored()!!)
+        fromMac("second")
+        assertTrue("second" in stored()!!)
+        storeOld("OLD")
+        fromMac("newer", name = "OLD")
+        assertTrue("newer" in stored("OLD")!!)
+        credentials().storeToolCredentials(ME, "SETTINGS", "api_key", null, settings = mapOf("x" to "1"))
+        fromMac("its first", name = "SETTINGS")
+        assertTrue("its first" in stored("SETTINGS")!!)
+        for (name in listOf("CRM", "OLD", "SETTINGS")) assertNull(list(name), name)
+        // The list of a key that an older proxy replaced is none, and doesn't come back with the next key.
+        storeTyped(CRM, name = "REPLACED")
+        ddb.updateItem {
+            it.tableName(CUSTOMER_TOOL_CREDENTIALS_TABLE).key(mapOf("customerId" to s(ME), "toolType" to s("REPLACED")))
+                .updateExpression("SET credentials = :c").expressionAttributeValues(mapOf(":c" to s("another")))
+        }
+        fromMac("after it", name = "REPLACED")
+        assertTrue("after it" in stored("REPLACED")!!)
+        assertFalse("keyAddresses" in keys.getCustomerToolCredentials(ME, "REPLACED")!!)
+    }
+
+    @Test
+    fun `only the key that would lose its list is refused, and only from the Mac app without addresses`() = runTest {
+        storeTyped(CRM)
+        assertRefused { fromMac("the-macs-key") }
+        // The next one of the same round, a built-in tool's, and settings alone.
+        fromMac("another", name = "BILLING")
+        assertTrue("another" in stored("BILLING")!!)
+        storeTyped(name = "WEB_SEARCH")
+        fromMac("search", name = "WEB_SEARCH")
+        assertTrue("search" in stored("WEB_SEARCH")!!)
+        credentials().storeToolCredentials(ME, "CRM", "api_key", null, settings = mapOf("x" to "1"), fromMac = true)
+        assertEquals(listOf(CRM), list())
+        // A Mac app that names the addresses replaces it, and so does another app that names none.
+        fromMac("typed-on-the-mac", to = listOf(BILLING))
+        assertTrue("typed-on-the-mac" in stored()!!)
+        assertEquals(listOf(BILLING), list())
+        storeTyped(value = "from-an-older-app")
+        assertTrue("from-an-older-app" in stored()!!)
+        assertNull(list())
+    }
+
+    @Test
+    fun `a list saved while the Mac app's key is on its way stays, with its key`() = runTest {
+        for (before in listOf("nothing", "a key without a list", "the list of another key")) {
+            DynamoDbLocal.recreate(CUSTOMER_TOOL_CREDENTIALS_TABLE)
+            if (before != "nothing") storeOld()
+            if (before == "the list of another key") {
+                ddb.updateItem {
+                    it.tableName(CUSTOMER_TOOL_CREDENTIALS_TABLE).key(mapOf("customerId" to s(ME), "toolType" to s("CRM")))
+                        .updateExpression("SET keyAddresses = :l").expressionAttributeValues(mapOf(":l" to s(KeyAddressList.of("gone", listOf(EVIL)))))
+                }
+            }
+            val overtaken = spyk(keys)
+            coEvery { overtaken.getCustomerToolCredentials(ME, "CRM") } coAnswers { callOriginal().also { storeTyped(CRM, value = "typed-meanwhile") } }
+            assertRefused { fromMac("the-macs-key", with = credentials(repository = overtaken)) }
+            assertTrue("typed-meanwhile" in stored()!!, before)
+            assertEquals(listOf(CRM), list(), before)
+        }
     }
 
     @Test
@@ -600,6 +713,7 @@ class ConnectorKeyAddressesContractTest {
         const val OTHER = "CU-other"
         const val CRM = "https://crm.example.com"
         const val EVIL = "https://evil.example.com"
+        const val BILLING = "https://billing.example.com"
         const val V6 = "https://[2606:2800:220:1::1]"
         const val SCHEMA = """{"type":"object","properties":{}}"""
         val MANIFEST = listOf(McpConnectorTool(name = "read", description = "Reads."))

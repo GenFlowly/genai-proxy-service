@@ -33,7 +33,8 @@ primary_region = "iad"
   # Connector keys name the addresses they may be sent to (KeyAddressMigration).
   # "dry-run" only logs how many keys have none; "apply" refuses to save one
   # without, gives those stored without one the addresses of the connectors that
-  # use them, and makes the engine send a key without addresses nowhere.
+  # use them, and makes the engine send a key without addresses nowhere. It stays
+  # "dry-run" until a Mac app that sends the addresses with a key is released.
   # Setting it back undoes none of that: development.md has the way back (UA-810).
   KEY_ADDRESS_MIGRATION = "dry-run"
 

@@ -28,6 +28,10 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
  * [START_AFTER], until no instance without the switch is left: no key without a list is stored after
  * its row was read. DRY_RUN only counts.
  *
+ * APPLY is for the time after a Mac app that names the addresses of a key is released and people
+ * have it: from then on, a key typed in an older one no longer reaches the cloud, and that app
+ * doesn't say so.
+ *
  * Runs on boot in the background, on every instance at once: a list is written only while the row
  * holds the key that was read and has no other list. A failed read or write leaves the marker
  * unwritten, and the next boot resumes. It Scans the key table, allowed because it is a one-time job

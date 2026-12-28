@@ -14,10 +14,12 @@ import com.genflowly.service.CustomerCredentialsService
 import com.genflowly.service.CustomerProfileService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
@@ -30,6 +32,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -43,7 +47,7 @@ class ToolCredentialsRoutesTest {
     private val sealed = SealedCredential(1, "key-1", "d3JhcA==", "aXY=", "Y3Q=")
     private val sealedBody = """{"toolType":"LINEAR","authType":"api_key","sealed":{"v":1,"keyId":"key-1","wrappedKey":"d3JhcA==","iv":"aXY=","ciphertext":"Y3Q="}}"""
 
-    private fun call(get: Boolean, path: String, body: String = ""): Pair<HttpStatusCode, String> {
+    private fun call(get: Boolean, path: String, body: String = "", userAgent: String = "ktor-client"): Pair<HttpStatusCode, String> {
         var result: Pair<HttpStatusCode, String>? = null
         testApplication {
             install(ContentNegotiation) { json() }
@@ -57,6 +61,7 @@ class ToolCredentialsRoutesTest {
             } else {
                 client.post(path) {
                     bearerAuth("gfy_test")
+                    header(HttpHeaders.UserAgent, userAgent)
                     contentType(ContentType.Application.Json)
                     setBody(body)
                 }
@@ -123,6 +128,28 @@ class ToolCredentialsRoutesTest {
         assertEquals(HttpStatusCode.BadRequest, refused)
         assertEquals("KEY_ADDRESS_INVALID", field(why, "code"))
         assertEquals("https://nas.local", Json.parseToJsonElement(why).jsonObject.getValue("params").jsonObject.getValue("address").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `the service hears which key the Mac app sends, and its refusal says nothing about the stored one (UA-810)`() {
+        val stored = StoreToolCredentialsResponse(ToolCredentialStatus(toolType = "LINEAR", authType = "api_key", connected = true))
+        coEvery { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed, null, fromMac = false) } returns stored
+        coEvery { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed, null, fromMac = true) } throws
+            InvalidInputException(KeyMessage.KEY_TYPE_ON_WEBSITE)
+
+        for (other in listOf("Mozilla/5.0 (Macintosh) Chrome/143.0", "AI Wrapper/1.0.64 iOS")) {
+            assertEquals(HttpStatusCode.OK, call(get = false, path = "/api/v1/tool-credentials", body = sealedBody, userAgent = other).first, other)
+        }
+        val mac = "GenflowlyDesktop/0.1.24 runner/7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+        for (userAgent in listOf(mac, "Mozilla/5.0 (Macintosh) Chrome/143.0 $mac")) {
+            val (status, body) = call(get = false, path = "/api/v1/tool-credentials", body = sealedBody, userAgent = userAgent)
+            assertEquals(HttpStatusCode.BadRequest, status)
+            val answer = Json.parseToJsonElement(body).jsonObject.filterValues { it != JsonNull && it != JsonObject(emptyMap()) }
+            assertEquals(
+                mapOf("code" to "KEY_TYPE_ON_WEBSITE", "error" to KeyMessage.KEY_TYPE_ON_WEBSITE.english),
+                answer.mapValues { it.value.jsonPrimitive.content },
+            )
+        }
     }
 
     @Test

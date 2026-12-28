@@ -562,9 +562,13 @@ class CustomerCredentialsService(
     /**
      * Stores [credentials] KMS-encrypted, or a key [sealed] on the device as it came ([sealedValue]).
      * A connector's key may be sent to [addresses] and nowhere else ([ConnectorKeyAddresses]); they
-     * replace those of the key before it.
+     * replace those of the key before it. A Mac app that names no addresses sends its own copy of a key
+     * by itself wherever the stored one doesn't go to a connector's address, so without them a key
+     * [fromMac] never replaces one that has a list. [fromMac] is what the client says of itself: it keeps
+     * an app from mixing up two keys. A caller without it replaces the stored key only by one it has.
      * @throws com.genflowly.messages.InvalidInputException KEY_SEALED_INVALID for a sealed key of the wrong shape,
-     *   KEY_ADDRESS_INVALID for an address that isn't public or in its exact form.
+     *   KEY_ADDRESS_INVALID for an address that isn't public or in its exact form, KEY_TYPE_ON_WEBSITE for a key
+     *   [fromMac] that would take the stored one's list away.
      * @throws com.genflowly.messages.ConflictException KEY_SEALING_KEY_CHANGED for one sealed with a key that isn't the current one.
      * @throws SealingUnavailableException when the current sealing key can't be read.
      */
@@ -576,6 +580,7 @@ class CustomerCredentialsService(
         settings: Map<String, String>? = null,
         sealed: SealedCredential? = null,
         addresses: List<String>? = null,
+        fromMac: Boolean = false,
     ): StoreToolCredentialsResponse {
         requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
@@ -583,7 +588,8 @@ class CustomerCredentialsService(
             Metrics.count("credential_plaintext_received_total", 1.0, "result" to if (refusePlaintextCredentials) "refused" else "accepted")
             requireInput(!refusePlaintextCredentials, KeyMessage.KEY_PLAINTEXT_REFUSED)
         }
-        requireAddresses(toolType, hasKey = sealed != null || !credentials.isNullOrEmpty(), addresses)
+        val hasKey = sealed != null || !credentials.isNullOrEmpty()
+        requireAddresses(toolType, hasKey, addresses)
         settings?.let { validateToolSettings(it) }
         val encrypted = when {
             sealed != null -> sealedValue(sealed)
@@ -591,9 +597,12 @@ class CustomerCredentialsService(
             else -> null
         }
         val settingsJson = settings?.let { Json.encodeToString(it) }
-        customerCredentialsRepository.saveCustomerToolCredentials(
-            customerId, toolType, authType, encrypted, settingsJson, addresses = addresses?.distinct()
+        val unlisted = hasKey && addresses == null && toolType !in BUILT_IN_TOOL_TYPES
+        val saved = customerCredentialsRepository.saveCustomerToolCredentials(
+            customerId, toolType, authType, encrypted, settingsJson, addresses = addresses?.distinct(), unlessListed = unlisted && fromMac,
         )
+        if (unlisted) countUnlisted(refused = !saved)
+        requireInput(saved, KeyMessage.KEY_TYPE_ON_WEBSITE)
         customerEntitlementService.refresh(customerId)
         // Read back so `connected` reflects what is actually stored — a
         // settings-only save on an item with no key must not report connected.
@@ -622,10 +631,13 @@ class CustomerCredentialsService(
             ConnectorKeyAddresses.requireOwnName(toolType)
             // Once every key has its list the engine sends one without it nowhere, whatever the switch says now.
             val refused = requireKeyAddresses || customerCredentialsRepository.isKeyAddressMigrationDone()
-            Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (refused) "refused" else "accepted")
+            if (refused) countUnlisted(refused = true)
             requireInput(!refused, KeyMessage.KEY_PLAINTEXT_REFUSED)
         }
     }
+
+    private fun countUnlisted(refused: Boolean) =
+        Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (refused) "refused" else "accepted")
 
     /** Whether a key is stored that goes anywhere: one with an empty list has to be typed again. */
     private fun isConnected(toolType: String, row: Map<String, AttributeValue>): Boolean =

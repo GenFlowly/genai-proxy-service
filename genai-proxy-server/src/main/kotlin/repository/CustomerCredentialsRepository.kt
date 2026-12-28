@@ -511,7 +511,8 @@ class CustomerCredentialsRepository(
      * write must work on its own — even creating the item when the customer
      * has no stored key at all (platform-key users tuning limits). Null
      * arguments leave their attribute untouched, but new credentials always
-     * replace where the old ones could be sent: [addresses], or no list.
+     * replace where the old ones could be sent: [addresses], or no list. With [unlessListed] they are
+     * written only while the key they would replace has no list of its own. Whether it was written.
      */
     suspend fun saveCustomerToolCredentials(
         customerId: String,
@@ -521,8 +522,11 @@ class CustomerCredentialsRepository(
         settingsJson: String? = null,
         setOn: String = KEY_SET_ON_WEBSITE,
         addresses: List<String>? = null,
-    ) = withContext(Dispatchers.IO) {
+        unlessListed: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
+            val before = if (unlessListed && encryptedCredentials != null) getCustomerToolCredentials(customerId, toolType).orEmpty() else null
+            if (before != null && KeyAddressList.read(before) != null) return@withContext false
             val now = java.time.Instant.now().toString()
             var removes = ""
             val sets = mutableListOf(
@@ -565,10 +569,19 @@ class CustomerCredentialsRepository(
                     DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
                 ))
                 .updateExpression("SET " + sets.joinToString(", ") + removes)
-                .expressionAttributeValues(values)
+            if (before != null) {
+                // A list written for another key than the stored one is none. Any list saved since the read is one.
+                val others = before[DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY]
+                update.conditionExpression(if (others == null) "attribute_not_exists(#addresses)" else "#addresses = :others")
+                if (others != null) values[":others"] = others
+            }
+            update.expressionAttributeValues(values)
             if (names.isNotEmpty()) update.expressionAttributeNames(names)
             dynamoDbClient.updateItem(update.build())
             logger.info("Saved tool credentials for $customerId / $toolType")
+            true
+        } catch (_: ConditionalCheckFailedException) {
+            false
         } catch (e: Exception) {
             logger.error("Failed to save tool credentials for $customerId / $toolType", e)
             throw e
