@@ -77,17 +77,23 @@ export interface ChangeStep {
 }
 
 /**
- * Makes several changes one after another. All of them begin now: one whose thing is changed again meanwhile, also
- * before its turn, is left to that newer change. One that fails ends it, unless [onFailure] takes the error. Once the
- * account has left the page, none of the rest is made.
+ * Makes several changes one after another, only the last one of each thing. All of them begin now: one whose thing is
+ * changed again meanwhile, also before its turn, is left to that newer change. One that fails ends it, unless
+ * [onFailure] takes the error. Once the account has left the page, none of the rest is made. Answers whether any was left
+ * to a newer change.
  */
 export async function changeEach<Step extends ChangeStep>(
     steps: readonly Step[],
     onFailure: (error: unknown, step: Step) => void = error => { throw error }
-): Promise<void> {
-    const begun = steps.map(step => ({ change: startChange(step.thing), step }))
+): Promise<boolean> {
+    const last = new Map(steps.map(step => [step.thing, step]))
+    const begun = steps.filter(step => last.get(step.thing) === step).map(step => ({ change: startChange(step.thing), step }))
+    let gaveWay = false
     for (const { change, step } of begun) {
-        if (!change.isNewest()) continue
+        if (!change.isNewest()) {
+            gaveWay = true
+            continue
+        }
         if (!change.stays()) {
             if (hasHostAccount()) recordLeftChange(false)
             throw leftThePage()
@@ -95,7 +101,9 @@ export async function changeEach<Step extends ChangeStep>(
         try {
             await step.make()
         } catch (error) {
-            if (!isReplaced(error)) onFailure(error, step)
+            if (isReplaced(error)) gaveWay = true
+            else onFailure(error, step)
         }
     }
+    return gaveWay
 }

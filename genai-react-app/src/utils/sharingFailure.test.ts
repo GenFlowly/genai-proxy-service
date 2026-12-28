@@ -1,7 +1,7 @@
 import i18n from '../i18n'
 import { SearchUserResponse } from '../models/user.models'
 import { ModerationError } from '../services/moderationService'
-import { SharingError, SharingFailure, saveSharing } from '../services/sharingService'
+import { OwnersOnlyError, SharingError, SharingFailure, saveSharing } from '../services/sharingService'
 import { ServerMessageError, serverMessageText } from './serverMessage'
 import { sharingFailureText } from './sharingFailure'
 
@@ -22,6 +22,8 @@ describe("what a save of sharing says when it didn't change everybody's access (
             "Can still open it: @ann. Access not saved: @bo. You can't share with this user. Access not saved: @cy. Only the part's creator and people it's shared with to edit can share it."],
         ['an answer was lost: the notice says what that means', [failure('ann', true, refused('ANSWER_LOST'), true), failure('bo', false, refused('ANSWER_LOST'), true)],
             'May still be able to open it: @ann. Access may not be saved: @bo.'],
+        ["everyone's access, which only the owner takes away", [failure('Public', true, new OwnersOnlyError()), failure('ann', true)],
+            'Can still open it: everyone. Only the owner can change that. Can still open it: @ann.'],
         ['a failure without words of the server', [failure('ann', true, new ServerMessageError('Unshare part failed', 500))], 'Can still open it: @ann.'],
         ['the part is gone', [failure('ann', true, refused('PART_NOT_FOUND')), failure('bo', false, refused('PART_NOT_FOUND'))],
             "This part doesn't exist any more, or you can't see it."],

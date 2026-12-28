@@ -5,6 +5,7 @@ let onPage: string | null | undefined
 
 /** How many accounts have left the page. */
 let left = 0
+const waiting = new Set<() => void>()
 
 /** Says whose page this is now. Set the moment the host announces an account, before anything of the page changes. */
 export function setPageAccount(token: string | null | undefined): void {
@@ -15,6 +16,13 @@ export function setPageAccount(token: string | null | undefined): void {
 /** The account on the page leaves it, or signs out of it: nothing that still waits to be sent for it goes out any more. */
 export function leavePage(): void {
     left += 1
+    waiting.forEach(gone => gone())
+}
+
+/** Calls [gone] when the account on the page leaves it, until the function it gives is called. */
+export function onLeave(gone: () => void): () => void {
+    waiting.add(gone)
+    return () => { waiting.delete(gone) }
 }
 
 /** Tells, from now on, whether the account on the page now has been on it without a break. */

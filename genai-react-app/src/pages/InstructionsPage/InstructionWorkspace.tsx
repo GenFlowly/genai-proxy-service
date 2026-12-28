@@ -42,6 +42,7 @@ import { VersionSummary, getVersionHistory } from '../../services/versioningServ
 import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
 import { formatServerDateOnly } from '../../utils/timeUtils'
 import { ServerMessageError } from '../../utils/serverMessage'
+import { isReplaced } from '../../utils/changeOrder'
 import { sharingFailureText } from '../../utils/sharingFailure'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
 import InstructionSheet, { AddPartRequest } from './InstructionSheet'
@@ -246,8 +247,10 @@ export default function InstructionWorkspace({
             await saveSharing(token, 'instruction', instructionId, users, removed, role === 'OWNER')
             showToast(t('instructionsPage.sharing.updated'))
         } catch (error) {
-            console.error('Failed to share instruction', error)
-            showToast(error instanceof SharingError ? sharingFailureText(t, error) : t('instructionsPage.sharing.failed'))
+            if (!isReplaced(error)) {
+                console.error('Failed to share instruction', error)
+                showToast(error instanceof SharingError ? sharingFailureText(t, error) : t('instructionsPage.sharing.failed'))
+            }
         }
         sharesQuery.refetch()
     }

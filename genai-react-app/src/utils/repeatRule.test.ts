@@ -95,7 +95,9 @@ test('the calls that may be sent again are these, and each entry of the list is 
             const caller = [...text.slice(0, match.index).matchAll(/^export (?:async function|function|const) (\w+)/gm)].pop()?.[1]
             named[`${file.replace(/^.*\/|\.tsx?$/g, '')}.${caller}`] = match[1]
             const options = text.slice(match.index, text.indexOf('\n\n', match.index))
-            if (!/^\s*changes(: startChange\(.+\))?,$/m.test(options)) unordered.push(`${file.replace(/^.*\/|\.tsx?$/g, '')}.${caller}`)
+            // A share also waits for the older change of the same access, which the server may still be at work on.
+            const orders = match[1] === 'share' ? /^\s*\.\.\.accessChange\(.+\),$/m : /^\s*changes(: startChange\(.+\))?,$/m
+            if (!orders.test(options)) unordered.push(`${file.replace(/^.*\/|\.tsx?$/g, '')}.${caller}`)
         }
         expect(text).not.toMatch(/safeToRepeat(?!: ')/)
     }

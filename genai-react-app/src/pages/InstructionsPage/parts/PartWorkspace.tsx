@@ -36,8 +36,8 @@ import {
 import { PartFollowersResponse, PartResponse, PartSnapshot } from '../../../models/part.models'
 import { PUBLIC, SearchUserResponse } from '../../../models/user.models'
 import { ModerationError } from '../../../services/moderationService'
-import { createPartDraft, findCreatedPart, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
-import { saveSharing, SharingError } from '../../../services/sharingService'
+import { createPartDraft, findCreatedPart, getPartSharedUsers } from '../../../services/partService'
+import { saveSharing, setInLibrary, SharingError } from '../../../services/sharingService'
 import { getVersionHistory } from '../../../services/versioningService'
 import { isReplaced } from '../../../utils/changeOrder'
 import { ServerMessageError } from '../../../utils/serverMessage'
@@ -314,13 +314,15 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         if (!partId || !part) return
         try {
             const token = await getAccessTokenSilently()
-            if (inLibrary) await unsharePart(token, partId, PUBLIC)
-            else await sharePart(token, partId, PUBLIC, 'VIEW')
+            await setInLibrary(token, partId, !inLibrary)
             showToast(t(inLibrary ? 'instructionsPage.part.unpublished' : 'instructionsPage.part.published', { name: part.name }))
             showPartInLists(queryClient, { ...part, visibility: !inLibrary ? 'public' : people.length > 0 ? 'shared' : 'private' })
             refresh()
         } catch (error) {
-            shareFailure(error)
+            if (error instanceof SharingError) {
+                showToast(sharingFailureText(t, error))
+                refresh()
+            } else shareFailure(error)
         }
     }
 
@@ -397,13 +399,13 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                 {canShare && (
                     <div className={styles.cardActions}>
                         <PillButton variant="secondary" size="sm" label={t('instructionsPage.dock.manageSharing')} onClick={() => setShareOpen(true)} data-testid="part-manage-sharing" />
-                        <PillButton
+                        {role === 'OWNER' && <PillButton
                             variant="secondary"
                             size="sm"
                             label={t(inLibrary ? 'instructionsPage.part.unpublish' : 'instructionsPage.part.publish')}
                             onClick={toggleLibrary}
                             data-testid={inLibrary ? 'part-unpublish' : 'part-publish'}
-                        />
+                        />}
                     </div>
                 )}
             </div>

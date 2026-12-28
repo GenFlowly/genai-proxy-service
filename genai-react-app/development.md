@@ -423,6 +423,13 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   takes access away first, and says who can still open the item. A save by the owner
   that isn't for everyone always takes everyone's access away, listed or not. A save
   for nobody also ends what this page still tries to give, named people included.
+- A call that sets a person's access takes `...accessChange(...)` instead of `changes`
+  (`src/utils/accessCalls.ts`). Newer isn't enough there: the server may still work on
+  the older call, and finish it last. So the newer one first waits for the older one's
+  answer, for at most 30 seconds after that was sent, or until the account leaves the
+  page. When the older one never got an answer, the server may still make it for up to
+  two minutes: `saveSharing` and `setInLibrary` then say that the access may have
+  stayed as it was, never that it was saved.
 - What waits for one account is never sent once that account has left the page: a
   switch in the Mac app, or any sign-out (`leavePage` in `src/utils/accountFetch.ts`).
   A waiting change ends as an aborted call. In the Mac app the person who is on the
