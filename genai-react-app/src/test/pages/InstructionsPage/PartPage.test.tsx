@@ -206,6 +206,21 @@ describe('the part page', () => {
         expect(screen.getByTestId('delete-part-cancel')).toHaveTextContent('Close')
     })
 
+    test('PART_DELETE_BUSY says to try again shortly: the part stays, and is deleted only when it is pressed again', async () => {
+        const body = { code: 'PART_DELETE_BUSY', error: "An instruction that uses this part is being changed right now, so the part wasn't deleted. Try again shortly." }
+        ;(partService.deletePart as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText(body), 409, body.code))
+        renderAt('/instructions/parts/PRT-CIT')
+        await screen.findByTestId('part-follower-INS-VC')
+        await userEvent.click(screen.getByTestId('part-more'))
+        await userEvent.click(await screen.findByTestId('part-menu-delete'))
+        await userEvent.click(screen.getByTestId('delete-part-confirm'))
+        expect(await screen.findByRole('alert')).toHaveTextContent(body.error)
+        expect(partService.deletePart).toHaveBeenCalledTimes(1)
+        expect(location()).toBe('/instructions/parts/PRT-CIT')
+        await userEvent.click(screen.getByTestId('delete-part-confirm'))
+        await waitFor(() => expect(location()).toBe('/instructions/parts'))
+    })
+
     test('PART_IN_USE naming only your own instructions asks again, then deletes keeping their text', async () => {
         ;(partService.getPartFollowers as jest.Mock).mockResolvedValue({ followers: [], hidden: 0, failed: [] })
         const body = { error: 'In use: Tutor, Planner', code: 'PART_IN_USE', params: { names: 'Tutor, Planner', count: '2', blocking: '0' } }
@@ -296,6 +311,34 @@ describe('a new part', () => {
         expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2')
         expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)
     })
+
+    test('a first save without an answer: the part is looked for, and made again only by Try again (UA-851)', async () => {
+        ;(partService.createPartDraft as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST'))
+        const find = jest.spyOn(partService, 'findCreatedPart').mockResolvedValue(null)
+        renderAt('/instructions/parts/new')
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine1'))
+        await userEvent.type(await screen.findByTestId('part-sheet-title'), 'Tone')
+        await waitFor(() => expect(find).toHaveBeenCalledTimes(1), { timeout: 6000 })
+        const [, sent, before, draft] = find.mock.calls[0]
+        expect([sent, before.has('PRT-CIT'), draft]).toEqual([{ name: 'Tone', text: '' }, true, true])
+        expect(await screen.findByTestId('part-not-made')).toHaveTextContent("This isn't saved yet. What you typed is still here.Try again")
+        await userEvent.type(screen.getByTestId('part-sheet-title'), ' rules')
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        expect(partService.createPartDraft).toHaveBeenCalledTimes(1)
+
+        await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+        await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'))
+        expect(partService.createPartDraft).toHaveBeenLastCalledWith('tok', { name: 'Tone rules' })
+    }, 15000)
+
+    test('a first save that made the part without an answer: it opens (UA-851)', async () => {
+        ;(partService.createPartDraft as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST'))
+        jest.spyOn(partService, 'findCreatedPart').mockResolvedValue(part('PRT-NEW', 'Tone', { version: 0 }))
+        renderAt('/instructions/parts/new')
+        await userEvent.type(await screen.findByTestId('part-sheet-title'), 'Tone')
+        await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'), { timeout: 6000 })
+        expect(partService.createPartDraft).toHaveBeenCalledTimes(1)
+    }, 15000)
 })
 
 test('phone: rows for Details, Used in and Versions under the sheet', async () => {

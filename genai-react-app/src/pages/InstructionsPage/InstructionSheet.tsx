@@ -22,11 +22,11 @@ import { ICONS } from '../../constants/icons'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { INSTRUCTION_TEMPLATES_QUERY_KEY } from '../../hooks/queries/queryKeys'
-import { PART_SEARCH_LIMIT, cachedPart, showPartInLists, usePartSearch, usePartsList } from '../../hooks/queries/useParts'
+import { PART_SEARCH_LIMIT, cachedPart, listedPartIds, showPartInLists, usePartSearch, usePartsList } from '../../hooks/queries/useParts'
 import { blocksOf, InstructionPartResponse, InstructionResponse } from '../../models/instruction.models'
 import { PartResponse, PartSnapshot } from '../../models/part.models'
 import { getInstructionTemplates } from '../../services/instructionService'
-import { createPart, getPart } from '../../services/partService'
+import { createPart, findCreatedPart, getPart } from '../../services/partService'
 import { commitDraft, getDraft, isDraftChanged, saveDraft } from '../../services/versioningService'
 import { ServerMessageError } from '../../utils/serverMessage'
 import { InstructionSnapshot, emptyNewParts, isBlankSnapshot, nameFromText, partBlockCount } from './instructionModel'
@@ -227,6 +227,8 @@ export default function InstructionSheet({
     const [selection, setSelection] = useState<SelectionPillSelection<TextEditorSelectionRange> | null>(null)
     const caretKnown = useRef(false)
     const creatingNew = useRef(new Set<NewPartBlock>())
+    // New parts sent without an answer, by what they hold, each with the parts there were before.
+    const unanswered = useRef(new Map<string, ReadonlySet<string>>())
 
     useEffect(() => {
         setWords(editor.current?.wordCount() ?? 0)
@@ -322,8 +324,19 @@ export default function InstructionSheet({
     const createNewPart = useCallback(async (block: NewPartBlock, api: BlockEditorPartApi) => {
         if (creatingNew.current.has(block)) return
         creatingNew.current.add(block)
+        const sent = { name: block.name.trim(), text: block.text }
+        const holds = JSON.stringify(sent)
         try {
-            const created = await createPart(await getAccessTokenSilently(), { name: block.name.trim(), text: block.text })
+            const token = await getAccessTokenSilently()
+            const before = unanswered.current.get(holds)
+            const listed = listedPartIds(queryClient)
+            // Leaving the box again doesn't make a second part: without the first, the commit makes it.
+            const created = before ? await findCreatedPart(token, sent, before, false) : await createPart(token, sent).catch(error => {
+                if (noticeSaid(error)) unanswered.current.set(holds, listed)
+                throw error
+            })
+            if (!created) return
+            unanswered.current.delete(holds)
             learn(created)
             showPartInLists(queryClient, created)
             api.update({ type: 'part', partId: created.id, version: null })

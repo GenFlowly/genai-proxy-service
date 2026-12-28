@@ -26,7 +26,7 @@ import { useToast } from '../../../context/ToastContext'
 import { useResponsiveBreakpoints } from '../../../hooks/useResponsiveBreakpoints'
 import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../../hooks/useVersionedDraft'
-import { dropPartFromLists, showPartInLists, usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
+import { dropPartFromLists, listedPartIds, showPartInLists, usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
 import {
     PART_FOLLOWERS_QUERY_KEY,
     PART_QUERY_KEY,
@@ -36,7 +36,7 @@ import {
 import { PartFollowersResponse, PartResponse, PartSnapshot } from '../../../models/part.models'
 import { SearchUserResponse } from '../../../models/user.models'
 import { ModerationError } from '../../../services/moderationService'
-import { createPartDraft, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
+import { createPartDraft, findCreatedPart, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
 import { getVersionHistory } from '../../../services/versioningService'
 import { ServerMessageError } from '../../../utils/serverMessage'
 import { formatServerDateOnly } from '../../../utils/timeUtils'
@@ -210,6 +210,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         onCreated(id)
     }, [queryClient, cacheVersions, customerId, user, onCreated])
 
+    // The parts there were before a new one was sent: the one it made isn't among them.
+    const listedBefore = useRef<ReadonlySet<string>>(new Set())
     const draft = useVersionedDraft<PartSnapshot>({
         type: 'parts',
         id: routeId,
@@ -217,10 +219,17 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         publishedVersion,
         enabled: canEdit && (!routeId || !!part),
         same: samePart,
-        create: async first => (await createPartDraft(await getAccessTokenSilently(), {
-            ...(first.name.trim() ? { name: first.name } : {}),
-            ...(first.text.trim() ? { text: first.text } : {}),
-        })).id,
+        create: async first => {
+            listedBefore.current = listedPartIds(queryClient)
+            return (await createPartDraft(await getAccessTokenSilently(), {
+                ...(first.name.trim() ? { name: first.name } : {}),
+                ...(first.text.trim() ? { text: first.text } : {}),
+            })).id
+        },
+        findCreated: async sent => {
+            const sentAs = { name: sent.name.trim() ? sent.name : '', text: sent.text.trim() ? sent.text : '' }
+            return (await findCreatedPart(await getAccessTokenSilently(), sentAs, listedBefore.current, true))?.id ?? null
+        },
         onCreated: created,
     })
     const partId = draft.id
@@ -447,7 +456,13 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                             <button type="button" className={pageStyles.textButton} onClick={() => setDiscarding(true)}>{t('instructionsPage.sheet.discardDraft')}</button>
                         </div>
                     )}
-                    {compact && canEdit && draft.status === 'failed' && (
+                    {canEdit && draft.tryAgain && (
+                        <div className={pageStyles.notice} role="alert" data-testid="part-not-made">
+                            <span className={pageStyles.noticeText}>{draft.error}</span>
+                            <button type="button" className={pageStyles.textButton} onClick={draft.tryAgain}>{t('versionDraft.tryAgain')}</button>
+                        </div>
+                    )}
+                    {compact && canEdit && draft.status === 'failed' && !draft.tryAgain && (
                         <div className={pageStyles.notice} role="alert" data-testid="part-save-failed">
                             <span className={pageStyles.noticeText}>{draft.error}</span>
                         </div>

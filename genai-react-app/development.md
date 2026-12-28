@@ -407,3 +407,6 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   read the draft (`versioningService.ts`). `useDraftAutosave` does the same for a
   save refused for its revision: a draft that holds what this page sent is its
   own, any other was changed somewhere else and stays.
+- Something the page makes by itself (a new instruction or part, at a pause in
+  typing) isn't made again by itself after a lost answer: `useVersionedDraft`
+  looks for it once in the person's list, and otherwise shows Try again.

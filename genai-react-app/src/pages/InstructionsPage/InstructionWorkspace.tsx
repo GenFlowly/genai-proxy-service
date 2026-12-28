@@ -28,11 +28,12 @@ import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../hooks/useVersionedDraft'
 import { useInstructionSharedUsers, useInstructionUsage } from '../../hooks/queries/useInstructionDetail'
 import { INSTRUCTION_VERSION_QUERY_KEY, VERSION_HISTORY_QUERY_KEY } from '../../hooks/queries/queryKeys'
-import { InstructionResponse } from '../../models/instruction.models'
+import { InstructionResponse, blocksOf } from '../../models/instruction.models'
 import { SearchUserResponse } from '../../models/user.models'
 import {
     createInstructionDraft,
     deleteInstruction,
+    getCustomerInstructions,
     getInstructionSharedUsers,
     getInstructionVersion,
     shareInstruction,
@@ -107,6 +108,8 @@ export default function InstructionWorkspace({
     const publishedVersion = instruction?.version ?? 0
     const committed = publishedVersion > 0
     const published = useMemo(() => snapshotOf(instruction), [instruction])
+    // The instructions there were before a new one was sent: the one it made isn't among them.
+    const listedBefore = useRef<ReadonlySet<string>>(new Set())
     const draft = useVersionedDraft<InstructionSnapshot>({
         type: 'instructions',
         id: routeId,
@@ -117,10 +120,21 @@ export default function InstructionWorkspace({
         same: sameSnapshot,
         onStale: refreshInstructions,
         // A new instruction is its author's draft alone until the first commit makes v1.
-        create: async first => (await createInstructionDraft(await getAccessTokenSilently(), {
-            ...(first.name.trim() ? { name: first.name } : {}),
-            blocks: first.blocks,
-        })).id,
+        create: async first => {
+            listedBefore.current = new Set(instructions.map(item => item.id))
+            return (await createInstructionDraft(await getAccessTokenSilently(), {
+                ...(first.name.trim() ? { name: first.name } : {}),
+                blocks: first.blocks,
+            })).id
+        },
+        findCreated: async sent => {
+            const listed = (await getCustomerInstructions(await getAccessTokenSilently())).instructions
+            const sentAs = { ...sent, name: sent.name.trim() ? sent.name : '' }
+            const made = listed.find(item => item.version === 0 && !listedBefore.current.has(item.id)
+                && sameSnapshot({ name: item.name, blocks: blocksOf(item) }, sentAs))
+            if (made) upsertInstruction(made)
+            return made?.id ?? null
+        },
         onCreated,
     })
     const instructionId = draft.id
@@ -312,7 +326,13 @@ export default function InstructionWorkspace({
                     {openHistory && <button type="button" className={styles.textButton} onClick={openHistory}>{t('versionHistory.title')}</button>}
                 </div>
             )}
-            {compact && canEdit && draft.status === 'failed' && (
+            {canEdit && draft.tryAgain && (
+                <div className={styles.notice} role="alert" data-testid="instruction-not-made">
+                    <span className={styles.noticeText}>{draft.error}</span>
+                    <button type="button" className={styles.textButton} onClick={draft.tryAgain}>{t('versionDraft.tryAgain')}</button>
+                </div>
+            )}
+            {compact && canEdit && draft.status === 'failed' && !draft.tryAgain && (
                 <div className={styles.notice} role="alert" data-testid="instruction-save-failed">
                     <span className={styles.noticeText}>{draft.error}</span>
                 </div>

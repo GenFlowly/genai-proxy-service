@@ -4097,7 +4097,9 @@
         "restoreYes": "Replace",
         "keepDraft": "Keep my draft",
         "nothingToCommit": "Nothing to commit: your draft is the same as v{{version}}.",
-        "commitFailed": "Couldn't commit your draft. Try again."
+        "commitFailed": "Couldn't commit your draft. Try again.",
+        "notSaved": "This isn't saved yet. What you typed is still here.",
+        "tryAgain": "Try again"
     },
     "versionHistory": {
         "title": "History",

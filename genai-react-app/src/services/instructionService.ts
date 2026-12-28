@@ -97,6 +97,7 @@ export async function createInstruction(
 export async function createInstructionDraft(token: string, request: CreateInstructionDraftRequest): Promise<CreatedDraftResponse> {
     const response = await fetchWithRetry(endpoints.instructionDraft, {
         method: HttpMethod.POST,
+        background: true,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(request),
     })

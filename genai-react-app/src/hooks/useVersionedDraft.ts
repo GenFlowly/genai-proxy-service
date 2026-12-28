@@ -3,6 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { useAuth } from '../context/AuthContext'
 import { DRAFT_SAVE_DELAY_MS, DraftStatus, useDraftAutosave } from './useDraftAutosave'
 import { DraftState, VersionedType, VersioningError, getDraft, restoreVersion } from '../services/versioningService'
+import { whenReachable } from '../stores/connectivityStore'
+import { noticeSaid } from '../stores/hostRefusalStore'
+
+/** How long after a lost `create` its item is looked for: the lists read an index that lags a write. */
+export const LOOK_AFTER_MS = 3000
 
 interface Options<T> {
     type: VersionedType
@@ -24,6 +29,8 @@ interface Options<T> {
      * id. Later edits save as the item's draft.
      */
     create?: (snapshot: T) => Promise<string>
+    /** The id of the item that a `create` of [snapshot] made without an answer, null when there's none. Goes with `create`. */
+    findCreated?: (snapshot: T) => Promise<string | null>
     /** `create` made the item: its id, for the page's address. */
     onCreated?: (id: string) => void
     /** @default DRAFT_SAVE_DELAY_MS */
@@ -40,10 +47,11 @@ function errorText(error: unknown): string | null {
  * draft from before the latest version says so, unless the versions since
  * were the server's own (`rebaseable`); an older version restored into it
  * asks first when you already have one. A new item is made on its first
- * save.
+ * save; when nobody knows whether that made it, it is looked for once, and
+ * made again only when the person asks (`tryAgain`).
  */
 export function useVersionedDraft<T>({
-    type, id: idProp, published, publishedVersion, enabled = true, restoreFrom, same, onStale, create, onCreated, delayMs = DRAFT_SAVE_DELAY_MS,
+    type, id: idProp, published, publishedVersion, enabled = true, restoreFrom, same, onStale, create, findCreated, onCreated, delayMs = DRAFT_SAVE_DELAY_MS,
 }: Options<T>) {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
@@ -143,27 +151,56 @@ export function useVersionedDraft<T>({
 
     const createTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const creating = useRef(false)
-    const latest = useRef({ create, onCreated, same })
-    latest.current = { create, onCreated, same }
-    useEffect(() => () => {
-        if (createTimer.current) clearTimeout(createTimer.current)
+    // What was sent to be made; without an id, nobody knows whether it was.
+    const begun = useRef<{ sent: T; id: string | null; looked: boolean } | null>(null)
+    const left = useRef(false)
+    const latest = useRef({ create, findCreated, onCreated, same })
+    latest.current = { create, findCreated, onCreated, same }
+    useEffect(() => {
+        left.current = false
+        return () => {
+            left.current = true
+            if (createTimer.current) clearTimeout(createTimer.current)
+        }
     }, [])
 
-    const runCreate = useCallback(async () => {
+    const runCreate = useCallback(async (asked = false) => {
         createTimer.current = null
         const first = snapshotRef.current
-        const make = latest.current.create
+        const { create: make, findCreated: find } = latest.current
         if (!first || !make || creating.current || createdRef.current) return
+        if (begun.current?.looked && !begun.current.id && !asked) return
         creating.current = true
         setCreateStatus('saving')
         try {
-            const newId = await make(first)
+            if (begun.current && !begun.current.id) {
+                begun.current.id = await find?.(begun.current.sent) ?? null
+                if (!begun.current.id && !asked) {
+                    begun.current.looked = true
+                    setCreateStatus('failed')
+                    return
+                }
+            }
+            if (!begun.current?.id) {
+                const attempt = { sent: first, id: null as string | null, looked: false }
+                begun.current = attempt
+                try {
+                    attempt.id = await make(first)
+                } catch (e) {
+                    if (!noticeSaid(e)) begun.current = null
+                    else void whenReachable().then(() => {
+                        if (!left.current && !createTimer.current) createTimer.current = setTimeout(runCreate, LOOK_AFTER_MS)
+                    })
+                    throw e
+                }
+            }
+            const { id: newId, sent } = begun.current as { id: string; sent: T }
             const state = await getDraft<T>(await getAccessTokenSilently(), type, newId)
             createdRef.current = newId
             reset({
                 baseVersion: state.draft?.baseVersion ?? state.publishedVersion,
                 rev: state.draft?.rev ?? null,
-                snapshot: state.snapshot ?? first,
+                snapshot: state.snapshot ?? sent,
             })
             setDraftBase(state.draft?.baseVersion ?? null)
             setCreatedId(newId)
@@ -171,14 +208,14 @@ export function useVersionedDraft<T>({
             setError(null)
             latest.current.onCreated?.(newId)
             const now = snapshotRef.current
-            if (now && JSON.stringify(now) !== JSON.stringify(state.snapshot ?? first)) autosave.schedule(now)
+            if (now && JSON.stringify(now) !== JSON.stringify(state.snapshot ?? sent)) autosave.schedule(now)
         } catch (e) {
             setCreateStatus('failed')
-            setError(errorText(e))
+            setError(begun.current ? t('versionDraft.notSaved') : errorText(e))
         } finally {
             creating.current = false
         }
-    }, [autosave, getAccessTokenSilently, reset, type])
+    }, [autosave, getAccessTokenSilently, reset, t, type])
 
     const update = (next: T) => {
         if (!enabled) return
@@ -192,6 +229,12 @@ export function useVersionedDraft<T>({
         if (!create || same(next, publishedRef.current)) return
         if (createTimer.current) clearTimeout(createTimer.current)
         createTimer.current = setTimeout(runCreate, delayMs)
+    }
+
+    /** Makes the item now, after another look for it. */
+    const tryAgain = () => {
+        if (createTimer.current) clearTimeout(createTimer.current)
+        void runCreate(true)
     }
 
     /** Commits the draft as it is now; the new version's number, or null (the error says why). */
@@ -261,6 +304,8 @@ export function useVersionedDraft<T>({
         error: shownError,
         status: autosave.status ?? createStatus,
         hasDraft: autosave.hasDraft,
+        /** The item isn't made: makes it when the person asks. */
+        tryAgain: !id && createStatus === 'failed' ? tryAgain : null,
         replacing,
         replaceDraft,
         keepDraft: () => setReplacing(null),

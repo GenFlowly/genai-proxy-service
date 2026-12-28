@@ -8,6 +8,7 @@ import {
     PartListResponse,
     PartResponse,
     PartScope,
+    PartSnapshot,
 } from '../models/part.models'
 import { SearchUserResponse } from '../models/user.models'
 import { fetchWithRetry } from '../utils/apiUtils'
@@ -67,11 +68,24 @@ export async function createPart(token: string, request: CreatePartRequest): Pro
 export async function createPartDraft(token: string, request: CreatePartDraftRequest = {}): Promise<CreatedDraftResponse> {
     const response = await fetchWithRetry(endpoints.partDraft, {
         method: HttpMethod.POST,
+        background: true,
         headers: authHeaders(token, true),
         body: JSON.stringify(request),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Create part draft failed')
     return (await response.json()) as CreatedDraftResponse
+}
+
+/**
+ * The part of the caller's own that a create of [sent] made without an answer: it holds the same and isn't one of
+ * [listedBefore]; [draft] for one that is only their draft. Null when there is none among their newest.
+ */
+export async function findCreatedPart(
+    token: string, sent: PartSnapshot, listedBefore: ReadonlySet<string>, draft: boolean,
+): Promise<PartResponse | null> {
+    const { parts } = await listParts(token, 'mine')
+    return parts.find(part => (part.version === 0) === draft && !listedBefore.has(part.id)
+        && part.name === sent.name && part.text === sent.text) ?? null
 }
 
 /** The instructions that use a part, as far as the caller may see them. */

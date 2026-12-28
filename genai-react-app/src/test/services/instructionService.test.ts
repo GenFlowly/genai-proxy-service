@@ -237,6 +237,7 @@ describe('instructionService write-through', () => {
         await expect(createInstructionDraft('tok', { name: 'Seed', blocks })).resolves.toEqual({ id: 'INS-NEW' });
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.instructionDraft, {
             method: HttpMethod.POST,
+            background: true,
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
             body: JSON.stringify({ name: 'Seed', blocks }),
         });
