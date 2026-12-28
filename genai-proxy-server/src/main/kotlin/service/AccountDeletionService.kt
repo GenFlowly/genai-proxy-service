@@ -16,6 +16,7 @@ import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
 import com.genflowly.repository.PurgeRepository
+import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobRepository
@@ -81,6 +82,8 @@ class AccountDeletionService(
     private val purgeJobs: PurgeJobRepository,
     private val runner: PurgeJobRunner,
     private val purge: PurgeRepository,
+    /** Whose a conversation is: a row by its id alone doesn't say. */
+    private val conversations: ConversationRepository,
     private val customerProfileRepository: CustomerProfileRepository,
     private val s3Provider: S3Provider,
     private val documentsPurger: CustomerDocumentsPurger,
@@ -243,10 +246,12 @@ class AccountDeletionService(
 
     private suspend fun deleteContent(job: PurgeJob) {
         val customerId = job.customerId
-        val conversations = purge.ownedConversationIds(customerId)
+        // Of another account's conversation only the row under this account goes: the rest is that account's.
+        val (others, owned) = purge.ownedConversationIds(customerId).partition { conversations.isAnotherAccounts(customerId, it) }
+        purge.deleteConversationRows(customerId, others)
         // A chat's coding jobs go before the chat, whoever ran them, so a retry still finds them.
-        codingJobs?.deleteConversationJobs(customerId, conversations)
-        conversations.forEachIndexed { index, conversationId ->
+        codingJobs?.deleteConversationJobs(customerId, owned)
+        owned.forEachIndexed { index, conversationId ->
             codingAudit?.deleteJobsOfConversation(conversationId)
             purge.scrubReportsOn(conversationId)
             purge.deleteConversation(customerId, conversationId)
@@ -278,7 +283,7 @@ class AccountDeletionService(
         codingAudit?.deleteAll(customerId)
         codingJobs?.deleteCustomer(customerId)
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
-        logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, conversations.size)
+        logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, owned.size)
     }
 
     /**

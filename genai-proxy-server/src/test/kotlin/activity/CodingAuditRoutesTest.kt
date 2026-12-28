@@ -194,14 +194,15 @@ class CodingAuditRoutesTest {
     @Test
     fun `the owner reads the record, its events and the diff`() = testApplication {
         setUp()
-        coEvery { audit.getJob("CU-A", job) } returns CodingJobRecord(mapOf(
+        val stored = CodingJobRecord(mapOf(
             "jobId" to AttributeValue.fromS(job), "status" to AttributeValue.fromS("finished"),
             "folder" to AttributeValue.fromS("/Users/dev/site"), "exitStatus" to AttributeValue.fromN("0"),
             "git" to AttributeValue.fromS("""{"branch":"main"}"""), "diffTruncated" to AttributeValue.fromBool(false),
         ))
-        coEvery { audit.events(job, 0, 500) } returns CodingEventPage(listOf("""{"seq":1,"type":"message","text":"Hi"}"""), null)
-        coEvery { audit.events(job, 10, 2) } returns CodingEventPage(listOf("""{"seq":11}""", """{"seq":12}"""), 12)
-        coEvery { audit.diff(job) } returns "-old\n+new\n"
+        coEvery { audit.getJob("CU-A", job) } returns stored
+        coEvery { audit.events(stored, 0, 500) } returns CodingEventPage(listOf("""{"seq":1,"type":"message","text":"Hi"}"""), null)
+        coEvery { audit.events(stored, 10, 2) } returns CodingEventPage(listOf("""{"seq":11}""", """{"seq":12}"""), 12)
+        coEvery { audit.diff(stored) } returns "-old\n+new\n"
         val record = client.get("/api/v1/coding-jobs/$job") { bearerAuth("CU-A") }
         assertEquals(HttpStatusCode.OK, record.status)
         val body = record.json()

@@ -158,7 +158,7 @@ fun Route.registerMcpBridgeRoutes(
             }
             // The call is kept before it's made: one the record can't hold isn't made.
             try {
-                audit.putMcpCall(jobId, number, JsonObject(record + ("status" to JsonPrimitive(if (refused != null) "refused" else "calling"))))
+                audit.putMcpCall(customerId, jobId, number, JsonObject(record + ("status" to JsonPrimitive(if (refused != null) "refused" else "calling"))))
             } catch (e: Exception) {
                 logger.error("MCP bridge: couldn't keep job {}'s call {}", jobId, number, e)
                 return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
@@ -191,7 +191,7 @@ fun Route.registerMcpBridgeRoutes(
                     put("isError", (result["isError"] as? JsonPrimitive)?.booleanOrNull == true)
                 }
             })
-            runCatching { audit.putMcpCall(jobId, number, kept) }
+            runCatching { audit.putMcpCall(customerId, jobId, number, kept) }
                 .onFailure { logger.error("MCP bridge: couldn't keep how job {}'s call {} went", jobId, number, it) }
 
             if (code.isNotBlank()) {

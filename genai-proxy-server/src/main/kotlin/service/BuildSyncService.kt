@@ -128,7 +128,9 @@ private val logger = KotlinLogging.logger {}
  * goes back in the reply. Messages are inserted once and never changed; a message takes the
  * sequence after its parent, and after anything newer in the conversation, as a fork's message
  * does, so two Macs answering the same turn leave siblings (the same `previousMessageId`), which
- * the pull carries as such. Tombstones win over the same push's edits. Parts go first, then
+ * the pull carries as such. A push writes only to conversations of the account itself: a row that
+ * names any other's is refused as one of an unknown conversation is, and a pull carries none.
+ * Tombstones win over the same push's edits. Parts go first, then
  * instructions (whose blocks may place a part the same push created), then agents, so a
  * conversation may name an agent the same push created.
  * A Mac's id of one of those maps to the server's through the client id kept on the item
@@ -277,6 +279,20 @@ class BuildSyncService(
         val instructions = SyncIdMapper({ UUID_V4.matches(it) }) { clientId -> this@BuildSyncService.instructions?.idForClient(customerId, clientId) }
         /** A pushed connector's id, to the server's, where the server named it otherwise. */
         val connectorIds = linkedMapOf<String, String>()
+        private val anotherAccounts = mutableMapOf<String, Boolean>()
+
+        /**
+         * [rows] of [table] but for those of another account's conversation, which [conversationOf] names:
+         * each is refused as a row of an unknown conversation is.
+         */
+        suspend fun ofOwnConversations(
+            table: String, rows: List<JsonObject>, idOf: (JsonObject) -> String? = { it.string("id") }, conversationOf: (JsonObject) -> String?,
+        ): List<JsonObject> = rows.filter { row ->
+            val conversationId = conversationOf(row)?.takeIf { it.isNotBlank() } ?: return@filter true
+            val refused = anotherAccounts.getOrPut(conversationId) { conversations.isAnotherAccounts(customerId, conversationId) }
+            if (refused) reject(table, idOf(row).orEmpty(), SyncMessage.SYNC_UNKNOWN_CONVERSATION)
+            !refused
+        }
 
         /** [value] as an instant no later than [CLOCK_TOLERANCE] after now; null when it isn't a time. */
         fun clampedTime(table: String, id: String, value: String?, report: Boolean): String? {
@@ -314,10 +330,11 @@ class BuildSyncService(
         val deletedProjects = push.tombstones.filter { it.string("table") == PROJECTS }.mapNotNull { it.string("id") }.toSet()
         applyTombstones(context, push.tombstones)
         val knownProjects = applyProjects(context, push.projects.filterNot { it.string("id") in deletedProjects }, deletedProjects)
-        applyConversations(context, push.conversations.filterNot { it.string("id") in deletedConversations }, knownProjects)
-        applyPins(context, push.pins.filterNot { it.string("id") in deletedConversations })
-        applyMessages(context, push.messages)
-        applyJobs(context, push.jobs)
+        val live = { rows: List<JsonObject> -> rows.filterNot { it.string("id") in deletedConversations } }
+        applyConversations(context, context.ofOwnConversations(CONVERSATIONS, live(push.conversations)) { it.string("id") }, knownProjects)
+        applyPins(context, context.ofOwnConversations(PINS, live(push.pins)) { it.string("id") })
+        applyMessages(context, context.ofOwnConversations(MESSAGES, push.messages) { it.string("conversationId") })
+        applyJobs(context, context.ofOwnConversations(JOBS, push.jobs, { it.job("jobId") }) { it.job("conversationId") })
         applyConnectors(context, push.connectors.filterNot { it.string("id") in deleted(push, CONNECTORS) })
         applyLocalServers(context, push.localMcpServers.filterNot { it.string("id") in deleted(push, LOCAL_MCP_SERVERS) })
         applyMacKeys(context, push.macKeys)
@@ -1683,10 +1700,12 @@ class BuildSyncService(
 
         /**
          * A conversation row of [space] and the messages of it after [after] that [carries]; a
-         * tombstone when archived. The message the page filled up at, or null when all went.
+         * tombstone when archived, nothing when the conversation is another account's. The message
+         * the page filled up at, or null when all went.
          */
         private suspend fun conversation(id: String, row: Map<String, AttributeValue>, space: Space, after: String?, carries: (Message) -> Boolean): String? {
             row[ARCHIVED_AT_KEY]?.s()?.let { tombstones += tombstone(CONVERSATIONS, id, it, space); return null }
+            if (this@BuildSyncService.conversations.isAnotherAccounts(customerId, id)) return null
             conversations += buildJsonObject {
                 put("id", id)
                 put("space", space.wire)
@@ -1805,7 +1824,10 @@ class BuildSyncService(
             activity?.let { put("activityJson", it) }
         }
         message.stopReason?.let { put("stopReason", it) }
-        message.errorJson?.let { put("errorJson", StoredTextScrub.json(it, StoredTextScrub::error)) }
+        message.errorJson?.let { raw ->
+            val error = if (own) StoredTextScrub.json(raw, StoredTextScrub::error) else SharedMessageView.errorJson(raw)
+            error?.let { put("errorJson", it) }
+        }
         message.forkedFromMessageId?.let { put("forkedFromMessageId", it) }
         if (own) {
             message.toolCallsJson?.let { put("toolCallsJson", it) }
@@ -1826,6 +1848,9 @@ class BuildSyncService(
     /** A listing's key as the cursor carries it. */
     private fun Map<String, AttributeValue>.encoded(): Map<String, String> = mapValues { it.value.s() ?: it.value.n() ?: "" }
     private fun av(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+    /** [key] of a pushed coding job's record. */
+    private fun JsonObject.job(key: String): String? = (this["record"] as? JsonObject)?.string(key)
+
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull && it.isString }?.content
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 

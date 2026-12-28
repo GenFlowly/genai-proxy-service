@@ -371,7 +371,6 @@ class LongChatTest {
         assertEquals(emptyList(), conversations.getMessagesToLearn("ada", listOf("other-p0")))
         assertEquals(0L, conversations.getStoredBytes("ada", listOf("other-p0")))
         assertFalse(conversations.storesMoreThan("nobody's", 0))
-        assertEquals(true to false, conversations.getConversationHead(ada, "ada").exists to conversations.getConversationHead(stranger, "ada").exists)
 
         val counting = Counting(ddb)
         val watched = Instance(counting.client)
@@ -379,7 +378,7 @@ class LongChatTest {
         assertFailsWith<ConversationAccessDeniedException> { watched.orchestrator.processTextGenerateStreamRequest(openai, "", "", "", "ada", null, "REACT_APP", stranger, regenerateMessageId = "ada-p2") }
         assertFailsWith<ConversationAccessDeniedException> { watched.management.forkConversation("ada", "ada-r2", stranger) }
         assertEquals(listOf(SyncMessage.SYNC_UNKNOWN_CONVERSATION), watched.sync.push(stranger, pushed(synced, uuid("x") to id(synced, "r2"))).rejected.map { it.code })
-        assertTrue(watched.service.mayEngineRunTurn("ada", stranger, toStoredPrompt = true), "the engine refuses them")
+        assertFailsWith<ConversationAccessDeniedException> { watched.service.mayEngineRunTurn("ada", stranger, toStoredPrompt = true) }
         assertEquals(0, counting.rows, "none of it is read")
     }
 

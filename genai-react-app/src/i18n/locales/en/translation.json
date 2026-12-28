@@ -2707,7 +2707,7 @@
             "gone": "Gone from the server",
             "remove": "Remove…",
             "removeTitle": "Remove {{account}}'s data from this Mac?",
-            "removeText": "Deletes the {{conversations}} conversations, {{agents}} agents, {{instructions}} instructions, {{parts}} parts and {{jobs}} runs this account has on this Mac. Imports and notes in the agent data folder stay, and nothing on the server changes.",
+            "removeText": "Deletes the {{conversations}} conversations, {{agents}} agents, {{instructions}} instructions, {{parts}} parts and {{jobs}} runs this account has on this Mac. What is in the cloud stays, and so do imports and notes in the agent data folder. Anything that hasn't synced yet exists only on this Mac and is gone for good.",
             "removeCurrent": "You will be signed out.",
             "removeConfirm": "Remove",
             "removing": "Removing…",

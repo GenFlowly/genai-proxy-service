@@ -223,7 +223,7 @@ export class ElectronJobDialogs implements JobDialogs {
 
   /** Whether a destructive call from the page may go ahead (UA-719): yes only for its button; closing the window is no. */
   async confirm(request: ConfirmRequest): Promise<boolean> {
-    return await this.ask({ title: request.title, size: DIALOG_SIZES.confirm, page: confirmPage(request), answer: (url) => url.startsWith(CONFIRM_URL) && parseConfirm(url) }) ?? false;
+    return await this.ask({ title: request.title, size: DIALOG_SIZES.confirm, page: confirmPage(request), answer: (url) => url.startsWith(CONFIRM_URL) && parseConfirm(url, request) }) ?? false;
   }
 
   /** Whether a local MCP server's command line may run (UA-681); null when the window closes or `signal` aborts first. */

@@ -62,6 +62,7 @@ object SharedMessageView {
         reasoningCostUsd = null,
         learnedFactsJson = null,
         activityJson = message.activityJson?.let(::activityJson),
+        errorJson = message.errorJson?.let(::errorJson),
         developerKeyId = null,
         platformKeyId = null,
         usageOnOtherKeys = null,
@@ -81,6 +82,9 @@ object SharedMessageView {
 
     /** A stored activity log as a non-author reads it, vendor text scrubbed and memories counted only; null when it isn't JSON. */
     fun activityJson(raw: String): String? = StoredJson.rewritten(raw) { MemoryRedaction.redactActivity(StoredTextScrub.activity(it)) }
+
+    /** A reply's stored error as a non-author reads it, vendor text scrubbed; null when it isn't JSON. */
+    fun errorJson(raw: String): String? = StoredJson.rewritten(raw) { MemoryRedaction.withoutJob(StoredTextScrub.error(it), "params") }
 
     /** A reply's stored sources as a non-author reads them; null when they aren't JSON. */
     fun sourcesJson(raw: String): String? = StoredJson.rewritten(raw, SourceRedaction::redactSources)

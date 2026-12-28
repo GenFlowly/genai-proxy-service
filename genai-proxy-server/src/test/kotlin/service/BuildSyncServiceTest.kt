@@ -850,16 +850,16 @@ class BuildSyncServiceTest {
         assertEquals("finished", record.fields["status"]?.s())
         assertEquals("3", record.fields["lastSeq"]?.n())
         assertEquals("/Users/dev/website", record.fields["folder"]?.s())
-        assertEquals(3, audit.events(job).events.size)
-        assertEquals("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n", audit.diff(job))
+        assertEquals(3, audit.events(record).events.size)
+        assertEquals("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n", audit.diff(record))
 
         // The same push again stores nothing twice; the next batch continues; a gap is refused with the number to resume from.
         assertEquals(emptyList(), service.push(cid, push).rejected)
-        assertEquals(3, audit.events(job).events.size)
+        assertEquals(3, audit.events(record).events.size)
         val gap = service.push(cid, body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(5)}]}""")))
         assertEquals(listOf(BuildSyncService.Rejected("jobs", job, com.genflowly.messages.DesktopMessage.DESKTOP_EVENTS_GAP, mapOf("jobId" to job, "expectedSeq" to "4"))), gap.rejected)
         assertEquals(emptyList(), service.push(cid, body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(3)},${event(4)}]}"""))).rejected)
-        assertEquals(4, audit.events(job).events.size)
+        assertEquals(4, audit.events(record).events.size)
         assertNull(audit.getJob("CU-grace", job))
 
         testApplication {
@@ -889,8 +889,8 @@ class BuildSyncServiceTest {
         val ended = audit.getJob(cid, job)!!
         assertEquals("finished", ended.fields["status"]?.s())
         assertEquals("Updated the expectation.", ended.fields["finalAnswer"]?.s())
-        assertEquals("diff", audit.diff(job))
-        assertEquals(2, audit.events(job).events.size)
+        assertEquals("diff", audit.diff(ended))
+        assertEquals(2, audit.events(ended).events.size)
     }
 
     // ─── The Chat space ───────────────────────────────────────────────────────
@@ -1193,8 +1193,7 @@ class BuildSyncServiceTest {
         assertEquals(emptyList(), projects.projectRows(cid, Space.BUILD).toList())
         assertEquals(1, audit.deleteAll(cid))
         assertNull(audit.getJob(cid, job))
-        assertEquals(emptyList(), audit.events(job).events)
-        assertEquals("", audit.diff(job))
+        assertEquals(0, ddb.scan { it.tableName(CODING_JOB_EVENTS_TABLE).consistentRead(true) }.count())
 
         // The content deletion keeps a row of either space as its tombstone, which the pull carries.
         val cursor = service.pull(cid, null, 50).cursor()

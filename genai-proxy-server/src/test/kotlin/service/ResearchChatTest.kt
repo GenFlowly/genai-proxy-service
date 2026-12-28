@@ -232,7 +232,11 @@ class ResearchChatTest {
         assertEquals(listOf("CONVERSATION_FULL"), instance.turn("full", last, vendors.take(1)))
         assertEquals("ok", check("short", ada))
         assertEquals("not on the engine", check("long", ada), "which would read all of it")
-        assertEquals("ok", check("full", "CU-stranger"), "who can't write in it hears nothing of its length")
+        for (chat in listOf("full", "short", "long")) assertEquals(
+            ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
+            assertFailsWith<ConversationAccessDeniedException> { check(chat, "CU-stranger") }.serverMessage,
+            "who can't write in it hears nothing of its length",
+        )
     }
 
     @Test

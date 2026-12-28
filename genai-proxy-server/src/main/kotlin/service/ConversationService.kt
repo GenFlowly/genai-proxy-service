@@ -688,10 +688,7 @@ class ConversationService(
         val conversation = conversationRepository.getConversationById(conversationId)
         val role = conversation?.let { roleOn(conversationId, it, customerId) }
         if (conversation == null || role == null || !role.canEdit) {
-            throw ConversationAccessDeniedException(
-                ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
-                params("customerId" to customerId, "conversationId" to conversationId)
-            )
+            throw writeForbidden(customerId, conversationId)
         }
         requireInput(conversation.space == space, ConversationMessage.AGENT_NOT_IN_CONVERSATION_SPACE)
         if (role == ShareRole.EDIT && prompt != null) {
@@ -734,23 +731,22 @@ class ConversationService(
      * words (UA-514), so even the author reads them through the scrub.
      */
     private fun opened(message: Message, viewerIsAuthor: Boolean): Message = message.copy(
-        errorJson = message.errorJson?.let { StoredJson.rewritten(it, StoredTextScrub::error) },
+        errorJson = message.errorJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it, StoredTextScrub::error) else SharedMessageView.errorJson(it) },
         activityJson = message.activityJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it, StoredTextScrub::activity) else SharedMessageView.activityJson(it) },
         learnedFactsJson = message.learnedFactsJson?.takeIf { viewerIsAuthor }?.let { StoredJson.rewritten(it) { fact -> fact } },
         webSourcesJson = message.webSourcesJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it) { source -> source } else SharedMessageView.sourcesJson(it) },
     )
 
+    /** The conversation's newest messages without their content, in its order. [customerId] adds to it or owns it. */
+    private suspend fun newestMessages(conversationId: String, customerId: String): List<MessageHead> =
+        newestOf(conversationId, ownerOf(conversationId, customerId))
+
     /**
-     * The conversation's newest messages without their content, in its order. [customerId] adds to it or owns it; the names on its row
-     * come from their own row, or from the owner's when it was shared with them.
+     * The account whose row of the conversation says what is new in it: the one it belongs to, whatever row [customerId] has by its id.
+     * [customerId] themselves while it can't be found by its id, as just after it was made.
      */
-    private suspend fun newestMessages(conversationId: String, customerId: String): List<MessageHead> {
-        val own = conversationRepository.getConversationHead(customerId, conversationId)
-        if (own.exists) return conversationRepository.getNewestMessages(conversationId, own.recentMessageIds)
-        val owner = conversationRepository.getConversationById(conversationId)?.customerId?.takeIf { it != customerId }
-            ?: return conversationRepository.getNewestMessages(conversationId, emptyList())
-        return newestOf(conversationId, owner)
-    }
+    private suspend fun ownerOf(conversationId: String, customerId: String): String =
+        conversationRepository.getConversationById(conversationId)?.customerId ?: customerId
 
     /** [newestMessages] of a conversation whose [owner] is known. */
     private suspend fun newestOf(conversationId: String, owner: String): List<MessageHead> =
@@ -773,16 +769,26 @@ class ConversationService(
     /**
      * Whether the engine may run and store a turn itself: it reads the whole conversation for it, so not in one that stores more than
      * [com.genflowly.config.ConversationLimits.turnBytes]. Refuses what [resolveWritableConversationId] does for want of room, and for
-     * a turn that answers a stored prompt ([toStoredPrompt]) what [requireRoomForReply] does. Someone without write access learns
-     * nothing here: the engine refuses them.
+     * a turn that answers a stored prompt ([toStoredPrompt]) what [requireRoomForReply] does. Another account's conversation that
+     * [customerId] may not write to is refused (CONVERSATION_WRITE_FORBIDDEN); any other they have no role in is left to the engine,
+     * which takes it only from the account that has its row.
      */
     suspend fun mayEngineRunTurn(conversationId: String, customerId: String, toStoredPrompt: Boolean): Boolean {
-        if (getConversationRole(conversationId, customerId)?.canEdit != true) return true
-        val newest = newestMessages(conversationId, customerId)
+        val conversation = conversationRepository.getConversationById(conversationId)
+        if (conversation == null || roleOn(conversationId, conversation, customerId)?.canEdit != true) {
+            if (conversationRepository.isAnotherAccounts(customerId, conversationId)) throw writeForbidden(customerId, conversationId)
+            return true
+        }
+        val newest = newestOf(conversationId, conversation.customerId)
         requireRoom(newest)
         if (toStoredPrompt) requireRoomInTurn(conversationId, newest)
         return !conversationRepository.storesMoreThan(conversationId, conversationRepository.reads.limits.turnBytes)
     }
+
+    private fun writeForbidden(customerId: String, conversationId: String) = ConversationAccessDeniedException(
+        ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
+        params("customerId" to customerId, "conversationId" to conversationId)
+    )
 
     /**
      * The project the conversation is in, when [customerId] owns it. Null for
@@ -907,9 +913,10 @@ class ConversationService(
     suspend fun addMessageInConversation(
         message: Message
     ): String {
-        val updateSequenceMessage = numbered(message)
+        val owner = ownerOf(message.conversationId, message.customerId)
+        val updateSequenceMessage = numbered(message, owner)
         conversationRepository.createMessage(updateSequenceMessage)
-        if (!touchConversationForMessage(updateSequenceMessage)) {
+        if (!touchConversationForMessage(updateSequenceMessage, owner)) {
             // The conversation was deleted while this message was being made
             // (typically a reply still generating): nothing may store it now.
             conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId)
@@ -922,29 +929,22 @@ class ConversationService(
     }
 
     /**
-     * Bumps the conversation's updatedAt so the history sidebar orders by last
-     * activity, and names the message on its row so the next opening has it. The Conversation row is keyed by the OWNER's customerId; for a
-     * message from a share recipient the first touch misses (condition guard),
-     * so resolve the owner and touch their row instead. Best-effort — never
+     * Bumps the updatedAt of [owner]'s row so the history sidebar orders by last
+     * activity, and names the message on it so the next opening has it. Best-effort — never
      * fails the message write. Returns false only when the conversation is
      * known to be gone.
      */
-    private suspend fun touchConversationForMessage(message: Message): Boolean {
+    private suspend fun touchConversationForMessage(message: Message, owner: String): Boolean {
         val vendors = message.aiConfig.map { it.aiVendor.name }.toSet()
         // A reply is news for the owner; their own message means they've read the rest. A
         // reply the user stopped isn't news: they were there, and it's saved after their read.
-        // A share recipient's message stamps nothing on the owner's row.
-        val replied = message.role == "assistant" && message.stopReason != "cancelled"
-        val own = conversationRepository.touchConversation(
-            message.customerId, message.conversationId, vendors, if (replied) ReadStamp.REPLIED else ReadStamp.READ, saved = message.messageId
-        )
-        if (own != TouchResult.NO_ROW) return true
-        val ownerCustomerId = conversationRepository.getConversationById(message.conversationId)?.customerId
-            ?: return false
-        if (ownerCustomerId == message.customerId) return false
-        return conversationRepository.touchConversation(
-            ownerCustomerId, message.conversationId, vendors, if (replied) ReadStamp.REPLIED else null, saved = message.messageId
-        ) != TouchResult.NO_ROW
+        // Anyone else's message stamps nothing.
+        val stamp = when {
+            message.role == "assistant" && message.stopReason != "cancelled" -> ReadStamp.REPLIED
+            message.customerId == owner -> ReadStamp.READ
+            else -> null
+        }
+        return conversationRepository.touchConversation(owner, message.conversationId, vendors, stamp, saved = message.messageId) != TouchResult.NO_ROW
     }
 
     /** The owner read the conversation; false for anyone else. */
@@ -955,8 +955,8 @@ class ConversationService(
      * [message] with the number after the conversation's newest, whatever message it answers: replies of several vendors and a
      * regenerated one all answer the same. Two saved at the same moment may still get the same number; [ChatMap.ORDER] then decides.
      */
-    private suspend fun numbered(message: Message): Message {
-        val newest = newestMessages(message.conversationId, message.customerId)
+    private suspend fun numbered(message: Message, owner: String): Message {
+        val newest = newestOf(message.conversationId, owner)
         val latest = newest.lastOrNull() ?: return message
         if (message.role == MessageHead.USER && TurnRoom(conversationRepository).joins(message, newest)) requireRoomInTurn(message.conversationId, newest)
         message.sequence = latest.sequence + 1

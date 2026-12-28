@@ -265,10 +265,21 @@ describe('the confirmation before a destructive bridge call (UA-719)', () => {
   });
 
   it('reads yes only from its own button', () => {
-    expect(parseConfirm(`${CONFIRM_URL}yes`)).toBe(true);
-    expect(parseConfirm(`${CONFIRM_URL}yes?`)).toBe(true);
-    expect(parseConfirm(`${CONFIRM_URL}cancel`)).toBe(false);
-    expect(parseConfirm('https://example.com/yes')).toBe(false);
+    expect(parseConfirm(`${CONFIRM_URL}yes`, {})).toBe(true);
+    expect(parseConfirm(`${CONFIRM_URL}yes?`, {})).toBe(true);
+    expect(parseConfirm(`${CONFIRM_URL}cancel`, {})).toBe(false);
+    expect(parseConfirm('https://example.com/yes', {})).toBe(false);
+  });
+
+  it('asks for what is lost for good in a box of its own, unticked, and takes no yes without it (UA-830)', () => {
+    const loss = { warning: '25 changes <exist> only here.', choice: 'Also delete the 25 & more.' };
+    const page = html(confirmPage({ title: 't', message: 'm', action: 'Remove', loss }));
+    expect(page).toContain('<p class="warn" data-testid="confirm-loss">25 changes &lt;exist&gt; only here.</p>');
+    expect(page).toContain('<label><input type="checkbox" name="loss" value="yes" required><span>Also delete the 25 &amp; more.</span></label>');
+    expect(page).toMatch(/cancel" autofocus>Cancel<\/a><button type="submit" data-hold disabled>Remove<\/button>/);
+    expect(html(confirmPage({ title: 't', message: 'm', action: 'Remove' }))).not.toContain('checkbox');
+    for (const answer of ['yes', 'yes?', 'yes?loss=no', 'cancel?loss=yes']) expect([answer, parseConfirm(CONFIRM_URL + answer, { loss })]).toEqual([answer, false]);
+    expect(parseConfirm(`${CONFIRM_URL}yes?loss=yes`, { loss })).toBe(true);
   });
 });
 
