@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import { ToastProvider, useToast } from '../../context/ToastContext';
@@ -38,6 +40,19 @@ const ContextProbe = () => {
 };
 
 describe('ToastContext', () => {
+    test('a long text scrolls in a notice no higher than a third of the page: it never covers a dialog', () => {
+        render(<ToastProvider><ContextProbe /></ToastProvider>);
+        act(() => { context.showToast('A long error. '.repeat(500), 5000); });
+        expect(screen.getByTestId('toast-item').closest('.notices')).toBeInTheDocument();
+
+        const styles = fs.readFileSync(path.join(__dirname, '../../context/ToastContext.module.scss'), 'utf8');
+        const rule = /\.notices \[role='status'\] \{([^}]*)\}/.exec(styles)?.[1];
+        expect(rule).toMatch(/max-height: min\(12rem, calc\(var\(--app-viewport-height\) \/ 3\)\);/);
+        expect(rule).toMatch(/overflow-y: auto;/);
+        // Centred, the first lines of a text that is too long could not be reached
+        expect(rule).toMatch(/align-items: flex-start;/);
+    });
+
     test('a number is still the duration', () => {
         render(<ToastProvider><ContextProbe /></ToastProvider>);
 

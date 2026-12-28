@@ -39,6 +39,7 @@ import AppFooter from './components/AppFooter/AppFooter'
 import ServiceWorkerUpdateNotifier from './components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier'
 import CodingAgentModelGuard from './components/common/CodingAgentModelGuard/CodingAgentModelGuard'
 import { HostRefusalNotice } from './components/common/HostRefusalNotice/HostRefusalNotice'
+import { TakenOverNotice } from './components/common/TakenOverNotice/TakenOverNotice'
 import { ConnectivityNotice } from './components/common/ConnectivityNotice/ConnectivityNotice'
 
 import { AIProvider } from './context/AIContext'
@@ -141,6 +142,7 @@ export default function AppContent(): React.ReactElement | null {
                 <ServiceWorkerUpdateNotifier />
                 <MacAppUpdates />
                 <HostRefusalNotice />
+                <TakenOverNotice />
                 <ConnectivityNotice />
                 {!isSwitchingAccount && <AIProvider>
                     <CodingAgentModelGuard />

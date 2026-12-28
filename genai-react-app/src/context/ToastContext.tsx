@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react'
 import { Toast, ToastContainer, ToastMessage } from '@genflowly/component-library'
+import styles from './ToastContext.module.scss'
 
 /**
  * How long a toast shows, or its buttons and whether it stays until one of them, or its close
@@ -40,7 +41,7 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
         <ToastContext.Provider value={{ showToast, updateToast, dismissToast: removeToast }}>
             {children}
             {/* Above an open dialog (z-index 9999): what became of a press in one is said while it is still open. */}
-            <div style={{ position: 'relative', zIndex: 10000 }}>
+            <div className={styles.notices} style={{ position: 'relative', zIndex: 10000 }}>
                 <ToastContainer>
                     {toasts.map((toast) => (
                         <Toast

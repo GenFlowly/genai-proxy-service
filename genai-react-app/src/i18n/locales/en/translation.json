@@ -3008,7 +3008,8 @@
         },
         "auth": {
             "loginFirst": "Please log in first.",
-            "sessionExpiredDraftSaved": "Session expired. Your draft is saved — log in to continue."
+            "sessionExpiredDraftSaved": "Session expired. Your draft is saved — log in to continue.",
+            "takenOver": "Someone else signed in to this browser, so this tab signed out of the account it had open. Anything not sent or saved in it is gone."
         },
         "conversation": {
             "noAccess": "You do not have access to this conversation"

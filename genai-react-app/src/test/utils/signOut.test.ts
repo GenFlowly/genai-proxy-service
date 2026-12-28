@@ -5,6 +5,7 @@ import { Auth0Client } from '@auth0/auth0-spa-js'
 import {
     endAuth0Session,
     leaveEndedSession,
+    leaveTakenOverTab,
     openSignOutChannel,
     pendingSignOut,
     recordSignIn,
@@ -12,6 +13,8 @@ import {
     SIGN_OUT_MESSAGE,
     SIGNED_IN_AT_KEY,
     SIGNED_OUT_AT_KEY,
+    TAKEN_OVER_KEY,
+    wasTakenOver,
 } from '../../utils/signOut'
 
 const nextTask = () => new Promise(resolve => setTimeout(resolve, 20))
@@ -53,6 +56,48 @@ describe('pendingSignOut', () => {
         recordSignIn(3_000)
         recordSignIn(1_000)
         expect(localStorage.getItem(SIGNED_IN_AT_KEY)).toBe('3000')
+    })
+
+    describe('a clock that was wrong', () => {
+        const HOUR = 3_600_000
+
+        test('a sign-out recorded later than now ends no session, not even once the clock has passed it', () => {
+            const now = Date.now()
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+            try {
+                localStorage.setItem(SIGNED_OUT_AT_KEY, String(now + HOUR))
+                expect(pendingSignOut(now - 1_000, 0)).toBeNull()
+                expect(localStorage.getItem(SIGNED_OUT_AT_KEY)).toBeNull()
+                clock.mockReturnValue(now + 2 * HOUR)
+                expect(pendingSignOut(now - 1_000, 0)).toBeNull()
+                expect(pendingSignOut(now + 1_000, 0)).toBeNull()
+            } finally {
+                clock.mockRestore()
+            }
+        })
+
+        test('one another tab tells of happened while this one was open, whatever the clock said', () => {
+            const now = Date.now()
+            // The clock ran ahead at the sign-out, and at the start of this tab's session
+            for (const [at, since] of [[now + HOUR, now - 1_000], [now - 1_000, now + HOUR]]) {
+                localStorage.setItem(SIGNED_OUT_AT_KEY, String(at))
+                expect(pendingSignOut(since, 0, true)).toEqual({ at, signedInAgain: false })
+                expect(pendingSignOut(since, at, true)).toBeNull()
+            }
+        })
+
+        test('a session that began by the same wrong clock is ended by a sign-out after it', () => {
+            const now = Date.now()
+            localStorage.setItem(SIGNED_OUT_AT_KEY, String(now + 2 * HOUR))
+            expect(pendingSignOut(now + HOUR, 0)).toEqual({ at: now + 2 * HOUR, signedInAgain: false })
+        })
+
+        test('a sign-in recorded later than now gives way to the next one', () => {
+            const now = Date.now()
+            localStorage.setItem(SIGNED_IN_AT_KEY, String(now + HOUR))
+            recordSignIn(now - 1_000)
+            expect(localStorage.getItem(SIGNED_IN_AT_KEY)).toBe(String(now - 1_000))
+        })
     })
 
     test('a time that is not one counts as none', () => {
@@ -102,7 +147,7 @@ describe('openSignOutChannel', () => {
                 await nextTask()
 
                 expect(heardHere).not.toHaveBeenCalled()
-                expect(heardThere).toHaveBeenCalledTimes(1)
+                expect(heardThere.mock.calls).toEqual([[true]])
                 expect(messages).toEqual([SIGN_OUT_MESSAGE])
                 expect(SIGN_OUT_MESSAGE).toEqual({ type: 'signed-out' })
                 // What stays on the device is when, never who
@@ -185,7 +230,7 @@ describe('openSignOutChannel', () => {
                 expect(heard).not.toHaveBeenCalled()
 
                 window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue: '1766000000000' }))
-                expect(heard).toHaveBeenCalledTimes(1)
+                expect(heard.mock.calls).toEqual([[true]])
             } finally {
                 channel.close()
             }
@@ -201,10 +246,10 @@ describe('openSignOutChannel', () => {
                 expect(heard).not.toHaveBeenCalled()
 
                 window.dispatchEvent(pageShow(true))
-                expect(heard).toHaveBeenCalledTimes(1)
+                expect(heard.mock.calls).toEqual([[false]])
                 setVisibility('visible')
                 document.dispatchEvent(new Event('visibilitychange'))
-                expect(heard).toHaveBeenCalledTimes(2)
+                expect(heard.mock.calls).toEqual([[false], [false]])
             } finally {
                 channel.close()
                 setVisibility('visible')
@@ -228,6 +273,39 @@ describe('openSignOutChannel', () => {
                 setItem.mockRestore()
             }
         })
+    })
+})
+
+describe('leaveTakenOverTab', () => {
+    beforeEach(() => sessionStorage.clear())
+
+    test('takes what the tab holds away with the page, what is written while it leaves too, and says why on the next one, once', () => {
+        const opened: string[] = []
+        sessionStorage.setItem('cust-a_instructions', '["private"]')
+        leaveTakenOverTab('https://app.example.test', url => { opened.push(url) })
+        sessionStorage.setItem('cust-a_memories', '["late"]')
+        expect(opened).toEqual(['https://app.example.test'])
+
+        window.dispatchEvent(new Event('pagehide'))
+        expect({ ...sessionStorage }).toEqual({ [TAKEN_OVER_KEY]: '1' })
+        expect(wasTakenOver()).toBe(true)
+        expect(wasTakenOver()).toBe(false)
+        expect({ ...sessionStorage }).toEqual({})
+    })
+
+    test('a browser that refuses storage leaves the page all the same', () => {
+        const refused = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('refused') })
+        const clear = jest.spyOn(Storage.prototype, 'clear').mockImplementation(() => { throw new Error('refused') })
+        const opened: string[] = []
+        try {
+            leaveTakenOverTab('https://app.example.test', url => { opened.push(url) })
+            expect(() => window.dispatchEvent(new Event('pagehide'))).not.toThrow()
+            expect(opened).toHaveLength(1)
+            expect(wasTakenOver()).toBe(false)
+        } finally {
+            refused.mockRestore()
+            clear.mockRestore()
+        }
     })
 })
 

@@ -1,0 +1,6 @@
+// A long text scrolls in its own notice: shown whole, it would cover the dialog it is shown over.
+.notices [role='status'] {
+  align-items: flex-start;
+  max-height: min(12rem, calc(var(--app-viewport-height) / 3));
+  overflow-y: auto;
+}

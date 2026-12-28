@@ -68,6 +68,7 @@ import { useToast } from '../context/ToastContext'
 import { installMacBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
 import { useResponsiveBreakpoints } from '../hooks/useResponsiveBreakpoints'
 import AppContent from '../AppContent'
+import { TAKEN_OVER_KEY } from '../utils/signOut'
 import { withQueryClient } from './utils/queryWrapper'
 
 const mockUseAuth = useAuth as jest.Mock
@@ -112,6 +113,14 @@ describe('AppContent', () => {
             </MemoryRouter>
         ))
         expect(container).toBeEmptyDOMElement()
+    })
+
+    test.each([true, false])('a page opened in place of another person\'s says so until it is closed, signed in or not (%s)', (signedIn) => {
+        mockUseAuth.mockReturnValue({ isLoading: false, isAuthenticated: signedIn, isSessionAuthenticated: signedIn, onboardingCompleted: true })
+        sessionStorage.setItem(TAKEN_OVER_KEY, '1')
+        renderAt('/')
+        expect(mockShowToast.mock.calls).toEqual([[expect.stringContaining('Anything not sent or saved in it is gone.'), { sticky: true }]])
+        expect(sessionStorage.getItem(TAKEN_OVER_KEY)).toBeNull()
     })
 
     describe('the root', () => {

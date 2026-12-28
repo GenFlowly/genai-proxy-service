@@ -43,12 +43,14 @@ import { replacePaygoAccount, setPaygoCustomer } from '../stores/paygoStore'
 import {
     endAuth0Session,
     leaveEndedSession,
+    leaveTakenOverTab,
     openSignOutChannel,
     pendingSignOut,
     recordSignIn,
     SIGN_OUT_KEYS,
     SignOutChannel,
 } from '../utils/signOut'
+import { tokenSubject } from '../utils/parseJwt'
 
 const AuthContext = createContext<AuthContextType | null>(null)
 
@@ -209,7 +211,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     // changes nothing, so the lists cached for it paint at once as they do on the website.
     const hostUserId = hostUser?.id ?? null
     const [shownHostUserId, setShownHostUserId] = useState(hostUserId)
-    const isSwitchingAccount = shownHostUserId !== null && shownHostUserId !== hostUserId
+    // The person this page was opened for: the first one Auth0 names, and the subject of its first token. A page
+    // that is signed in stays that person's until it is left.
+    const personRef = useRef<{ user: string | null; subject: string | null }>({ user: null, subject: null })
+    const auth0UserId = hostIdentity ? null : auth0.user?.sub ?? null
+    if (personRef.current.user === null) personRef.current.user = auth0UserId
+    const isTakenOver = auth0UserId !== null && auth0UserId !== personRef.current.user
+    const isSwitchingAccount = isTakenOver || (shownHostUserId !== null && shownHostUserId !== hostUserId)
     useEffect(() => {
         if (shownHostUserId === hostUserId) return
         setShownHostUserId(hostUserId)
@@ -292,10 +300,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     // A tab still signing in, or signed in, when another tab signed out ends its session as that tab did,
     // unless a session began after that sign-out (heard late, by a tab that slept): it then leaves its own
     // without ending the newer one. A signed-out tab only forgets what it holds.
-    const onMaybeSignedOutRef = useRef<() => void>(() => {})
-    onMaybeSignedOutRef.current = () => {
+    const onMaybeSignedOutRef = useRef<(told?: boolean) => void>(() => {})
+    onMaybeSignedOutRef.current = (told = false) => {
         if (signingOutRef.current) return
-        const pending = pendingSignOut(sessionSinceRef.current, handledSignOutAtRef.current)
+        const pending = pendingSignOut(sessionSinceRef.current, handledSignOutAtRef.current, told)
         if (!pending) return
         handledSignOutAtRef.current = pending.at
         if (!auth0Loading && !isAuthenticated) {
@@ -314,6 +322,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         forgetAccount()
         endSessionHere(window.location.origin)
     }
+    // This person's session ended without a sign-out, and Auth0 answered the page from the session the browser
+    // holds by now, somebody else's: nothing of this page goes out in that person's name, nor shows under it.
+    const leaveTakenOver = useCallback((): void => {
+        if (signingOutRef.current) return
+        signingOutRef.current = true
+        forgetTabAccount()
+        forgetAccountState()
+        leaveTakenOverTab(window.location.origin)
+    }, [forgetTabAccount, forgetAccountState])
+    useEffect(() => {
+        if (isTakenOver) leaveTakenOver()
+    }, [isTakenOver, leaveTakenOver])
+
     const underHostIdentity = !!hostIdentity
     useEffect(() => {
         if (!underHostIdentity && isAuthenticated) recordSignIn(sessionSinceRef.current)
@@ -321,7 +342,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     useEffect(() => {
         // The host owns a host identity's session
         if (underHostIdentity) return
-        const channel = openSignOutChannel(() => onMaybeSignedOutRef.current())
+        const channel = openSignOutChannel(told => onMaybeSignedOutRef.current(told))
         signOutChannelRef.current = channel
         return () => {
             channel.close()
@@ -361,8 +382,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             throw error
         }
         stillSignedIn()
+        const subject = tokenSubject(token)
+        if (personRef.current.subject === null) personRef.current.subject = subject
+        if (subject !== null && subject !== personRef.current.subject) {
+            leaveTakenOver()
+            throw signedOutError()
+        }
         return token
-    }, [hostUserId, originalGetAccessTokenSilently, logout])
+    }, [hostUserId, originalGetAccessTokenSilently, logout, leaveTakenOver])
 
     // Onboard/Sync user when authenticated
     useEffect(() => {
