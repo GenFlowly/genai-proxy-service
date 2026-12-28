@@ -164,6 +164,11 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         PRIMARY KEY (account_id, usage_date)
     );
     """),
+    # A row the cloud refused keeps its mark, with the code: it isn't tried again until it changes, and it
+    # exists only on this Mac (hosts/mac/sync/only_here.py).
+    (8, """
+    ALTER TABLE sync_marks ADD COLUMN refused TEXT;
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]

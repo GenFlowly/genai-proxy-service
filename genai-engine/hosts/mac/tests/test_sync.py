@@ -581,7 +581,7 @@ class ServerAnswers(SyncTest):
         self.assertEqual((status["phase"], status["lastError"], status["pendingCount"]), ("backoff", CODES["UNAUTHORIZED"], 1))
         self.assertIsNone(h.row(mine).get("syncOrigin"))
 
-    async def test_a_bad_id_drops_that_rows_mark_and_the_rest_go(self):
+    async def test_a_bad_id_refuses_that_row_and_the_rest_go(self):
         h = self.h
         h.sign_in()
         await h.synced()
@@ -591,6 +591,7 @@ class ServerAnswers(SyncTest):
         self.assertEqual(h.server.conversations[good]["title"], "Fine")
         self.assertNotIn("chat-1", h.server.conversations)
         self.assertEqual(h.pending("Conversation"), [])
+        self.assertTrue(h.state.is_marked(P, "Conversation", "chat-1"), "it exists only here")
         self.assertEqual(h.status()["phase"], "idle")
 
     async def test_a_turns_messages_named_by_content_v3_ids_are_accepted(self):

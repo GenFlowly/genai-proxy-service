@@ -375,7 +375,7 @@ class PartsAndInstructions(ItemsTest):
         h = self.h
         cite = h.part("Citations", "Cite sources.", partition="local")
         h.instruction("Mine", [part_block(cite)], partition="local")
-        self.assertEqual(h.status()["local"], {"conversations": 0, "agents": 0, "jobs": 0, "instructions": 1, "parts": 1, "connectors": 0})
+        self.assertEqual(h.status()["local"], {"conversations": 0, "projects": 0, "agents": 0, "jobs": 0, "instructions": 1, "parts": 1, "connectors": 0})
         h.sign_in()
         await h.synced()
         self.assertEqual(h.storage.attach_partition("local", P)["sync_marks"], 2, "one mark per item, not per version row")

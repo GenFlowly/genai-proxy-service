@@ -122,6 +122,11 @@ class BlobMarks:
             " ORDER BY marked_at, key LIMIT ?", (account_id, limit)).fetchall()
         return [r[0] for r in rows]
 
+    def only_here(self, account_id: str) -> list[str]:
+        """The files this Mac was to send that aren't in the cloud, the ones too large to go included."""
+        rows = self.db.conn().execute("SELECT key FROM blob_sync WHERE account_id = ? AND wanted = 0 AND uploaded_at IS NULL", (account_id,))
+        return [r[0] for r in rows]
+
     def is_wanted(self, account_id: str, key: str) -> bool:
         return self.db.conn().execute(
             "SELECT 1 FROM blob_sync WHERE account_id = ? AND key = ? AND wanted = 1 AND fetched_at IS NULL AND skipped IS NULL",
@@ -227,7 +232,7 @@ class BlobSync:
         if self._pass is not None and not self._pass.done():
             self._again.add(account_id)
             return
-        self._pass = self._client._spawn(self._run_pass(account_id))
+        self._pass = self._client._spawn(self._run_pass(account_id), account_id)
         self._pass.add_done_callback(self._pass_done)
 
     def _pass_done(self, _task) -> None:

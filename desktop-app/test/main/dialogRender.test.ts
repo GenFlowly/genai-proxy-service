@@ -121,8 +121,8 @@ pages['secret-usual'] = { size: 'secret', url: secretPage({ server: 'Browser', n
 pages['confirm-usual'] = { size: 'confirm', url: confirmPage({ title: "Move Claude Code's originals to the Trash?", message: '12 files (3 MB) that Claude Code keeps on this Mac go to the Trash.', details: Array.from({ length: 12 }, (_, i) => `/Users/someone/.claude/projects/site/${i}.jsonl`), action: 'Move to Trash' }) };
 pages['confirm-loss-usual'] = { size: 'confirm', url: confirmPage({
   title: `Remove ${named('Ana')}'s data from this Mac?`, action: 'Remove',
-  message: "Its 1200 conversations, 14 agents, 310 coding jobs, 25 instructions and 12 connectors on this Mac are deleted. Only what is in Unbiase AI's cloud stays. You are signed out.",
-  loss: { warning: "3480 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete the 3480 changes that exist only on this Mac. They can't be brought back." },
+  message: "Its 1200 conversations, 35 projects, 14 agents, 310 coding jobs, 25 instructions and 12 connectors on this Mac are deleted. Only what is in Unbiase AI's cloud stays. You are signed out.",
+  loss: { warning: "At least 3480 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back." },
 }) };
 
 describe('the dialogs at their real size (UA-803)', () => {

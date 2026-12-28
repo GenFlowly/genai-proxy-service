@@ -171,7 +171,7 @@ class Push(SettingsTest):
 
         self.assertEqual([(r["table"], r["id"], r["code"]) for r in h.server.refusals], [("connectors", clashing["id"], "SYNC_TOOL_NAME_TAKEN")])
         self.assertEqual(h.connector(clashing["id"])["ref"], "https://other.example.com/openapi.json")
-        self.assertEqual(h.storage.get_item(P, "CustomerTools", {"toolId": "search_issues"})["syncRefused"], "SYNC_TOOL_NAME_TAKEN")
+        self.assertTrue(h.state.is_marked(P, "CustomerTools", "search_issues"))
         self.assertEqual(h.state.pending_count(P), 0)
         self.assertEqual(h.state.get(P)["settings_hash"], h.server.settings()["hash"])
 
@@ -179,7 +179,7 @@ class Push(SettingsTest):
         h.spec("https://other.example.com/openapi.json", "OTHER", ("search_issues",))
         await h.client.sync_now()
         self.assertEqual([t["name"] for t in h.server.connector_rows(clashing["id"])], ["search_issues"])
-        self.assertNotIn("syncRefused", h.storage.get_item(P, "CustomerTools", {"toolId": "search_issues"}))
+        self.assertFalse(h.state.is_marked(P, "CustomerTools", "search_issues"))
 
     async def test_pushes_a_removal_and_the_server_takes_the_connectors_key_with_it_unless_another_tool_uses_it(self):
         from items import connectors, mcp_servers
@@ -228,7 +228,6 @@ class Push(SettingsTest):
         self.assertEqual([(r["table"], r["code"]) for r in h.server.refusals], waiting + waiting)
         self.assertEqual(len(h.pushes_with("codingPreferences")), 2)
         self.assertEqual(h.pending("CodingPreferences"), [f"chat#{chat}"])
-        self.assertNotIn("syncRefused", h.saved("chat", chat))
 
         h.server.put_project({"id": project, "name": "Site", "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"})
         await h.client.sync_now()
@@ -388,7 +387,7 @@ class ThisMacsKeys(SettingsTest):
         h.mac_server(SERVER_ID, partition="local")
         h.sign_in()
         await h.synced()
-        self.assertEqual(h.status()["local"], {"conversations": 0, "agents": 0, "jobs": 0, "instructions": 0, "parts": 0, "connectors": 2})
+        self.assertEqual(h.status()["local"], {"conversations": 0, "projects": 0, "agents": 0, "jobs": 0, "instructions": 0, "parts": 0, "connectors": 2})
         self.assertEqual(h.pushes_with("connectors") + h.pushes_with("localMcpServers"), [])
         self.assertEqual(len(h.server.tools) + len(h.server.local_servers), 0)
 

@@ -84,18 +84,27 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def remove_partition(account_id: str):
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.remove_partition(account_id))
+        from hosts.mac import sync
+
+        return await _partition_change(lambda store: store.remove_partition(account_id), before=lambda: sync.leave(account_id))
 
     @app.get("/engine/partitions/{account_id}/counts")
     async def partition_counts(account_id: str):
+        """What the partition holds here; of an account also `onlyHere`, how much of it the cloud
+        doesn't have (null: this Mac can't tell)."""
         import ports
         from hosts.mac import partitions
+        from hosts.mac.sync import engine, only_here
 
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
         if not _ready():
             return _starting()
-        return await asyncio.to_thread(partitions.counts, ports.installed("storage"), account_id)
+        storage = ports.installed("storage")
+        counted = await asyncio.to_thread(partitions.counts, storage, account_id)
+        if account_id not in engine.UNSYNCED_PARTITIONS:
+            counted["onlyHere"] = await asyncio.to_thread(only_here.answer, storage, account_id)
+        return counted
 
     app.include_router(turns.router)
     from hosts.mac.sync import routes as sync_routes
@@ -119,9 +128,10 @@ def _starting() -> JSONResponse:
                         headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
 
 
-async def _partition_change(change):
+async def _partition_change(change, before=None):
     """Attach and remove rewrite or delete every row of a partition, so they wait
-    for no run: a pending run's input, checkpoints and reply name its partition."""
+    for no run: a pending run's input, checkpoints and reply name its partition.
+    `before` is awaited once nothing is pending, ahead of the change."""
     import durable_runtime
     import ports
 
@@ -130,6 +140,8 @@ async def _partition_change(change):
     async with _partition_lock:
         if await durable_runtime.pending_runs() > 0:
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
+        if before is not None:
+            await before()
         return await asyncio.to_thread(change, ports.installed("storage"))
 
 

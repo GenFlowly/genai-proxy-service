@@ -97,6 +97,8 @@ class FakeSyncServer:
         self.pushes: list[dict] = []
         self.pulls: list[dict] = []
         self.refusals: list[dict] = []
+        # (table, id) of a row to refuse whatever is in it, to the code it gets; a job goes by its job id, a usage row by its day.
+        self.refuse: dict[tuple[str, str], str] = {}
         # {"status", "body"?, "remaining"}: the next n calls answer this instead.
         self.failures: Optional[dict] = None
         # Connections closed without an answer (no connection), and push replies lost after they were applied.
@@ -489,9 +491,24 @@ class FakeSyncServer:
                     return {"code": "SYNC_BAD_ID", "params": {"table": table, "id": str(item_id)}}
         return None
 
+    def _not_refused(self, table: str, sent, rejected: list[dict]):
+        if not self.refuse or not isinstance(sent, list):
+            return sent
+        kept = []
+        for row in sent:
+            named = str(row["record"]["jobId"] if table == "jobs" else row["usageDate"] if table == "usage"
+                        else f"{row['scope']}#{row['id']}" if table == "codingPreferences" else row.get("id"))
+            code = self.refuse.get((table, named))
+            if code is None:
+                kept.append(row)
+            else:
+                rejected.append({"table": table, "id": str(row["seq"]) if table == "usage" else named, "code": code})
+        return kept
+
     def _apply_push(self, body: dict, device_id: Optional[str] = None) -> dict:
         rejected: list[dict] = []
         clamped: list[dict] = []
+        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items()}
         part_ids: dict[str, str] = {}
         instruction_ids: dict[str, str] = {}
         agent_ids: dict[str, str] = {}

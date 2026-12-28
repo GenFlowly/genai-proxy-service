@@ -1,5 +1,6 @@
 """What the sync client keeps in engine.sqlite (db.py migration 2): a mark per
-row waiting to go up (`sync_marks`, the pending rows) and one `sync_state` row
+row the cloud doesn't have as it is here (`sync_marks`: pending, or `refused`
+with the code until the row changes again) and one `sync_state` row
 per account (cursor, last push and pull, last error, settings hash, halted,
 whether the memory history has been pulled once, the usage rows' last number).
 
@@ -19,16 +20,23 @@ TOMBSTONES_TABLE = "ItemTombstones"
 # The storage tables a push carries. ItemTombstones carries the deletes of the others.
 PUSHED_TABLES = ("Conversation", "Message", "CustomerProjects", "ItemTombstones", "Parts", "Instructions", "CustomerGraphs",
                  "CustomerTools", "CustomerLocalMcpServers", "CodingPreferences")
+# A helper has no row on the wire: it goes up inside the spec of an agent that lists it.
+HELPERS_TABLE = "CustomerHelpers"
 # Tables keyed "{itemId}#{version:010d}": their marks name the item, not the version row.
 VERSIONED_TABLES = ("Parts", "Instructions")
 # The coding job tables (hosts/mac/coding.py), marked by the job module itself: the record, "{jobId}#{seq}" events, "{jobId}#{chunk}" diffs.
 JOB_TABLES = ("coding_jobs", "coding_job_events", "coding_job_diffs")
-# The settings tables: a pull's snapshot replaces them whole; a row the server refused stays, marked `syncRefused`.
+# The settings tables: a pull's snapshot replaces them whole; a row that still has a mark, refused ones included, stays.
 SETTINGS_TABLES = ("CustomerTools", "CustomerLocalMcpServers", "CodingPreferences")
 # A local tombstone's table to the wire's name for it (and back). Agents have no tombstone on the wire going up.
 TOMBSTONE_WIRE = {"Conversation": "conversations", "CustomerProjects": "projects", "Parts": "parts", "Instructions": "instructions",
                   "CustomerTools": "connectors", "CustomerLocalMcpServers": "localMcpServers", "CodingPreferences": "codingPreferences"}
 WIRE_TOMBSTONE = {wire: table for table, wire in TOMBSTONE_WIRE.items()}
+
+# Codes of ours on a refused mark: a row no push has a place for, and a helper until an agent takes it along.
+NO_PLACE, WITH_ITS_AGENT = "SYNC_NO_PLACE", "SYNC_WITH_ITS_AGENT"
+# The table of a mark that stands for a refusal naming nothing this Mac pushed.
+UNKNOWN = "?"
 
 _applying: contextvars.ContextVar[bool] = contextvars.ContextVar("sync_applying", default=False)
 
@@ -77,9 +85,10 @@ class SyncState:
 
     # --- marks -----------------------------------------------------------------
     def mark(self, account_id: str, table: str, pk: str) -> None:
+        """`marked_at` grows with every write of the row, so a push can tell a row written since it was read."""
         self.db.conn().execute(
             "INSERT INTO sync_marks (account_id, tbl, pk, marked_at) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT (account_id, tbl, pk) DO UPDATE SET marked_at = excluded.marked_at",
+            " ON CONFLICT (account_id, tbl, pk) DO UPDATE SET marked_at = MAX(excluded.marked_at, marked_at + 1), refused = NULL",
             (account_id, table, pk, int(time.time() * 1000)))
 
     def unmark(self, account_id: str, keys: Iterable[tuple[str, str]]) -> None:
@@ -89,23 +98,46 @@ class SyncState:
             self.db.conn().executemany("DELETE FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ?",
                                        [(account_id, table, pk) for table, pk in keys])
 
+    def refuse(self, account_id: str, keys: Iterable[tuple[str, str]], code: str) -> None:
+        """Rows that don't go up as they are: no push tries them until they change here, and none of them is in the cloud."""
+        self.db.conn().executemany(
+            "INSERT INTO sync_marks (account_id, tbl, pk, marked_at, refused) VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (account_id, tbl, pk) DO UPDATE SET refused = excluded.refused",
+            [(account_id, table, pk, int(time.time() * 1000), code) for table, pk in keys])
+
+    def retry(self, account_id: str, table: str, code: str) -> None:
+        """What was refused with this code waits to go up again."""
+        self.db.conn().execute("UPDATE sync_marks SET refused = NULL WHERE account_id = ? AND tbl = ? AND refused = ?",
+                               (account_id, table, code))
+
+    def marked(self, account_id: str) -> dict[tuple[str, str], int]:
+        """Every marked key, refused ones included, with when it was last written."""
+        return {(r["tbl"], r["pk"]): r["marked_at"] for r in
+                self.db.conn().execute("SELECT tbl, pk, marked_at FROM sync_marks WHERE account_id = ?", (account_id,))}
+
     def pending(self, account_id: str, table: str) -> list[str]:
-        """The marked keys of one table, oldest mark first."""
-        rows = self.db.conn().execute("SELECT pk FROM sync_marks WHERE account_id = ? AND tbl = ? ORDER BY marked_at, pk",
-                                      (account_id, table)).fetchall()
+        """The keys of one table that wait to go up, oldest mark first."""
+        rows = self.db.conn().execute("SELECT pk FROM sync_marks WHERE account_id = ? AND tbl = ? AND refused IS NULL"
+                                      " ORDER BY marked_at, pk", (account_id, table)).fetchall()
         return [r[0] for r in rows]
 
     def pending_count(self, account_id: str) -> int:
-        return self.db.conn().execute("SELECT COUNT(*) FROM sync_marks WHERE account_id = ?", (account_id,)).fetchone()[0]
+        return self.db.conn().execute("SELECT COUNT(*) FROM sync_marks WHERE account_id = ? AND refused IS NULL",
+                                      (account_id,)).fetchone()[0]
 
     def is_pending(self, account_id: str, table: str, pk: str) -> bool:
+        return self.db.conn().execute("SELECT 1 FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ? AND refused IS NULL",
+                                      (account_id, table, pk)).fetchone() is not None
+
+    def is_marked(self, account_id: str, table: str, pk: str) -> bool:
+        """Pending, or refused as it is."""
         return self.db.conn().execute("SELECT 1 FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ?",
                                       (account_id, table, pk)).fetchone() is not None
 
     def pending_prefix(self, account_id: str, table: str, prefix: str) -> list[str]:
-        """The marked keys of one table starting with `prefix` (a job's events), in key order."""
+        """The keys of one table starting with `prefix` (a job's events) that wait to go up, in key order."""
         rows = self.db.conn().execute("SELECT pk FROM sync_marks WHERE account_id = ? AND tbl = ? AND substr(pk, 1, ?) = ?"
-                                      " ORDER BY pk", (account_id, table, len(prefix), prefix)).fetchall()
+                                      " AND refused IS NULL ORDER BY pk", (account_id, table, len(prefix), prefix)).fetchall()
         return [r[0] for r in rows]
 
     @staticmethod
@@ -122,6 +154,10 @@ class SyncState:
             f" FROM items WHERE account_id = ? AND tbl IN ({marks})",
             (to_account, *VERSIONED_TABLES, now, from_account, *PUSHED_TABLES))
         count = cur.rowcount
+        cur = conn.execute("INSERT OR REPLACE INTO sync_marks (account_id, tbl, pk, marked_at, refused)"
+                           " SELECT ?, tbl, pk, ?, ? FROM items WHERE account_id = ? AND tbl = ?",
+                           (to_account, now, WITH_ITS_AGENT, from_account, HELPERS_TABLE))
+        count += cur.rowcount
         for table, pk in (("coding_jobs", "job_id"), ("coding_job_events", "job_id || '#' || seq"),
                           ("coding_job_diffs", "job_id || '#' || chunk")):
             cur = conn.execute(f"INSERT OR REPLACE INTO sync_marks (account_id, tbl, pk, marked_at) SELECT ?, ?, {pk}, ?"

@@ -5,8 +5,8 @@ numbered from the account's `usage_seq` (sync_state) before it goes and kept
 in `usage_sync` with the totals it was taken to (`inflight`); the reply's
 `usageSeq` settles every number at or below it (`sent` becomes those totals),
 and a lost reply re-sends the same numbers with the same deltas, which the
-server ignores once applied. A row the server refuses is logged and settled
-as sent, so it never goes again. This Mac's own rows never go: the push is the
+server ignores once applied. A row the server refuses is settled as sent, so
+it never goes again, and its day keeps a refused mark. This Mac's own rows never go: the push is the
 signed-in account's alone.
 """
 import json
@@ -84,14 +84,30 @@ def add_usage(storage, state, account: str, fits: Callable[[object, int], bool],
     return sent
 
 
+def waiting(storage, account: str) -> list[str]:
+    """The days whose row holds usage the cloud hasn't taken."""
+    marks = {r["usage_date"]: r for r in storage.db.conn().execute(
+        "SELECT usage_date, sent, seq FROM usage_sync WHERE account_id = ?", (account,))}
+    out = []
+    for row in storage.query(account, TABLE):
+        mark = marks.get(row.get("usageDate"))
+        if (mark is not None and mark["seq"] is not None) or _delta(counters_of(row), json.loads(mark["sent"]) if mark else {}):
+            out.append(row["usageDate"])
+    return out
+
+
 def accept(state, account: str, sent: list[int], reply: dict) -> None:
     """The server's answer: every number at or below `usageSeq` is in the cloud, and a refused row is dropped."""
     if not sent:
         return
     conn = state.db.conn()
-    refused = {int(r["id"]) for r in reply.get("rejected") or [] if isinstance(r, dict) and r.get("table") == WIRE and str(r.get("id")).isdigit()}
-    for seq in refused:
-        logger.info("sync usage row refused seq=%s", seq)
+    refused = {int(r["id"]): str(r.get("code")) for r in reply.get("rejected") or []
+               if isinstance(r, dict) and r.get("table") == WIRE and str(r.get("id")).isdigit()}
+    for seq, code in refused.items():
+        logger.info("sync usage row refused seq=%s code=%s", seq, code)
+        day = conn.execute("SELECT usage_date FROM usage_sync WHERE account_id = ? AND seq = ?", (account, seq)).fetchone()
+        if day is not None:
+            state.refuse(account, [(TABLE, day[0])], code)
     settled = set(refused)
     usage_seq = reply.get("usageSeq")
     if isinstance(usage_seq, int) and not isinstance(usage_seq, bool):

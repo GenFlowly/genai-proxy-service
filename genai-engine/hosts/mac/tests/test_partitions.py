@@ -6,6 +6,7 @@ import os
 import sqlite3
 import time
 
+from hosts.mac.tests.harness import IDENTITY
 from hosts.mac.tests.test_durability import PARK_GRAPH, SPAWN_GRAPH, _Durable, _graphs, _seed
 
 CUST = json.dumps({"mode": "signedIn", "partition": "cust-1", "user": {"id": "u1"}})
@@ -101,7 +102,17 @@ class PartitionTest(_Durable):
         with self.sidecar.client() as c:
             counted = c.get("/engine/partitions/cust-1/counts")
             self.assertEqual(counted.status_code, 200, counted.text)
-            self.assertEqual(counted.json(), {"conversations": 0, "agents": len(_graphs()), "instructions": 0,
-                                              "parts": 0, "connectors": 0, "jobs": 0})
+            self.assertEqual(counted.json(), {"conversations": 0, "projects": 0, "agents": len(_graphs()), "instructions": 0,
+                                              "parts": 0, "connectors": 0, "jobs": 0, "onlyHere": 0})
             self.assertEqual(c.get("/engine/partitions/cust-2/counts").json()["agents"], 0)
             self.assertEqual(c.get("/engine/partitions/bad%20id/counts").status_code, 400)
+
+    def test_the_counts_of_an_account_say_how_much_is_only_on_this_mac(self):
+        with self.sidecar.client() as c:
+            for identity in (CUST, IDENTITY):
+                made = c.post("/api/v1/project", json={"name": "Garden", "space": "build"}, headers={"X-Identity": identity})
+                self.assertLess(made.status_code, 300, made.text)
+            counts = {account: c.get(f"/engine/partitions/{account}/counts").json() for account in ("cust-1", "cust-2", "local")}
+        self.assertEqual([(n["projects"], n["onlyHere"]) for n in (counts["cust-1"], counts["cust-2"])], [(1, 1), (0, 0)])
+        # This Mac's own rows never sync, so there is nothing to compare them with.
+        self.assertEqual((counts["local"]["projects"], "onlyHere" in counts["local"]), (1, False))

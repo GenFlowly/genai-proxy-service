@@ -5,6 +5,7 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { accountBody, EngineSync, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
+import type { EngineCounts } from '../../src/engine/partitions';
 import { attachableVendorKeys, MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
@@ -88,7 +89,7 @@ describe('the sync client in the sidecar, as the app drives it (UA-630)', () => 
 
 describe('the bridge with the engine on: the offer, attach, removal and the accounts go to the sidecar, never the TypeScript engine (UA-630)', () => {
   const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
-  const COUNTS = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
+  const COUNTS: EngineCounts = { onlyHere: null, conversations: 2, projects: 4, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
 
   function fakes(identity: HostIdentity) {
     const calls: string[] = [];
@@ -113,7 +114,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
         return { rows: 5 };
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
-      counts: jest.fn(async () => counts),
+      counts: jest.fn(async (_partition: string, _withinMs?: number) => counts),
     };
     const engine = fakeEngine();
     const signOut = jest.fn(async () => undefined);
@@ -139,10 +140,11 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(offers).toEqual([]);
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
-    expect(offers).toEqual([{ account: USER, ...COUNTS, keys: [{ name: 'GitHub', replaces: false }] }]);
+    const offered = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
+    expect(offers).toEqual([{ account: USER, ...offered, keys: [{ name: 'GitHub', replaces: false }] }]);
     expect(h.client.status().offer).toEqual(offers[0]);
     expect(h.store.upsertAccount).toHaveBeenCalledWith({ id: 'cus_1', kind: 'customer', displayName: 'Ana' });
-    expect(h.log).toHaveBeenCalledWith('attach offered', { ...COUNTS, from: 'engine' });
+    expect(h.log).toHaveBeenCalledWith('attach offered', { ...offered, from: 'engine' });
     // The sidecar's own posts keep the offer; the page reads the sidecar's local counts, not the store's.
     h.client.statusPosted({ ...STATUS, local: { ...COUNTS } });
     expect(h.client.status()).toMatchObject({ offer: offers[0], local: COUNTS });
@@ -153,7 +155,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     // Nothing of This Mac's: no offer; a sidecar restart (engineReady) raises none either.
     h.who.identity = LOCAL;
     await h.client.identityChanged();
-    h.setCounts({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
+    h.setCounts({ onlyHere: null, conversations: 0, projects: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
     expect(offers).toHaveLength(1);
@@ -223,7 +225,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.store.upsertAccount({ id: 'cus_2', kind: 'customer', displayName: 'Bo' });
     h.store.upsertAccount({ id: 'local', kind: 'local', displayName: 'This Mac' });
     const listed = await h.client.partitions();
-    expect(listed.map((p) => [p.id, p.current, p.counts.conversations, p.counts.jobs, p.counts.connectors])).toEqual([['cus_1', true, 2, 3, 1], ['cus_2', false, 2, 3, 1]]);
+    expect(listed.map((p) => [p.id, p.current, p.counts?.conversations, p.counts?.projects, p.counts?.jobs, p.counts?.connectors])).toEqual([['cus_1', true, 2, 4, 3, 1], ['cus_2', false, 2, 4, 3, 1]]);
 
     await h.client.removeAccountData('cus_2');
     expect(h.calls).toEqual(['engine remove cus_2', 'store remove cus_2']);
@@ -238,30 +240,19 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.store.removePartition).not.toHaveBeenCalledWith('cus_3');
   });
 
-  it('how much exists only on this Mac: what waits for the account in use, nothing after a sync that ended well, and unknown whenever that proves nothing (UA-830)', async () => {
+  it('how much exists only on this Mac is what the sidecar counted, of any account; with no answer neither that nor what the account has here is known (UA-829)', async () => {
     const h = fakes({ mode: 'signedIn', user: USER });
     h.store.upsertAccount({ id: 'cus_1', kind: 'customer', displayName: 'Ana' });
     h.store.upsertAccount({ id: 'cus_2', kind: 'customer', displayName: 'Bo' });
-    const unsynced = async (status: unknown, code = 200) => {
-      h.engine.answerWith(() => ({ status: code, body: status }));
-      const listed = await h.client.partitions();
-      // The sidecar tells of the account in use alone.
-      expect(listed[1].unsynced).toBeNull();
-      return listed[0].unsynced;
-    };
-    expect(await unsynced(STATUS)).toBe(0);
-    expect(await unsynced({ ...STATUS, phase: 'offline', lastSyncAt: null, lastError: 'SYNC_UNREACHABLE', pendingCount: 25 })).toBe(25);
-    for (const status of [
-      { ...STATUS, lastSyncAt: null }, { ...STATUS, lastError: 'SYNC_REFUSED' }, { ...STATUS, account: 'cus_2' },
-      ...(['offline', 'syncing', 'backoff', 'halted', 'signedOut'] as const).map((phase) => ({ ...STATUS, phase })),
-    ]) expect([status, await unsynced(status)]).toEqual([status, null]);
-    // The last status said that all was synced; an answer that can't be read, or none, doesn't.
-    await unsynced(STATUS);
-    expect(await unsynced({ code: 'ENGINE_STARTING' }, 503)).toBeNull();
-    expect(await unsynced({ nonsense: true })).toBeNull();
-    await unsynced(STATUS);
-    h.engine.down();
-    expect((await h.client.partitions())[0].unsynced).toBeNull();
+    h.partitions.counts.mockImplementation(async (partition) => ({ ...COUNTS, onlyHere: partition === 'cus_1' ? 25 : 0 }));
+    expect((await h.client.partitions()).map((p) => p.unsynced)).toEqual([25, 0]);
+    // The status says that nothing waits: a row the cloud refused doesn't wait either.
+    expect(h.client.status().pendingCount).toBe(0);
+    h.partitions.counts.mockImplementation(async () => COUNTS);
+    expect((await h.client.partitions()).map((p) => [p.unsynced, p.counts?.conversations])).toEqual([[null, 2], [null, 2]]);
+    h.partitions.counts.mockRejectedValue(new SyncError('ENGINE_STARTING'));
+    expect((await h.client.partitions(3_000)).map((p) => [p.unsynced, p.counts])).toEqual([[null, null], [null, null]]);
+    expect(h.partitions.counts).toHaveBeenLastCalledWith('cus_2', 3_000);
   });
 
   it("what a run left for the vault reaches the keys listener; a Mac-run server's secret kept here tells the sidecar to run", () => {
