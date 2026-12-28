@@ -39,7 +39,12 @@ export function cloudRoutes(runnerId: string): CloudRoute[] {
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** File names given out and not used yet; past it the oldest go. */
 const MAX_FILES = 1_000;
-const CALL_TIMEOUT_MS = 60_000;
+/** How long our API may stand still in a call. A page that arrives slowly is waited for, up to CALL_TOTAL_MS. */
+const CALL_IDLE_MS = 60_000;
+/** The longest one call may take: below the sidecar's own limit (hosts/mac/sync/wire.py TIMEOUT_S), so the app is the one that ends it. */
+export const CALL_TOTAL_MS = 15 * 60_000;
+/** The slowest line a push is waited for: how much of it is on its way can't be seen, so its size counts. */
+const PUSH_BYTES_PER_MS = 8;
 const HEALTH_TIMEOUT_MS = 10_000;
 /** How long a file's transfer may stand still. */
 const FILE_IDLE_MS = 120_000;
@@ -67,6 +72,8 @@ export interface CloudGatewayOptions {
   log(event: string, fields?: LogFields): void;
   /** Files over http on 127.0.0.1 (unpackaged tests); a release takes https only. */
   allowLoopbackHttp?: boolean;
+  callIdleMs?: number;
+  callTotalMs?: number;
   fileIdleMs?: number;
 }
 
@@ -96,6 +103,38 @@ const parsed = (text: string): unknown => {
     return null;
   }
 };
+
+/** Ends what stands still: its signal aborts once `ms` went by without a `moved`. */
+class IdleLimit {
+  private readonly controller = new AbortController();
+  private timer: NodeJS.Timeout | undefined;
+  readonly signal = this.controller.signal;
+
+  constructor(private readonly ms: number, firstMs = ms) {
+    this.start(firstMs);
+  }
+
+  moved(): void {
+    this.start(this.ms);
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+  }
+
+  private start(ms: number): void {
+    this.stop();
+    this.timer = setTimeout(() => this.controller.abort(), ms);
+  }
+}
+
+/** The answer's bytes, each telling the limit that it moves. */
+async function* moving(body: ReadableStream<Uint8Array>, idle: IdleLimit): AsyncGenerator<Uint8Array> {
+  for await (const chunk of body) {
+    idle.moved();
+    yield chunk;
+  }
+}
 
 /** Passes bytes on and fails once more than `limit` came. */
 function counted(limit: number, onBytes: (size: number) => void): Transform {
@@ -157,6 +196,10 @@ export class CloudGateway {
     if (res.destroyed) return;
     const url = new URL(path, this.options.apiOrigin);
     url.search = query;
+    const { callIdleMs = CALL_IDLE_MS, callTotalMs = CALL_TOTAL_MS } = this.options;
+    const idle = health ? new IdleLimit(HEALTH_TIMEOUT_MS) : new IdleLimit(callIdleMs, callIdleMs + Buffer.byteLength(body ?? '') / PUSH_BYTES_PER_MS);
+    const limits = AbortSignal.any([left.signal, idle.signal, AbortSignal.timeout(health ? HEALTH_TIMEOUT_MS : callTotalMs)]);
+    res.once('close', () => idle.stop());
     let answer: Response;
     let text: string | null = null;
     try {
@@ -164,9 +207,10 @@ export class CloudGateway {
         method,
         headers: { ...(token && { authorization: `Bearer ${token}` }), 'content-type': 'application/json', 'user-agent': this.options.userAgent },
         ...(body !== undefined && { body }),
-        signal: AbortSignal.any([left.signal, AbortSignal.timeout(health ? HEALTH_TIMEOUT_MS : CALL_TIMEOUT_MS)]),
+        signal: limits,
         redirect: 'manual',
       });
+      idle.moved();
       if (path === FILES_ROUTE && answer.status === 200) text = await answer.text();
     } catch {
       return this.refuse(res, path, method, 502, CLOUD_CODES.CLOUD_UNREACHABLE);
@@ -185,7 +229,7 @@ export class CloudGateway {
       return;
     }
     // An answer that breaks off closes the sidecar's connection too, so it can't be taken for a whole one.
-    await pipeline(Readable.fromWeb(answer.body as ReadableStream<Uint8Array>), res).catch(() => res.destroy());
+    await pipeline(Readable.from(moving(answer.body as ReadableStream<Uint8Array>, idle), { objectMode: false }), res, { signal: limits }).catch(() => res.destroy());
   }
 
   /** The answer with a name of ours in place of each address; null when an address isn't our bucket's. */

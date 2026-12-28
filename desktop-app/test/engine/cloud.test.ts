@@ -5,7 +5,7 @@ import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
-import { CloudGateway, cloudRoutes, MAX_FILE_BYTES } from '../../src/engine/cloud';
+import { CALL_TOTAL_MS, CloudGateway, cloudRoutes, MAX_FILE_BYTES } from '../../src/engine/cloud';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
@@ -63,6 +63,8 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
   let account: string | null = 'cus_1';
   let meanwhile = (): void => undefined;
   let fileOrigins: string[] = [];
+  let allowLoopbackHttp = true;
+  let limits: { idle?: number; total?: number; file?: number } = {};
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-cloud-'));
@@ -75,6 +77,8 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     api = await serve(json(200, { ok: true }));
     bucket = await serve((_seen, res) => res.writeHead(200).end());
     fileOrigins = ['https://*.s3.amazonaws.com'];
+    allowLoopbackHttp = true;
+    limits = {};
     const stub = <T>() => ({}) as T;
     host = new EngineHost({
       gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
@@ -95,8 +99,10 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
         fetch: (url, init) => fetch(url, init),
         get fileOrigins() { return fileOrigins; },
         log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
-        allowLoopbackHttp: true,
-        fileIdleMs: 2_000,
+        get allowLoopbackHttp() { return allowLoopbackHttp; },
+        get callIdleMs() { return limits.idle; },
+        get callTotalMs() { return limits.total; },
+        get fileIdleMs() { return limits.file; },
       }),
       runActive: () => undefined,
       knownPartition: (p) => ['local', 'cus_1', 'cus_2'].includes(p),
@@ -242,6 +248,56 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     expect(api.seen.some((s) => s.url === '/health' && s.headers.authorization)).toBe(false);
   });
 
+  /** Our API sends its answer in pieces, one every `everyMs`, and ends it after `count` of them. */
+  const inPieces = (count: number, everyMs: number): Answer => (_seen, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    let sent = 0;
+    const timer = setInterval(() => {
+      res.write(`${sent}`.padEnd(8));
+      sent += 1;
+      if (sent === count) res.end();
+    }, everyMs);
+    res.on('close', () => clearInterval(timer));
+  };
+
+  it('waits for a page that arrives slowly, however long it takes in all', async () => {
+    limits = { idle: 400 };
+    api.answerWith(inPieces(12, 100));
+    const answer = await call('GET', '/cloud/api/v1/sync/build');
+    expect([answer.status, answer.bytes.length]).toEqual([200, 96]);
+  });
+
+  it('gives up on an answer that stands still, before its first byte or halfway, and on one past the longest a call may take', async () => {
+    limits = { idle: 300 };
+    api.answerWith(() => undefined);
+    expect(await call('GET', '/cloud/api/v1/sync/build')).toMatchObject({ status: 502, body: { code: 'CLOUD_UNREACHABLE' } });
+    const closed: string[] = [];
+    api.answerWith((_seen, res) => {
+      res.on('close', () => closed.push('halfway'));
+      res.writeHead(200, { 'content-type': 'application/json' }).write('{"a":');
+    });
+    await expect(call('GET', '/cloud/api/v1/sync/build')).rejects.toThrow();
+    limits = { idle: 300, total: 700 };
+    api.answerWith((seen, res) => {
+      res.on('close', () => closed.push('too long'));
+      inPieces(1_000, 50)(seen, res);
+    });
+    await expect(call('GET', '/cloud/api/v1/sync/build')).rejects.toThrow();
+    while (closed.length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(closed).toEqual(['halfway', 'too long']);
+    // The sidecar waits longer than the app does, so what it hears is the app's word.
+    const wire = fs.readFileSync(path.join(__dirname, '../../../genai-engine/hosts/mac/sync/wire.py'), 'utf8');
+    expect(Number(/^TIMEOUT_S = env_float\("ENGINE_SYNC_TIMEOUT_S", ([\d.]+)\)$/m.exec(wire)?.[1]) * 1_000).toBeGreaterThan(CALL_TOTAL_MS);
+  });
+
+  it('waits longer for the answer to a big push, whose way up a slow line takes', async () => {
+    limits = { idle: 300 };
+    const late: Answer = (_seen, res) => void setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end('{}'), 700);
+    api.answerWith(late);
+    expect((await call('POST', '/cloud/api/v1/sync/build', { body: '{}' })).status).toBe(502);
+    expect((await call('POST', '/cloud/api/v1/sync/build', { body: JSON.stringify({ rows: 'x'.repeat(16_000) }) })).status).toBe(200);
+  });
+
   it('ends the call to our API when the sidecar hangs up', async () => {
     let left: () => void = () => undefined;
     const ended = new Promise<void>((resolve) => { left = resolve; });
@@ -302,6 +358,12 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     const answer = await names({ put: { [KEY]: `${bucket.url}/ok`, other: address as string } });
     expect(answer).toMatchObject({ status: 502, body: { code: 'CLOUD_FILE_NOT_OURS' } });
     expect(answer.body.put).toBeUndefined();
+  });
+
+  it('refuses a file on this Mac over http in a release', async () => {
+    allowLoopbackHttp = false;
+    for (const answer of [{ put: { a: `${bucket.url}/a` } }, { get: { a: `${bucket.url}/a` } }]) expect(await names(answer)).toMatchObject({ status: 502, body: { code: 'CLOUD_FILE_NOT_OURS' } });
+    expect(bucket.seen).toEqual([]);
   });
 
   it("our bucket is the one the page's own uploads may go to", () => {
@@ -375,10 +437,13 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     expect(text).toBe('firstfinal');
   });
 
-  it('gives up on a bucket that stands still, and on one that breaks off', async () => {
-    const answer = await names({ get: { a: `${bucket.url}/a`, b: `${bucket.url}/b` } });
+  it('gives up on a bucket that stands still, before its first byte or halfway, and on one that breaks off', async () => {
+    const answer = await names({ get: { a: `${bucket.url}/a`, b: `${bucket.url}/b`, c: `${bucket.url}/c` } });
+    limits = { file: 300 };
     bucket.answerWith(() => undefined);
     expect(await call('GET', file(answer.body.get.a))).toMatchObject({ status: 502, body: { code: 'CLOUD_UNREACHABLE' } });
+    bucket.answerWith((_seen, res) => void res.writeHead(200, { 'content-length': '100' }).write('half'));
+    await expect(call('GET', file(answer.body.get.c))).rejects.toThrow();
     bucket.answerWith((_seen, res) => {
       res.writeHead(200, { 'content-length': '100' }).write('half');
       setTimeout(() => res.destroy(), 50);

@@ -27,7 +27,9 @@ MAX_ROWS_PER_TABLE = env_int("ENGINE_SYNC_MAX_ROWS_PER_TABLE", 500)
 MAX_PUSH_BYTES = env_int("ENGINE_SYNC_MAX_PUSH_BYTES", 5 * 1024 * 1024)
 MIN_PUSH_BYTES = env_int("ENGINE_SYNC_MIN_PUSH_BYTES", 64 * 1024)
 MAX_PULL_LIMIT = env_int("ENGINE_SYNC_PULL_LIMIT", 200)
-TIMEOUT_S = env_float("ENGINE_SYNC_TIMEOUT_S", 60.0)
+# Past the longest the app lets a call take (desktop-app/src/engine/cloud.ts CALL_TOTAL_MS): the app sees whether an
+# answer still arrives, and ends a call that stands still.
+TIMEOUT_S = env_float("ENGINE_SYNC_TIMEOUT_S", 960.0)
 PROBE_TIMEOUT_S = env_float("ENGINE_SYNC_PROBE_TIMEOUT_S", 10.0)
 
 
