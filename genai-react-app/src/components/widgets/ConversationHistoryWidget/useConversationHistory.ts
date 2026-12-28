@@ -66,6 +66,9 @@ const PINNED = 'pinned'
 const PROJECTS = 'projects'
 
 /** A project with its own pinned and recent conversations. */
+/** The project a chat is in; both null for none. */
+type ProjectPlace = Record<'projectId' | 'projectName', string | null>
+
 export interface ProjectBucket {
     id: string
     name: string
@@ -731,43 +734,55 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         }
     }
 
-    const moveToProject = async (conv: ConversationSummary, project: Project) => {
+    // The chats with a move on its way: where each is on the server as far as is known, and its newest move.
+    const moves = useRef(new Map<string, { at: ProjectPlace; known: number; newest: number; waiting: number }>())
+
+    /** Shows [conv] at [to] at once; one that fails goes back to where it is on the server, unless a newer move decides. */
+    const moveConversation = async (conv: ConversationSummary, to: ProjectPlace, send: (token: string) => Promise<unknown>, said: string, failed: string) => {
         setMoveTarget(null)
-        const previous = { projectId: conv.projectId ?? null, projectName: conv.projectName ?? null }
-        // Optimistic: regroup immediately; assign overwrites any previous
-        // assignment server-side, so this is also the move-between-projects path
-        applyProjectLocally(conv, project.projectId, project.name)
-        setExpandedProject(project.projectId, true)
+        const convId = conv.conversationId
+        const chat = moves.current.get(convId)
+            ?? { at: { projectId: conv.projectId ?? null, projectName: conv.projectName ?? null }, known: 0, newest: 0, waiting: 0 }
+        moves.current.set(convId, chat)
+        const move = ++chat.newest
+        chat.waiting++
+        applyProjectLocally(conv, to.projectId, to.projectName)
         try {
-            const token = await getAccessTokenSilently()
-            await assignConversationToProject(token, conv.conversationId, project.projectId)
-            // No immediate members refetch: the projectIndex GSI may not have
-            // caught up yet and would clobber the optimistic entry. The real
-            // membership loads on the next expand.
-            showToast(t('conversation.conversationHistory.movedToProject', { name: project.name }))
+            await send(await getAccessTokenSilently())
+            if (move > chat.known) Object.assign(chat, { at: to, known: move })
+            showToast(said)
         } catch (err) {
             if (isReplaced(err)) return
-            console.error('Failed to move conversation to project:', err)
-            applyProjectLocally(conv, previous.projectId, previous.projectName)
-            showFailure(err, t('conversation.conversationHistory.moveToProjectFailed'))
+            console.error('Failed to move conversation:', err)
+            if (move === chat.newest) applyProjectLocally(conv, chat.at.projectId, chat.at.projectName)
+            showFailure(err, failed)
+        } finally {
+            if (--chat.waiting === 0) moves.current.delete(convId)
         }
     }
 
-    const removeFromProject = async (conv: ConversationSummary) => {
-        setMoveTarget(null)
-        const previous = { projectId: conv.projectId ?? null, projectName: conv.projectName ?? null }
-        applyProjectLocally(conv, null, null)
-        try {
-            const token = await getAccessTokenSilently()
-            await unassignConversationFromProject(token, conv.conversationId)
-            showToast(t('conversation.conversationHistory.removedFromProject'))
-        } catch (err) {
-            if (isReplaced(err)) return
-            console.error('Failed to remove conversation from project:', err)
-            applyProjectLocally(conv, previous.projectId, previous.projectName)
-            showFailure(err, t('conversation.conversationHistory.removeFromProjectFailed'))
-        }
+    const moveToProject = async (conv: ConversationSummary, project: Project) => {
+        setExpandedProject(project.projectId, true)
+        // Assign overwrites any previous assignment server-side, so this is
+        // also the move-between-projects path. No immediate members refetch:
+        // the projectIndex GSI may not have caught up yet and would clobber
+        // the optimistic entry. The real membership loads on the next expand.
+        await moveConversation(
+            conv,
+            { projectId: project.projectId, projectName: project.name },
+            token => assignConversationToProject(token, conv.conversationId, project.projectId),
+            t('conversation.conversationHistory.movedToProject', { name: project.name }),
+            t('conversation.conversationHistory.moveToProjectFailed'),
+        )
     }
+
+    const removeFromProject = (conv: ConversationSummary) => moveConversation(
+        conv,
+        { projectId: null, projectName: null },
+        token => unassignConversationFromProject(token, conv.conversationId),
+        t('conversation.conversationHistory.removedFromProject'),
+        t('conversation.conversationHistory.removeFromProjectFailed'),
+    )
 
     // Start a fresh conversation that will be born inside the project on its
     // first message; keep the project open so it is visible once it appears
