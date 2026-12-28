@@ -384,6 +384,35 @@ class ConversationPagesTest {
     }
 
     @Test
+    fun `a turn larger than one read comes with its prompt, its newest replies, and a note in place of the others`() {
+        runBlocking {
+            conversation()
+            shares.shareConversationWithCustomer(chat, ben, ada, ShareRole.VIEW)
+            store(listOf(row("p0", "user", 0, "hello"), row("r0", "assistant", 1, "hi", previous = "p0"), row("big", "user", 2, "question", previous = "r0")))
+            store((0 until 40).map {
+                row("a$it", "assistant", 3 + it, "$it ".padEnd(200_000, '.'), previous = "big") + mapOf("inputTokens" to n(10), "outputTokens" to n(1), "totalTokens" to n(11))
+            })
+            store(listOf(row("p2", "user", 50, "next", previous = "a39"), row("r2", "assistant", 51, "yes", previous = "p2")))
+        }
+        serve(Instance(limits = ConversationLimits(readHeapBytes = 11 * mib))) {
+            for (viewer in listOf(ada, ben)) {
+                val pages = walk(viewer)
+                assertEquals(listOf(listOf("p2"), listOf("big"), listOf("p0")), pages.map { page -> promptIds(page) }, "what lies before it can be reached")
+                val big = pages[1].promptAndResponseList.single()
+                assertEquals("question", big.prompt.prompt)
+                val replies = big.responses!!
+                assertEquals((0 until 40).map { "a$it" }, replies.map { it.messageId })
+                val (shown, left) = replies.partition { it.error == null }
+                assertTrue(shown.size in 5..35, "${shown.size} shown")
+                assertEquals((40 - shown.size until 40).map { "$it" }, shown.map { it.text!!.substringBefore(' ') })
+                assertTrue(left.all { it.text == "" && it.error!!.jsonObject["code"]!!.jsonPrimitive.content == "CONVERSATION_REPLY_TOO_LARGE" })
+                assertEquals(if (viewer == ada) 40 * 10 else 0, replies.sumOf { it.inputTokens ?: 0 }, "and nobody's usage is lost, or shown to a guest")
+            }
+            assertEquals(listOf<String?>("p2"), promptIds(get().chat), "asked for whole, too")
+        }
+    }
+
+    @Test
     fun `a page reads its own messages and none of the others' text`() {
         runBlocking { plainChat(400, size = 5_000) }
         val texts = mutableListOf<Int>()

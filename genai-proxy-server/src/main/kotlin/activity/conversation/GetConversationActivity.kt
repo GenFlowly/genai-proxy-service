@@ -78,7 +78,8 @@ fun Route.registerGetConversationRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.PayloadTooLarge) {
-                    description = "CONVERSATION_TOO_LARGE: a single turn is more than the server reads at once"
+                    description = "CONVERSATION_TOO_LARGE: more than the server reads at once, while the conversation's index isn't filled. " +
+                            "A single turn that large comes with CONVERSATION_REPLY_TOO_LARGE as the `error` of the replies left out"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.ServiceUnavailable) {

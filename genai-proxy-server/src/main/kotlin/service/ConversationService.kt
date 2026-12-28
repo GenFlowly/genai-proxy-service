@@ -41,6 +41,8 @@ import com.genflowly.utils.StoredTextScrub
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 
 class ConversationAccessDeniedException(
@@ -346,12 +348,13 @@ class ConversationService(
             val end = if (before == null) map.turns.size else map.turns.indexOfFirst { it.prompt.messageId == before }
             if (end < 0) invalidInput(ConversationMessage.CONVERSATION_CURSOR_INVALID)
             val messages = mutableMapOf<String, Message>()
+            val leftOut = mutableSetOf<String>()
             var from = end
             // The index can still list turns that were deleted a moment ago: a page of nothing else would look like an empty chat.
             do {
-                from = readTurns(reader, map.turns, from, mostMessages, mostBytes, room, messages)
+                from = readTurns(reader, map.turns, from, mostMessages, mostBytes, room, messages, leftOut)
             } while (from > 0 && map.turns.subList(from, end).none { it.prompt.messageId in messages })
-            answer(reader, map, from, end, messages, head.title, head.pendingRuns.takeIf { before == null })
+            answer(reader, map, from, end, messages, head.title, head.pendingRuns.takeIf { before == null }, leftOut)
         }
     }
 
@@ -421,15 +424,20 @@ class ConversationService(
      * Reads the turns of a page that ends before [end] into [into], as [reader] may see them, and answers the
      * first one's place in [turns]. Goes back from the newest, a few messages at a time, until a further turn would take the page past
      * [mostMessages], [mostBytes] or [room]: how large a message is shows only in reading it, so at most
-     * [READ_BATCH] of them are read for nothing. The newest turn always comes, whatever it takes.
+     * [READ_BATCH] of them are read for nothing. The newest turn always comes, whatever it takes: its prompt and its newest replies,
+     * and in [leftOut] those there is no [room] for, so the turns before it can be reached.
      */
     private suspend fun readTurns(
         reader: Reader, turns: List<ChatTurn>, end: Int, mostMessages: Int, mostBytes: Long, room: ConversationReads.Gathering, into: MutableMap<String, Message>,
+        leftOut: MutableSet<String>,
     ): Int {
         var oldest = end
         var count = 0
         while (oldest > 0 && (oldest == end || count + turns[oldest - 1].messages.size <= mostMessages)) count += turns[--oldest].messages.size
-        val batches = (end - 1 downTo oldest).asSequence().flatMap { turns[it].messages.asReversed() }.map { it.messageId }.chunked(READ_BATCH).iterator()
+        /** The newest turn's prompt first: whatever is left out, it isn't. */
+        fun toRead(n: Int): List<MessageHead> =
+            if (n == end - 1) listOf(turns[n].prompt) + (turns[n].messages - turns[n].prompt).asReversed() else turns[n].messages.asReversed()
+        val batches = (end - 1 downTo oldest).asSequence().flatMap(::toRead).map { it.messageId }.chunked(READ_BATCH).iterator()
         val read = mutableMapOf<String, ConversationRepository.MessageToOpen?>()
         suspend fun take(messageId: String): ConversationRepository.MessageToOpen? {
             if (messageId !in read) {
@@ -444,13 +452,22 @@ class ConversationService(
         for (n in end - 1 downTo oldest) {
             val isNewest = n == end - 1
             val ofTurn = mutableListOf<Message>()
-            for (place in turns[n].messages.asReversed()) {
+            val places = toRead(n)
+            if (isNewest) room.take(HeapWeight.ofOutlineTurn(places.size))
+            for ((i, place) in places.withIndex()) {
                 val stored = take(place.messageId) ?: continue
                 bytes += stored.storedBytes
                 if (!isNewest && bytes > mostBytes) return from
                 val message = opened(stored.message, viewerIsAuthor = stored.message.customerId == reader.customerId)
                 val weight = HeapWeight.ofOpened(message)
-                if (isNewest) room.take(weight) else if (!room.takeIfRoom(weight)) return from
+                if (i == 0 && isNewest) {
+                    room.take(weight)
+                } else if (!room.takeIfRoom(weight)) {
+                    if (!isNewest) return from
+                    places.drop(i).mapTo(leftOut) { it.messageId }
+                    ofTurn.associateByTo(into) { it.messageId }
+                    return n
+                }
                 ofTurn += message
             }
             ofTurn.associateByTo(into) { it.messageId }
@@ -462,9 +479,10 @@ class ConversationService(
     /**
      * The turns [from] until [end] of [map], whose [messages] are read, as [reader] gets them. [pendingRuns] are
      * the runs in flight, on the answer that holds the newest turns; null on an older page, which has neither them nor the totals.
+     * Replies in [leftOut] come without what they say.
      */
     private suspend fun answer(
-        reader: Reader, map: ChatMap, from: Int, end: Int, messages: Map<String, Message>, title: String?, pendingRuns: List<PendingRun>?,
+        reader: Reader, map: ChatMap, from: Int, end: Int, messages: Map<String, Message>, title: String?, pendingRuns: List<PendingRun>?, leftOut: Set<String> = emptySet(),
     ): GetConversationResponse {
         // Author profiles, one lookup per distinct author (owner + share
         // recipients who wrote); a missing profile leaves just the alias.
@@ -473,7 +491,7 @@ class ConversationService(
             val prompt = messages[turn.prompt.messageId] ?: return@mapNotNullTo null
             PromptAndResponse(
                 promptOf(prompt, reader),
-                turn.replies.mapNotNull { messages[it.messageId] }.map { replyOf(it, reader) },
+                turn.replies.mapNotNull { reply -> messages[reply.messageId]?.let { replyOf(it, reader) } ?: tooLargeReply(reply, reader).takeIf { reply.messageId in leftOut } },
                 prompt.createdAt,
                 senderOf(prompt.customerId, reader, map, senders),
                 prompt.messageId
@@ -564,6 +582,23 @@ class ConversationService(
             generatedAttachments = if (viewerIsAuthor) message.attachments else SharedMessageView.withoutKeys(message.attachments)
         )
     }
+
+    /** [reply] without what it says, for which the page has no room; its usage, on its author's page only ([MessageHead.usage]), still counts. */
+    private fun tooLargeReply(reply: MessageHead, reader: Reader): GenerateTextResponse = GenerateTextResponse(
+        text = "",
+        aiVendor = reply.usage?.vendor,
+        conversationId = reader.conversationId,
+        messageId = reply.messageId,
+        inputTokens = reply.usage?.inputTokens,
+        outputTokens = reply.usage?.outputTokens,
+        totalTokens = reply.usage?.totalTokens,
+        tokensReadFromCache = reply.usage?.tokensReadFromCache,
+        reasoningTokens = reply.usage?.reasoningTokens,
+        costUsd = reply.usage?.costUsd,
+        reasoningCostUsd = reply.usage?.reasoningCostUsd,
+        usageByModel = reply.usage?.shares?.ifEmpty { null },
+        error = ConversationMessage.CONVERSATION_REPLY_TOO_LARGE.let { buildJsonObject { put("error", it.english); put("code", it.name) } },
+    )
 
     private suspend fun senderOf(author: String, reader: Reader, map: ChatMap, known: MutableMap<String, MessageSender>): MessageSender =
         resolveSender(author, reader.customerId, map.aliases.getValue(author), reader.isShownPictures, known)
