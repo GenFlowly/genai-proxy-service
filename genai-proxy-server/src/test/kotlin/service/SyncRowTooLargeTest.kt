@@ -633,5 +633,15 @@ class SyncRowTooLargeTest {
         assertEquals(before, items(CODING_JOBS_TABLE).toSet() + items(CODING_JOB_EVENTS_TABLE))
     }
 
+    @Test
+    fun `a diff that comes in a push after the job's end is stored, once`() = runBlocking {
+        push("jobs" to listOf(jobRow(job), jobRow(job2, status = "running")))
+        push("jobs" to listOf(jobRow(job2)))
+        for (diff in listOf("diff", "another")) {
+            assertEquals(emptyList(), push("jobs" to listOf(jobRow(job, diff = diff), jobRow(job2, diff = diff))).codes())
+            assertEquals(listOf("diff", "diff"), listOf(job, job2).map { audit.diff(audit.getJob(ada, it)!!) })
+        }
+    }
+
     private fun s(value: String) = AttributeValue.fromS(value)
 }

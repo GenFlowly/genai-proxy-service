@@ -6,6 +6,7 @@ import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.repository.CodingAuditRepository.Companion.DIFF_CHUNK_BYTES
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
@@ -20,9 +21,15 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.InternalServerErrorException
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -185,6 +192,32 @@ class CodingAuditRepositoryTest {
         assertEquals("", audit.diff(record("job_none")))
     }
 
+    /** A repository whose write number [failing] fails. */
+    private fun failingAt(failing: Int): CodingAuditRepository {
+        var writes = 0
+        return CodingAuditRepository(Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+            if (args?.firstOrNull().let { it is TransactWriteItemsRequest || it is UpdateItemRequest } && ++writes == failing) {
+                throw InternalServerErrorException.builder().message("DynamoDB is down").build()
+            }
+            try { method.invoke(client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
+        } as DynamoDbClient, KotlinLogging.logger {}, { null })
+    }
+
+    @Test
+    fun `a Mac's diff is stored whole, once, wherever storing it failed before`() = runTest {
+        val diff = "a".repeat(DIFF_CHUNK_BYTES) + "b".repeat(2048)
+        for (failing in 1..3) {
+            val id = "job_$failing"
+            audit.putLocalJob("CU1", buildJsonObject { put("jobId", id); put("status", "finished") })
+            assertFailsWith<InternalServerErrorException> { failingAt(failing).putLocalDiff("CU1", id, listOf(diff)) }
+            assertNull(field(record(id), "diffChunks"))
+            assertTrue(audit.putLocalDiff("CU1", id, listOf(diff.take(9), diff.drop(9))), "after write $failing failed")
+            assertFalse(audit.putLocalDiff("CU1", id, listOf("another")))
+            assertEquals(listOf("2", "${diff.length}"), listOf("diffChunks", "diffBytes").map { field(record(id), it) })
+            assertEquals(diff, audit.diff(record(id)))
+        }
+    }
+
     @Test
     fun `the end completes the job, finished with its result and diff, failed with its code, or stopped`() = runTest {
         audit.recordClaim("CU1", "r1", job("job_f"))
@@ -254,10 +287,12 @@ class CodingAuditRepositoryTest {
         val before = assertNotNull(audit.getJob("CU1", "job_1"))
         assertEquals(LocalEventsResult.Stored(listOf(2, 3)), audit.putLocalEvents("CU1", "job_1", listOf(event(1), event(2), event(3))))
 
-        // Another account's job of the same id: its own row goes, not the first account's, nor an event it didn't name.
+        // Another account's job of the same id: its own row and event go, none of the first account's.
         audit.putLocalJob("CU2", record)
-        audit.takeBackLocal("CU2", "job_1", emptyList(), before = null)
+        audit.putLocalEvents("CU2", "job_1", listOf(event(1)))
+        audit.takeBackLocal("CU2", "job_1", listOf(1), before = null)
         assertNull(audit.getJob("CU2", "job_1"))
+        assertEquals(3, items())
         assertEquals("3", field(audit.getJob("CU1", "job_1"), "lastSeq"))
 
         audit.takeBackLocal("CU1", "job_1", listOf(2, 3), before)

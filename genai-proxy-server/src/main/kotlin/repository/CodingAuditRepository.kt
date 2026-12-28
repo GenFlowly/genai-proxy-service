@@ -403,27 +403,30 @@ class CodingAuditRepository(
 
     /**
      * Stores a Mac-run job's diff, sent as [chunks] in order, once: a job whose diff is already
-     * stored keeps it (false). Only for the account's own Mac-run job.
+     * stored keeps it (false). One that ended before its diff came counts no chunks until then. The
+     * count goes after the chunks, so a diff stored halfway is none yet, and the next push of it
+     * stores it whole. Only for the account's own Mac-run job.
      */
     suspend fun putLocalDiff(customerId: String, jobId: String, chunks: List<String>): Boolean = withContext(Dispatchers.IO) {
+        val job = getLocalJob(customerId, jobId)?.fields
+        if (job == null || (job["diffChunks"]?.n() ?: "0") != "0") return@withContext false
         val diff = chunks.joinToString("")
-        val job = try {
+        val stored = putDiff(customerId, jobId, diff) ?: return@withContext false
+        try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
                     .updateExpression("SET diffBytes = :b, diffChunks = :c")
-                    .conditionExpression("attribute_exists(#j) AND #s = :mac AND attribute_not_exists(diffChunks)")
-                    .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#s" to "source"))
+                    .conditionExpression("$OPEN_JOB AND #s = :mac AND (attribute_not_exists(diffChunks) OR diffChunks = :none)")
+                    .expressionAttributeNames(OPEN_JOB_NAMES + ("#s" to "source"))
                     .expressionAttributeValues(mapOf(
-                        ":b" to n(diff.toByteArray(Charsets.UTF_8).size), ":c" to n(if (diff.isEmpty()) 0 else (diff.toByteArray(Charsets.UTF_8).size + DIFF_CHUNK_BYTES - 1) / DIFF_CHUNK_BYTES),
-                        ":mac" to s(SOURCE_MAC),
+                        ":b" to n(diff.toByteArray(Charsets.UTF_8).size), ":c" to n(stored), ":mac" to s(SOURCE_MAC), ":none" to n(0),
                     ))
-                    .returnValues(ReturnValue.ALL_NEW)
                     .build()
-            ).attributes()
+            )
+            true
         } catch (_: ConditionalCheckFailedException) {
-            return@withContext false
+            false
         }
-        putDiff(customerId, jobId, diff) != null
     }
 
     /** Stores the diff in chunks under the item limit; how many, or null when the job has no record any more. */

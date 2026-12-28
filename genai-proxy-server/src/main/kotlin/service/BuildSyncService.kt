@@ -1122,8 +1122,9 @@ class BuildSyncService(
                     context.customerId, jobId, status,
                     result = endResult(record, chunks), code = record.string("errorCode"), params = record["errorParams"],
                 )
+            } else if (chunks.isNotEmpty()) {
+                audit.putLocalDiff(context.customerId, jobId, chunks)
             }
-            if (created && chunks.isNotEmpty()) audit.putLocalDiff(context.customerId, jobId, chunks)
         } catch (e: Exception) {
             if (e.isTooLargeForDynamoDb()) audit.takeBackLocal(context.customerId, jobId, stored, existing)
             throw e
