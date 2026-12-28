@@ -14,6 +14,8 @@ export interface OlderTurnsContextValue {
     isLoading: boolean
     /** The page before couldn't be loaded, after the quiet retries. */
     hasFailed: boolean
+    /** What the server said when it can't give the page before at all, so asking again won't help; null otherwise. */
+    refusal: string | null
     /**
      * Loads the page before the loaded turns. One at a time: a call while one loads does nothing.
      * A page that is there waits for `whenAtRest` before it comes on screen.
@@ -35,6 +37,7 @@ const WHOLE_CHAT: OlderTurnsContextValue = {
     opening: 0,
     isLoading: false,
     hasFailed: false,
+    refusal: null,
     loadOlderTurns: async () => undefined,
     soughtTurn: null,
     seekTurn: () => undefined,
@@ -101,7 +104,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
     const [isPaged, setPaged] = useState(false)
     const [opening, setOpening] = useState(0)
     const [isLoading, setLoading] = useState(false)
-    const [hasFailed, setFailed] = useState(false)
+    const [failure, setFailure] = useState<{ refusal: string | null } | null>(null)
     const [soughtTurn, setSoughtTurn] = useState<SoughtTurn | null>(null)
     const [outline, setOutline] = useState<OutlineTurn[] | null>(null)
 
@@ -119,7 +122,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
         setPaged(olderTurns !== null)
         setOpening(count => count + 1)
         setLoading(false)
-        setFailed(false)
+        setFailure(null)
         setOutline(null)
     }, [])
 
@@ -129,7 +132,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
         const isOnScreen = () => chatRef.current === chat
         chat.isLoading = true
         setLoading(true)
-        setFailed(false)
+        setFailure(null)
         try {
             const page = await ownerRef.current.fetchPage(chat.conversationId, chat.older.cursor)
             await whenAtRest?.()
@@ -141,11 +144,8 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
         } catch (error) {
             if (!isOnScreen()) return
             const status = (error as { status?: number } | null)?.status
-            if (status === 403) {
-                ownerRef.current.accessRefused()
-                return
-            }
             console.warn('Loading older turns failed', error)
+            if (status === 403) ownerRef.current.accessRefused()
             if (status === 400 && reopenedRef.current !== chat.conversationId) {
                 reopenedRef.current = chat.conversationId
                 await ownerRef.current.openAnew(chat.conversationId)
@@ -153,7 +153,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
                 // It wasn't opened anew: Try again may do it
                 reopenedRef.current = null
             }
-            setFailed(true)
+            setFailure({ refusal: status === 403 || status === 413 ? (error as Error).message : null })
         } finally {
             chat.isLoading = false
             if (isOnScreen()) setLoading(false)
@@ -162,7 +162,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
 
     const seekTurn = useCallback((turn: SoughtTurn | null) => {
         setSoughtTurn(turn)
-        if (turn) setFailed(false)
+        if (turn) setFailure(null)
     }, [])
 
     // The turns that aren't loaded don't change any more, so one answer lasts as long as the chat is open
@@ -180,8 +180,9 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
     }, [])
 
     const value = useMemo<OlderTurnsContextValue>(() => ({
-        older, isPaged, opening, isLoading, hasFailed, loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline,
-    }), [older, isPaged, opening, isLoading, hasFailed, loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline])
+        older, isPaged, opening, isLoading, hasFailed: failure !== null, refusal: failure?.refusal ?? null,
+        loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline,
+    }), [older, isPaged, opening, isLoading, failure, loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline])
 
     return { startOpening, value }
 }

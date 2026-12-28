@@ -108,7 +108,7 @@ beforeEach(() => {
     watched = []
     mockBlocks = turns(51, 75)
     context = {
-        older: before(50), isPaged: true, opening: 1, isLoading: false, hasFailed: false,
+        older: before(50), isPaged: true, opening: 1, isLoading: false, hasFailed: false, refusal: null,
         loadOlderTurns, soughtTurn: null, seekTurn, outline: null, loadOutline: jest.fn(),
     }
     window.ResizeObserver = class {
@@ -228,6 +228,16 @@ describe('asking for the page before', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
         expect(loadOlderTurns).toHaveBeenCalledTimes(1)
+    })
+
+    test('a page the server refuses is said in its words, and not asked for again', () => {
+        show()
+        landingOver()
+        update({ hasFailed: true, refusal: 'This conversation is too long to open.' })
+        expect(screen.getByTestId('older-turns')).toHaveTextContent(/^This conversation is too long to open\.$/)
+        expect(screen.queryByRole('button')).toBeNull()
+        expect(watched).toHaveLength(0)
+        expect(loadOlderTurns).not.toHaveBeenCalled()
     })
 })
 

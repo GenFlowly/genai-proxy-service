@@ -313,6 +313,20 @@ describe('loading the page before', () => {
         expect(numbers(result)).toHaveLength(50)
     })
 
+    test('a page too large to read ends with what the server said; another failure has no such words', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75))
+            .mockRejectedValueOnce(new ServerMessageError('This conversation is too long to open.', 413, 'CONVERSATION_TOO_LARGE'))
+            .mockRejectedValueOnce(new ServerMessageError('The server is busy.', 503, 'SERVER_BUSY'))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+        expect(result.current.older).toMatchObject({ hasFailed: true, refusal: 'This conversation is too long to open.', older: { turns: 50 } })
+        expect(numbers(result)).toHaveLength(25)
+
+        await loadOlder(result)
+        expect(result.current.older).toMatchObject({ hasFailed: true, refusal: null })
+    })
+
     test('a failure is over when a turn is asked for, and when a chat opens', async () => {
         mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(500))
             .mockRejectedValueOnce(failure(500)).mockResolvedValueOnce(page(51, 75, { conversationId: 'c2' }))
@@ -337,6 +351,8 @@ describe('loading the page before', () => {
         await loadOlder(result)
         expect(mockShowToast).toHaveBeenCalledTimes(1)
         expect(mockNavigate).toHaveBeenCalledWith('/chat')
+        // The page stays on screen until another comes: nothing may ask again meanwhile
+        expect(result.current.older).toMatchObject({ hasFailed: true, refusal: 'HTTP 403' })
     })
 })
 

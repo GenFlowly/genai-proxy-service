@@ -19,7 +19,7 @@ const LOAD_AHEAD = '200% 0px 0px 0px'
 export default function OlderTurns({ revealMessageId }: { revealMessageId: string | null }): React.ReactElement | null {
     const { t } = useTranslation()
     const { conversationBlockList } = useConversation()
-    const { older, isPaged, opening, isLoading, hasFailed, loadOlderTurns, soughtTurn, seekTurn } = useOlderTurns()
+    const { older, isPaged, opening, isLoading, hasFailed, refusal, loadOlderTurns, soughtTurn, seekTurn } = useOlderTurns()
     const rowRef = useRef<HTMLDivElement>(null)
 
     // A person who scrolls on has given up what they asked for: it must not pull them away later
@@ -75,7 +75,8 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
             {older && isLoading && (
                 <span className={styles.spinner} role="status" aria-label={t('conversation.olderTurns.loading')} />
             )}
-            {older && hasFailed && (
+            {older && refusal && <span>{refusal}</span>}
+            {older && hasFailed && !refusal && (
                 <>
                     <span>{t('conversation.olderTurns.failed')}</span>
                     <PillButton
