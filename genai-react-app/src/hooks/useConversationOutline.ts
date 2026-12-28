@@ -17,8 +17,8 @@ const isToday = (date: Date): boolean => {
 /** A row's id for a turn that isn't loaded; a loaded one has its block's. */
 const olderItemId = (number: number): string => `older-turn-${number}`
 
-// Stand-ins for the text of a turn that isn't loaded and not in the outline yet: rows that keep
-// their height when the text comes in
+// Stand-ins for the text of a turn that isn't loaded and not in the outline yet, or in it without its
+// prompt: rows that keep their height when the text comes in
 const UNKNOWN_PROMPT = '…'
 const UNKNOWN_META = '\u00a0'
 
@@ -74,7 +74,7 @@ export function useConversationOutline(): {
             return {
                 id: olderItemId(index + 1),
                 number: index + 1,
-                prompt: turn ? plainPrompt(turn.preview) : UNKNOWN_PROMPT,
+                prompt: (turn && plainPrompt(turn.preview)) || UNKNOWN_PROMPT,
                 meta: turn ? t('conversation.outline.responses', { count: turn.responseMessageIds.length }) : UNKNOWN_META,
             }
         })

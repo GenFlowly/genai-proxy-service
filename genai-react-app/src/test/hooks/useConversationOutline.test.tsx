@@ -134,6 +134,13 @@ describe('useConversationOutline', () => {
             expect(loadOutline).toHaveBeenCalledTimes(1)
         })
 
+        test('one the outline has without its prompt keeps its number and a stand-in', () => {
+            const { result } = renderPaged({ outline: [line(1), { ...line(2), preview: '' }, line(3)] })
+            expect(result.current.items.slice(0, 3).map(i => [i.number, i.prompt, i.meta])).toEqual([
+                [1, 'Question 1', '1 response'], [2, '…', '1 response'], [3, 'Question 3', '1 response'],
+            ])
+        })
+
         test('jumping to one that is not loaded asks for it, by its message when that is known', () => {
             const { result } = renderPaged()
             act(() => result.current.scrollToTurn(result.current.items[1].id))
