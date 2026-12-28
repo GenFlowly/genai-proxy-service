@@ -31,7 +31,10 @@ jest.mock('@genflowly/component-library', () => {
 
 type Role = 'OWNER' | 'EDIT'
 
-/** Who can open the item, as the server knows it. The first [failing] grants for everyone answer 500, and aren't made. */
+/**
+ * Who can open the item, as the server knows it. The first [failing] grants answer 500, and aren't made. A search
+ * for a person finds BO.
+ */
 function accessServer(held: string[], failing = 0) {
     const access = new Set(held)
     const changes: string[] = []
@@ -39,9 +42,10 @@ function accessServer(held: string[], failing = 0) {
     global.fetch = jest.fn(async (address: string, init: RequestInit = {}) => {
         const url = new URL(String(address), 'http://server')
         if (url.pathname.endsWith('/shared')) return answer(Array.from(access).map(customerId => ({ customerId, username: customerId.toLowerCase(), role: 'VIEW' })))
+        if (url.pathname.endsWith('/users/search')) return answer([{ customerId: 'BO', username: 'bo' }])
         if (!url.pathname.endsWith('/share')) return answer({})
         const customerId = init.method === 'POST' ? JSON.parse(String(init.body)).targetCustomerId : url.searchParams.get('targetCustomerId')
-        const made = init.method !== 'POST' || customerId !== 'PUBLIC' || failing-- <= 0
+        const made = init.method !== 'POST' || failing-- <= 0
         changes.push(`${init.method} ${customerId} ${made ? 200 : 500}`)
         if (made && init.method === 'POST') access.add(customerId)
         if (made && init.method === 'DELETE') access.delete(customerId)
@@ -148,6 +152,31 @@ describe("the owner's last save decides who can open the item (UA-851)", () => {
         await save()
         await pass(EVERY_WAIT_MS)
         expect(Array.from(access)).toEqual(['BO'])
+    })
+
+    const PRIVATE_SAVES = Object.entries(PAGES).flatMap(([kind, page]) => [
+        [kind, 'OWNER', ['DELETE PUBLIC 200', 'POST BO 500', 'DELETE PUBLIC 200', 'DELETE BO 200'], page],
+        [kind, 'EDIT', ['POST BO 500', 'DELETE BO 200'], page],
+    ] as const)
+    test.each(PRIVATE_SAVES)('%s (%s): a person is still tried when the page is left; opened again and saved as private, nobody can open it', async (_kind, role, asked, { share, show }) => {
+        const { access, changes } = accessServer([], 1)
+        const page = show(role)
+        await pass(200)
+        await openDialog(share)
+        choose('Share with only some users')
+        fireEvent.change(screen.getByPlaceholderText('Search username...'), { target: { value: 'bob' } })
+        await pass(600)
+        fireEvent.click(screen.getByText('bo'))
+        await save()
+        page.unmount()
+        show(role)
+        await pass(200)
+        await openDialog(share)
+        expect(screen.getByLabelText('Not shared (Private)')).toBeChecked()
+        await save()
+        await pass(EVERY_WAIT_MS)
+        expect(changes).toEqual(asked)
+        expect(Array.from(access)).toEqual([])
     })
 
     test.each(Object.entries(PAGES))("%s: somebody it is shared with to edit doesn't ask for what only the owner may do", async (_kind, { share, show }) => {

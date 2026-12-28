@@ -421,7 +421,8 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
 - Several changes made one after another go through `changeEach`. With `onFailure`
   it goes on after one that fails, and the page names what didn't work: `saveSharing`
   takes access away first, and says who can still open the item. A save by the owner
-  that isn't for everyone always takes everyone's access away, listed or not.
+  that isn't for everyone always takes everyone's access away, listed or not. A save
+  for nobody also ends what this page still tries to give, named people included.
 
 ---
 

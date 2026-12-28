@@ -1,6 +1,6 @@
 import { PUBLIC, SearchUserResponse } from '../models/user.models'
 import { noticeSaid } from '../stores/hostRefusalStore'
-import { accessOf, changeEach } from '../utils/changeOrder'
+import { accessOf, changeEach, startChange } from '../utils/changeOrder'
 import { endsUnknown } from '../utils/repeatRule'
 import { ServerMessageError } from '../utils/serverMessage'
 import { shareConversation, unshareConversation } from './conversationService'
@@ -49,6 +49,15 @@ function mayBeMade(error: unknown, removes: boolean): boolean {
     return noticeSaid(error) || (!removes && !isRefusal(error))
 }
 
+/** A person this page gives access to an item. Once it is [sent], they may have that access, whatever its answer. */
+interface Grant {
+    user: SearchUserResponse
+    sent: boolean
+}
+
+/** By the access they give, until it is taken away again. */
+const grants = new Map<string, Grant>()
+
 /**
  * Takes access to an item away from [removed], then gives it to [users] with their roles. A refusal doesn't end it:
  * nobody keeps access because somebody else's couldn't be changed. Only access for everyone comes before that, and when
@@ -57,6 +66,9 @@ function mayBeMade(error: unknown, removes: boolean): boolean {
  *
  * The owner's save that isn't for everyone takes everyone's access away, also when [removed] doesn't name it: a grant on
  * its way isn't in the list that [removed] comes from. The server lets nobody else change that access.
+ *
+ * A save with no [users] means nobody: it also ends the grants of this page that [removed] doesn't name. One that isn't
+ * sent yet never is, and the access that a sent one may have given is taken away.
  *
  * Rejects with a [SharingError] that names everybody whose access didn't change.
  */
@@ -73,24 +85,45 @@ export async function saveSharing(
         instruction: [shareInstruction, unshareInstruction] as const,
         part: [sharePart, unsharePart] as const,
     }[kind]
+    const thingOf = ({ customerId }: SearchUserResponse) => accessOf(kind, itemId, customerId)
     const stepFor = (user: SearchUserResponse, removes: boolean) => ({
         user,
         removes,
-        thing: accessOf(kind, itemId, user.customerId),
+        thing: thingOf(user),
         make: async () => {
             const everyone = removes && failures.find(failure => !failure.removed && isEveryone(failure.user))
             if (everyone) failures.push({ user, removed: true, unsure: false, error: everyone.error })
-            else if (removes) await unshare(token, itemId, user.customerId)
-            else await share(token, itemId, user.customerId, user.role || 'VIEW')
+            else if (removes) {
+                const grant = grants.get(thingOf(user))
+                await unshare(token, itemId, user.customerId)
+                if (grants.get(thingOf(user)) === grant) grants.delete(thingOf(user))
+            } else {
+                grants.set(thingOf(user), { user, sent: true })
+                await share(token, itemId, user.customerId, user.role || 'VIEW')
+            }
         },
     })
     const failures: SharingFailure[] = []
     const unlisted = isOwner && ![...users, ...removed].some(isEveryone) ? [EVERYONE] : []
+    if (users.length === 0) {
+        for (const [thing, { user, sent }] of Array.from(grants)) {
+            if (thing !== thingOf(user)) continue
+            // The step of one that is named as well comes later, and replaces this one.
+            if (sent) unlisted.push(user)
+            else {
+                startChange(thing)
+                grants.delete(thing)
+            }
+        }
+    }
+    users.forEach(user => grants.set(thingOf(user), { user, sent: !!grants.get(thingOf(user))?.sent }))
     await changeEach([
         ...users.filter(isEveryone).map(user => stepFor(user, false)),
         ...[...unlisted, ...removed].map(user => stepFor(user, true)),
         ...users.filter(user => !isEveryone(user)).map(user => stepFor(user, false)),
     ], (error, { user, removes }) => {
+        // An editor may take away only the access they gave: this grant of theirs gave none.
+        if (!isOwner && unlisted.includes(user) && isRefusal(error)) return
         failures.push({ user, removed: removes, unsure: unlisted.includes(user) || mayBeMade(error, removes), error })
     })
     if (failures.length > 0) throw new SharingError(failures)

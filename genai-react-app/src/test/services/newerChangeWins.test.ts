@@ -230,7 +230,7 @@ describe('saving who can use an item (UA-851)', () => {
         await saveSharing('tok', kind, 'X1', [], [user('CU-2')], true)
         await saveSharing('tok', kind, 'X1', [user('CU-2')], [], true)
         await saveSharing('tok', kind, 'X1', [], [user('CU-2'), user('PUBLIC')], true)
-        expect(requests().map(request => `${request.split(' ')[0]} ${/PUBLIC|CU-2/.exec(request)}`)).toEqual([
+        expect(sent()).toEqual([
             'DELETE PUBLIC', 'DELETE CU-2',
             'DELETE PUBLIC', 'POST CU-2',
             'DELETE CU-2', 'DELETE PUBLIC',
@@ -262,23 +262,94 @@ describe('saving who can use an item (UA-851)', () => {
         await saveSharing('tok', kind, 'X1', [user('CU-2', 'EDIT')], [user('PUBLIC')], true)
         await pass(EVERY_WAIT_MS)
         await older
-        const sent = requests()
-        expect(sent.map(request => request.split(' ')[0])).toEqual(['POST', 'DELETE', 'POST'])
-        expect(sent[1]).toContain('targetCustomerId=PUBLIC')
-        expect(sent[2]).toContain('"targetCustomerId":"CU-2","role":"EDIT"')
+        expect(sent()).toEqual(['POST PUBLIC', 'DELETE PUBLIC', 'POST CU-2'])
+        expect(requests()[2]).toContain('"role":"EDIT"')
     })
+
+    /** Each request as its method and whom it is for. */
+    const sent = () => requests().map(request => `${request.split(' ')[0]} ${/PUBLIC|CU-\d/.exec(request)}`)
 
     test.each(KINDS)('%s: a person removed while an earlier save waits gets no access from it, before or at their turn; the others do', async kind => {
         serve(500)
-        const older = saveSharing('tok', kind, 'X1', [user('CU-2'), user('CU-3', 'EDIT'), user('CU-4')], [], false)
+        const older = saveSharing('tok', kind, 'X2', [user('CU-2'), user('CU-3', 'EDIT'), user('CU-4')], [], false)
         await pass(10)
-        await saveSharing('tok', kind, 'X1', [], [user('CU-2'), user('CU-3')], false)
+        await saveSharing('tok', kind, 'X2', [user('CU-5')], [user('CU-2'), user('CU-3')], false)
         await pass(EVERY_WAIT_MS)
         await older
-        const sent = requests()
-        expect(sent.filter(request => request.startsWith('POST'))).toHaveLength(2)
-        expect(sent.filter(request => request.startsWith('DELETE'))).toHaveLength(2)
-        expect(sent[sent.length - 1]).toMatch(/^POST .*"targetCustomerId":"CU-4"/)
+        expect(sent()).toEqual(['POST CU-2', 'DELETE CU-2', 'DELETE CU-3', 'POST CU-5', 'POST CU-4'])
+    })
+
+    test.each(KINDS.flatMap(kind => [[kind, true], [kind, false]] as const))('%s: saved for nobody (owner: %s), a waiting save gives nobody access; what its first try may have given is taken away', async (kind, isOwner) => {
+        const everyones = isOwner ? ['DELETE PUBLIC'] : []
+        serve(500)
+        const older = saveSharing('tok', kind, 'X3', [user('CU-2'), user('CU-3', 'EDIT'), user('CU-4')], [], false)
+        const elsewhere = saveSharing('tok', kind, 'X4', [user('CU-6')], [], false)
+        await pass(10)
+        await saveSharing('tok', kind, 'X3', [], [user('CU-3')], isOwner)
+        await pass(EVERY_WAIT_MS)
+        await Promise.all([older, elsewhere])
+        expect(sent()).toEqual(['POST CU-2', 'POST CU-6', ...everyones, 'DELETE CU-2', 'DELETE CU-3'])
+
+        serve()
+        await saveSharing('tok', kind, 'X3', [], [], isOwner)
+        expect(sent()).toEqual(everyones)
+    })
+
+    test.each(KINDS)("%s: saved for nobody, access given after the list was read goes too, and once more when that failed", async kind => {
+        serve()
+        await saveSharing('tok', kind, 'X5', [user('CU-2')], [], true)
+        serve(200, 500)
+        const error = await saveSharing('tok', kind, 'X5', [], [], true).catch(e => e)
+        expect(sent()).toEqual(['DELETE PUBLIC', 'DELETE CU-2'])
+        expect(error.failures).toMatchObject([{ user: user('CU-2'), removed: true, unsure: true }])
+        serve()
+        await saveSharing('tok', kind, 'X5', [], [], true)
+        await saveSharing('tok', kind, 'X5', [], [], true)
+        expect(sent()).toEqual(['DELETE PUBLIC', 'DELETE CU-2', 'DELETE PUBLIC'])
+    })
+
+    test.each(KINDS)("%s: a person given access anew while their removal is on its way can still be taken off by a save for nobody", async kind => {
+        serve()
+        await saveSharing('tok', kind, 'X6', [user('CU-2')], [], false)
+        let answer = (_response: Response) => {}
+        ;(global.fetch as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+        const removal = saveSharing('tok', kind, 'X6', [], [user('CU-2')], false)
+        await flush()
+        await saveSharing('tok', kind, 'X6', [user('CU-2')], [], false)
+        answer(new Response('{}'))
+        await removal
+        await saveSharing('tok', kind, 'X6', [], [], false)
+        expect(sent()).toEqual(['POST CU-2', 'DELETE CU-2', 'POST CU-2', 'DELETE CU-2'])
+    })
+
+    test.each(KINDS)('%s: so can one whose new role still waits for its turn, once whether named or not', async kind => {
+        serve()
+        await saveSharing('tok', kind, 'X8', [user('CU-2'), user('CU-3')], [], false)
+        serve(500)
+        const older = saveSharing('tok', kind, 'X8', [user('CU-4'), user('CU-2', 'EDIT')], [], false)
+        await pass(10)
+        await saveSharing('tok', kind, 'X8', [], [user('CU-3')], false)
+        await pass(EVERY_WAIT_MS)
+        await older
+        expect(sent()).toEqual(['POST CU-4', 'DELETE CU-2', 'DELETE CU-4', 'DELETE CU-3'])
+    })
+
+    test.each(KINDS)("%s: an editor's grant that gave nothing is nothing to take away; the owner hears of a refusal", async kind => {
+        serve(500)
+        void saveSharing('tok', kind, 'X7', [user('CU-2')], [], false)
+        await pass(10)
+        serve()
+        const refuse = () => (global.fetch as jest.Mock).mockImplementationOnce(async () => new Response('{"code":"SHARE_FORBIDDEN"}', { status: 403 }))
+        refuse()
+        await saveSharing('tok', kind, 'X7', [], [], false)
+        expect(sent()).toEqual(['DELETE CU-2'])
+        serve('lost')
+        const unanswered = await saveSharing('tok', kind, 'X7', [], [], false).catch(e => e)
+        expect(unanswered.failures).toMatchObject([{ user: user('CU-2'), removed: true, unsure: true }])
+        refuse()
+        refuse()
+        const error = await saveSharing('tok', kind, 'X7', [], [], true).catch(e => e)
+        expect(error.failures).toMatchObject([{ user: { customerId: 'PUBLIC' } }, { user: user('CU-2'), removed: true, unsure: true }])
     })
 
     test.each(KINDS)('%s: goes on after a refusal, and names those whose access did not change (UA-862)', async kind => {
