@@ -94,6 +94,8 @@ export interface PartitionInfo {
   attachedAt: string | null;
   current: boolean;
   counts: PartitionCounts;
+  /** How many of its changes exist only on this Mac, as they never reached the cloud; null when this Mac can't tell. */
+  unsynced: number | null;
 }
 
 export interface Timers {
@@ -110,6 +112,8 @@ export interface ThisMac {
   device(): Device;
   holdsSecrets(server: LocalMcpServer): Promise<boolean>;
   forgetSecrets(serverId: string, names: string[]): Promise<void>;
+  /** The partition's connectors were written by a pull: what the person allowed for one that is gone or leads elsewhere now is forgotten (UA-801). */
+  connectorsPulled?(partition: Partition): void;
   keys: Pick<ConnectorKeys, 'get' | 'has' | 'delete'>;
   /** The vault's vendor keys, named in the attach offer and moved to the account with Sync (UA-666); without it none moves. */
   vendorKeys?: AttachableVendorKeys;
@@ -405,6 +409,7 @@ export class SyncEngine {
       attachedAt: account.attachedAt,
       current: account.id === current,
       counts: this.deps.store.counts(account.id),
+      unsynced: this.deps.store.pendingCount(account.id, PUSHED_TABLES),
     }));
   }
 
@@ -960,6 +965,7 @@ export class SyncEngine {
         if (!BUILT_IN_TOOL_TYPES.has(ref) && mac.keys.has(ref) && !this.deps.store.credentialRefInUse(ref)) await mac.keys.delete(ref);
       }
       for (const server of applied.removedServers) await mac.forgetSecrets(server.id, server.secretNames);
+      mac.connectorsPulled?.(partition);
     }
     if (applied.written || applied.removed) this.deps.log('settings pulled', { written: applied.written, removed: applied.removed });
     return applied.written + applied.removed;

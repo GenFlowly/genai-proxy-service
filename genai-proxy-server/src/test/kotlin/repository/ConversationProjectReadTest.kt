@@ -10,6 +10,8 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -60,6 +62,7 @@ class ConversationProjectReadTest {
                 else -> QueryResponse.builder().items(emptyList()).build()
             }
         }
+        every { client.getItem(any<GetItemRequest>()) } answers { GetItemResponse.builder().item(firstArg<GetItemRequest>().key()).build() }
         every { client.batchGetItem(any<BatchGetItemRequest>()) } returns
             BatchGetItemResponse.builder()
                 .responses(

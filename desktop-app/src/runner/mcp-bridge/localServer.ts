@@ -39,6 +39,7 @@ export type TestOutcome = { tools: string[]; reported: boolean } | { error: stri
 
 /** What Settings' Test says when the person didn't allow the server's command on this Mac. */
 export const TEST_NOT_ALLOWED = "It wasn't allowed to start on this Mac.";
+export const TEST_TOO_LONG = "Its command line is too long to show, so it can't be allowed on this Mac.";
 
 /**
  * Settings' Test: starts the server with the secrets kept for it, once the person allowed its
@@ -60,8 +61,9 @@ export async function testLocalServer(
     if (value === null) return { error: `${name} isn't set yet. Set it first.` };
     env[name] = value;
   }
-  const approved = await options.gate.allow(server, 'test');
-  if (!approved) return { error: TEST_NOT_ALLOWED };
+  let said = TEST_NOT_ALLOWED;
+  const approved = await options.gate.allow(server, 'test', { refused: ({ why }) => { if (why === 'too long') said = TEST_TOO_LONG; } });
+  if (!approved) return { error: said };
   let client: Client;
   try {
     client = await connectLocal(approved, env);

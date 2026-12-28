@@ -100,6 +100,18 @@ class CustomerRequestAgentMapServiceTest {
     }
 
     @Test
+    fun `putEntry answers somebody else's agent as one that doesn't exist`() = runTest {
+        coEvery { graphRepo.getCustomerGraph("GRP-THEIRS") } returns graphWithSteps("CU-2", "N1" to "RESPONSE_GENERATOR")
+        coEvery { graphRepo.getCustomerGraph("GRP-NONE") } returns null
+        suspend fun refusal(id: String) = assertFailsWith<InvalidInputException> {
+            service.putEntry("CU-1", RequestType.CONVERSATION_TITLE, PutCustomerRequestAgentRequest(graphId = id))
+        }.let { it.serverMessage to it.message.orEmpty().replace(id, "ID") }
+
+        assertEquals(refusal("GRP-NONE"), refusal("GRP-THEIRS"))
+        coVerify(exactly = 0) { mapRepo.putMapEntry(any()) }
+    }
+
+    @Test
     fun `putEntry maps the customer's agent without a coding step`() = runTest {
         coEvery { graphRepo.getCustomerGraph("GRP-MINE") } returns graphWithSteps("CU-1", "N1" to "RESPONSE_GENERATOR")
 

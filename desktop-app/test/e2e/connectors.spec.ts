@@ -6,7 +6,7 @@ import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { plant, scan } from '../helpers/secretScan';
-import { closeApp, launchApp, LaunchedApp, LIVE, localServerDialog, screenshot, screenshotOnFailure, screenshotsDir, windowTitled } from './app';
+import { closeApp, DIALOG_MS, launchApp, LaunchedApp, LIVE, localServerDialog, pressRun, screenshot, screenshotOnFailure, screenshotsDir, secretDialog, windowTitled } from './app';
 import { bundledAgent, conversationIdOf, fakeCliEnv, hasWebBuild, logLines, pageReady, recordFrames, rows, runDialogTitle, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -101,7 +101,7 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
     await pageReady(window);
     const setting = bridge(window, 'setLocalSecret', id, 'FAKE_TOKEN');
-    const dialog = await windowTitled(app, 'FAKE_TOKEN for Fake local');
+    const dialog = await secretDialog(app, 'FAKE_TOKEN', 'Fake local');
     await dialog.locator('#secret').fill(decoys.password);
     await dialog.getByRole('button', { name: 'Save' }).click();
     expect(await setting).toBe(true);
@@ -124,6 +124,29 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     expect(scan(decoys, { files: [path.join(userDataDir, 'agent-data', 'index.sqlite')], captures: { logs } })).toEqual([]);
   });
 
+  test('the app quits while several of its questions wait (UA-803)', async () => {
+    test.setTimeout(90_000);
+    const { app, window } = await launch();
+    const ids: string[] = [];
+    for (const name of ['One', 'Two', 'Three']) {
+      const created = await api(window, 'POST', '/v1/local-mcp-servers', { name, command: process.execPath, args: [path.join(__dirname, '../fake-mcp/server.js'), name], secretNames: ['FAKE_TOKEN'] });
+      ids.push((created.body as { id: string }).id);
+    }
+    await window.goto(new URL('/settings/connectors/connectors', window.url()).href);
+    await pageReady(window);
+    // Not waited for: the page goes with the app.
+    await window.evaluate((all) => {
+      const { unbiaseCode } = window as unknown as { unbiaseCode: Record<string, (...a: string[]) => Promise<unknown>> };
+      for (const id of all) for (const asked of [unbiaseCode.testLocalServer(id), unbiaseCode.setLocalSecret(id, 'FAKE_TOKEN')]) asked.catch(() => undefined);
+    }, ids);
+    await expect.poll(() => app.windows().length, { timeout: DIALOG_MS }).toBe(2);
+    // The others are in the line by then.
+    await window.waitForTimeout(1_000);
+    expect(app.windows()).toHaveLength(2);
+    // Fails if the app is still there after its time to quit.
+    await closeApp(app);
+  });
+
   test("an MCP server by its address is connected with its key in the vault, and a Claude Code run calls it from the app, never through the CLI's config (UA-570)", async () => {
     test.setTimeout(TURN_MS + 60_000);
     const { app, window, userDataDir } = await launch();
@@ -142,7 +165,7 @@ test.describe('Connectors without an account (P-UA-41), CI mode', () => {
     const run = await windowTitled(app, runDialogTitle('claude-code'), 30_000);
     await run.locator('input[name=server][value="connector:fake_remote"]').check();
     await run.locator('input[name=level][value=edit]').check();
-    await run.getByRole('button', { name: 'Run' }).click();
+    await pressRun(run);
     const all = await turnFrames(window, TURN_MS);
     expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });
     const events = all.flatMap((frame) => {

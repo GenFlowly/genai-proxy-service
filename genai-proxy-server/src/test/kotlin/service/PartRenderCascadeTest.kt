@@ -65,6 +65,7 @@ class PartRenderCascadeTest {
         }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
     }
@@ -72,6 +73,7 @@ class PartRenderCascadeTest {
     /** Instruction shares: who each instruction is shared with, and how. */
     private val instructionShares = mutableMapOf<String, List<Pair<String, ShareRole>>>()
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { id -> instructionShares[id].orEmpty() }
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             instructionShares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }

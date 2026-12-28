@@ -37,6 +37,7 @@ class Script:
         self.hold: dict[str, float] = {}
         self.fail_first: dict[str, int] = {}
         self.fail_with: dict[str, tuple[int, dict]] = {}
+        # The tools the model calls first, or a list of such lists: one per round of the tool loop.
         self.tool_calls: dict[str, list] = {}
         self.answers: dict[str, str] = {}
         self.coding: dict[str, list] = {}
@@ -126,8 +127,10 @@ def build_fake_host(token: bytes, script: Script):
         if any(prompt.startswith(k) for k in script.unreachable):
             return JSONResponse({"error": "VENDOR_UNREACHABLE", "code": "VENDOR_UNREACHABLE"}, status_code=502)
         hold = next((s for k, s in script.hold.items() if prompt.startswith(k)), 0.0)
-        tool_calls = next((c for k, c in script.tool_calls.items() if prompt.startswith(k)
-                           and not any(m.get("role") == "tool" for m in body.get("messages") or [])), None)
+        asked = sum(bool(m.get("tool_calls")) for m in body.get("messages") or [])
+        rounds = next((c for k, c in script.tool_calls.items() if prompt.startswith(k)), [])
+        rounds = rounds if rounds and isinstance(rounds[0], list) else [rounds]
+        tool_calls = rounds[asked] if asked < len(rounds) else None
         text = script.answer_for(prompt)
         model = body.get("model") or "gpt-test"
 
@@ -445,8 +448,9 @@ IDENTITY = json.dumps({"mode": "local", "partition": "local", "user": None})
 class Sidecar:
     """`python -m hosts.mac` with a launch line, and a signed client to its socket."""
 
-    def __init__(self, base: Path, *, env: dict | None = None, models_dir: str = ""):
+    def __init__(self, base: Path, *, env: dict | None = None, models_dir: str = "", root: Path = ROOT):
         self.base = base
+        self.root = root
         self.token = base64.b64encode(secrets.token_bytes(32))
         self.api_socket = str(base / "api.sock")
         self.host_socket = str(base / "host.sock")
@@ -456,9 +460,7 @@ class Sidecar:
                     "PYTHONPYCACHEPREFIX": str(base / "pycache"), **(env or {})}
         self.proc: subprocess.Popen | None = None
         self.starts = 0
-        from hosts.mac import engine_version
-
-        self.version = engine_version()
+        self.version = (root / "hosts/mac/VERSION").read_text().strip()
 
     def launch_line(self, **overrides) -> str:
         line = {"token": self.token.decode(), "apiSocket": self.api_socket,
@@ -469,7 +471,7 @@ class Sidecar:
     def spawn(self, line: str | None = None) -> subprocess.Popen:
         self.starts += 1
         log = open(self.base / f"sidecar-{self.starts}.log", "w")
-        proc = subprocess.Popen([sys.executable, "-m", "hosts.mac"], cwd=str(ROOT), env=self.env,
+        proc = subprocess.Popen([sys.executable, "-m", "hosts.mac"], cwd=str(self.root), env=self.env,
                                 stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         proc.stdin.write((line or self.launch_line()).encode())
         proc.stdin.close()

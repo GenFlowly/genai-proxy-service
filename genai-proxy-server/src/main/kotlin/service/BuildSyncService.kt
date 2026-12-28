@@ -124,7 +124,9 @@ private val logger = KotlinLogging.logger {}
  * goes back in the reply. Messages are inserted once and never changed; a message takes the
  * sequence after its parent, and after anything newer in the conversation, as a fork's message
  * does, so two Macs answering the same turn leave siblings (the same `previousMessageId`), which
- * the pull carries as such. Tombstones win over the same push's edits. Parts go first, then
+ * the pull carries as such. A push writes only to conversations of the account itself: a row that
+ * names any other's is refused as one of an unknown conversation is, and a pull carries none.
+ * Tombstones win over the same push's edits. Parts go first, then
  * instructions (whose blocks may place a part the same push created), then agents, so a
  * conversation may name an agent the same push created.
  * A Mac's id of one of those maps to the server's through the client id kept on the item
@@ -273,6 +275,20 @@ class BuildSyncService(
         val instructions = SyncIdMapper({ UUID_V4.matches(it) }) { clientId -> this@BuildSyncService.instructions?.idForClient(customerId, clientId) }
         /** A pushed connector's id, to the server's, where the server named it otherwise. */
         val connectorIds = linkedMapOf<String, String>()
+        private val anotherAccounts = mutableMapOf<String, Boolean>()
+
+        /**
+         * [rows] of [table] but for those of another account's conversation, which [conversationOf] names:
+         * each is refused as a row of an unknown conversation is.
+         */
+        suspend fun ofOwnConversations(
+            table: String, rows: List<JsonObject>, idOf: (JsonObject) -> String? = { it.string("id") }, conversationOf: (JsonObject) -> String?,
+        ): List<JsonObject> = rows.filter { row ->
+            val conversationId = conversationOf(row)?.takeIf { it.isNotBlank() } ?: return@filter true
+            val refused = anotherAccounts.getOrPut(conversationId) { conversations.isAnotherAccounts(customerId, conversationId) }
+            if (refused) reject(table, idOf(row).orEmpty(), SyncMessage.SYNC_UNKNOWN_CONVERSATION)
+            !refused
+        }
 
         /** [value] as an instant no later than [CLOCK_TOLERANCE] after now; null when it isn't a time. */
         fun clampedTime(table: String, id: String, value: String?, report: Boolean): String? {
@@ -310,10 +326,11 @@ class BuildSyncService(
         val deletedProjects = push.tombstones.filter { it.string("table") == PROJECTS }.mapNotNull { it.string("id") }.toSet()
         applyTombstones(context, push.tombstones)
         val knownProjects = applyProjects(context, push.projects.filterNot { it.string("id") in deletedProjects }, deletedProjects)
-        applyConversations(context, push.conversations.filterNot { it.string("id") in deletedConversations }, knownProjects)
-        applyPins(context, push.pins.filterNot { it.string("id") in deletedConversations })
-        applyMessages(context, push.messages)
-        applyJobs(context, push.jobs)
+        val live = { rows: List<JsonObject> -> rows.filterNot { it.string("id") in deletedConversations } }
+        applyConversations(context, context.ofOwnConversations(CONVERSATIONS, live(push.conversations)) { it.string("id") }, knownProjects)
+        applyPins(context, context.ofOwnConversations(PINS, live(push.pins)) { it.string("id") })
+        applyMessages(context, context.ofOwnConversations(MESSAGES, push.messages) { it.string("conversationId") })
+        applyJobs(context, context.ofOwnConversations(JOBS, push.jobs, { it.job("jobId") }) { it.job("conversationId") })
         applyConnectors(context, push.connectors.filterNot { it.string("id") in deleted(push, CONNECTORS) })
         applyLocalServers(context, push.localMcpServers.filterNot { it.string("id") in deleted(push, LOCAL_MCP_SERVERS) })
         applyMacKeys(context, push.macKeys)
@@ -537,7 +554,8 @@ class BuildSyncService(
     /**
      * The instructions, after the parts: each part block's id translated
      * through this push's `partIds` (SYNC_UNKNOWN_PART when it names a part
-     * the server doesn't have), a pin past the part's latest version pinned
+     * the server doesn't have or the caller can't see, unless the instruction
+     * already places it just so), a pin past the part's latest version pinned
      * to it and the row answered in `clamped`. A Mac id nothing was made from
      * becomes a new instruction rendered from its blocks (its persona after
      * the reply), whose server id goes back in `instructionIds`; a known one
@@ -557,10 +575,16 @@ class BuildSyncService(
             for (block in draft.content) {
                 if (block !is PartBlock) { blocks += block; continue }
                 val partId = context.parts.serverId(block.partId)
-                val latest = partId?.let { parts.latest(it, consistent = true) }
+                val latest = partId?.let { parts.latestFor(context.customerId, it)?.first }
                 if (partId == null || latest == null) {
-                    context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
-                    continue@rows
+                    // The commit renders as the instruction's owner, who may see parts the caller can't.
+                    val kept = partId?.let { PartBlock(it, block.version) }?.takeIf { it in placedBy(context, instructions, id) }
+                    if (kept == null) {
+                        context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
+                        continue@rows
+                    }
+                    blocks += kept
+                    continue
                 }
                 val pinned = block.version?.let { minOf(it, latest.version) }
                 if (pinned != block.version) pinClamped = true
@@ -589,6 +613,10 @@ class BuildSyncService(
             }
         }
     }
+
+    /** The part blocks of the instruction [id] names as published, when the caller can see it. */
+    private suspend fun placedBy(context: PushContext, instructions: InstructionService, id: String): List<PartBlock> =
+        context.instructions.serverId(id)?.let { instructions.latestFor(context.customerId, it) }?.first?.content.orEmpty().filterIsInstance<PartBlock>()
 
     /** Whether a row pushed as changed at [pushedAt] wins over the server's copy, last changed at [serverAt]. */
     private fun wins(pushedAt: String, serverAt: String?): Boolean {
@@ -1266,9 +1294,17 @@ class BuildSyncService(
     }
 
     /**
-     * One page of the Build rows numbered after [feed] and up to [upper], conversations, projects, agents, parts,
+     * One page of the Build rows numbered after [feed], conversations, projects, agents, parts,
      * instructions and ([memoryOps]) memory operations in the order of their numbers; answers where
-     * the feed stands now: everything numbered up to it went.
+     * the feed stands now: everything numbered up to it went, and it is never past [upper], the
+     * counter as it was before any of them was read.
+     *
+     * A conversation has one number, the last it was written at, while its messages keep theirs. So
+     * once the items reach [upper] the conversations are listed past it too: one written again since
+     * the counter was read is at a later number, and is the only way to its earlier messages. The feed
+     * moves by the number a conversation was listed at: its row is read later, and whatever was
+     * numbered between the two wasn't listed. Until the listing is over the floor stays, for those
+     * still to come.
      */
     private suspend fun buildChanges(customerId: String, feed: Feed, upper: Long, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
         val items = feedItems(customerId, feed.seq, upper, memoryOps, out)
@@ -1286,13 +1322,14 @@ class BuildSyncService(
             sent = maxOf(sent, to)
             return true
         }
-        val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end, limit)
+        val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end.takeIf { it < upper }, limit)
         val stop = out.fill(
             page.rows, Space.BUILD, feed.at, numbered,
-            before = { row -> itemsTo((row.seq() ?: feed.seq) - 1) }, after = { row -> sent = maxOf(sent, row.seq() ?: sent) },
+            before = { row -> itemsTo(minOf(page.numberOf(row) - 1, items.end)) },
+            after = { row -> sent = maxOf(sent, minOf(page.numberOf(row), items.end)) },
         ) { (it.syncSeq ?: -1) > feed.messagesAfter }
-        val last = if (page.nextKey != null) page.rows.lastOrNull()?.seq() ?: feed.seq else items.end
-        out.hasMore = stop != null || !itemsTo(last) || last < upper
+        val listedTo = if (page.nextKey != null) minOf(page.lastNumber ?: feed.seq, items.end) else items.end
+        out.hasMore = stop != null || !itemsTo(listedTo) || listedTo < upper || page.nextKey != null
         return if (out.hasMore) Feed(sent, feed.messagesAfter, stop?.at) else Feed(sent)
     }
 
@@ -1651,10 +1688,12 @@ class BuildSyncService(
 
         /**
          * A conversation row of [space] and the messages of it after [after] that [carries]; a
-         * tombstone when archived. The message the page filled up at, or null when all went.
+         * tombstone when archived, nothing when the conversation is another account's. The message
+         * the page filled up at, or null when all went.
          */
         private suspend fun conversation(id: String, row: Map<String, AttributeValue>, space: Space, after: String?, carries: (Message) -> Boolean): String? {
             row[ARCHIVED_AT_KEY]?.s()?.let { tombstones += tombstone(CONVERSATIONS, id, it, space); return null }
+            if (this@BuildSyncService.conversations.isAnotherAccounts(customerId, id)) return null
             conversations += buildJsonObject {
                 put("id", id)
                 put("space", space.wire)
@@ -1678,7 +1717,8 @@ class BuildSyncService(
             }
             val rowBytes = HeapWeight.ofRow(row)
             gathering.take(rowBytes)
-            val page = this@BuildSyncService.conversations.getMessagesPage(id, after, heapLeft, readLeft, gathering::take) { message ->
+            // The Build feed passes a number once: a message a lagging replica left out would never come. A Chat pull looks back an hour.
+            val page = this@BuildSyncService.conversations.getMessagesPage(id, after, heapLeft, readLeft, gathering::take, consistent = space == Space.BUILD) { message ->
                 if (carries(message)) (message.sequence ?: 0) to messageJson(message, space, customerId) else null
             }
             heapLeft -= page.heapBytes + rowBytes
@@ -1772,7 +1812,10 @@ class BuildSyncService(
             activity?.let { put("activityJson", it) }
         }
         message.stopReason?.let { put("stopReason", it) }
-        message.errorJson?.let { put("errorJson", StoredTextScrub.json(it, StoredTextScrub::error)) }
+        message.errorJson?.let { raw ->
+            val error = if (own) StoredTextScrub.json(raw, StoredTextScrub::error) else SharedMessageView.errorJson(raw)
+            error?.let { put("errorJson", it) }
+        }
         message.forkedFromMessageId?.let { put("forkedFromMessageId", it) }
         if (own) {
             message.toolCallsJson?.let { put("toolCallsJson", it) }
@@ -1793,6 +1836,9 @@ class BuildSyncService(
     /** A listing's key as the cursor carries it. */
     private fun Map<String, AttributeValue>.encoded(): Map<String, String> = mapValues { it.value.s() ?: it.value.n() ?: "" }
     private fun av(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+    /** [key] of a pushed coding job's record. */
+    private fun JsonObject.job(key: String): String? = (this["record"] as? JsonObject)?.string(key)
+
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull && it.isString }?.content
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 

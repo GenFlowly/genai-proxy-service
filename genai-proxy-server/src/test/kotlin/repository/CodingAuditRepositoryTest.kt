@@ -53,6 +53,11 @@ class CodingAuditRepositoryTest {
         put("seq", seq); put("at", "2026-12-12T10:00:0${seq % 10}Z"); put("type", "message"); put("text", text)
     }
 
+    private suspend fun record(jobId: String, customerId: String = "CU1") = assertNotNull(audit.getJob(customerId, jobId))
+
+    /** How many events, diff chunks and connector calls are stored, by whatever key. */
+    private fun items() = client.scanPaginator { it.tableName(CODING_JOB_EVENTS_TABLE).consistentRead(true) }.items().count()
+
     private fun field(record: CodingJobRecord?, key: String) = record?.fields?.get(key)?.let { it.s() ?: it.n() ?: it.bool()?.toString() }
 
     @Test
@@ -92,7 +97,7 @@ class CodingAuditRepositoryTest {
         audit.recordClaim("CU1", "r1", job("job_1"))
         assertEquals(3, audit.putEvents("CU1", "r1", "job_1", (1..3).map { event(it) }))
         assertEquals(1, audit.putEvents("CU1", "r1", "job_1", (2..4).map { event(it, "resent $it") }))
-        val page = audit.events("job_1")
+        val page = audit.events(record("job_1"))
         assertEquals(listOf(1, 2, 3, 4), page.events.map { Json.parseToJsonElement(it).jsonObject["seq"].toString().toInt() })
         assertEquals("event 2", Json.parseToJsonElement(page.events[1]).jsonObject["text"]!!.toString().trim('"'))
         assertNull(page.nextAfter)
@@ -106,8 +111,7 @@ class CodingAuditRepositoryTest {
         assertNull(audit.putEvents("CU1", "r2", "job_1", (1..3).map { event(it, "forged $it") }))
         assertNull(audit.putEvents("CU1", "r1", "job_unknown", (1..3).map { event(it) }))
 
-        assertEquals(0, audit.events("job_1").events.size)
-        assertEquals(0, audit.events("job_unknown").events.size)
+        assertEquals(0, items())
         assertEquals(2, audit.putEvents("CU1", "r1", "job_1", (1..2).map { event(it) }))
     }
 
@@ -119,7 +123,7 @@ class CodingAuditRepositoryTest {
         var after = 0
         var pages = 0
         do {
-            val page = audit.events("job_1", after, 500)
+            val page = audit.events(record("job_1"), after, 500)
             seen.addAll(page.events.map { Json.parseToJsonElement(it).jsonObject["seq"].toString().toInt() })
             after = page.nextAfter ?: break
             pages++
@@ -131,8 +135,13 @@ class CodingAuditRepositoryTest {
     @Test
     fun `a diff is cut into chunks under the item limit and reads back byte for byte`() = runTest {
         val kib = 1024
-        assertEquals(1, audit.putDiff("job_a", "a".repeat(399 * kib)))
-        assertEquals(2, audit.putDiff("job_b", "b".repeat(401 * kib)))
+        suspend fun chunks(jobId: String, diff: String): String? {
+            audit.recordClaim("CU1", "r1", job(jobId))
+            audit.recordEnd("CU1", jobId, "finished", result = buildJsonObject { put("diff", diff) })
+            return field(record(jobId), "diffChunks")
+        }
+        assertEquals("1", chunks("job_a", "a".repeat(399 * kib)))
+        assertEquals("2", chunks("job_b", "b".repeat(401 * kib)))
         val big = buildString {
             var i = 0
             var bytes = 0
@@ -142,11 +151,11 @@ class CodingAuditRepositoryTest {
                 bytes += line.toByteArray(Charsets.UTF_8).size
             }
         }
-        val chunks = audit.putDiff("job_c", big)
-        assertEquals(6, chunks)
-        assertEquals(big, audit.diff("job_c"))
-        assertEquals("a".repeat(399 * kib), audit.diff("job_a"))
-        assertEquals("", audit.diff("job_none"))
+        assertEquals("6", chunks("job_c", big))
+        assertEquals(big, audit.diff(record("job_c")))
+        assertEquals("a".repeat(399 * kib), audit.diff(record("job_a")))
+        assertEquals("0", chunks("job_none", ""))
+        assertEquals("", audit.diff(record("job_none")))
     }
 
     @Test
@@ -171,7 +180,7 @@ class CodingAuditRepositoryTest {
         assertEquals("0", field(finished, "exitStatus"))
         assertEquals("1", field(finished, "diffChunks"))
         assertTrue(field(finished, "git")!!.contains("\"commitBefore\":\"abc\""))
-        assertEquals("-old\n+new\n", audit.diff("job_f"))
+        assertEquals("-old\n+new\n", audit.diff(record("job_f")))
         assertEquals("CODING_AGENT_NOT_APPROVED", field(audit.getJob("CU1", "job_x"), "errorCode"))
         assertEquals("stopped", field(audit.getJob("CU1", "job_s"), "status"))
 
@@ -186,16 +195,16 @@ class CodingAuditRepositoryTest {
         val numbers = (1..4).map { audit.reserveMcpCall("CU1", "job_1", max = 3) }
         assertEquals(listOf(1, 2, 3, null), numbers)
         assertEquals("3", field(audit.getJob("CU1", "job_1"), "mcpCalls"))
-        audit.putMcpCall("job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") })
-        audit.putMcpCall("job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") })
-        audit.putMcpCall("job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") })
+        audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") })
+        audit.putMcpCall("CU1", "job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") })
+        audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") })
         assertEquals(
             listOf("""{"call":1,"status":"used","excerpt":"found it"}""", """{"call":2,"status":"refused"}"""),
-            audit.mcpCalls("job_1"),
+            audit.mcpCalls(record("job_1")),
         )
-        assertEquals(0, audit.events("job_1").events.size)
+        assertEquals(0, audit.events(record("job_1")).events.size)
         audit.deleteJob("CU1", "job_1")
-        assertEquals(emptyList(), audit.mcpCalls("job_1"))
+        assertEquals(0, items())
     }
 
     @Test
@@ -228,26 +237,25 @@ class CodingAuditRepositoryTest {
             Triple("CU2", "r2", "job_editor"), Triple("CU2", "r2", "job_theirs"),
         )) {
             audit.putEvents(owner, runner, id, (1..30).map { event(it) })
-            audit.putDiff(id, "d".repeat(500 * 1024))
+            audit.recordEnd(owner, id, "finished", result = buildJsonObject { put("diff", "d".repeat(500 * 1024)) })
         }
+        assertEquals(5 * 32, items())
 
         assertEquals(2, audit.deleteJobsOfConversation("C1"))
         for ((owner, id) in listOf("CU1" to "job_chat", "CU2" to "job_editor")) {
             assertNull(audit.getJob(owner, id))
-            assertEquals(0, audit.events(id).events.size)
-            assertEquals("", audit.diff(id))
         }
+        assertEquals(3 * 32, items())
         assertEquals(0, audit.deleteJobsOfConversation("C1"))
 
         assertEquals(0, audit.deleteJobsOfRun("CU2", "run_try"))
         assertEquals(1, audit.deleteJobsOfRun("CU1", "run_try"))
         assertNull(audit.getJob("CU1", "job_try"))
-        assertEquals(0, audit.events("job_try").events.size)
+        assertEquals(2 * 32, items())
 
         assertEquals(1, audit.deleteAll("CU1"))
         assertNull(audit.getJob("CU1", "job_other"))
-        assertEquals(0, audit.events("job_other").events.size)
-        assertNotNull(audit.getJob("CU2", "job_theirs"))
-        assertEquals(30, audit.events("job_theirs").events.size)
+        assertEquals(32, items())
+        assertEquals(30, audit.events(record("job_theirs", "CU2")).events.size)
     }
 }

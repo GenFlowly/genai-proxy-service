@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants
 import com.genflowly.models.ShareRole
 import com.genflowly.service.SharedUsersResolver
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -99,6 +101,35 @@ class SharingResolutionTest {
         assertEquals("alice", alice.name)
         assertEquals(ShareRole.VIEW, alice.role)
         assertEquals("cust-2@example.com", alice.email)
+    }
+
+    @Test
+    fun `a role comes from the caller's own share, else the public link, and nobody else's share is read for it`() = runTest {
+        val shares = mockk<ShareRepository>()
+        val resolver = SharedUsersResolver(shares, mockk())
+        val rows = mutableMapOf("cust-2" to ShareRole.EDIT)
+        coEvery { shares.getEntityShare("inst-1", any()) } answers { rows[secondArg()] }
+
+        assertEquals(ShareRole.EDIT, resolver.roleOn("inst-1", "cust-2"))
+        assertEquals(null, resolver.roleOn("inst-1", "cust-3"))
+        assertEquals(null, resolver.roleOn("inst-1", "PUBLIC"))
+        // An old PUBLIC row stored as EDIT is read-only.
+        rows["PUBLIC"] = ShareRole.EDIT
+        assertEquals(ShareRole.VIEW, resolver.roleOn("inst-1", "cust-3"))
+        assertEquals(ShareRole.VIEW, resolver.roleOn("inst-1", "PUBLIC"))
+        coVerify(exactly = 0) { shares.getSharesForEntity(any()) }
+    }
+
+    @Test
+    fun `a shared user whose profile name is an email address is listed by username alone (UA-808)`() = runTest {
+        stubQueries(
+            shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,
+            shareRows = listOf(shareRow("cust-2", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-1", role = "VIEW")),
+            profiles = mapOf("cust-2" to profileRow("cust-2", "alice") + mapOf("name" to s("alice@example.com"))),
+        )
+        val alice = provider.getUsersWithSharedEntity("inst-1").single()
+        assertEquals(null, alice.name)
+        assertEquals("alice-abc123", alice.username)
     }
 
     @Test

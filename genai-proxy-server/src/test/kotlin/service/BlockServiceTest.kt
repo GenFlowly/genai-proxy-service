@@ -105,6 +105,28 @@ class BlockServiceTest {
     }
 
     @Test
+    fun `a block neither stores nor lists an email address as the person's name, rows from before included (UA-808)`() = runTest {
+        coEvery { profiles.getCustomerProfileByCustomerId(b) } returns mapOf(
+            "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("mara@example.com").build()
+        )
+        coEvery { shares.conversationSharesWith(any()) } returns emptyList()
+        coEvery { shares.entitySharesWith(any()) } returns emptyList()
+        val saved = slot<CustomerBlock>()
+        coEvery { blocks.block(capture(saved)) } returns Unit
+
+        service.block(a, b)
+
+        assertEquals(null, saved.captured.blockedName)
+        coEvery { blocks.blocksBy(a) } returns listOf(
+            CustomerBlock(a, b, "mara", "mara@example.com", now.toString()),
+            CustomerBlock(a, c, null, "cleo@example.com", now.toString(), "CONVERSATION", "conv-1"),
+        )
+        val listed = service.blockedUsers(a)
+        assertEquals(2, listed.size)
+        assertFalse("@example.com" in Json.encodeToString(listed))
+    }
+
+    @Test
     fun `blocked users are listed newest first`() = runTest {
         coEvery { blocks.blocksBy(a) } returns listOf(
             CustomerBlock(a, "old", "old-name", null, "2026-01-01T00:00:00Z"),

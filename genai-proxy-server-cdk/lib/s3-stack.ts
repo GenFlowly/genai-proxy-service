@@ -3,7 +3,7 @@ import { Construct } from 'constructs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as cdk from 'aws-cdk-lib';
-import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
+import { STAGES } from '@genflowly/cdk-commons';
 import { RESOURCE_NAMES } from './constants';
 import { stageSettings } from './stage-settings';
 import { acknowledgeNag } from './nag';
@@ -147,28 +147,6 @@ export class S3Stack extends Stack {
             'App builds handed out by presigned URL, no customer data; SSE-S3 is enough');
         acknowledgeNag(this.desktopReleasesBucket, 'HIPAA.Security-S3BucketReplicationEnabled',
             'Versioned, and every build can be published again from the release workflows');
-
-        // The Mac app's release workflows (mac-app-release.yml, mac-engine-publish.yml and
-        // mac-model-publish.yml) run as the user the CDK deploys
-        // use: it reads releases.json, uploads the release's files, then writes releases.json. It
-        // never deletes. ListBucket makes a missing manifest a 404, not a 403.
-        const releasesWrite = new iam.ManagedPolicy(this, 'GitHubActionsDesktopReleasesWrite', {
-            users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
-            statements: [
-                new iam.PolicyStatement({
-                    actions: ['s3:GetObject', 's3:PutObject'],
-                    resources: [this.desktopReleasesBucket.arnForObjects('*')],
-                }),
-                new iam.PolicyStatement({
-                    actions: ['s3:ListBucket'],
-                    resources: [this.desktopReleasesBucket.bucketArn],
-                }),
-            ],
-        });
-
-        acknowledgeNag(releasesWrite, 'HIPAA.Security-IAMUserNoPolicies',
-            'GitHub Actions deploys as a static IAM user with access keys; an OIDC role replaces it (UA-694)');
-        acknowledgeNag(releasesWrite, 'AwsSolutions-IAM5', 'The wildcard is the objects of the releases bucket; no action is a wildcard');
 
         new CfnOutput(this, 'DesktopReleasesBucketName', {
             value: this.desktopReleasesBucket.bucketName,

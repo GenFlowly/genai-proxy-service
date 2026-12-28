@@ -208,8 +208,8 @@ class GetCustomerAgentsTest {
             stepNaming("N-C", "INS-2", version = 3),
         )
         systemAgents()
-        coEvery { instructionRepo.nameOf("INS-1", null) } returns "Researcher"
-        coEvery { instructionRepo.nameOf("INS-2", 3) } returns "Writer v3"
+        coEvery { instructionRepo.nameOf("INS-1", null) } returns InstructionRepository.Named("Researcher", "CU1")
+        coEvery { instructionRepo.nameOf("INS-2", 3) } returns InstructionRepository.Named("Writer v3", "System")
 
         val steps = service.getCustomerAgents("CU1").agents.flatMap { it.nodes }
 

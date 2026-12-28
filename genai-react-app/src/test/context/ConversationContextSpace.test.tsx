@@ -66,6 +66,7 @@ const Tester = () => {
             <div data-testid="space">{conversation.conversationSpace ?? 'none'}</div>
             <div data-testid="withheld">{String(conversation.contentWithheld)}</div>
             <div data-testid="blocks">{conversation.conversationBlockList.length}</div>
+            <div data-testid="role">{conversation.conversationRole}</div>
             <div data-testid="failure">{JSON.stringify(conversation.openFailure)}</div>
             <div data-testid="shown">{`${conversation.conversationId}|${conversation.conversationTitle ?? ''}`}</div>
             <button data-testid="load" onClick={() => conversation.loadConversation('c-9')}>load</button>
@@ -331,6 +332,7 @@ describe('ConversationContext on Build', () => {
             const { getByTestId } = renderAt('/chat/c-9');
             await act(async () => { getByTestId('load').click(); });
             expect(getByTestId('blocks')).toHaveTextContent('1');
+            expect(getByTestId('role')).toHaveTextContent('OWNER');
 
             mockGetConversation.mockRejectedValueOnce(new ServerMessageError(message, status, 'X'));
             await act(async () => { getByTestId('load').click(); });
@@ -338,10 +340,13 @@ describe('ConversationContext on Build', () => {
             expect(JSON.parse(getByTestId('failure').textContent!)).toEqual({ message, canRetry });
             expect(getByTestId('blocks')).toHaveTextContent('0');
             expect(getByTestId('shown')).toHaveTextContent(/^c-9\|$/);
+            // Whose chat it is isn't known, so nothing offers to change it.
+            expect(getByTestId('role')).toHaveTextContent('VIEW');
 
             mockGetConversation.mockResolvedValueOnce(opened('c-9'));
             await act(async () => { getByTestId('load').click(); });
             expect(getByTestId('failure')).toHaveTextContent('null');
+            expect(getByTestId('role')).toHaveTextContent('OWNER');
             expect(getByTestId('blocks')).toHaveTextContent('1');
         });
 

@@ -2,15 +2,17 @@ import dns from 'dns';
 import net from 'net';
 import { domainToASCII } from 'url';
 import { ConnectorError } from './messages';
-import { lstrip, parseInt10, str, strip } from './py';
+import { pinnedFetch, type PinnedOptions } from './pinned';
+import { lstrip, parseInt10, rstrip, str, strip } from './py';
 import type { PyValue } from './py';
 import { dumps } from './pyJson';
 
 /**
  * The cloud's hardened client for addresses a person typed (genai-engine
  * graph_tools/providers/safe_client.py), with the URL rules of the httpx it sends through:
- * https only, every address the host resolves to public, no redirects followed, 20 seconds
- * without progress and 256 KiB of response at most, and no transport headers from the caller.
+ * https only, no name that only means something inside a private network, every address the
+ * host resolves to public, no redirects followed, 20 seconds without progress and 256 KiB of
+ * response at most, and no transport headers from the caller.
  */
 
 export const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
@@ -28,13 +30,14 @@ export class UnsafeRequestError extends ConnectorError {}
 /** Python raised something other than a coded refusal: a ValueError from the URL parser, say. */
 export class RequestFailed extends Error {}
 
-export interface FetchDeps {
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+export interface FetchDeps extends Pick<PinnedOptions, 'ca' | 'dial' | 'userAgent'> {
+  /** Tests only: a stand-in for the network. Without it a request goes over a connection to the addresses that were checked, and to no other. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Every address `host` resolves to; the system resolver when left out. */
   lookup?: (host: string) => Promise<string[]>;
 }
 
-const systemLookup = async (host: string): Promise<string[]> => (await dns.promises.lookup(host, { all: true, verbatim: true })).map((a) => a.address);
+export const systemLookup = async (host: string): Promise<string[]> => (await dns.promises.lookup(host, { all: true, verbatim: true })).map((a) => a.address);
 
 // urllib.parse.urlsplit, as Python 3.11 splits.
 
@@ -180,28 +183,138 @@ const V6_PRIVATE = nets(128, ['::1/128', '::/128', '::ffff:0.0.0.0/96', '64:ff9b
 const V6_PRIVATE_EXCEPTIONS = nets(128, ['2001:1::1/128', '2001:1::2/128', '2001:3::/32', '2001:4:112::/48', '2001:20::/28', '2001:30::/28']);
 const V6_RESERVED = nets(128, ['::/8', '100::/8', '200::/7', '400::/6', '800::/5', '1000::/4', '4000::/3', '6000::/3', '8000::/3', 'a000::/3', 'c000::/3', 'e000::/4', 'f000::/5', 'f800::/6', 'fe00::/9']);
 
+/** safe_client._DENIED_NETWORKS: refused whatever the classification above says of an address. The same blocks as the engine's; addresses.golden.test.ts fails when they differ. */
+export const DENIED_NETWORKS: readonly string[] = [
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.0.0.0/24',
+  '192.0.2.0/24',
+  '192.31.196.0/24',
+  '192.52.193.0/24',
+  '192.88.99.0/24',
+  '192.168.0.0/16',
+  '192.175.48.0/24',
+  '198.18.0.0/15',
+  '198.51.100.0/24',
+  '203.0.113.0/24',
+  '224.0.0.0/4',
+  '240.0.0.0/4',
+  '255.255.255.255/32',
+  '::/128',
+  '::1/128',
+  '::/96',
+  '::ffff:0:0/96',
+  '64:ff9b::/96',
+  '64:ff9b:1::/48',
+  '100::/64',
+  '2001::/23',
+  '2001:db8::/32',
+  '2002::/16',
+  '3fff::/20',
+  '5f00::/16',
+  'fc00::/7',
+  'fe80::/10',
+  'fec0::/10',
+  'ff00::/8',
+];
+const DENIED_V4 = nets(32, DENIED_NETWORKS.filter((n) => !n.includes(':')));
+const DENIED_V6 = nets(128, DENIED_NETWORKS.filter((n) => n.includes(':')));
+
 function v4Public(ip: bigint): boolean {
   const privateAddress = V4_PRIVATE.some((n) => within(ip, 32, n)) && !V4_PRIVATE_EXCEPTIONS.some((n) => within(ip, 32, n));
   return !(privateAddress || ip >> 24n === 127n || ip >> 16n === 0xa9fen || ip >> 28n === 0xen || ip >> 28n === 0xfn || ip === 0n);
 }
 
-/** safe_client._is_public_address. */
-export function isPublicAddress(text: string): boolean {
-  const kind = ipKind(text);
-  if (kind === 4) return v4Public(v4(text));
-  if (kind === 0) return false;
-  const ip = v6(text);
-  if (ip >> 32n === 0xffffn) return v4Public(ip & 0xffffffffn);
+function v6Public(ip: bigint): boolean {
   const privateAddress = V6_PRIVATE.some((n) => within(ip, 128, n)) && !V6_PRIVATE_EXCEPTIONS.some((n) => within(ip, 128, n));
   const linkLocal = ip >> 118n === 0x3fan;
   const multicast = ip >> 120n === 0xffn;
-  if (privateAddress || ip === 1n || linkLocal || multicast || V6_RESERVED.some((n) => within(ip, 128, n)) || ip === 0n) return false;
-  if (ip >> 112n === 0x2002n) return v4Public((ip >> 80n) & 0xffffffffn);
-  return true;
+  return !(privateAddress || ip === 1n || linkLocal || multicast || V6_RESERVED.some((n) => within(ip, 128, n)) || ip === 0n);
+}
+
+/**
+ * safe_client._is_public_address. An IPv6 form that carries an IPv4 address (mapped, compatible,
+ * NAT64, 6to4, Teredo) is refused whichever address it carries, and so is a scoped address.
+ */
+export function isPublicAddress(text: string): boolean {
+  const kind = ipKind(text);
+  if (kind === 0 || text.includes('%')) return false;
+  if (kind === 4) {
+    const ip = v4(text);
+    return v4Public(ip) && !DENIED_V4.some((n) => within(ip, 32, n));
+  }
+  const ip = v6(text);
+  return v6Public(ip) && !DENIED_V6.some((n) => within(ip, 128, n));
+}
+
+/**
+ * The private networks a person can have a server of their own on: a home or office network
+ * (RFC 1918, unique-local IPv6) and a VPN's addresses (the carrier-NAT block). None of it is public;
+ * only an MCP connector allowed on this Mac reaches it (mcpRemote.ts checkServer).
+ */
+const PRIVATE_V4 = nets(32, ['10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16']);
+const PRIVATE_V6 = nets(128, ['fc00::/7']);
+/** The cloud metadata addresses inside those networks: Alibaba's, and AWS's and Google's over IPv6. */
+const METADATA_V4 = nets(32, ['100.100.100.200/32']);
+const METADATA_V6 = nets(128, ['fd00:ec2::254/128', 'fd20:ce::254/128']);
+
+/** Whether an address is on a private network a person may allow a connector to reach. Loopback, link-local, cloud metadata, multicast, reserved and every IPv6 form that carries an IPv4 address are not. */
+export function isPrivateNetworkAddress(text: string): boolean {
+  const kind = ipKind(text);
+  if (kind === 0 || text.includes('%')) return false;
+  const bits = kind === 4 ? 32 : 128;
+  const ip = kind === 4 ? v4(text) : v6(text);
+  const inside = (list: Net[]) => list.some((n) => within(ip, bits, n));
+  return kind === 4 ? inside(PRIVATE_V4) && !inside(METADATA_V4) : inside(PRIVATE_V6) && !inside(METADATA_V6);
+}
+
+const PROXY_V4 = nets(32, ['198.18.0.0/15']);
+
+/**
+ * Whether an address is one a proxy app hands out in place of a name's own ("fake IP": Clash, Surge
+ * and the like answer every name from the benchmarking block, which nothing else uses). It says
+ * nothing about where the server is; only the proxy knows.
+ */
+export function isProxyAddress(text: string): boolean {
+  return ipKind(text) === 4 && PROXY_V4.some((n) => within(v4(text), 32, n));
+}
+
+/**
+ * Whether an address is a public IPv4 one as a network without IPv4 gives it (NAT64, RFC 6052's
+ * well-known prefix): there every name that has no IPv6 address of its own gets one of these.
+ */
+export function isTranslatedPublicAddress(text: string): boolean {
+  if (ipKind(text) !== 6 || text.includes('%')) return false;
+  const ip = v6(text);
+  if (ip >> 32n !== v6('64:ff9b::') >> 32n) return false;
+  const inner = ip & 0xffffffffn;
+  return v4Public(inner) && !DENIED_V4.some((n) => within(inner, 32, n));
+}
+
+/** This Mac's own loopback: 127.0.0.0/8 or ::1. */
+export function isLoopbackAddress(text: string): boolean {
+  const kind = ipKind(text);
+  return kind === 4 ? v4(text) >> 24n === 127n : kind === 6 && !text.includes('%') && v6(text) === 1n;
+}
+
+/** safe_client._INTERNAL_SUFFIXES, held equal as DENIED_NETWORKS is. */
+export const INTERNAL_SUFFIXES: readonly string[] = ['.internal', '.local', '.localhost', '.localdomain', '.home.arpa', '.flycast'];
+
+/** safe_client.is_internal_name: a single label, or a name under a reserved or internal suffix. */
+export function isInternalName(host: string): boolean {
+  const name = rstrip(strip(host).toLowerCase(), '.');
+  if (!name) return true;
+  if (ipKind(strip(name, '[]'))) return false;
+  return !name.includes('.') || INTERNAL_SUFFIXES.some((suffix) => `.${name}`.endsWith(suffix));
 }
 
 async function resolvePublicAddresses(host: string, lookup: (host: string) => Promise<string[]>): Promise<string[]> {
   if (!host) throw new UnsafeRequestError('UNSAFE_REQUEST_NO_HOST');
+  if (isInternalName(host)) throw new UnsafeRequestError('UNSAFE_REQUEST_HOST_NOT_PUBLIC', { host });
   const literal = strip(host, '[]');
   let candidates: string[];
   if (ipKind(literal)) candidates = [literal];
@@ -217,8 +330,8 @@ async function resolvePublicAddresses(host: string, lookup: (host: string) => Pr
   return candidates;
 }
 
-/** safe_client.validate_url: the scheme, the host, and that every address it resolves to is public. */
-export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> = {}): Promise<void> {
+/** safe_client.validate_url: the scheme, the host's name, and that every address it resolves to is public. Answers those addresses. */
+export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> = {}): Promise<string[]> {
   const parts = urlsplit(url);
   if (!parts.scheme) throw new UnsafeRequestError('UNSAFE_REQUEST_NO_SCHEME');
   if (parts.scheme !== 'https') throw new UnsafeRequestError('UNSAFE_REQUEST_NOT_HTTPS', { scheme: parts.scheme });
@@ -228,7 +341,22 @@ export async function validateUrl(url: string, deps: Pick<FetchDeps, 'lookup'> =
     if (!/^[0-9]+$/.test(port)) throw new RequestFailed(`Port could not be cast to integer value as '${port}'`);
     if (Number(port) > 65535) throw new RequestFailed('Port out of range 0-65535');
   }
-  await resolvePublicAddresses(hostname, deps.lookup ?? systemLookup);
+  return resolvePublicAddresses(hostname, deps.lookup ?? systemLookup);
+}
+
+/**
+ * The addresses of the host the request goes to: those validateUrl `checked`, unless a URL ends that
+ * host elsewhere than urlsplit does (at a backslash, or `0x7f.1` as an address); the host it really
+ * names is then held to the same rules.
+ */
+async function fetchedAddresses(url: string, checkedUrl: string, checked: string[], deps: Pick<FetchDeps, 'lookup'>): Promise<string[]> {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    throw new RequestFailed('the request could not be sent');
+  }
+  return host === hostOf(urlsplit(checkedUrl).netloc).hostname ? checked : resolvePublicAddresses(host, deps.lookup ?? systemLookup);
 }
 
 /** safe_client.sanitize_headers: the transport's own headers dropped, a newline refused. */
@@ -445,13 +573,15 @@ async function readCapped(response: Response, maxBytes: number, restart: () => v
 export async function safeRequest(request: SafeRequest, deps: FetchDeps): Promise<SafeResponse> {
   const method = (request.method || '').toUpperCase();
   if (!ALLOWED_METHODS.has(method)) throw new UnsafeRequestError('UNSAFE_REQUEST_METHOD_NOT_ALLOWED', { method: request.method });
-  await validateUrl(request.url, deps);
+  const checked = await validateUrl(request.url, deps);
   const headers = sanitizeHeaders(request.headers ?? new Map());
   for (const [name, value] of headers) {
     if (!isAscii(name) || !isAscii(value)) throw new RequestFailed(`header '${name}' is not ASCII`);
   }
   const params = request.params && request.params.size ? [...request.params] : null;
   const url = httpxUrl(request.url, params);
+  const addresses = await fetchedAddresses(url, request.url, checked, deps);
+  const send = deps.fetch ?? pinnedFetch({ url: new URL(url), addresses }, deps);
   const { body, contentType } = encodeBody(request);
   const sent: [string, string][] = [...headers];
   if (contentType && ![...headers.keys()].some((k) => k.toLowerCase() === 'content-type')) sent.push(['Content-Type', contentType]);
@@ -465,7 +595,7 @@ export async function safeRequest(request: SafeRequest, deps: FetchDeps): Promis
   };
   restart();
   try {
-    const response = await deps.fetch(url, { method, headers: sent, body, redirect: 'manual', signal: controller.signal });
+    const response = await send(url, { method, headers: sent, body, redirect: 'manual', signal: controller.signal });
     restart();
     const { bytes, truncated } = await readCapped(response, request.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES, restart);
     return {

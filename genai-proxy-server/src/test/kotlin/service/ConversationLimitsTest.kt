@@ -318,7 +318,11 @@ class ConversationLimitsTest {
 
         refusal(ConversationMessage.CONVERSATION_FULL) { limited.service.resolveWritableConversationId(ada, "REACT_APP", "full", prompt = "hi") }
         refusal(ConversationMessage.CONVERSATION_FULL) { limited.service.requireRoomForTurn("full", ada) }
-        limited.service.requireRoomForTurn("full", "CU-stranger")
+        // Someone who may not write to it hears the same of either.
+        for (id in listOf("full", "room")) assertEquals(
+            ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
+            assertFailsWith<ConversationAccessDeniedException> { limited.service.requireRoomForTurn(id, "CU-stranger") }.serverMessage,
+        )
         assertEquals("room", limited.service.resolveWritableConversationId(ada, "REACT_APP", "room", prompt = "hi"))
         limited.service.requireRoomForTurn("room", ada)
     }

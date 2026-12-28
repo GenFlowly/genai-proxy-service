@@ -1,14 +1,15 @@
 import type { Device } from '../../connectors/device';
 import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
 import { BUILT_IN_TOOL_TYPES, HeldConnectors } from '../../connectors/held';
-import { checkServerUrl, ConnectorCallError, discoverTools, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
-import { ConnectorError } from '../../connectors/messages';
+import { ADDRESS_NOT_ALLOWED, addressNotAllowedText, checkServer, checkServerUrl, ConnectorCallError, discoverTools, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
+import { ConnectorError, messageText } from '../../connectors/messages';
 import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
 import { importOperations, labelFor, previewSpec } from '../../connectors/openapi';
 import type { FetchDeps } from '../../connectors/safeClient';
 import { isSealingKey, seal, sealText, type SealingKey, vectorDbAad, vendorKeyAad } from '../../connectors/sealing';
 import { connectorKeys, MemoryVault, type ConnectorKeys, type CredentialMap, type SecretStore } from '../../runner/secrets';
 import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
+import type { ConnectorAddressGate } from '../../runner/mcp-bridge/addressApproval';
 import type { ServerCall } from '../forward';
 import { message, notImplementedLocally, offline } from '../respond';
 import { hostOnly } from '../routes';
@@ -35,6 +36,10 @@ const DISCOVERY_ENGLISH: Record<string, string> = {
   UNSAFE_REQUEST_NOT_HTTPS: "Only https URLs are allowed (got '{scheme}')",
   UNSAFE_REQUEST_NO_SCHEME: "Only https URLs are allowed (got 'no scheme')",
   UNSAFE_REQUEST_URL_NO_HOST: 'URL has no host',
+  UNSAFE_REQUEST_HOST_UNRESOLVED: messageText('UNSAFE_REQUEST_HOST_UNRESOLVED'),
+  UNSAFE_REQUEST_HOST_NO_ADDRESSES: messageText('UNSAFE_REQUEST_HOST_NO_ADDRESSES'),
+  UNSAFE_REQUEST_HOST_NOT_PUBLIC: messageText('UNSAFE_REQUEST_HOST_NOT_PUBLIC'),
+  [ADDRESS_NOT_ALLOWED]: addressNotAllowedText('{address}'),
   UNSAFE_REQUEST_HEADER_NEWLINE: "Header '{header}' contains a newline and would allow header injection",
   TEMPLATE_ARGUMENT_MISSING: "'{name}' is not present in the call arguments",
   TEMPLATE_CREDENTIAL_MISSING: "'{name}' is not present in the stored credentials",
@@ -192,6 +197,8 @@ export interface ConnectorHandlerDeps {
   server?: ServerCall;
   /** How an MCP server is reached from this Mac. */
   remote?: RemoteOptions;
+  /** Whether a server at a private address may be reached: the person's approval on this Mac (UA-801). Without it none may. */
+  addressGate?: Pick<ConnectorAddressGate, 'allow' | 'connected' | 'forget'>;
   /** How an OpenAPI spec is fetched (connectors/safeClient.ts); without it, the OpenAPI routes answer 501. */
   fetch?: FetchDeps;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
@@ -335,6 +342,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     if (!id) return refuse(400, 'CONNECTOR_NAME_TAKEN', { name: connectorNameFrom(label, serverUrl) });
     const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
     const connector = store.putConnector(request.partition, { id, kind: 'mcp', label, ref: serverUrl, credentialRef, headers, tools });
+    deps.addressGate?.connected(request.partition, connector);
     log('connector connected', { connector: id, kind: 'mcp', tools: tools.length });
     return json({ connector: remoteConnectorOf(connector, here(held.holdsKey(connector))), tool: mcpToolRecord(connector) });
   };
@@ -357,8 +365,10 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     }
     let found: Awaited<ReturnType<typeof discoverTools>>;
     try {
-      const url = checkServerUrl(serverUrl, deps.remote?.allowLoopbackHttp);
-      found = await discoverTools(url, renderHeaders(headers, credentials), deps.remote);
+      // The person is adding it, so a server at a private address is put to them here.
+      const server = await checkServer(serverUrl, async (found) => (await deps.addressGate?.allow(
+        { ...found, partition: request.partition, connectorId: null, name: labelFor(serverUrl) || found.origin, credentialRef }, 'connect')) ?? false, deps.remote);
+      found = await discoverTools(server, renderHeaders(headers, credentials), deps.remote);
     } catch (error) {
       if (error instanceof ConnectorCallError) return noDiscovery(error.code, error.params);
       log('connector discovery failed', { reason: (error as Error).name || 'Error' });
@@ -428,6 +438,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
         const cloud = await deps.server?.('DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
         if (!cloud) return forward();
         if (cloud.ok) {
+          deps.addressGate?.forget(partition, id);
           await forgetKey(credentialRef);
           log('connector removed', { connector: id });
         }
@@ -436,6 +447,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       let answer: { id: string; removed: number; rowsDeleted: number };
       if (connector) {
         store.deleteConnector(partition, id);
+        deps.addressGate?.forget(partition, id);
         await forgetKey(connector.credentialRef);
         const count = connector.kind === 'mcp' ? connector.tools.length : connector.operations.length;
         answer = { id, removed: count, rowsDeleted: connector.kind === 'mcp' ? 1 : count };

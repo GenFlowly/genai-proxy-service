@@ -5,8 +5,11 @@ and the frames it streams, over an in-memory store and a scripted run.
 Run with `python -m unittest tests.test_engine_turn`.
 """
 import asyncio
+import importlib
 import json
+import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from turn_semantics import ids
@@ -92,7 +95,12 @@ def rates(vendor, model):
     return {"input": 1.0, "output": 2.0} if model == "gpt-5.4-nano" else None
 
 
-class EngineTurnTest(unittest.IsolatedAsyncioTestCase):
+class EngineTurnCase(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        # setUp's patch of sys.modules forgets what a test was the first to import; this one takes seconds.
+        importlib.import_module("litellm")
+
     def setUp(self):
         self.storage = MemoryStorage()
         self.store = turns.PortTurnStore(self.storage)
@@ -122,6 +130,8 @@ class EngineTurnTest(unittest.IsolatedAsyncioTestCase):
     def _conversation(self, conversation_id):
         return self.storage.get_item("cust-1", "Conversation", {"conversationId": conversation_id})
 
+
+class EngineTurnTest(EngineTurnCase):
     async def test_a_new_conversation_gets_the_proxys_ids_rows_and_title(self):
         events = [{"activity": {"v": 2, "at": 0, "type": "turn.start"}}, {"content": "Lisbon."},
                   {"usage": {"input_tokens": 1_000_000, "output_tokens": 500_000, "total_tokens": 1_500_000}},
@@ -205,6 +215,162 @@ class EngineTurnTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out[0], " ")
         self.assertEqual(out[1:], ['{"t":"run","v":"r1","s":0,"ms":1200}\n', '{"t":"c","v":"Hi","s":1}\n',
                                    '{"t":"done","status":"ok","s":2}\n'])
+
+
+class SlowStore(turns.PortTurnStore):
+    """A store whose reply write waits for `release`, or fails."""
+
+    def __init__(self, storage):
+        super().__init__(storage)
+        self.release = threading.Event()
+        self.release.set()
+        self.fails = False
+
+    def put_message(self, account_id, item):
+        if item["role"] == "assistant":
+            self.release.wait(10)
+            if self.fails:
+                raise RuntimeError("the table is gone")
+        super().put_message(account_id, item)
+
+
+class DoneAfterTheSaveTest(EngineTurnCase):
+    """`done` says the reply can be read: the page asks for its usage next (UA-822)."""
+
+    END = [{"content": "Hi"}, {"status": "completed", "run_id": "r1", "generated_response": "Hi"}]
+
+    def setUp(self):
+        super().setUp()
+        self.store = SlowStore(self.storage)
+        self.addCleanup(self.store.release.set)
+        counted = patch.object(turns, "count")
+        self.count = counted.start()
+        self.addCleanup(counted.stop)
+
+    async def _running(self):
+        started = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id="r1")
+        await asyncio.sleep(0.02)  # the finalizer looked once, found nothing and sleeps
+        return started
+
+    async def _frames(self, started, run_id="r1", from_seq=0):
+        """The stream's frames, and whether the reply was saved when `done` came."""
+        out, saved = [], None
+        async for frame in turns.stream(run_id, from_seq):
+            out.append(frame)
+            if '"t":"done"' in frame:
+                saved = self._message(started.response_message_id) is not None
+                self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"] == [], saved)
+        return out, saved
+
+    async def test_the_reply_can_be_read_when_done_comes(self):
+        started = await self._running()
+        self.run.add("r1", self.END)
+        frames, saved = await self._frames(started)
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.count.assert_not_called()
+
+    async def test_the_listener_wakes_the_save(self):
+        with patch.object(turns, "POLL_SEC", 60):
+            started = await self._running()
+            self.run.add("r1", self.END)
+            _, saved = await self._frames(started)
+        self.assertTrue(saved)
+
+    async def test_a_waking_before_the_end_can_be_read_sends_the_save_back_to_sleep(self):
+        with patch.object(turns, "POLL_SEC", 60), patch.object(self.run, "read_since", AsyncMock(return_value=[])) as read:
+            with patch("run_events.read_since", read):
+                await self._running()
+                turns._ended["r1"].set()
+                await asyncio.sleep(0.1)
+                self.assertEqual(read.await_count, 2)
+
+    async def test_every_listener_gets_done_after_the_save(self):
+        started = await self._running()
+        self.run.add("r1", self.END)
+        for frames, saved in await asyncio.gather(self._frames(started), self._frames(started), self._frames(started, from_seq=1)):
+            self.assertTrue(saved)
+            self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+
+    async def test_a_save_that_hangs_holds_done_back_for_the_limit_only_and_still_ends(self):
+        started = await self._running()
+        self.store.release.clear()
+        self.run.add("r1", self.END)
+        with patch.object(turns, "SAVE_WAIT_SEC", 0.1), self.assertLogs(turns.logger, "WARNING"):
+            frames, saved = await asyncio.wait_for(self._frames(started), 5)
+        self.assertFalse(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.count.assert_called_once_with("turn_done_unsaved_total", reason="late")
+        self.store.release.set()
+        await turns.finalized(self.store, started)
+        self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+
+    async def test_a_save_that_fails_does_not_keep_the_reply_from_ending(self):
+        started = await self._running()
+        self.store.fails = True
+        self.run.add("r1", self.END)
+        with self.assertLogs(turns.logger, "ERROR"):
+            frames = [f async for f in turns.stream("r1")]
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.count.assert_called_once_with("turn_done_unsaved_total", reason="failed")
+        self.assertIsNone(self._message(started.response_message_id))
+
+    async def test_a_listener_who_leaves_during_the_wait_does_not_stop_the_save(self):
+        started = await self._running()
+        self.store.release.clear()
+        self.run.add("r1", self.END)
+        frames = []
+
+        async def listen():
+            async for frame in turns.stream("r1"):
+                frames.append(frame)
+
+        listener = asyncio.create_task(listen())
+        await asyncio.sleep(0.1)
+        self.assertEqual(frames[-1], '{"t":"c","v":"Hi","s":1}\n')
+        listener.cancel()
+        await asyncio.gather(listener, return_exceptions=True)
+        saving = turns._finalizers["r1"]
+        self.store.release.set()
+        await saving
+        self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+        self.assertEqual((turns._finalizers, turns._ended), ({}, {}))
+
+    async def test_a_cancelled_run_ends_cancelled_after_its_partial_reply_is_saved(self):
+        started = await self._running()
+        self.run.add("r1", self.END[:1])
+        with patch.object(turns, "_status", AsyncMock(return_value=SimpleNamespace(status="CANCELLED"))):
+            frames, saved = await self._frames(started)
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"cancelled","s":1}\n')
+        self.assertEqual(self._message(started.response_message_id)["stopReason"], "cancelled")
+
+    async def test_a_run_that_waits_for_approval_goes_on_without_a_save(self):
+        started = await self._running()
+        self.run.add("r1", [{"awaiting_input": {"request_id": "q1"}}])
+        frames = []
+
+        async def listen():
+            async for frame in turns.stream("r1"):
+                frames.append(frame)
+
+        listener = asyncio.create_task(listen())
+        await asyncio.sleep(0.1)
+        self.assertFalse(listener.done())
+        self.assertIsNone(self._message(started.response_message_id))
+        self.assertNotIn('"t":"done"', "".join(frames))
+        self.run.add("r1", [{"awaiting_input": {"request_id": "q1"}}, *self.END])
+        await asyncio.wait_for(listener, 5)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":3}\n')
+        self.assertIsNotNone(self._message(started.response_message_id))
+
+    async def test_a_reconnect_after_the_end_gets_the_same_frames_at_once(self):
+        started = await self._turn(body("hi"), self.END, "r1")
+        await asyncio.sleep(0)
+        with patch.object(turns.asyncio, "wait", side_effect=AssertionError("nothing to wait for")):
+            frames, saved = await self._frames(started, from_seq=1)
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import com.genflowly.providers.Auth0ManagementClient
 import com.genflowly.providers.CustomerDocumentsPurger
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.S3Provider
+import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PurgeJob
@@ -54,6 +55,7 @@ class AccountDeletionServiceTest {
 
     private val jobs = mockk<PurgeJobRepository>(relaxed = true)
     private val purge = mockk<PurgeRepository>(relaxed = true)
+    private val conversations = mockk<ConversationRepository> { coEvery { isAnotherAccounts(any(), any()) } returns false }
     private val profiles = mockk<CustomerProfileRepository>()
     private val s3 = mockk<S3Provider>()
     private val documents = mockk<CustomerDocumentsPurger>()
@@ -65,7 +67,7 @@ class AccountDeletionServiceTest {
     private val support = mockk<com.genflowly.providers.SnsNotifier>(relaxed = true)
     private val escalation = PurgeEscalation(jobs, support, Duration.ofDays(7)) { now }
     private val service = AccountDeletionService(
-        jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, escalation = escalation,
+        jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, escalation = escalation,
     ) { now }
     private val worker = PurgeJobWorker(jobs, runner, mapOf(PurgeJobType.ACCOUNT to service), AppScope()) { now }
 
@@ -223,7 +225,7 @@ class AccountDeletionServiceTest {
         val assignments = mockk<com.genflowly.repository.PlatformVectorDbAssignmentRepository>()
         coEvery { assignments.release("CU1") } returns "SAKcluster000001"
         val withAssignments = AccountDeletionService(
-            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, vectorDbAssignments = assignments,
+            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, vectorDbAssignments = assignments,
         ) { now }
 
         withAssignments.run(job(stage = STAGE_DISCONNECTED))
@@ -551,7 +553,7 @@ class AccountDeletionServiceTest {
         coEvery { coding.deleteConversationJobs("CU1", listOf("C1", "C2")) } returns 3
         coEvery { coding.deleteCustomer("CU1") } returns com.genflowly.providers.CodingDeletion(jobs = 4, runners = 1)
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, audit, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, audit, coding,
         ) { now }
 
         withCoding.run(job(stage = STAGE_DISCONNECTED))
@@ -569,12 +571,31 @@ class AccountDeletionServiceTest {
     }
 
     @Test
+    fun `of another account's conversation only the account's own row goes`() = runTest {
+        coEvery { conversations.isAnotherAccounts("CU1", "C2") } returns true
+        val audit = mockk<com.genflowly.repository.CodingAuditRepository>(relaxed = true)
+        val coding = mockk<com.genflowly.providers.CodingJobsClient>(relaxed = true)
+        val withCoding = AccountDeletionService(
+            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, audit, coding,
+        ) { now }
+
+        withCoding.run(job(stage = STAGE_DISCONNECTED))
+
+        coVerify { coding.deleteConversationJobs("CU1", listOf("C1")) }
+        coVerify { purge.deleteConversation("CU1", "C1") }
+        coVerify { purge.deleteConversationRows("CU1", listOf("C2")) }
+        coVerify(exactly = 0) { purge.deleteConversation(any(), "C2") }
+        coVerify(exactly = 0) { purge.scrubReportsOn("C2") }
+        coVerify(exactly = 0) { audit.deleteJobsOfConversation("C2") }
+    }
+
+    @Test
     fun `a retrieval server that can't delete the coding jobs fails the content stage, to be retried`() = runTest {
         val coding = mockk<com.genflowly.providers.CodingJobsClient>()
         coEvery { coding.deleteConversationJobs(any(), any()) } returns 0
         coEvery { coding.deleteCustomer("CU1") } throws IllegalStateException("Coding job delete failed: 503 Service Unavailable")
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
         ) { now }
 
         assertFailsWith<IllegalStateException> { withCoding.run(job(stage = STAGE_DISCONNECTED)) }
@@ -589,7 +610,7 @@ class AccountDeletionServiceTest {
         coEvery { coding.deleteConversationJobs(any(), any()) } returns 0
         coEvery { coding.deleteCustomer("CU1") } returns com.genflowly.providers.CodingDeletion(jobs = 0, runners = 0)
         val withCoding = AccountDeletionService(
-            jobs, runner, purge, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
+            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, null, coding,
         ) { now }
 
         assertEquals(PurgeOutcome.Done, withCoding.run(job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofMinutes(16)))))

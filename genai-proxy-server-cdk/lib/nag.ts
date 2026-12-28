@@ -13,7 +13,6 @@ export function acknowledgeNag(scope: IConstruct, rule: string, reason: string):
     cdk.Validations.of(scope).acknowledge({ id: rule, reason });
 }
 
-const STATIC_DEPLOY_USER = 'GitHub Actions deploys as a static IAM user with access keys; the OIDC role replaces it (UA-694)';
 const STATIC_FLY_USERS = 'The Fly.io apps sign in with static IAM user keys; roles assumed through Fly OIDC replace them (UA-678)';
 const NAMED_RESOURCES_ONLY = 'Each wildcard is the objects of one named bucket or the indexes of one named table; no action is a wildcard';
 const ACCESS_KEY_SECRET = 'Holds an IAM user access key, replaced by adding a key generation (FLY_ACCESS_KEY_GENERATIONS), not by a rotation Lambda; the static users are retired by UA-678 and UA-694';
@@ -85,18 +84,6 @@ class TrackedFindings implements cdk.IAspect {
         if (!stack || !cdk.Stack.isStack(stack)) return;
         const id = node.node.id;
         switch (stack.node.id) {
-            case 'BootstrapStack':
-                // @genflowly/cdk-commons names them GitHubActions-<stage> and GitHubActionsPolicy-<a stage>.
-                if (node instanceof iam.User && id.startsWith('GitHubActions-')) {
-                    acknowledgeNag(node, 'HIPAA.Security-IAMUserGroupMembership', STATIC_DEPLOY_USER);
-                }
-                if (node instanceof iam.Policy && id.startsWith('GitHubActionsPolicy-')) {
-                    for (const rule of ['HIPAA.Security-IAMUserNoPolicies', 'HIPAA.Security-IAMNoInlinePolicy', 'AwsSolutions-IAM5[Resource::*]']) {
-                        acknowledgeNag(node, rule, STATIC_DEPLOY_USER);
-                    }
-                }
-                if (node instanceof secretsmanager.Secret) this.accessKeySecret(node);
-                break;
             case 'gen-ai-proxy-service-FlyioIamStack':
                 if (node instanceof iam.User && (id === 'FlyioServiceUser' || id === 'RetrievalServerUser')) {
                     for (const rule of ['HIPAA.Security-IAMUserGroupMembership', 'HIPAA.Security-IAMUserNoPolicies', 'HIPAA.Security-IAMNoInlinePolicy']) {
@@ -107,7 +94,7 @@ class TrackedFindings implements cdk.IAspect {
                     acknowledgeNag(node, 'AwsSolutions-IAM5[Resource::*]', 'lambda:InvokeFunction on every function; removed by UA-708');
                 }
                 if (node instanceof iam.ManagedPolicy) {
-                    acknowledgeNag(node, 'HIPAA.Security-IAMUserNoPolicies', `${STATIC_FLY_USERS}; ${STATIC_DEPLOY_USER}`);
+                    acknowledgeNag(node, 'HIPAA.Security-IAMUserNoPolicies', STATIC_FLY_USERS);
                     if (FLY_MANAGED_POLICIES.test(id) && onlyScopedWildcards(node)) acknowledgeNag(node, 'AwsSolutions-IAM5', NAMED_RESOURCES_ONLY);
                 }
                 if (node instanceof secretsmanager.Secret) this.accessKeySecret(node);

@@ -12,6 +12,8 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import kotlin.test.Test
@@ -55,7 +57,7 @@ class ConversationListingPageTest {
 
     /**
      * Serves [reads] to the [index] in order and records each listing request. The
-     * base-table batch-get answers every asked row, with space build for [buildIds].
+     * base-table batch-get answers every asked row, with space build for [buildIds]; each is the account's own.
      */
     private fun stub(
         vararg reads: QueryResponse,
@@ -74,6 +76,7 @@ class ConversationListingPageTest {
                 QueryResponse.builder().items(emptyList()).build()
             }
         }
+        every { client.getItem(any<GetItemRequest>()) } answers { GetItemResponse.builder().item(firstArg<GetItemRequest>().key()).build() }
         every { client.batchGetItem(any<BatchGetItemRequest>()) } answers {
             val asked = firstArg<BatchGetItemRequest>().requestItems().getValue(DynamoDBConstants.CONVERSATION_TABLE)
             val rows = if (!baseRows && buildIds.isEmpty()) emptyList() else asked.keys().map { key ->

@@ -1,9 +1,17 @@
 import { app, BrowserWindow, dialog, OpenDialogOptions, SaveDialogOptions } from 'electron';
 import path from 'path';
 import { JobDialogs, PathRequest } from '../runner/jobLoop';
+import type { AddressApprovalRequest } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerAnswer, LocalServerApprovalRequest } from '../runner/mcp-bridge/localApproval';
-import { APPROVE_URL, approvalPage, CONFIRM_URL, RUN_BUTTON, RUN_HOLD_MS, confirmPage, ConfirmRequest, LOCAL_SERVER_URL, PATH_URL, pathPage, pathTitle, parsePathAnswer, localServerPage, localServerTitle, parseApproval, parseConfirm, parseLocalServerAnswer, SECRET_URL, secretPage } from './jobDialogs';
+import { type AskedBy, TooLongToShow, untilAborted } from '../runner/mcp-bridge/questions';
+import { DialogLine } from './dialogLine';
+import {
+  APPROVE_URL, approvalPage, CONFIRM_URL, connectorAddressPage, connectorAddressTitle, confirmPage, ConfirmRequest, DIALOG_SIZES, GUARD_SCRIPT, HOLD_MS, HOLD_SCRIPT, LOCAL_SERVER_TITLE,
+  localServerPage, PAINTED_SCRIPT, parseApproval, parseConfirm, parseConnectorAddressAnswer, parseLocalServerAnswer, parsePathAnswer, PATH_URL, pathPage, pathTitle, READ_CHANGE_SCRIPT, READ_SCRIPT, RELEASE_SCRIPT,
+  SECRET_TITLE, SECRET_URL, secretPage,
+} from './jobDialogs';
 import { holdSize, Presence, windowOptions } from './hidden';
+import { named } from './page';
 import { WEB_PREFERENCES } from './security';
 import { parseUpdateAnswer, progressScript, sameDownload, UPDATE_REQUIRED_TITLE, UpdateRequiredAnswer, updateRequiredPage, UpdateRequiredView } from './updateDialog';
 import type { UpdateState } from './updater';
@@ -32,34 +40,134 @@ function localWindow(options: { title: string; width: number; height: number }, 
   return window;
 }
 
-/** Closes the window when the job it asks for ends (a Stop, or the app quitting), answering null. */
-function closeOnAbort(window: BrowserWindow, signal: AbortSignal | undefined, answer: (value: null) => void): void {
-  if (!signal) return;
-  const onAbort = () => answer(null);
-  signal.addEventListener('abort', onAbort, { once: true });
-  window.once('closed', () => signal.removeEventListener('abort', onAbort));
+/** The most a dialog may hold the line for, whatever asks: longer than anyone's own wait (ASK_MS, APPROVAL_ASK_MS), enough to fetch a secret. */
+const MOST_OPEN_MS = 15 * 60_000;
+
+/** The most characters of a page's data URL that Chromium opens (kMaxURLChars, 2 MiB): past it loadURL fails with ERR_INVALID_URL. */
+export const MAX_PAGE_CHARS = 2 * 1024 * 1024;
+
+/** The answers that allow nothing. */
+const refuses = (answer: unknown) => answer === null || answer === false || answer === 'deny';
+
+/**
+ * Keeps the page's `data-hold` buttons disabled until all it asks about was seen (READ_SCRIPT) and
+ * the window was in front, painted, for HOLD_MS; losing the front starts that again. `free` is
+ * whether they may be pressed now: a yes that comes sooner is not the person's. `seen` is whether
+ * the dialog was ever in front for that long: a no that comes sooner is a press meant for something
+ * else. A window that is never shown (hidden mode) counts as in front.
+ */
+function heldButtons(window: BrowserWindow, presence: Presence): { free(): boolean; seen(): boolean } {
+  const run = (script: string): Promise<unknown> => (window.isDestroyed() ? Promise.resolve(null) : window.webContents.executeJavaScript(script).catch(() => null));
+  let front = presence.hidden || window.isFocused();
+  let painted = false;
+  let read = false;
+  let waited = false;
+  let seen = false;
+  let timer: NodeJS.Timeout | undefined;
+  const hold = () => {
+    clearTimeout(timer);
+    if (waited) void run(HOLD_SCRIPT);
+    waited = false;
+  };
+  const begin = () => {
+    hold();
+    if (!front || !painted) return;
+    timer = setTimeout(() => {
+      waited = true;
+      seen = true;
+      void run(RELEASE_SCRIPT);
+    }, HOLD_MS);
+  };
+  const hearRead = async () => {
+    for (let now = await run(READ_CHANGE_SCRIPT); typeof now === 'boolean'; now = await run(READ_CHANGE_SCRIPT)) read = now;
+    read = false;
+  };
+  window.on('focus', () => {
+    front = true;
+    begin();
+  });
+  window.on('blur', () => {
+    front = false;
+    hold();
+  });
+  window.once('closed', () => clearTimeout(timer));
+  window.once('ready-to-show', () => void run(PAINTED_SCRIPT).then((done) => {
+    if (done !== true || window.isDestroyed()) return;
+    painted = true;
+    front ||= window.isFocused();
+    begin();
+  }));
+  window.webContents.once('did-finish-load', () => {
+    void run(GUARD_SCRIPT);
+    void run(READ_SCRIPT);
+    void hearRead();
+  });
+  return { free: () => read && waited, seen: () => seen };
+}
+
+/** One dialog of ours: its page, and what a navigation of it answers. */
+interface Asked<T> {
+  title: string;
+  size: { width: number; height: number };
+  page: string;
+  /** The answer a navigation gave, null for none; undefined leaves the dialog open. */
+  answer(url: string, window: BrowserWindow): T | null | undefined | Promise<T | null | undefined>;
+  /** Aborted when whoever asks is gone: the dialog closes, or never opens. */
+  signal?: AbortSignal;
+  /** Hears that the dialog is up. */
+  shown?: () => void;
 }
 
 /**
- * The job's dialogs: the native folder picker, the run dialog, and the window for a local server's
- * secret. `testFolder` answers the folder picker in end-to-end tests, which can't drive a native
- * panel; in hidden mode (UA-466) a native panel never opens, so the picker answers null instead.
+ * The app's dialogs, one at a time (DialogLine): the native folder and save panels, the run dialog,
+ * and our own windows for a local server's command line and secret, a private address, a path and a
+ * destructive call. An answer that allows something counts only from buttons that are free
+ * (heldButtons), and a no only once the dialog could be seen; a press before that leaves it open.
+ * A closed window, an aborted signal and an app that is quitting (`leave`) are no answer: null.
+ * What is too long for a page is refused with TooLongToShow. `testFolder` answers the folder picker
+ * in end-to-end tests, which can't drive a native panel; in hidden mode (UA-466) a native panel never
+ * opens, so the picker answers null instead.
  */
 export class ElectronJobDialogs implements JobDialogs {
+  private readonly line = new DialogLine();
+  /** Aborted while the app is quitting. */
+  private leaving = new AbortController();
+
   constructor(private readonly presence: Presence, private readonly testFolder?: string) {}
 
-  async chooseFolder(request: { workspace: string; stepName: string | null }, signal?: AbortSignal): Promise<string | null> {
+  /**
+   * The app is about to quit, or to close its windows for an update: every question that is open or
+   * in the line ends without an answer, and none opens, until `stay`. A window that opened then would
+   * keep the app from quitting.
+   */
+  leave(): void {
+    this.leaving.abort();
+  }
+
+  /** The quit was called off. */
+  stay(): void {
+    if (this.leaving.signal.aborted) this.leaving = new AbortController();
+  }
+
+  /** Whoever asks is gone, or the app is going. */
+  private ending(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([signal, this.leaving.signal]) : this.leaving.signal;
+  }
+
+  async chooseFolder(request: { workspace: string; stepName: string | null; agentName?: string | null }, signal?: AbortSignal): Promise<string | null> {
     if (this.testFolder) return this.testFolder;
-    if (signal?.aborted || this.presence.hidden) return null;
-    this.presence.bringForward();
-    const step = request.stepName ? ` for the step "${request.stepName}"` : '';
-    const chosen = await dialog.showOpenDialog({
-      title: `Choose the folder for "${request.workspace}"`,
-      message: `Which folder on this Mac is the workspace "${request.workspace}"${step}? Unbiase Code remembers it.`,
-      buttonLabel: 'Use This Folder',
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+    if (this.presence.hidden) return null;
+    const step = request.stepName ? ` for the step "${named(request.stepName)}"${request.agentName ? ` of "${named(request.agentName)}"` : ''}` : '';
+    return this.panel(async () => {
+      this.presence.bringForward();
+      const chosen = await dialog.showOpenDialog({
+        title: 'Choose a folder',
+        message: `Which folder on this Mac is the workspace "${named(request.workspace)}"${step}? Unbiase Code remembers it.`,
+        buttonLabel: 'Use This Folder',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+    }, signal);
   }
 
   /** A folder on this Mac for a Code agent's step, picked on the app window (UA-491); null when the person cancels. */
@@ -72,8 +180,10 @@ export class ElectronJobDialogs implements JobDialogs {
       buttonLabel: 'Use This Folder',
       properties: ['openDirectory', 'createDirectory'],
     };
-    const chosen = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
-    return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+    return this.panel(async () => {
+      const chosen = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+      return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+    });
   }
 
   /** Where Export diagnostics writes its zip, from the save panel on the app window; null when the person cancels. */
@@ -87,129 +197,115 @@ export class ElectronJobDialogs implements JobDialogs {
       filters: [{ name: 'Zip archive', extensions: ['zip'] }],
       properties: ['createDirectory', 'showOverwriteConfirmation'],
     };
-    const chosen = window && !window.isDestroyed() ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
-    return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
+    return this.panel(async () => {
+      const chosen = window && !window.isDestroyed() ? await dialog.showSaveDialog(window, options) : await dialog.showSaveDialog(options);
+      return chosen.canceled || !chosen.filePath ? null : chosen.filePath;
+    });
   }
 
   /** A local MCP server's missing secret, typed once; null when the person leaves the server out. */
-  askSecret(request: { server: string; name: string }, cancelLabel?: string, signal?: AbortSignal): Promise<string | null> {
-    if (signal?.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: `${request.name} for ${request.server}`, width: 480, height: 300 }, this.presence);
-    return new Promise((resolve) => {
-      let answered = false;
-      const answer = (value: string | null) => {
-        if (answered) return;
-        answered = true;
-        resolve(value);
-        if (!window.isDestroyed()) window.close();
-      };
-      closeOnAbort(window, signal, answer);
-      window.webContents.on('will-navigate', (event, url) => {
-        event.preventDefault();
-        if (!url.startsWith(`${SECRET_URL}save`)) return answer(null);
-        void window.webContents.executeJavaScript("document.getElementById('secret').value")
-          .then((value: unknown) => (typeof value === 'string' && value.trim() ? answer(value.trim()) : undefined))
-          .catch(() => answer(null));
-      });
-      window.on('closed', () => answer(null));
-      void window.loadURL(secretPage(request, cancelLabel));
+  askSecret(request: { server: string; name: string; by?: AskedBy }, cancelLabel?: string, signal?: AbortSignal): Promise<string | null> {
+    return this.ask({
+      title: SECRET_TITLE, size: DIALOG_SIZES.secret, page: secretPage(request, cancelLabel), signal,
+      answer: async (url, window) => {
+        if (!url.startsWith(`${SECRET_URL}save`)) return null;
+        const value: unknown = await window.webContents.executeJavaScript("document.getElementById('secret').value").catch(() => null);
+        if (typeof value !== 'string') return null;
+        return value.trim() || undefined;
+      },
     });
   }
 
   /** Whether the coding agent may use one path outside the job's folder (UA-681); null when the window closes or `signal` aborts first. */
-  allowPath(request: PathRequest, signal: AbortSignal): Promise<'allow' | 'deny' | null> {
-    if (signal.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: pathTitle(request), width: 540, height: 380 }, this.presence);
-    return new Promise((resolve) => {
-      let answered = false;
-      const answer = (value: 'allow' | 'deny' | null) => {
-        if (answered) return;
-        answered = true;
-        resolve(value);
-        if (!window.isDestroyed()) window.close();
-      };
-      closeOnAbort(window, signal, answer);
-      window.webContents.on('will-navigate', (event, url) => {
-        event.preventDefault();
-        answer(url.startsWith(PATH_URL) ? parsePathAnswer(url) : null);
-      });
-      window.on('closed', () => answer(null));
-      void window.loadURL(pathPage(request));
-    });
+  allowPath(request: PathRequest, signal: AbortSignal, shown?: () => void): Promise<'allow' | 'deny' | null> {
+    return this.ask({ title: pathTitle(request), size: DIALOG_SIZES.path, page: pathPage(request), signal, shown, answer: (url) => (url.startsWith(PATH_URL) ? parsePathAnswer(url) : null) });
   }
 
   /** Whether a destructive call from the page may go ahead (UA-719): yes only for its button; closing the window is no. */
-  confirm(request: ConfirmRequest): Promise<boolean> {
-    const window = localWindow({ title: request.title, width: 520, height: 360 }, this.presence);
-    return new Promise((resolve) => {
-      let answered = false;
-      const answer = (value: boolean) => {
-        if (answered) return;
-        answered = true;
-        resolve(value);
-        if (!window.isDestroyed()) window.close();
-      };
-      window.webContents.on('will-navigate', (event, url) => {
-        event.preventDefault();
-        answer(url.startsWith(CONFIRM_URL) && parseConfirm(url));
-      });
-      window.on('closed', () => answer(false));
-      void window.loadURL(confirmPage(request));
-    });
+  async confirm(request: ConfirmRequest): Promise<boolean> {
+    return await this.ask({ title: request.title, size: DIALOG_SIZES.confirm, page: confirmPage(request), answer: (url) => url.startsWith(CONFIRM_URL) && parseConfirm(url, request) }) ?? false;
   }
 
   /** Whether a local MCP server's command line may run (UA-681); null when the window closes or `signal` aborts first. */
-  approveLocalServer(request: LocalServerApprovalRequest, signal?: AbortSignal): Promise<LocalServerAnswer | null> {
-    if (signal?.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: localServerTitle(request), width: 560, height: 470 }, this.presence);
-    return new Promise((resolve) => {
-      let answered = false;
-      const answer = (value: LocalServerAnswer | null) => {
-        if (answered) return;
-        answered = true;
-        resolve(value);
-        if (!window.isDestroyed()) window.close();
-      };
-      closeOnAbort(window, signal, answer);
-      window.webContents.on('will-navigate', (event, url) => {
-        event.preventDefault();
-        answer(url.startsWith(LOCAL_SERVER_URL) ? parseLocalServerAnswer(url) : null);
-      });
-      window.on('closed', () => answer(null));
-      void window.loadURL(localServerPage(request));
+  approveLocalServer(request: LocalServerApprovalRequest, signal?: AbortSignal, shown?: () => void): Promise<LocalServerAnswer | null> {
+    return this.ask({ title: LOCAL_SERVER_TITLE, size: DIALOG_SIZES.localServer, page: localServerPage(request), signal, shown, answer: parseLocalServerAnswer });
+  }
+
+  /** Whether a connector may reach a server at a private address (UA-801); null when the window closes or `signal` aborts first. */
+  approveConnectorAddress(request: AddressApprovalRequest, signal?: AbortSignal, shown?: () => void): Promise<LocalServerAnswer | null> {
+    return this.ask({ title: connectorAddressTitle(request), size: DIALOG_SIZES.connectorAddress, page: connectorAddressPage(request), signal, shown, answer: parseConnectorAddressAnswer });
+  }
+
+  approve(request: Parameters<JobDialogs['approve']>[0], signal?: AbortSignal, shown?: () => void): ReturnType<JobDialogs['approve']> {
+    return this.ask({
+      title: `Run ${request.cli}?`, size: DIALOG_SIZES.run, page: approvalPage(request), signal, shown,
+      answer: (url) => (url.startsWith(APPROVE_URL) ? parseApproval(url, request) : null),
     });
   }
 
-  approve(request: Parameters<JobDialogs['approve']>[0], signal?: AbortSignal): ReturnType<JobDialogs['approve']> {
-    if (signal?.aborted) return Promise.resolve(null);
-    const window = localWindow({ title: `Run ${request.cli}?`, width: 520, height: 600 }, this.presence);
+  /** Opens a dialog of ours in its turn. */
+  private async ask<T>(asked: Asked<T>): Promise<T | null> {
+    if (asked.page.length > MAX_PAGE_CHARS) throw new TooLongToShow();
+    const signal = this.ending(asked.signal);
+    const leave = await this.line.enter(signal);
+    try {
+      return signal.aborted ? null : await this.open({ ...asked, signal });
+    } finally {
+      leave();
+    }
+  }
+
+  private open<T>({ title, size, page, answer, signal, shown }: Asked<T> & { signal: AbortSignal }): Promise<T | null> {
+    const window = localWindow({ title, ...size }, this.presence);
+    const buttons = heldButtons(window, this.presence);
     return new Promise((resolve) => {
-      let answered = false;
-      const answer = (value: Awaited<ReturnType<JobDialogs['approve']>>) => {
-        if (answered) return;
-        answered = true;
+      const close = (value: T | null) => {
         resolve(value);
-        if (!window.isDestroyed()) window.close();
+        if (!window.isDestroyed()) window.destroy();
       };
-      closeOnAbort(window, signal, answer);
-      // Run is enabled RUN_HOLD_MS after the page loads; a Run before that is ignored.
-      let released = false;
-      window.webContents.once('did-finish-load', () => {
-        const timer = setTimeout(() => {
-          if (window.isDestroyed()) return;
-          released = true;
-          void window.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(RUN_BUTTON)}).disabled = false`).catch(() => undefined);
-        }, RUN_HOLD_MS);
-        window.once('closed', () => clearTimeout(timer));
+      const stop = () => close(null);
+      const timer = setTimeout(stop, MOST_OPEN_MS);
+      signal.addEventListener('abort', stop, { once: true });
+      window.once('closed', () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', stop);
+        resolve(null);
       });
+      window.once('ready-to-show', () => shown?.());
       window.webContents.on('will-navigate', (event, url) => {
         event.preventDefault();
-        if (url.startsWith(`${APPROVE_URL}run`) && !released) return;
-        answer(url.startsWith(APPROVE_URL) ? parseApproval(url, request) : null);
+        const free = buttons.free();
+        const seen = buttons.seen();
+        void Promise.resolve(answer(url, window)).then((given) => {
+          if (given === undefined) return;
+          if (refuses(given) ? seen : free) close(given);
+        }, stop);
       });
-      window.on('closed', () => answer(null));
-      void window.loadURL(approvalPage(request));
+      window.webContents.once('render-process-gone', stop);
+      window.loadURL(page).catch(stop);
     });
+  }
+
+  /**
+   * A panel of macOS's, in its turn. The hold can't reach one, so it opens only once HOLD_MS passed
+   * since the last dialog closed. Nor can it be closed from here: when `signal` aborts, or it was
+   * open for as long as any dialog may be, the next one no longer waits for it.
+   */
+  private async panel<T>(open: () => Promise<T | null>, asker?: AbortSignal): Promise<T | null> {
+    const signal = this.ending(asker);
+    const leave = await this.line.enter(signal);
+    const timers: NodeJS.Timeout[] = [];
+    try {
+      await untilAborted(new Promise((resolve) => timers.push(setTimeout(resolve, HOLD_MS - this.line.sinceLast()))), signal);
+      if (signal.aborted) return null;
+      const chosen = open();
+      timers.push(setTimeout(leave, MOST_OPEN_MS));
+      await untilAborted(chosen, signal);
+      return signal.aborted ? null : await chosen;
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      leave();
+    }
   }
 }
 

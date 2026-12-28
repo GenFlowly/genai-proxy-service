@@ -158,7 +158,7 @@ class InstructionVersionAdapter(private val instructions: InstructionService) : 
         )
     }
 
-    override suspend fun render(customerId: String, snapshot: JsonElement): String {
+    override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String): String {
         val shown = InstructionSnapshot.from(snapshot)
         return "${shown.name}\n\n${shown.instruction}"
     }

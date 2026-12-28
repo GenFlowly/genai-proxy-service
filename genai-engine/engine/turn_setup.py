@@ -16,6 +16,7 @@ from graph.entitlements import entitled_tools
 from graph.graph_loader import get_default_graph_and_nodes, get_graph_and_nodes_by_id
 from graph.helper_loader import attach_helpers
 from graph.instruction_loader import get_instruction_text
+from graph.nodes.coding_agent import attach_names
 from graph.nodes.llm_node import make_llm_node
 from graph.nodes.memory import memory
 from graph.state import RetrievalState
@@ -277,6 +278,7 @@ def _resolve_graph(customer_id: str, graph_id: str | None = None) -> tuple:
     attach_routes(graph_record, node_configs)
     attach_step_order(graph_record, node_configs)
     node_name_map = {n["nodeId"]: n.get("name") or n["nodeType"] for n in nodes}
+    attach_names(graph_record, node_type_map, node_name_map, node_configs)
 
     return graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations
 

@@ -10,6 +10,8 @@ on:
     branches: [development]
     paths:
       - 'desktop-app/**'
+      # desktop-app/test/connectors/addresses.golden.test.ts holds the Mac's refused networks equal to this file's.
+      - 'genai-engine/engine/graph_tools/providers/safe_client.py'
       - '.github/workflows/mac-app-tests.yml'
 
 permissions:

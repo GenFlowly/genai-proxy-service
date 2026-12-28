@@ -221,6 +221,8 @@ export interface UpdaterHost {
   holdJobs(): void;
   /** The restart was called off: take jobs again. */
   resumeJobs(): void;
+  /** Squirrel is about to close every window: no question may open one again. False when it couldn't restart after all. */
+  leaving(is: boolean): void;
   /** Ends the running job and reports it as stopped. */
   endJob(): Promise<void>;
   importRunning(): boolean;
@@ -680,6 +682,7 @@ export class Updater {
     this.restarting = true;
     this.options.host.holdJobs();
     this.options.log('update installing', { version: this.target });
+    this.options.host.leaving(true);
     try {
       this.options.autoUpdater.quitAndInstall();
     } catch (error) {
@@ -693,6 +696,7 @@ export class Updater {
     this.restarting = false;
     this.waiting = false;
     this.restartWhenReady = false;
+    this.options.host.leaving(false);
     this.options.host.resumeJobs();
     this.emit();
   }

@@ -6,6 +6,7 @@ import type { Job, JobMcpServer } from '../runner/job';
 import { LocalJobApi, STOPPED_CODE } from '../runner/localJobApi';
 import type { LocalServer } from '../runner/mcpServers';
 import type { ApprovedServer, LocalServerGate } from '../runner/mcp-bridge/localApproval';
+import { deniedText, type Refused } from '../runner/mcp-bridge/questions';
 import type { Secrets, SecretStore, VendorKeyNamespace } from '../runner/secrets';
 import type { BuildStore, McpServerRef } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from './gateway';
@@ -206,8 +207,10 @@ export function localCodingPort(deps: { jobs: LocalJobApi; store: BuildStore; it
 export type LocalToolCall = (server: ApprovedServer, env: Record<string, string>, tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
 
 /** What an agent's call to a Mac-run server answers when the person didn't allow its command line here (UA-681). */
-export function notAllowedResult(name: string): McpCallResult {
-  return { content: [{ type: 'text', text: `${name} wasn't allowed to start on this Mac.` }], isError: true };
+function notAllowedResult(name: string, refused?: Refused): McpCallResult {
+  const text = refused?.why === 'denied' ? deniedText(name, refused.until)
+    : refused?.why === 'too long' ? `The command line of ${name} is too long to show, so it can't be allowed on this Mac.` : `${name} wasn't allowed to start on this Mac.`;
+  return { content: [{ type: 'text', text }], isError: true };
 }
 
 /**
@@ -235,13 +238,16 @@ export function localMcpPort(deps: {
         askBeforeAgentUse: server.askBeforeAgentUse,
       }));
     },
-    async call(partition, serverId, tool, args) {
+    async call(partition, serverId, tool, args, { caller, by } = {}) {
       await items.load(partition);
       const stored = items.localServer(partition, serverId);
       if (!stored) return null;
       const server: LocalServer = { kind: 'local', id: stored.id, name: stored.name, command: stored.command, args: stored.args, secretNames: stored.secretNames };
-      const approved = await deps.gate.allow(server, 'agent');
-      if (!approved) return notAllowedResult(server.name);
+      let why: Refused | undefined;
+      const approved = await deps.gate.allow(server, 'agent', { signal: caller, by, refused: (given) => { why = given; } });
+      // The person's answer may take longer than the sidecar waits: a tool nobody waits for isn't run.
+      caller?.throwIfAborted();
+      if (!approved) return notAllowedResult(server.name, why);
       const env = { ...(await deps.env()) };
       for (const name of stored.secretNames) {
         const value = await deps.secrets.get(stored.id, name);

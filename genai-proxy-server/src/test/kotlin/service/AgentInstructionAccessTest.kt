@@ -2,8 +2,6 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.messages.InvalidInputException
-import com.genflowly.models.CustomerProfile
-import com.genflowly.models.Instruction
 import com.genflowly.models.ShareRole
 import com.genflowly.models.api.CreateAgentRequest
 import com.genflowly.models.api.CreateGraphAgentRequest
@@ -30,7 +28,7 @@ class AgentInstructionAccessTest {
     private val owner = "CU-A"
     private val stranger = "CU-B"
     private val shared = mutableSetOf<Pair<String, String>>()
-    private val access = InstructionAccess { customerId, instruction -> (customerId to instruction.id) in shared }
+    private val access = InstructionAccess { customerId, instructionId, _ -> (customerId to instructionId) in shared }
     private val f = AgentSpecFixture(instructionAccess = access).also {
         it.addInstruction(owner, "INS-own", "Mine", "be brief")
         it.addInstruction(stranger, "INS-private", "Theirs", "secret persona with PHI")
@@ -99,22 +97,20 @@ class AgentInstructionAccessTest {
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blocks, ContentFilter(emptyList())
     )
 
-    private fun profile(id: String, role: ShareRole) = CustomerProfile(customerId = id, sub = "", client = "", role = role)
-
     @Test
     fun `an instruction is readable by its creator, by everyone when System, and by whom it's shared with`() = runTest {
-        val theirs = Instruction(id = "INS-1", creator = stranger, name = "T", instructions = "t", version = 1)
-        coEvery { resolver.getUsersWithSharedEntity("INS-1") } returns emptyList()
+        var shares = emptyList<Pair<String, ShareRole>>()
+        resolver.answersRoles { shares }
         coEvery { blocks.isBlockedEitherWay(any(), any()) } returns false
-        assertTrue(instructions.canRead(stranger, theirs))
-        assertFalse(instructions.canRead(owner, theirs))
-        assertTrue(instructions.canRead(owner, theirs.copy(creator = SYSTEM_GRAPH_OWNER)))
+        assertTrue(instructions.canRead(stranger, "INS-1", stranger))
+        assertFalse(instructions.canRead(owner, "INS-1", stranger))
+        assertTrue(instructions.canRead(owner, "INS-1", SYSTEM_GRAPH_OWNER))
 
-        coEvery { resolver.getUsersWithSharedEntity("INS-1") } returns listOf(profile(owner, ShareRole.VIEW))
-        assertTrue(instructions.canRead(owner, theirs))
-        coEvery { resolver.getUsersWithSharedEntity("INS-1") } returns listOf(profile("PUBLIC", ShareRole.VIEW))
-        assertTrue(instructions.canRead(owner, theirs))
+        shares = listOf(owner to ShareRole.VIEW)
+        assertTrue(instructions.canRead(owner, "INS-1", stranger))
+        shares = listOf("PUBLIC" to ShareRole.VIEW)
+        assertTrue(instructions.canRead(owner, "INS-1", stranger))
         coEvery { blocks.isBlockedEitherWay(owner, stranger) } returns true
-        assertFalse(instructions.canRead(owner, theirs))
+        assertFalse(instructions.canRead(owner, "INS-1", stranger))
     }
 }

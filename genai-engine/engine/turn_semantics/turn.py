@@ -28,6 +28,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Callable, Optional, Protocol
 
+from encoding_library.observability import count
+
 from turn_semantics import context, cost, frames, ids, rows
 from turn_semantics.scrub import scrub
 
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 POLL_SEC = 0.25
 KEEPALIVE_SEC = 15.0
+SAVE_WAIT_SEC = 5.0
 TITLE_CHARS = 80
 _TERMINAL_STATES = {"SUCCESS", "ERROR", "CANCELLED", "RETRIES_EXCEEDED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"}
 STOP_REASON_CANCELLED = "cancelled"
@@ -43,6 +46,7 @@ CLIENT_REACT_APP = "REACT_APP"
 _PROVIDERS = {"OPENAI": "openai", "CLAUDE": "anthropic", "GEMINI": "gemini"}
 _DEFAULT_MAX_TOKENS = 4096
 _finalizers: dict[str, asyncio.Task] = {}
+_ended: dict[str, asyncio.Event] = {}  # beside _finalizers: a listener saw the run's end
 
 # Memory on the engine path, for a host that keeps it (the Mac, hosts/mac/memory.py):
 # memory_gate(account_id, body) says whether memories go into the turn, and
@@ -442,8 +446,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         await asyncio.to_thread(store.add_pending_run, account, conversation_id, turn.pending_entry)
         if not body.get("conversationId") and text.strip() and client == CLIENT_REACT_APP:
             await asyncio.to_thread(store.set_title, account, conversation_id, " ".join(text.split())[:TITLE_CHARS])
-        _finalizers[run_id] = asyncio.create_task(finalize(store, turn, rates), name=f"finalize-{run_id}")
-        _finalizers[run_id].add_done_callback(lambda _t, rid=run_id: _finalizers.pop(rid, None))
+        finalize_in_background(store, turn, rates)
     return turn
 
 
@@ -531,6 +534,23 @@ class Collected:
         return out
 
 
+async def _saved(run_id: str) -> None:
+    """Holds `done` until the reply can be read, since the page asks for its usage next. A save
+    that hangs or fails never keeps a reply from ending: `done` waits SAVE_WAIT_SEC at most."""
+    task = _finalizers.get(run_id)
+    if task is None:
+        return
+    _ended[run_id].set()
+    # Neither the limit nor a listener who leaves cancels the task: the reply is saved without them.
+    await asyncio.wait({task}, timeout=SAVE_WAIT_SEC)
+    if not task.done():
+        count("turn_done_unsaved_total", reason="late")
+        logger.warning("The reply of run %s is not saved after %s s", run_id, SAVE_WAIT_SEC)
+    elif not task.cancelled() and task.exception() is not None:
+        count("turn_done_unsaved_total", reason="failed")
+        logger.error("The reply of run %s was not saved", run_id, exc_info=task.exception())
+
+
 async def stream(run_id: str, from_seq: int = 0,
                  disconnected: Optional[Callable[[], "asyncio.Future"]] = None) -> AsyncIterator[str]:
     """The run's frames from `from_seq` to its end: the heartbeat, the run frame,
@@ -565,6 +585,7 @@ async def stream(run_id: str, from_seq: int = 0,
                         yield out
                 parked = "awaiting_input" in event
                 if row["terminal"]:
+                    await _saved(run_id)
                     yield framer.done("error" if collected.error else "ok", collected.error)
                     return
             continue
@@ -577,6 +598,7 @@ async def stream(run_id: str, from_seq: int = 0,
                     out = framer.frame(chunk)
                     if out:
                         yield out
+            await _saved(run_id)
             if st.status == "CANCELLED":
                 yield framer.done("cancelled")
             elif collected.terminal is not None:
@@ -653,7 +675,7 @@ def reply_item(turn: Turn, collected: Collected, status: str, rates: cost.RateLo
     return rows.message_item(message)
 
 
-async def follow(run_id: str) -> tuple[Collected, str]:
+async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Collected, str]:
     """Reads a run to its end, whoever else watches it: what it added up to and how it ended."""
     import run_events
 
@@ -673,12 +695,39 @@ async def follow(run_id: str) -> tuple[Collected, str]:
                 if st.status == "CANCELLED":
                     return collected, "cancelled"
                 return collected, "error" if collected.terminal is not None else "interrupted"
-            await asyncio.sleep(POLL_SEC)
+            await _until(ended, POLL_SEC)
 
 
-async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None) -> dict:
-    """Writes the reply once the run ends, and the conversation's bookkeeping."""
-    collected, status = await follow(turn.run_id)
+async def _until(ended: Optional[asyncio.Event], seconds: float) -> None:
+    """Sleeps for `seconds`, or until `ended` is set; one set is one waking."""
+    if ended is None:
+        return await asyncio.sleep(seconds)
+    try:
+        await asyncio.wait_for(ended.wait(), seconds)
+    except asyncio.TimeoutError:
+        return
+    ended.clear()
+
+
+def finalize_in_background(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None) -> asyncio.Task:
+    """The finalize of a turn on its own task, which _finalizers holds until it ends."""
+    run_id = turn.run_id
+    _ended[run_id] = asyncio.Event()
+    task = _finalizers[run_id] = asyncio.create_task(finalize(store, turn, rates, _ended[run_id]), name=f"finalize-{run_id}")
+
+    def over(_task: asyncio.Task) -> None:
+        _finalizers.pop(run_id, None)
+        _ended.pop(run_id, None)
+
+    task.add_done_callback(over)
+    return task
+
+
+async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None,
+                   ended: Optional[asyncio.Event] = None) -> dict:
+    """Writes the reply once the run ends, and the conversation's bookkeeping. `ended` makes it
+    look at once instead of at its next turn."""
+    collected, status = await follow(turn.run_id, ended)
     answered = bool(collected.text or collected.tool_calls or status == "interrupted")
     try:
         if status == "cancelled" or answered or collected.error is not None:

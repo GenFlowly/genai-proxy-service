@@ -93,7 +93,7 @@ class McpBridgeRoutesTest {
         coEvery { audit.reserveMcpCall("CU-A", jobId, MAX_MCP_CALLS_PER_JOB) } answers { if (calls < MAX_MCP_CALLS_PER_JOB) ++calls else null }
         val record = slot<JsonObject>()
         val number = slot<Int>()
-        coEvery { audit.putMcpCall(jobId, capture(number), capture(record)) } answers { kept.add(number.captured to record.captured) }
+        coEvery { audit.putMcpCall("CU-A", jobId, capture(number), capture(record)) } answers { kept.add(number.captured to record.captured) }
         routing { registerDesktopRunnerRoutes(codingJobs, mockk<CustomerProfileService>(relaxed = true), audit) }
     }
 
@@ -131,12 +131,12 @@ class McpBridgeRoutesTest {
         assertEquals(Json.parseToJsonElement(fixture("mcp-call.response.json")), response.json())
         coVerifyOrder {
             audit.reserveMcpCall("CU-A", jobId, MAX_MCP_CALLS_PER_JOB)
-            audit.putMcpCall(jobId, 1, match { it.text("status") == "calling" })
+            audit.putMcpCall("CU-A", jobId, 1, match { it.text("status") == "calling" })
             codingJobs.mcpCall("CU-A", runner, jobId, match {
                 it.text("connector") == "mcp-github" && it.text("server") == "GitHub" && it.text("tool") == "search_code" &&
                     it.text("seq") == "4.001" && it["refused_code"] == null && it["arguments"]?.jsonObject?.get("q")?.jsonPrimitive?.content == "agentPath"
             })
-            audit.putMcpCall(jobId, 1, any())
+            audit.putMcpCall("CU-A", jobId, 1, any())
         }
         val (number, record) = kept.last()
         assertEquals(1, number)
@@ -253,7 +253,7 @@ class McpBridgeRoutesTest {
     @Test
     fun `a call the record can't keep isn't made`() = testApplication {
         setUp()
-        coEvery { audit.putMcpCall(any(), any(), any()) } throws RuntimeException("DynamoDB down")
+        coEvery { audit.putMcpCall(any(), any(), any(), any()) } throws RuntimeException("DynamoDB down")
         val response = callTool()
         assertEquals(HttpStatusCode.ServiceUnavailable, response.status)
         coVerify(exactly = 0) { codingJobs.mcpCall(any(), any(), any(), any()) }

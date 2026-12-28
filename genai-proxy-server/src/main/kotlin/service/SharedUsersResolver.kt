@@ -4,6 +4,7 @@ import com.genflowly.models.ShareRole
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.ShareRow
+import com.genflowly.utils.nameShownToOthers
 
 /**
  * Resolves share rows into user-facing profile lists: synthesizes the PUBLIC
@@ -18,6 +19,17 @@ class SharedUsersResolver(
 
     suspend fun getUsersWithSharedEntity(entityId: String): List<com.genflowly.models.CustomerProfile> =
         resolve(shareRepository.getSharesForEntity(entityId))
+
+    /**
+     * What the shares of [entityId] let [customerId] do: their own share's role, VIEW by the public link, or null. The
+     * same two reads whoever else it is shared with, so the time taken says nothing about an entity they can't see.
+     */
+    suspend fun roleOn(entityId: String, customerId: String): ShareRole? {
+        val own = if (customerId == PUBLIC) null else shareRepository.getEntityShare(entityId, customerId)
+        val public = shareRepository.getEntityShare(entityId, PUBLIC)
+        // The public link is read-only whatever an old row says (SharePolicy grants PUBLIC VIEW only).
+        return own ?: public?.let { ShareRole.VIEW }
+    }
 
     suspend fun getUsersWithSharedConversation(conversationId: String): List<com.genflowly.models.CustomerProfile> =
         resolve(shareRepository.getSharesForConversation(conversationId))
@@ -78,7 +90,7 @@ class SharedUsersResolver(
                     sub = profileItem["sub"]?.s() ?: "",
                     client = profileItem["client"]?.s() ?: "",
                     email = profileItem["email"]?.s(),
-                    name = profileItem["name"]?.s(),
+                    name = nameShownToOthers(profileItem["name"]?.s()),
                     picture = CustomerProfileRepository.shownPicture(profileItem),
                     username = profileItem["username"]?.s(),
                     isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false,

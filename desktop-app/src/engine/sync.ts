@@ -223,6 +223,7 @@ export class EngineSync {
   async partitions(): Promise<PartitionInfo[]> {
     const current = this.accountPartition();
     const accounts = (this.deps.store?.accounts() ?? []).filter((account: Account) => account.kind === 'customer');
+    const unsynced = accounts.some((account) => account.id === current) ? await this.unsynced(current!) : null;
     return Promise.all(accounts.map(async (account) => {
       const counts = await this.counts(account.id);
       return {
@@ -231,8 +232,21 @@ export class EngineSync {
         attachedAt: account.attachedAt,
         current: account.id === current,
         counts: { conversations: counts.conversations, messages: 0, agents: counts.agents, localAgents: counts.agents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors },
+        unsynced: account.id === current ? unsynced : null,
       };
     }));
+  }
+
+  /**
+   * How many changes of the account in use the cloud doesn't have. The sidecar tells it of no other
+   * account, and that nothing waits proves something only after a sync that ended well.
+   */
+  private async unsynced(accountId: string): Promise<number | null> {
+    const reply = await this.call('GET', SYNC_STATUS_PATH);
+    if (!reply?.taken || this.current.account !== accountId) return null;
+    const { pendingCount, phase, lastSyncAt, lastError } = this.current;
+    if (pendingCount > 0) return pendingCount;
+    return phase === 'idle' && lastSyncAt && !lastError ? 0 : null;
   }
 
   /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first, then the store's; the account in use is signed out before. */
@@ -286,7 +300,7 @@ export class EngineSync {
   }
 
   /** One call to the sidecar; a 200 with a status in it is taken. Null when the engine isn't running. */
-  private async call(method: string, path: string, body?: unknown): Promise<{ status: number } | null> {
+  private async call(method: string, path: string, body?: unknown): Promise<{ status: number; taken: boolean } | null> {
     let reply: EngineReply;
     try {
       reply = await this.deps.request({ method, path, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), timeoutMs: 120_000 });
@@ -294,10 +308,9 @@ export class EngineSync {
       this.deps.log('engine sync call failed', { path, message: String((error as Error).message).slice(0, 200) });
       return null;
     }
-    if (reply.status === 200) {
-      const parsed = parseJson(reply.body.toString('utf8'));
-      if (isStatus(parsed)) this.take(parsed);
-    }
-    return { status: reply.status };
+    const parsed = reply.status === 200 ? parseJson(reply.body.toString('utf8')) : null;
+    const taken = isStatus(parsed);
+    if (taken) this.take(parsed);
+    return { status: reply.status, taken };
   }
 }

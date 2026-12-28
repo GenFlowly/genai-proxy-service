@@ -1,0 +1,48 @@
+name: Actions log scan
+
+# The repo is public and so are its run logs (kept 7 days). Once a day this scans the logs of
+# every run completed in the last 26 hours with gitleaks and .github/log-scan.gitleaks.toml
+# (the default rules plus the known-harmless shapes it allows). A finding fails the run; the
+# log names the run, workflow, log file and rule, never the value, and that run's logs are
+# deleted. The credential still counts as leaked: its owner rotates it. The next day's scan
+# covers this run's own log. Scheduled workflows run from the default branch only.
+on:
+  schedule:
+    - cron: '23 5 * * *'   # daily, 05:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  scan:
+    name: Scan run logs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write   # read every run's logs, and delete the logs of a run with a finding
+      contents: read   # checkout
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - name: Install gitleaks
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$tarball"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Scan the last day's run logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_HOURS: '26'
+        run: python3 .github/scripts/actions_log_scan.py

@@ -70,6 +70,19 @@ class CustomerProfilePictureContractTest {
     }
 
     @Test
+    fun `whoever signs up with an email address is found by a username that doesn't spell it, and without a name (UA-808)`() = runTest {
+        val username = repo.onboardCustomer("auth0|ivy", "REACT_APP", "CU-ivy", "ivy@example.com", name = "ivy@example.com", picture = null)
+        assertTrue(username.startsWith("user-"), username)
+        assertEquals("ivy@example.com", profile("auth0|ivy")["name"]?.s())
+        repo.updateDiscoverability("auth0|ivy", "REACT_APP", true)
+
+        val found = repo.searchByUsername(username).single()
+
+        assertEquals("CU-ivy", found.customerId)
+        assertNull(found.name)
+    }
+
+    @Test
     fun `user search shows a picture only when userinfo gave it`() = runTest {
         repo.onboardCustomer("auth0|ada", "REACT_APP", "CU-ada", null, name = "Ada", picture = "https://cdn.example.com/a.png")
         repo.onboardCustomer("auth0|old", "REACT_APP", "CU-old", null, name = "Old", picture = "https://tracker.example/p.gif")

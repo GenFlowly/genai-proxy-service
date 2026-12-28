@@ -39,7 +39,7 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
     const conversationId = response.headers.get('X-Conversation-Id')!;
     const stream = readFrames(response);
     const job = await t.take();
-    expect(job.instructions).toEqual({ id: INS, version: '3', text: 'Be brief. Cite sources.' });
+    expect(job.instructions).toEqual({ id: INS, name: 'Early-stage VC', version: '3', text: 'Be brief. Cite sources.' });
     expect(t.store.job('local', job.jobId)).toMatchObject({ instructionId: INS, instructionVersion: '3' });
     expect(JSON.stringify(t.store.job('local', job.jobId))).not.toContain('Cite sources');
     await finish(t, job);
@@ -67,9 +67,9 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
     t.store.putInstruction('local', { id: INS, snapshot: instruction(INS, 2, 'Second text.'), origin: 'local' });
     t.store.addInstructionVersion('local', INS, { snapshot: { name: 'Early-stage VC', instruction: 'First text.', blocks: [] }, reason: 'CREATED' });
     t.store.addInstructionVersion('local', INS, { snapshot: { name: 'Early-stage VC', instruction: 'Second text.', blocks: [] }, reason: 'COMMITTED' });
-    expect(pickInstruction(t.store, 'local', INS, '1')).toEqual({ id: INS, version: '1', text: 'First text.' });
-    expect(pickInstruction(t.store, 'local', INS, '')).toEqual({ id: INS, version: '1', text: 'First text.' });
-    expect(pickInstruction(t.store, 'local', INS, 2)).toEqual({ id: INS, version: '2', text: 'Second text.' });
+    expect(pickInstruction(t.store, 'local', INS, '1')).toEqual({ id: INS, name: 'Early-stage VC', version: '1', text: 'First text.' });
+    expect(pickInstruction(t.store, 'local', INS, '')).toEqual({ id: INS, name: 'Early-stage VC', version: '1', text: 'First text.' });
+    expect(pickInstruction(t.store, 'local', INS, 2)).toEqual({ id: INS, name: 'Early-stage VC', version: '2', text: 'Second text.' });
     expect(pickInstruction(t.store, 'local', '', '2')).toBeNull();
     expect(pickInstruction(t.store, 'local', undefined, undefined)).toBeNull();
 
@@ -78,7 +78,7 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
     expect(response.status).toBe(200);
     const stream = readFrames(response);
     const job = await t.take();
-    expect(job.instructions).toEqual({ id: 'INS-account', version: '7', text: 'The account\'s text.' });
+    expect(job.instructions).toEqual({ id: 'INS-account', name: 'Early-stage VC', version: '7', text: 'The account\'s text.' });
     await finish(t, job);
     await stream.done;
   });
@@ -124,7 +124,7 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
     const response = await t.generate({ agentId: CLAUDE, prompt: 'Try.', testRun: true, instructionId: INS, instructionVersion: '1' });
     const stream = readFrames(response);
     const job = await t.take();
-    expect(job.instructions).toEqual({ id: INS, version: '1', text: 'Text.' });
+    expect(job.instructions).toEqual({ id: INS, name: 'Early-stage VC', version: '1', text: 'Text.' });
     await finish(t, job);
     await stream.done;
     expect(t.store.instructionUses('local', INS)).toEqual([]);
@@ -152,7 +152,7 @@ describe('a Build turn with an instruction picked (UA-547)', () => {
       expect(response.status).toBe(200);
       const stream = readFrames(response);
       const job = await t.take();
-      expect(job.instructions).toEqual({ id: ACCOUNT, version: '4', text: 'The account\'s v4.' });
+      expect(job.instructions).toEqual({ id: ACCOUNT, name: 'Early-stage VC', version: '4', text: 'The account\'s v4.' });
       await finish(t, job);
       await stream.done;
       expect(asked).toEqual([`/v1/instruction/version?instructionId=${ACCOUNT}&version=4`]);

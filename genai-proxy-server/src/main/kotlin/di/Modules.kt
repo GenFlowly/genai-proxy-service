@@ -259,11 +259,14 @@ fun appModule(): Module = module {
     }
     single { com.genflowly.repository.ActivityDetailRepository(get(), get()) }
     single {
+        com.genflowly.service.ReadableInstructions(get()) { customerId, instructionId, creator ->
+            get<com.genflowly.service.InstructionService>().canRead(customerId, instructionId, creator)
+        }
+    }
+    single {
         GraphService(
             get(), get(), get(), get(), get(), customerToolsRepository = get(), versions = get(), testRuns = get(), buildSync = get(),
-            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
-                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
-            },
+            readable = get(),
             reads = get(),
         )
     }
@@ -304,14 +307,12 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.HelperService(
             get(), get(), get(),
-            instructionAccess = com.genflowly.service.InstructionAccess { customerId, instruction ->
-                get<com.genflowly.service.InstructionService>().canRead(customerId, instruction)
-            },
+            readable = get(),
         )
     }
     single { com.genflowly.repository.ProviderStatsRepository(get(), get()) }
     single { com.genflowly.service.ProviderStatsService(get(), get(), get()) }
-    single { com.genflowly.service.AgentSpecService(get(), get(), get(), get(), reads = get()) }
+    single { com.genflowly.service.AgentSpecService(get(), get(), get(), get(), readable = get(), reads = get()) }
     single { com.genflowly.service.AgentTemplateService(get(), get(), get()) }
     single { com.genflowly.service.RequestAgentSeeds() }
     single { com.genflowly.service.RequestAgentSeeder(get(), get(), get(), get(), get(), get(), get()) }
@@ -379,7 +380,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.PurgeJobRunner(get()) }
     single {
         com.genflowly.service.AccountDeletionService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
             authCache = get(), vectorDbAssignments = get(), escalation = get(),
         )
     }

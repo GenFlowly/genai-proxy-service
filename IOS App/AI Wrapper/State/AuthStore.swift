@@ -105,6 +105,15 @@ final class AuthStore: ObservableObject {
         }
     }
 
+    /// The cache's files were shut at launch, so the account's id and lists couldn't be read; they
+    /// are once the files open.
+    func restoreCachedAccount() {
+        guard isAuth0Authenticated, customerId == nil,
+              let cached = CacheStore.shared.readString(StorageSuffix.customerIdGlobal) else { return }
+        customerId = cached
+        loadCaches(customerId: cached)
+    }
+
     // MARK: - Session
 
     func login() async throws {

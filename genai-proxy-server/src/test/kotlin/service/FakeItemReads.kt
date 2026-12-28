@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.models.Instruction
+import com.genflowly.models.ShareRole
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ItemHead
 import io.mockk.coEvery
@@ -10,6 +11,16 @@ import kotlinx.coroutines.flow.asFlow
 /** [Instruction] as a list knows it before it reads its text. */
 fun Instruction.head(): ItemHead = ItemHead(id, version ?: 1, creator, createdAt, storedBytes = 4096)
 
+/** This mock answers what [shares] (entity id → who, with which role) let someone do as the real one does. */
+fun SharedUsersResolver.answersRoles(shares: (String) -> List<Pair<String, ShareRole>>) {
+    val resolver = this
+    coEvery { resolver.roleOn(any(), any()) } answers {
+        val rows = shares(firstArg()).toMap()
+        val own = rows[secondArg()].takeIf { secondArg<String>() != "PUBLIC" }
+        own ?: ShareRole.VIEW.takeIf { "PUBLIC" in rows }
+    }
+}
+
 /** This mock answers every list read (heads, whole rows, finds) from [rows], all versions of all instructions. */
 fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
     val repo = this
@@ -17,6 +28,12 @@ fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
     coEvery { repo.heads(any()) } answers {
         val byId = newest { true }.associateBy { it.id }
         firstArg<Collection<String>>().mapNotNull { byId[it]?.head() }
+    }
+    coEvery { repo.head(any()) } answers { newest { it.id == firstArg<String>() }.firstOrNull()?.head() }
+    coEvery { repo.nameOf(any(), any()) } answers {
+        val version = secondArg<Int?>()
+        val row = if (version == null) newest { it.id == firstArg<String>() }.firstOrNull() else rows().firstOrNull { it.id == firstArg<String>() && it.version == version }
+        row?.let { InstructionRepository.Named(it.name, it.creator) }
     }
     coEvery { repo.headsBy(any(), any()) } answers {
         newest { it.creator == firstArg<String>() }.map { it.head() }.also { secondArg<(Int) -> Unit>()(it.size) }

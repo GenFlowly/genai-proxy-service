@@ -27,7 +27,7 @@ function fakeEngine(answer: (request: EngineRequest) => { status: number; body?:
     const reply = answer(req);
     return { status: reply.status, headers: {}, body: Buffer.from(JSON.stringify(reply.body ?? {})) };
   };
-  return { seen, request, down: () => { up = false; } };
+  return { seen, request, down: () => { up = false; }, answerWith: (next: typeof answer) => { answer = next; } };
 }
 
 function sync(engine: ReturnType<typeof fakeEngine>, identity: HostIdentity, log = jest.fn()) {
@@ -236,6 +236,32 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.store.upsertAccount({ id: 'cus_3', kind: 'customer' });
     await expect(h.client.removeAccountData('cus_3')).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
     expect(h.store.removePartition).not.toHaveBeenCalledWith('cus_3');
+  });
+
+  it('how much exists only on this Mac: what waits for the account in use, nothing after a sync that ended well, and unknown whenever that proves nothing (UA-830)', async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    h.store.upsertAccount({ id: 'cus_1', kind: 'customer', displayName: 'Ana' });
+    h.store.upsertAccount({ id: 'cus_2', kind: 'customer', displayName: 'Bo' });
+    const unsynced = async (status: unknown, code = 200) => {
+      h.engine.answerWith(() => ({ status: code, body: status }));
+      const listed = await h.client.partitions();
+      // The sidecar tells of the account in use alone.
+      expect(listed[1].unsynced).toBeNull();
+      return listed[0].unsynced;
+    };
+    expect(await unsynced(STATUS)).toBe(0);
+    expect(await unsynced({ ...STATUS, phase: 'offline', lastSyncAt: null, lastError: 'SYNC_UNREACHABLE', pendingCount: 25 })).toBe(25);
+    for (const status of [
+      { ...STATUS, lastSyncAt: null }, { ...STATUS, lastError: 'SYNC_REFUSED' }, { ...STATUS, account: 'cus_2' },
+      ...(['offline', 'syncing', 'backoff', 'halted', 'signedOut'] as const).map((phase) => ({ ...STATUS, phase })),
+    ]) expect([status, await unsynced(status)]).toEqual([status, null]);
+    // The last status said that all was synced; an answer that can't be read, or none, doesn't.
+    await unsynced(STATUS);
+    expect(await unsynced({ code: 'ENGINE_STARTING' }, 503)).toBeNull();
+    expect(await unsynced({ nonsense: true })).toBeNull();
+    await unsynced(STATUS);
+    h.engine.down();
+    expect((await h.client.partitions())[0].unsynced).toBeNull();
   });
 
   it("what a run left for the vault reaches the keys listener; a Mac-run server's secret kept here tells the sidecar to run", () => {

@@ -89,7 +89,7 @@ class QueryPagingTest {
         conversations.getTurnResponses("conv-1", "m1", "CU-1")
         conversations.getLearnedFactsNaming("conv-1", "MEM#1", "CU-1")
         every { client.query(capture(queries)) } returns QueryResponse.builder().items(messageRow("m1", 0)).build()
-        conversations.getMessagesPage("conv-1", null, 1_000_000, 1_000_000, {}) { it }
+        conversations.getMessagesPage("conv-1", null, 1_000_000, 1_000_000, {}, consistent = false) { it }
 
         assertEquals(List(13) { 1000 }, queries.map { it.limit() })
     }

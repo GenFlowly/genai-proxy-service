@@ -1,12 +1,13 @@
 import fs from 'fs';
 import path from 'path';
-import { MCP_TIMEOUT_MS, renderHeaders } from '../connectors/mcpRemote';
+import { ADDRESS_DENIED, checkServer, ConnectorCallError, MCP_TIMEOUT_MS, type Permit, type RemoteOptions, renderHeaders } from '../connectors/mcpRemote';
 import type { HeldConnectors } from '../connectors/held';
 import type { EngineGate } from '../facade/facade';
 import type { EngineLink } from '../facade/relay';
 import { LogFields, RunnerLog } from '../runner/log';
 import { BUNDLED_PREFIX, type AgentCatalog } from '../facade/handlers/agents';
 import type { LocalJobApi } from '../runner/localJobApi';
+import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
@@ -72,6 +73,8 @@ export interface EngineAppDeps {
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
   localServerGate: Pick<LocalServerGate, 'allow'>;
+  /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). */
+  addressGate: Pick<ConnectorAddressGate, 'allow'>;
   powerSave: PowerSave;
   /** Whether the Mac is online now (Electron's net.isOnline). */
   online?(): boolean;
@@ -172,20 +175,36 @@ function testKeys(deps: Pick<EngineAppDeps, 'isPackaged' | 'env'>): Secrets | nu
 /**
  * A connector the partition holds, as the gateway calls it: an MCP server at its address with its
  * headers, or an OpenAPI connector's origins. The connectors are the engine's (`items`, loaded first).
+ * An MCP server may be on a private network the person allowed here; an API connector's never is, as
+ * in a coding run (httpTool.ts).
  */
-async function connectorTarget(connectors: HeldConnectors, items: Pick<ItemSource, 'load'>, partition: string, id: string): Promise<ConnectorTarget | null> {
+export async function connectorTarget(
+  deps: { connectors: HeldConnectors; items: Pick<ItemSource, 'load'>; addressGate: Pick<ConnectorAddressGate, 'allow'>; remote?: RemoteOptions },
+  partition: string, id: string,
+): Promise<ConnectorTarget | null> {
+  const { connectors, items, addressGate, remote } = deps;
   await items.load(partition);
   const held = connectors.held(partition, id);
   if (!held) return null;
   const credentials = await connectors.credentials(held);
   if (credentials === null) return null;
+  const permitFor = (signal?: AbortSignal): Permit | null => (held.kind === 'mcp'
+    ? async (server) => {
+      let until = '';
+      const asked = { ...server, partition, connectorId: held.id, name: held.label, credentialRef: held.credentialRef };
+      const allowed = await addressGate.allow(asked, 'agent', { signal, refused: (refused) => { if (refused.why === 'denied') until = refused.until.toISOString(); } });
+      if (until) throw new ConnectorCallError(ADDRESS_DENIED, { address: server.origin, until });
+      return allowed;
+    }
+    : null);
+  const reach = async (origin: URL, caller?: AbortSignal) => (await checkServer(origin.origin, permitFor(caller), remote)).addresses;
   try {
     if (held.kind === 'mcp') {
       const base = new URL(held.ref);
-      return { base, origins: [base.origin], headers: renderHeaders(held.headers, credentials), credentials };
+      return { base, origins: [base.origin], headers: renderHeaders(held.headers, credentials), credentials, reach };
     }
     const origins = operationOrigins(held.operations);
-    return origins.length ? { base: new URL(origins[0]), origins, headers: {}, credentials } : null;
+    return origins.length ? { base: new URL(origins[0]), origins, headers: {}, credentials, reach } : null;
   } catch {
     return null;
   }
@@ -225,7 +244,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const testHttp = !deps.isPackaged && deps.env.GENFLOWLY_TEST_GATEWAY_HTTP === '1';
   const gateway = new VendorGateway({
     key: (namespace, partition, vendor) => keys.get(namespace, partition, vendor),
-    connector: (partition, id) => connectorTarget(deps.connectors, items, partition, id),
+    connector: (partition, id) => connectorTarget({ connectors: deps.connectors, items, addressGate: deps.addressGate, remote: { allowLoopbackHttp: testHttp } }, partition, id),
     log: deps.log,
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,

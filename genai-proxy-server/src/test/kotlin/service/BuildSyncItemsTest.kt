@@ -87,6 +87,7 @@ class BuildSyncItemsTest {
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
     }
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { id -> parts.shares[id].orEmpty().toList() }
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
@@ -275,6 +276,50 @@ class BuildSyncItemsTest {
         val pinned = result.instructionIds.getValue("7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02")
         assertEquals(PartBlock(result.partIds.getValue(macPart), 1), latest(pinned).blocks!!.single())
         assertEquals(listOf("instructions" to "7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b02"), result.clamped.map { it.table to it.id })
+    }
+
+    @Test
+    fun `a part the caller can't see is refused as one the server doesn't have, the instruction's owner seeing it or not`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        val noPart = "PRT-44444444-4444-4444-8444-444444444444"
+        val shared = "INS-33333333-3333-4333-8333-333333333333"
+        parts.seed(theirPart, other, "Private", "Bo's private text.")
+        rows[shared to 1] = Instruction(shared, other, "Shared", "Hello.", version = 1, createdAt = at(0))
+        parts.share(shared, cid, ShareRole.EDIT)
+        fun pushed(id: String, partId: String) = push(
+            "instructions" to listOf(instruction(id, """[{"type":"part","partId":"$partId","version":7}]""", at(10))),
+        )
+
+        for (id in listOf(shared, macInstruction)) {
+            val refused = listOf(theirPart, noPart).map { partId ->
+                val result = pushed(id, partId)
+                assertEquals(emptyList(), result.clamped)
+                result.rejected.map { Triple(it.table, it.code, it.params - "partId") }
+            }
+            assertEquals(listOf(Triple("instructions", SyncMessage.SYNC_UNKNOWN_PART, mapOf("id" to id))), refused[0])
+            assertEquals(refused[1], refused[0])
+        }
+        assertEquals(listOf(shared to 1), rows.keys.toList())
+        assertEquals("Hello.", latest(shared).instructions)
+    }
+
+    @Test
+    fun `an instruction keeps a part its author can no longer see while the box stays as it is`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        parts.seed(theirPart, other, "Style", "Be kind.")
+        parts.share(theirPart, cid, ShareRole.VIEW)
+        val mine = push("instructions" to listOf(instruction(macInstruction, """[{"type":"part","partId":"$theirPart","version":1}]""", at(10))))
+            .instructionIds.getValue(macInstruction)
+        parts.shares.remove(theirPart)
+        val later = Instant.now().plusSeconds(60).toString()
+
+        val kept = push("instructions" to listOf(instruction(mine, """[{"type":"text","text":"New line."},{"type":"part","partId":"$theirPart","version":1}]""", later)))
+        assertEquals(emptyList(), kept.rejected)
+        assertEquals("New line.\n\nBe kind.", latest(mine).instructions)
+
+        val moved = push("instructions" to listOf(instruction(mine, """[{"type":"part","partId":"$theirPart","version":null}]""", Instant.now().plusSeconds(120).toString())))
+        assertEquals(listOf(SyncMessage.SYNC_UNKNOWN_PART), moved.rejected.map { it.code })
+        assertEquals("New line.\n\nBe kind.", latest(mine).instructions)
     }
 
     @Test

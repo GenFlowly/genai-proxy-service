@@ -116,6 +116,18 @@ class ConversationSharedViewTest {
     }
 
     @Test
+    fun `nobody but the person gets the email address that is their profile name (UA-808)`() = runTest {
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns profile("olivia@example.com", "https://img.example/olivia.png")
+        for (viewer in listOf(anonymous, passerby, editor)) {
+            val response = readAs(viewer)
+            assertNull(turn(response, "u1").sender!!.name, viewer)
+            assertFalse("olivia@example.com" in json(response), viewer)
+            assertEquals("Ed Editor", turn(response, "u2").sender!!.name, viewer)
+        }
+        assertEquals("olivia@example.com", turn(readAs(owner), "u1").sender!!.name)
+    }
+
+    @Test
     fun `a public-link reader gets no attachment keys, prompt or generated`() = runTest {
         val response = readAs(anonymous)
         val prompt = turn(response, "u1").prompt.attachments.single()

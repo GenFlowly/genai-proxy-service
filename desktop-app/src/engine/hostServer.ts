@@ -4,6 +4,7 @@ import { LOCAL_PARTITION } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import type { WrappedKeyItem, WrappedKeysPort } from './deviceKeys';
 import { isWrappedBlob } from './deviceKeys';
+import type { AskedBy } from '../runner/mcp-bridge/questions';
 import type { VendorKeyNamespace } from '../runner/secrets';
 import { isVendorKeyUploadItem, type VendorKeyUploadItem, type VendorKeyUploadOutcome } from '../sync/vendorKeyUpload';
 import { GATEWAY_CODES, HOST_CODES } from './contract';
@@ -64,7 +65,8 @@ export interface McpCallResult {
 /** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. */
 export interface McpPort {
   servers(partition: string): Promise<McpServerManifest[]>;
-  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>): Promise<McpCallResult | null>;
+  /** `caller` is aborted once the sidecar no longer waits for the answer; `by` is the agent that calls, when the sidecar names it. */
+  call(partition: string, serverId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
 }
 
 /** A vendor key the vault holds for a partition: its namespace and vendor, never its value. */
@@ -538,13 +540,17 @@ export class EngineHost implements HostSocket {
     }
     if (parts.length === 4 && parts[3] === 'call' && method === 'POST') {
       const serverId = decodeURIComponent(parts[2]);
-      const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown } | null | undefined;
+      const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown; agentName?: unknown } | null | undefined;
       if (!body || typeof body.tool !== 'string' || (body.arguments !== undefined && (typeof body.arguments !== 'object' || body.arguments === null || Array.isArray(body.arguments)))) {
         return refuse(res, 400, 'INVALID_INPUT');
       }
       const started = Date.now();
+      const left = new AbortController();
+      res.once('close', () => left.abort());
       try {
-        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>);
+        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
+          caller: left.signal, ...(typeof body.agentName === 'string' && body.agentName && { by: { agentName: body.agentName, stepName: null } }),
+        });
         this.options.log('engine mcp call', { ok: !!result && !result.isError, ms: Date.now() - started });
         return result ? send(res, 200, result) : refuse(res, 404, 'MCP_SERVER_NOT_FOUND');
       } catch {

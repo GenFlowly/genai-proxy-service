@@ -53,6 +53,9 @@ class InstructionRepository(
         dynamoDbClient, INSTRUCTION_TABLE, INSTRUCTION_ID_KEY, INSTRUCTION_VERSION_KEY, INSTRUCTION_CREATOR_KEY, INSTRUCTION_CREATOR_GSI_KEY,
     )
 
+    /** The newest version of [id] without its text; null for a blank id too. */
+    suspend fun head(id: String): ItemHead? = versions.head(id)
+
     /** Null for a blank id too: it means "no instruction selected". */
     suspend fun getLatestInstructionVersion(id: String, consistent: Boolean = false): Int? = versions.head(id, consistent)?.version
 
@@ -84,9 +87,15 @@ class InstructionRepository(
     /** The Mac's own id of [instructionId], kept on its first version. */
     suspend fun syncClientIdOf(instructionId: String): String? = versions.syncClientIdOf(instructionId)
 
+    /** An instruction's name, and who made it: whoever shows the name checks that its reader may see it. */
+    data class Named(val name: String, val creator: String)
+
     /** What [version] of [instructionId], or its newest, is called; its text isn't read. */
-    suspend fun nameOf(instructionId: String, version: Int?): String? =
-        version?.let { instructionCache["$instructionId#$it"]?.name } ?: versions.attributeOf(instructionId, version, INSTRUCTION_NAME_KEY)
+    suspend fun nameOf(instructionId: String, version: Int?): Named? {
+        version?.let { instructionCache["$instructionId#$it"] }?.let { return Named(it.name, it.creator) }
+        val row = versions.attributesOf(instructionId, version, listOf(INSTRUCTION_NAME_KEY, INSTRUCTION_CREATOR_KEY))
+        return Named(row[INSTRUCTION_NAME_KEY] ?: return null, row[INSTRUCTION_CREATOR_KEY] ?: return null)
+    }
 
     suspend fun getInstruction(instructionId: String, version: Int, consistent: Boolean = false): com.genflowly.models.Instruction? =
         withContext(Dispatchers.IO) {

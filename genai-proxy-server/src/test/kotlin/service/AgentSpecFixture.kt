@@ -162,14 +162,15 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.listMapEntries(any()) } returns emptyList()
     }
 
-    val helperService = HelperService(helperRepo, graphRepo, instructionRepo, instructionAccess)
+    private val readable = ReadableInstructions(instructionRepo, instructionAccess)
+    val helperService = HelperService(helperRepo, graphRepo, instructionRepo, readable)
     /** Commits apply to [graphs] and [nodes], and count as writes. */
     val versionStore = FakeVersionStore(graphs, nodes, onCommit = { writes++ })
 
     val testRuns = mockk<com.genflowly.repository.AgentTestRunRepository>(relaxed = true)
     val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService,
-        customerToolsRepository = customerTools, versions = versionStore.repo, testRuns = testRuns, instructionAccess = instructionAccess)
-    val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService)
+        customerToolsRepository = customerTools, versions = versionStore.repo, testRuns = testRuns, readable = readable)
+    val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService, readable)
 
     /** Puts a helper straight into an account's library. */
     fun addHelper(owner: String, helper: Helper) {

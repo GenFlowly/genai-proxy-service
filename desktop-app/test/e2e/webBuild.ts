@@ -8,7 +8,7 @@ import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, fixturePath } from '../fake-cli/fakeCli';
 import schema from '../facade/streamSchema.json';
 import { validate } from '../facade/validateSchema';
-import { APP_DIR, FAKE_CLAUDE_CODE_ENV, FAKE_CODEX_ENV, realEngineEnv, windowTitled } from './app';
+import { APP_DIR, FAKE_CLAUDE_CODE_ENV, FAKE_CODEX_ENV, pressRun, realEngineEnv, windowTitled } from './app';
 
 /*
  * Runs of the app on the real Mac web build (UA-466): the page served from the app scheme, its
@@ -255,7 +255,7 @@ export async function approveRun(app: ElectronApplication, agent: FakeAgent, lev
   const dialog = await windowTitled(app, runDialogTitle(agent), timeout);
   const choice = dialog.locator(`input[name=level][value=${level}]`);
   if (await choice.count()) await choice.check();
-  await dialog.getByRole('button', { name: 'Run' }).click();
+  await pressRun(dialog);
 }
 
 /** The conversation id in the window's Build URL, once the turn has one. */

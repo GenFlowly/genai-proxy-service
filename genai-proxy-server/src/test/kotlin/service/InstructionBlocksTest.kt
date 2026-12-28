@@ -75,6 +75,7 @@ class InstructionBlocksTest {
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
     }
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { listOf(editor to ShareRole.EDIT) }
         coEvery { it.getUsersWithSharedEntity(any()) } returns listOf(CustomerProfile(customerId = editor, sub = "", client = "", role = ShareRole.EDIT))
     }
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true).also {

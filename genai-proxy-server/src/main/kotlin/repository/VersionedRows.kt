@@ -141,20 +141,21 @@ internal class VersionedRows(
     }
 
     /** The Mac's own id the item was made with, kept on its first version. */
-    suspend fun syncClientIdOf(id: String): String? = attributeOf(id, 1, ITEM_SYNC_CLIENT_ID_KEY)
+    suspend fun syncClientIdOf(id: String): String? = attributesOf(id, 1, listOf(ITEM_SYNC_CLIENT_ID_KEY))[ITEM_SYNC_CLIENT_ID_KEY]
 
-    /** The one [attribute] of [id]'s [version], or of its newest. */
-    suspend fun attributeOf(id: String, version: Int?, attribute: String): String? = withContext(Dispatchers.IO) {
-        if (id.isBlank()) return@withContext null
+    /** Those of [attributes] that [id]'s [version], or its newest, has, all of them strings. */
+    suspend fun attributesOf(id: String, version: Int?, attributes: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
+        if (id.isBlank()) return@withContext emptyMap()
         val row = if (version == null) {
-            dynamoDbClient.query(projected(idKey, id, listOf(attribute)).scanIndexForward(false).limit(1).build()).items().firstOrNull()
+            dynamoDbClient.query(projected(idKey, id, attributes).scanIndexForward(false).limit(1).build()).items().firstOrNull()
         } else {
+            val names = attributes.withIndex().associate { (i, attribute) -> "#c$i" to attribute }
             dynamoDbClient.getItem(
                 GetItemRequest.builder().tableName(table).key(keyOf(id, version))
-                    .projectionExpression("#c").expressionAttributeNames(mapOf("#c" to attribute)).build()
+                    .projectionExpression(names.keys.joinToString(", ")).expressionAttributeNames(names).build()
             ).item()
         }
-        row?.get(attribute)?.s()
+        attributes.mapNotNull { attribute -> row?.get(attribute)?.s()?.let { attribute to it } }.toMap()
     }
 
     /** [heads] in their order, in groups whose rows take one page (1 MB, and at most one row over) together. */

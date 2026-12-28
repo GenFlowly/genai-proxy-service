@@ -153,7 +153,7 @@ class MemoryVersionsTest {
     fun `compare shows the text and where it applies, by project name`() = runTest {
         seed()
 
-        val text = MemoryVersionAdapter(memories, memoryRepo).render("CU1", draft("Report due Dec 12.", profile, inA))
+        val text = MemoryVersionAdapter(memories, memoryRepo).render("CU1", draft("Report due Dec 12.", profile, inA), "CU1")
 
         assertEquals("Report due Dec 12.\n\nProfile · core\nProject Launch · episodic", text)
     }
