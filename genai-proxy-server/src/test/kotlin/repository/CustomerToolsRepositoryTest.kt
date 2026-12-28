@@ -11,6 +11,8 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 /**
  * The CustomerTools table's reads and writes against DynamoDB Local, with the CDK table's
@@ -64,5 +66,29 @@ class CustomerToolsRepositoryTest {
         }
 
         assertEquals("", repository.getCustomerTool("CU-A", "deepwiki")?.label)
+    }
+
+    @Test
+    fun `rows are replaced together or not at all, and only the customer's own`() = runTest {
+        repository.saveCustomerTool("CU-A", deepwiki)
+        repository.saveCustomerTool("CU-B", deepwiki)
+        val before = repository.listCustomerTools("CU-A")
+
+        val small = deepwiki.copy(name = "small")
+        val large = deepwiki.copy(name = "large", discoveredTools = "x".repeat(450_000))
+        assertTrue(assertFailsWith<Exception> { repository.replaceCustomerTools("CU-A", listOf(small, large), listOf("deepwiki_docs"), "2026-12-16T00:00:00Z") }.isTooLargeForDynamoDb())
+        assertEquals(before, repository.listCustomerTools("CU-A"))
+
+        repository.replaceCustomerTools("CU-A", listOf(small), listOf("deepwiki_docs"), "2026-12-16T00:00:00Z")
+        assertEquals(listOf("small" to "2026-12-16T00:00:00Z"), repository.listCustomerTools("CU-A").map { it.name to it.updatedAt })
+        assertEquals(listOf("deepwiki_docs"), repository.listCustomerTools("CU-B").map { it.name })
+    }
+
+    @Test
+    fun `more rows than one transaction holds are all replaced`() = runTest {
+        val old = (1..130).map { "old_$it" }
+        old.forEach { repository.saveCustomerTool("CU-A", deepwiki.copy(name = it)) }
+        repository.replaceCustomerTools("CU-A", listOf(deepwiki), old, "2026-12-16T00:00:00Z")
+        assertEquals(listOf("deepwiki_docs"), repository.listCustomerTools("CU-A").map { it.name })
     }
 }

@@ -120,12 +120,7 @@ class BuildSyncServiceTest {
             ConversationManagementService.DeleteResult.DELETED
         }
     }
-    private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.setGraphSyncClientId(any(), any()) } answers {
-            f.graphs.computeIfPresent(firstArg()) { _, g -> g + ("syncClientId" to AttributeValue.builder().s(secondArg<String>()).build()) }
-            Unit
-        }
-    }
+    private val f = AgentSpecFixture()
     private val cache = FakeCacheVersions()
     private val memoryOps = MemoryOpLog(ddb, sequence, logger)
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), ops = memoryOps)

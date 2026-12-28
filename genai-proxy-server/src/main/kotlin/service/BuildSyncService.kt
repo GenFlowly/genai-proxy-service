@@ -31,6 +31,7 @@ import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.RefusedException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.VersionMessage
@@ -77,10 +78,13 @@ import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SyncChange
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.repository.UsageSyncRepository
+import com.genflowly.repository.dynamoNumber
+import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
 import com.genflowly.utils.isRunnerId
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -385,8 +389,10 @@ class BuildSyncService(
         val parsed = rows.mapNotNull { row -> usageRow(context, row) }.sortedBy { it.seq }
         for (row in parsed) {
             if (row.seq <= last) continue
-            // A refused add means another push of this Mac got there first: its number stands.
-            last = if (usage.add(context.customerId, deviceId, row.seq, row.usageDate, row.counters)) row.seq else usage.lastSeq(context.customerId, deviceId)
+            refusing(context, USAGE, row.seq.toString()) {
+                // A refused add means another push of this Mac got there first: its number stands.
+                last = if (usage.add(context.customerId, deviceId, row.seq, row.usageDate, row.counters)) row.seq else usage.lastSeq(context.customerId, deviceId)
+            }
         }
         return last
     }
@@ -399,10 +405,14 @@ class BuildSyncService(
         val counters = (row["counters"] as? JsonObject)?.takeIf { it.isNotEmpty() && it.size <= MAX_USAGE_COUNTERS }
             ?.mapValues { (name, value) ->
                 if (!COUNTER_NAME.matches(name) || name in RESERVED_USAGE_KEYS) return context.badRow(USAGE, id, "counters")
-                (value as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBigDecimalOrNull() ?: return context.badRow(USAGE, id, "counters")
+                (value as? JsonPrimitive)?.takeIf { !it.isString }?.content?.let(::usageCount) ?: return context.badRow(USAGE, id, "counters")
             } ?: return context.badRow(USAGE, id, "counters")
         return UsageRow(seq, usageDate, counters)
     }
+
+    /** [text] as a number a rollup can add up without running past the digits DynamoDB keeps of a sum; null when it isn't one. */
+    private fun usageCount(text: String): BigDecimal? =
+        dynamoNumber(text)?.takeIf { it.abs() < MAX_USAGE_COUNT }?.let { if (it.scale() > USAGE_DECIMALS) it.setScale(USAGE_DECIMALS, RoundingMode.HALF_EVEN) else it }
 
     /** The space a pushed row names; build when it names none (a 0.4.x push), null when it names something else. */
     private fun spaceOf(row: JsonObject): Space? = when (row.string("space")) {
@@ -442,21 +452,19 @@ class BuildSyncService(
                 else -> null to null
             }
             if (text == null) { context.reject(AGENTS, id, SyncMessage.SYNC_BAD_ROW, "table" to AGENTS, "field" to "spec"); continue }
-            val request = try {
-                agentSpecs.importRequest(context.customerId, text, format, null)
-            } catch (e: AgentSpecInvalidException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) }); continue
-            } catch (e: IllegalArgumentException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e)); continue
-            }
-            // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
-            val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
-            try {
+            refusing(context, AGENTS, id) { applyAgent(context, id, updatedAt, text, format) }
+        }
+    }
+
+    private suspend fun applyAgent(context: PushContext, id: String, updatedAt: String, text: String, format: String?) {
+        try {
+            agentSpecs.importing(context.customerId, text, format, null) { request ->
+                // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
+                val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
                 context.agents.apply(
                     id,
                     create = {
-                        val created = graphService.createGraphAgent(context.customerId, request.copy(category = category), reason = VersionReason.IMPORTED)
-                        graphRepository.setGraphSyncClientId(created.graphId, id)
+                        val created = graphService.createGraphAgent(context.customerId, request.copy(category = category), reason = VersionReason.IMPORTED, syncClientId = id)
                         logger.info { "Build sync: created agent ${created.graphId} from the Mac's $id for ${context.customerId}" }
                         created.graphId
                     },
@@ -480,9 +488,11 @@ class BuildSyncService(
                         graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)
                     },
                 )
-            } catch (e: IllegalArgumentException) {
-                context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e))
             }
+        } catch (e: AgentSpecInvalidException) {
+            context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) })
+        } catch (e: IllegalArgumentException) {
+            context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e))
         }
     }
 
@@ -493,15 +503,23 @@ class BuildSyncService(
         else -> null
     }
 
-    /** Runs [block] for a pushed row, refusing the row with the code of a coded failure. */
+    /**
+     * Runs [block] for a pushed row, refusing that row alone: with the code of a coded failure, or with
+     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size. Any other failure, and a refusal that trying
+     * again later helps, is the whole push's, since the Mac never sends a refused row again.
+     */
     private suspend fun refusing(context: PushContext, table: String, id: String, block: suspend () -> Unit) {
         try {
             block()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e !is HasServerMessage) throw e
-            context.reject(table, id, e.serverMessage, *e.params.toList().toTypedArray())
+            when {
+                e is RefusedException && e.retryAfterSeconds != null -> throw e
+                e is HasServerMessage -> context.reject(table, id, e.serverMessage, *e.params.toList().toTypedArray())
+                e.isTooLargeForDynamoDb() -> context.reject(table, id, SyncMessage.SYNC_ROW_TOO_LARGE, "table" to table, "id" to id)
+                else -> throw e
+            }
         }
     }
 
@@ -654,53 +672,56 @@ class BuildSyncService(
     private suspend fun applyTombstones(context: PushContext, rows: List<JsonObject>) {
         for (row in rows) {
             val id = row.string("id") ?: continue
-            when (val table = row.string("table")) {
-                CONVERSATIONS -> try {
-                    conversationManagement.deleteConversation(id, context.customerId)
-                } catch (e: Exception) {
-                    if (e is HasServerMessage) logger.info { "Build sync: tombstone of conversation $id found nothing to delete" } else throw e
-                }
-                PROJECTS -> try {
-                    projectService.deleteProject(context.customerId, id)
-                } catch (_: ProjectNotFoundException) {
-                }
-                PARTS -> {
-                    val partId = context.parts.serverId(id) ?: continue
-                    try {
-                        parts?.deletePart(context.customerId, partId, freezeOwn = true)
-                    } catch (_: com.genflowly.messages.NotFoundException) {
-                    } catch (_: com.genflowly.messages.ForbiddenException) {
-                        context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
-                    } catch (e: com.genflowly.messages.ConflictException) {
-                        context.reject(TOMBSTONES, id, e.serverMessage, *e.params.toList().toTypedArray())
-                    }
-                }
-                INSTRUCTIONS -> {
-                    val instructionId = context.instructions.serverId(id) ?: continue
-                    try {
-                        instructions?.deleteInstruction(context.customerId, instructionId)
-                    } catch (_: SecurityException) {
-                        context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
-                    }
-                }
-                CONNECTORS -> try {
-                    connectors?.deleteRemoteConnector(context.customerId, id)
-                } catch (_: com.genflowly.messages.NotFoundException) {
-                }
-                LOCAL_MCP_SERVERS -> try {
-                    localServers?.remove(context.customerId, id)
-                } catch (_: com.genflowly.messages.NotFoundException) {
-                }
-                CODING_PREFERENCES -> {
-                    val scope = CodingScope.fromCode(id.substringBefore('#', ""))
-                    val target = id.substringAfter('#', "")
-                    if (scope == null || target.isEmpty()) {
-                        context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "id"); continue
-                    }
-                    codingPreferences?.forget(context.customerId, scope, preferenceTarget(context, scope, target))
-                }
-                else -> context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "table")
+            refusing(context, TOMBSTONES, id) { applyTombstone(context, row.string("table"), id) }
+        }
+    }
+
+    private suspend fun applyTombstone(context: PushContext, table: String?, id: String) {
+        when (table) {
+            CONVERSATIONS -> try {
+                conversationManagement.deleteConversation(id, context.customerId)
+            } catch (e: Exception) {
+                if (e !is HasServerMessage || e is RefusedException) throw e
+                logger.info { "Build sync: tombstone of conversation $id found nothing to delete" }
             }
+            PROJECTS -> try {
+                projectService.deleteProject(context.customerId, id)
+            } catch (_: ProjectNotFoundException) {
+            }
+            PARTS -> {
+                val partId = context.parts.serverId(id) ?: return
+                try {
+                    parts?.deletePart(context.customerId, partId, freezeOwn = true)
+                } catch (_: com.genflowly.messages.NotFoundException) {
+                } catch (_: com.genflowly.messages.ForbiddenException) {
+                    context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
+                }
+            }
+            INSTRUCTIONS -> {
+                val instructionId = context.instructions.serverId(id) ?: return
+                try {
+                    instructions?.deleteInstruction(context.customerId, instructionId)
+                } catch (_: SecurityException) {
+                    context.reject(TOMBSTONES, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
+                }
+            }
+            CONNECTORS -> try {
+                connectors?.deleteRemoteConnector(context.customerId, id)
+            } catch (_: com.genflowly.messages.NotFoundException) {
+            }
+            LOCAL_MCP_SERVERS -> try {
+                if (LocalMcpServerService.ID.matches(id)) localServers?.remove(context.customerId, id)
+            } catch (_: com.genflowly.messages.NotFoundException) {
+            }
+            CODING_PREFERENCES -> {
+                val scope = CodingScope.fromCode(id.substringBefore('#', ""))
+                val target = id.substringAfter('#', "")
+                if (scope == null || target.isEmpty()) {
+                    return context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "id")
+                }
+                codingPreferences?.forget(context.customerId, scope, preferenceTarget(context, scope, target))
+            }
+            else -> context.reject(TOMBSTONES, id, SyncMessage.SYNC_BAD_ROW, "table" to TOMBSTONES, "field" to "table")
         }
     }
 
@@ -770,7 +791,7 @@ class BuildSyncService(
             val name = row.string("deviceName")?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_DEVICE_NAME_LENGTH }
                 ?: context.badRow(MAC_KEYS, deviceId, "deviceName") ?: continue
             val held = stringList(row[LOCAL_MCP_SERVERS]) ?: context.badRow(MAC_KEYS, deviceId, LOCAL_MCP_SERVERS) ?: continue
-            servers.setMacKeys(context.customerId, deviceId, name, held.toSet(), context.now.toString())
+            refusing(context, MAC_KEYS, deviceId) { servers.setMacKeys(context.customerId, deviceId, name, held.toSet(), context.now.toString()) }
         }
     }
 
@@ -843,8 +864,10 @@ class BuildSyncService(
             val updatedAt = context.clampedTime(PROJECTS, id, row.string("updatedAt"), report = true)
             if (updatedAt == null) { context.reject(PROJECTS, id, SyncMessage.SYNC_BAD_ROW, "table" to PROJECTS, "field" to "updatedAt"); continue }
             val createdAt = context.clampedTime(PROJECTS, id, row.string("createdAt"), report = false) ?: updatedAt
-            projects.upsertSyncedProject(context.customerId, id, name, createdAt, updatedAt, space)
-            known += id
+            refusing(context, PROJECTS, id) {
+                projects.upsertSyncedProject(context.customerId, id, name, createdAt, updatedAt, space)
+                known += id
+            }
         }
         known -= deleted
         return known
@@ -871,24 +894,26 @@ class BuildSyncService(
                 }
             }
             if (context.rejected.any { it.table == CONVERSATIONS && it.id == id }) continue
-            val projectId = row.string("projectId")?.takeIf { pid ->
-                pid in knownProjects || (projects.getProject(context.customerId, pid) != null).also { if (it) knownProjects += pid }
+            refusing(context, CONVERSATIONS, id) {
+                val projectId = row.string("projectId")?.takeIf { it.isNotBlank() }?.takeIf { pid ->
+                    pid in knownProjects || (projects.getProject(context.customerId, pid) != null).also { if (it) knownProjects += pid }
+                }
+                conversations.upsertSyncedConversation(
+                    context.customerId,
+                    SyncedConversation(
+                        conversationId = id,
+                        title = row.string("title")?.take(MAX_TITLE_LENGTH),
+                        projectId = projectId,
+                        lastReadAt = context.clampedTime(CONVERSATIONS, id, row.string("lastReadAt"), report = false),
+                        lastReplyAt = context.clampedTime(CONVERSATIONS, id, row.string("lastReplyAt"), report = false),
+                        agentId = agentId,
+                        client = row.string("client") ?: MAC_CLIENT,
+                        createdAt = createdAt,
+                        updatedAt = updatedAt,
+                        space = space,
+                    ),
+                )
             }
-            conversations.upsertSyncedConversation(
-                context.customerId,
-                SyncedConversation(
-                    conversationId = id,
-                    title = row.string("title")?.take(MAX_TITLE_LENGTH),
-                    projectId = projectId,
-                    lastReadAt = context.clampedTime(CONVERSATIONS, id, row.string("lastReadAt"), report = false),
-                    lastReplyAt = context.clampedTime(CONVERSATIONS, id, row.string("lastReplyAt"), report = false),
-                    agentId = agentId,
-                    client = row.string("client") ?: MAC_CLIENT,
-                    createdAt = createdAt,
-                    updatedAt = updatedAt,
-                    space = space,
-                ),
-            )
         }
     }
 
@@ -899,8 +924,10 @@ class BuildSyncService(
             val updatedAt = context.clampedTime(PINS, id, row.string("updatedAt"), report = true)
             if (updatedAt == null) { context.reject(PINS, id, SyncMessage.SYNC_BAD_ROW, "table" to PINS, "field" to "updatedAt"); continue }
             val pinnedAt = context.clampedTime(PINS, id, row.string("pinnedAt"), report = false)
-            if (!conversations.setSyncedPin(context.customerId, id, pinnedAt, updatedAt, space) && conversations.getConversationRow(context.customerId, id) == null) {
-                context.reject(PINS, id, SyncMessage.SYNC_UNKNOWN_CONVERSATION)
+            refusing(context, PINS, id) {
+                if (!conversations.setSyncedPin(context.customerId, id, pinnedAt, updatedAt, space) && conversations.getConversationRow(context.customerId, id) == null) {
+                    context.reject(PINS, id, SyncMessage.SYNC_UNKNOWN_CONVERSATION)
+                }
             }
         }
     }
@@ -954,13 +981,16 @@ class BuildSyncService(
                 }
                 val message = messageOf(context, row, id, conversationId, parentId, maxOf(parentSequence + 1, thread.latest + 1), thread.row)
                 if (message == null) { iterator.remove(); progress = true; continue }
-                if (conversations.insertSyncedMessage(context.customerId, message, thread.space)) {
-                    thread.sequences[id] = message.sequence ?: 0
-                    thread.latest = maxOf(thread.latest, message.sequence ?: 0)
-                    thread.storedBytes += bytes
-                    if (message.role == "user") message.instructionId?.let { instructions?.trackInstructionUsage(context.customerId, conversationId, it) }
-                } else {
-                    thread.sequences[id] = thread.sequences[id] ?: (message.sequence ?: 0)
+                // A refused message stays out of the thread, so the ones that answer it name a parent the server doesn't have.
+                refusing(context, MESSAGES, id) {
+                    if (conversations.insertSyncedMessage(context.customerId, message, thread.space)) {
+                        thread.sequences[id] = message.sequence ?: 0
+                        thread.latest = maxOf(thread.latest, message.sequence ?: 0)
+                        thread.storedBytes += bytes
+                        if (message.role == "user") message.instructionId?.let { instructions?.trackInstructionUsage(context.customerId, conversationId, it) }
+                    } else {
+                        thread.sequences[id] = thread.sequences[id] ?: (message.sequence ?: 0)
+                    }
                 }
                 iterator.remove(); progress = true
             }
@@ -1016,7 +1046,7 @@ class BuildSyncService(
             inputTokens = row.int("inputTokens"),
             outputTokens = row.int("outputTokens"),
             totalTokens = row.int("totalTokens"),
-            costUsd = (row["costUsd"] as? JsonPrimitive)?.doubleOrNull,
+            costUsd = (row["costUsd"] as? JsonPrimitive)?.doubleOrNull?.takeIf { dynamoNumber(it.toString()) != null },
             createdAt = createdAt,
             instructionId = instructionIdOf(context, row),
             instructionVersion = (row["instructionVersion"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content,
@@ -1048,26 +1078,39 @@ class BuildSyncService(
                 context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENT_TOO_LARGE, "max" to MAX_EVENT_CHARS.toString()); continue
             }
             val chunks = (row["diffChunks"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            val created = audit.putLocalJob(context.customerId, withServerInstruction(context, record))
-            if (!created) {
-                val existing = audit.getLocalJob(context.customerId, jobId)
-                if (existing == null) { context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId"); continue }
-                val status = record.string("status")
-                if (existing.fields["status"]?.s() == CodingAuditRepository.RUNNING && status != null && status != CodingAuditRepository.RUNNING) {
-                    audit.recordEnd(
-                        context.customerId, jobId, status,
-                        result = endResult(record, chunks), code = record.string("errorCode"), params = record["errorParams"],
-                    )
+            refusing(context, JOBS, jobId) { mirrorJob(context, audit, jobId, record, events.map { it as JsonObject }, chunks) }
+        }
+    }
+
+    /**
+     * Stores one Mac-run job: its record, its new events, its end and its diff. When one of them is too large for the
+     * database, what this push stored of the job is taken back, which it can be only while the job hasn't ended: so the
+     * end goes after the events.
+     */
+    private suspend fun mirrorJob(context: PushContext, audit: CodingAuditRepository, jobId: String, record: JsonObject, events: List<JsonObject>, chunks: List<String>) {
+        val created = audit.putLocalJob(context.customerId, withServerInstruction(context, record))
+        val existing = if (created) null else audit.getLocalJob(context.customerId, jobId)
+            ?: return context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
+        var stored = emptyList<Int>()
+        try {
+            if (events.isNotEmpty()) {
+                when (val result = audit.putLocalEvents(context.customerId, jobId, events)) {
+                    is LocalEventsResult.Gap -> context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENTS_GAP, "jobId" to jobId, "expectedSeq" to result.expectedSeq.toString())
+                    LocalEventsResult.NotFound -> context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
+                    is LocalEventsResult.Stored -> stored = result.seqs
                 }
             }
-            if (events.isNotEmpty()) {
-                when (val stored = audit.putLocalEvents(context.customerId, jobId, events.map { it as JsonObject })) {
-                    is LocalEventsResult.Gap -> context.reject(JOBS, jobId, DesktopMessage.DESKTOP_EVENTS_GAP, "jobId" to jobId, "expectedSeq" to stored.expectedSeq.toString())
-                    LocalEventsResult.NotFound -> context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
-                    is LocalEventsResult.Stored -> Unit
-                }
+            val status = record.string("status")
+            if (existing?.fields?.get("status")?.s() == CodingAuditRepository.RUNNING && status != null && status != CodingAuditRepository.RUNNING) {
+                audit.recordEnd(
+                    context.customerId, jobId, status,
+                    result = endResult(record, chunks), code = record.string("errorCode"), params = record["errorParams"],
+                )
             }
             if (created && chunks.isNotEmpty()) audit.putLocalDiff(context.customerId, jobId, chunks)
+        } catch (e: Exception) {
+            if (e.isTooLargeForDynamoDb()) audit.takeBackLocal(context.customerId, jobId, stored, existing)
+            throw e
         }
     }
 
@@ -1885,6 +1928,8 @@ class BuildSyncService(
         private val USAGE_DATE = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}#[a-z_]+#[^#]{1,64}#[^#]{1,128}")
         private val COUNTER_NAME = Regex("[A-Za-z][A-Za-z0-9_.]{0,63}")
         private const val MAX_USAGE_COUNTERS = 50
+        private val MAX_USAGE_COUNT = BigDecimal("1E15")
+        private const val USAGE_DECIMALS = 15
         private const val COMMIT_ATTEMPTS = 3
         /** The rollup row's own attributes, which no counter may be named after. */
         private val RESERVED_USAGE_KEYS = setOf(CUSTOMER_ID_KEY, "usageDate", "category", "vendor", "dim3")

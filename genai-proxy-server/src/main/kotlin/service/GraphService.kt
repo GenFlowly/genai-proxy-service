@@ -662,13 +662,15 @@ class GraphService(
         isSystem: Boolean = false,
         /** Why its first version was made: created in the editor, imported, published by an admin. */
         reason: VersionReason = VersionReason.CREATED,
+        /** The Mac's own id of an agent it made, stored with the agent, so a later push finds it. */
+        syncClientId: String? = null,
     ): AgentResponse {
         requireInput(req.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
         requireInput(req.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
         validateTempIds(req.nodes)
 
         val graphId = com.genflowly.models.generateGraphId()
-        val plan = planAgentCommit(ownerId, graphId, null, snapshotOf(req), version = 1, isDefault = req.isDefault)
+        val plan = planAgentCommit(ownerId, graphId, null, snapshotOf(req), version = 1, isDefault = req.isDefault, syncClientId = syncClientId)
         commitAgent(ownerId, plan, null, reason)
         logger.info { "Created graph agent $graphId ('${req.name}', ${req.nodes.size} node(s)) for $ownerId" }
         return committedAgent(ownerId, graphId, isSystem)
@@ -854,6 +856,7 @@ class GraphService(
         isSystem: Boolean = ownerId == SYSTEM_GRAPH_OWNER,
         validate: Boolean = true,
         fixedIds: Map<String, String> = emptyMap(),
+        syncClientId: String? = null,
     ): AgentCommit {
         requireInput(snapshot.name.isNotBlank(), AgentMessage.AGENT_NAME_BLANK)
         requireInput(snapshot.nodes.isNotEmpty(), AgentMessage.AGENT_NODES_EMPTY)
@@ -927,7 +930,7 @@ class GraphService(
         } + (currentById.keys - nodeIds.toSet()).map { AgentRows.nodeRowRemove(ownerId, it, now) } +
             AgentRows.graphRowPut(
                 current?.row, graphId, ownerId, snapshot.name, isDefault, nodeIds, edges, entryPoint,
-                snapshot.maxIterations, layout, category, inputName, version, now,
+                snapshot.maxIterations, layout, category, inputName, version, now, syncClientId,
             )
         return AgentCommit(
             graphId, ownerId, version, items,

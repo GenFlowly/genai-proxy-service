@@ -212,14 +212,13 @@ class InstructionService(
             details = copied?.let { mapOf("forkedFrom" to it.id, "forkedFromVersion" to it.version.toString()) }.orEmpty(),
             snapshot = InstructionSnapshot.of(newInstruction).toJson().toString(),
         )
-        if (composed != null && versions != null) {
-            val writes = composed.writes + instructionRepository.instructionPut(newInstruction) +
+        if (versions != null) {
+            val writes = composed?.writes.orEmpty() + instructionRepository.instructionPut(newInstruction) +
                 versions.versionPut(VersionedType.INSTRUCTION, instructionId, firstRow) +
-                followerChanges(instructionId, emptyList(), composed.blocks)
+                composed?.let { followerChanges(instructionId, emptyList(), it.blocks) }.orEmpty()
             check(versions.transact(writes, "create $instructionId")) { "Instruction $instructionId exists already" }
         } else {
             instructionRepository.saveInstruction(newInstruction)
-            versions?.putVersionIfAbsent(VersionedType.INSTRUCTION, instructionId, firstRow)
         }
         changed(instructionId, creator)
 

@@ -8,16 +8,15 @@ import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_ID_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import mu.KLogger
 import software.amazon.awssdk.core.SdkBytes
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -25,6 +24,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteRequest
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -41,8 +41,8 @@ data class CodingEventPage(val events: List<String>, val nextAfter: Int?)
 
 /** What storing a Mac-run job's events found. */
 sealed class LocalEventsResult {
-    /** How many of the batch were new. */
-    data class Stored(val stored: Int) : LocalEventsResult()
+    /** The numbers of the batch's events that were new. */
+    data class Stored(val seqs: List<Int>) : LocalEventsResult()
     /** The batch skips numbers: the Mac sends again from [expectedSeq]. */
     data class Gap(val expectedSeq: Int) : LocalEventsResult()
     /** The account has no Mac-run job by that id. */
@@ -155,7 +155,7 @@ class CodingAuditRepository(
 
     /**
      * The job ended: finished with its result and diff, failed with its code, or stopped. An
-     * ended job stays as it ended.
+     * ended job stays as it ended. An end too large to store leaves the job running, without a diff.
      */
     suspend fun recordEnd(
         customerId: String,
@@ -196,6 +196,9 @@ class CodingAuditRepository(
             )
             logger.info("Coding job $jobId of $customerId ended $status")
         } catch (_: ConditionalCheckFailedException) {
+        } catch (e: DynamoDbException) {
+            if (e.isTooLargeForDynamoDb()) deleteKeys(CODING_JOB_EVENTS_TABLE, (0 until diffChunks).map { diffKey(jobId, it) })
+            throw e
         }
     }
 
@@ -205,21 +208,23 @@ class CodingAuditRepository(
      * The record of a job that ran on the Mac without the server (source "mac"), as the Mac
      * pushes it: written once under the account, with no claim before it; a jobId already
      * present changes nothing (false). The record's own fields are kept as they come, apart from
-     * the keys, the source and the event count, which the server owns.
+     * the keys, the source and the event count, which the server owns, and a value the table can't
+     * hold (a number out of its range, an indexed id that isn't text), which is left out.
      */
     suspend fun putLocalJob(customerId: String, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
         val jobId = record.str("jobId") ?: return@withContext false
         val item = buildMap {
             for ((key, value) in record) {
+                if (key.isEmpty()) continue
                 if (key in SERVER_OWNED || value !is JsonPrimitive) {
                     if (value is JsonObject || value is kotlinx.serialization.json.JsonArray) put(key, s(value.toString()))
                     continue
                 }
                 when {
                     value.isString -> value.content.takeIf { it.isNotBlank() }?.let { put(key, s(it)) }
+                    key in INDEXED -> Unit
                     value.booleanOrNull != null -> put(key, AttributeValue.builder().bool(value.boolean).build())
-                    value.longOrNull != null -> put(key, AttributeValue.builder().n(value.content).build())
-                    value.doubleOrNull != null -> put(key, AttributeValue.builder().n(value.content).build())
+                    else -> dynamoNumber(value.content)?.let { put(key, AttributeValue.builder().n(it.toString()).build()) }
                 }
             }
             put(CUSTOMER_ID_KEY, s(customerId))
@@ -250,7 +255,8 @@ class CodingAuditRepository(
     /**
      * Stores a Mac-run job's events, continuing from the ones already stored: the batch may
      * repeat stored events (a retry) but not skip past the next expected number. Each event is
-     * stored once, and the job's lastSeq follows.
+     * stored once, and the job's lastSeq follows. One too large to store fails the batch, and none
+     * of it stays.
      */
     suspend fun putLocalEvents(customerId: String, jobId: String, events: List<JsonObject>): LocalEventsResult = withContext(Dispatchers.IO) {
         val job = dynamoDbClient.getItem(
@@ -260,14 +266,14 @@ class CodingAuditRepository(
         if (job.isNullOrEmpty() || job["source"]?.s() != SOURCE_MAC) return@withContext LocalEventsResult.NotFound
         val lastSeq = job["lastSeq"]?.n()?.toIntOrNull() ?: 0
         val seqs = events.mapNotNull { (it["seq"] as? JsonPrimitive)?.intOrNull }.sorted()
-        if (seqs.isEmpty()) return@withContext LocalEventsResult.Stored(0)
+        if (seqs.isEmpty()) return@withContext LocalEventsResult.Stored(emptyList())
         if (seqs.first() > lastSeq + 1) return@withContext LocalEventsResult.Gap(lastSeq + 1)
         var expected = seqs.first()
         for (seq in seqs) {
             if (seq > expected) return@withContext LocalEventsResult.Gap(expected)
             if (seq == expected) expected++
         }
-        var stored = 0
+        val stored = mutableListOf<Int>()
         for (event in events.sortedBy { (it["seq"] as? JsonPrimitive)?.intOrNull ?: 0 }) {
             val seq = (event["seq"] as? JsonPrimitive)?.intOrNull ?: continue
             if (seq <= lastSeq) continue
@@ -279,8 +285,11 @@ class CodingAuditRepository(
                         .expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY))
                         .build()
                 )
-                stored++
+                stored += seq
             } catch (_: ConditionalCheckFailedException) {
+            } catch (e: DynamoDbException) {
+                if (e.isTooLargeForDynamoDb()) deleteKeys(CODING_JOB_EVENTS_TABLE, stored.map { eventKey(jobId, it) })
+                throw e
             }
         }
         val newLast = seqs.last()
@@ -297,6 +306,23 @@ class CodingAuditRepository(
             }
         }
         LocalEventsResult.Stored(stored)
+    }
+
+    /**
+     * Takes back what a refused push stored of a Mac-run job: the events numbered [seqs] and, when the push
+     * made the job ([before] is null), the job; else the job counts the events it had [before].
+     */
+    suspend fun takeBackLocal(customerId: String, jobId: String, seqs: List<Int>, before: CodingJobRecord?): Unit = withContext(NonCancellable + Dispatchers.IO) {
+        deleteKeys(CODING_JOB_EVENTS_TABLE, seqs.map { eventKey(jobId, it) })
+        if (before == null) {
+            dynamoDbClient.deleteItem { it.tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId)) }
+        } else if (seqs.isNotEmpty()) {
+            dynamoDbClient.updateItem {
+                it.tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId)).updateExpression("SET lastSeq = :l")
+                    .conditionExpression("attribute_exists(#j)").expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
+                    .expressionAttributeValues(mapOf(":l" to (before.fields["lastSeq"] ?: n(0))))
+            }
+        }
     }
 
     /**
@@ -332,8 +358,7 @@ class CodingAuditRepository(
         chunks.forEachIndexed { i, chunk ->
             dynamoDbClient.putItem(
                 PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                    .item(mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(DIFF_PREFIX + i.toString().padStart(4, '0')),
-                        "data" to AttributeValue.builder().b(SdkBytes.fromByteArray(chunk)).build()))
+                    .item(diffKey(jobId, i) + ("data" to AttributeValue.builder().b(SdkBytes.fromByteArray(chunk)).build()))
                     .build()
             )
         }
@@ -524,6 +549,9 @@ class CodingAuditRepository(
     private fun eventKey(jobId: String, seq: Int) =
         mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(EVENT_PREFIX + seq.toString().padStart(10, '0')))
 
+    private fun diffKey(jobId: String, chunk: Int) =
+        mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(DIFF_PREFIX + chunk.toString().padStart(4, '0')))
+
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
@@ -536,6 +564,8 @@ class CodingAuditRepository(
         const val SOURCE_MAC = "mac"
         /** Record fields the server sets itself on a mirrored job. */
         private val SERVER_OWNED = setOf(CUSTOMER_ID_KEY, CODING_JOB_ID_KEY, "source", "lastSeq", "mcpCalls", "diffBytes", "diffChunks")
+        /** The record fields a table index is keyed by, which are text or absent. */
+        private val INDEXED = setOf("conversationId", "runId")
         const val EVENT_PREFIX = "e#"
         const val DIFF_PREFIX = "diff#"
         const val MCP_CALL_PREFIX = "mcp#"

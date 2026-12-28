@@ -298,8 +298,7 @@ class EntityVersionRepository(
         baseline: VersionRow? = null,
     ): Boolean {
         val items = publish + versionPut(type, id, row) + extra
-        requireInput(items.size <= MAX_TRANSACTION_ITEMS, VersionMessage.VERSION_TOO_LARGE,
-            "count" to items.size, "max" to MAX_TRANSACTION_ITEMS)
+        requireFits(items)
         if (baseline != null && baseline.version != row.version && !hasVersion(type, id, baseline.version)) {
             putVersionIfAbsent(type, id, baseline)
         }
@@ -358,8 +357,16 @@ class EntityVersionRepository(
         keys.distinct().size
     }
 
-    /** Writes [items] together; false when one's condition failed (something changed since it was read). */
+    private fun requireFits(items: List<TransactWriteItem>) = requireInput(
+        items.size <= MAX_TRANSACTION_ITEMS, VersionMessage.VERSION_TOO_LARGE, "count" to items.size, "max" to MAX_TRANSACTION_ITEMS,
+    )
+
+    /**
+     * Writes [items] together; false when one's condition failed (something changed since it was read).
+     * More than one transaction holds are refused with VERSION_TOO_LARGE.
+     */
     suspend fun transact(items: List<TransactWriteItem>, what: String): Boolean = withContext(Dispatchers.IO) {
+        requireFits(items)
         try {
             dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(items).build())
             true

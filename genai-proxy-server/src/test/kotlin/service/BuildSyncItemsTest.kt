@@ -90,6 +90,7 @@ class BuildSyncItemsTest {
         coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
         coEvery { repo.getInstruction(any(), any(), any()) } coAnswers { rows[firstArg<String>() to secondArg<Int>()].also { afterRead() } }
         repo.answersFrom { rows.values }
+        coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
@@ -580,6 +581,19 @@ class BuildSyncItemsTest {
     }
 
     private fun reasons(id: String) = store.versionsOf(VersionedType.INSTRUCTION, id).map { it.reason }
+
+    @Test
+    fun `an edit of an instruction from before versions were kept outlives the re-render of a part changed after it`() {
+        val (partId, id) = partAndInstruction()
+        store.versions.removeAll { it.first == "INSTRUCTION#$id" }
+        val edit = moment()
+        changedOnTheWebsite(partId, "Cite all.")
+        assertEquals(listOf("BASELINE", "PART_UPDATED"), reasons(id))
+
+        assertEquals(emptyList(), push("instructions" to listOf(instruction(id, writtenWith(partId, "From the Mac."), edit))).rejected)
+        assertEquals(listOf("BASELINE", "PART_UPDATED", "IMPORTED"), reasons(id))
+        assertEquals("From the Mac.\n\nCite all.", latest(id).instructions)
+    }
 
     @Test
     fun `an edit of an instruction outlives the re-renders of a part changed after it (UA-848)`() {
