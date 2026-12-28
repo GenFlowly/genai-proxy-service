@@ -50,9 +50,9 @@ def adopt_earlier_runs(version: str, executor_ids: list[str], *, adoptable=None,
     """Moves the runs an earlier engine left PENDING on these executors onto
     [version] and queues them for recovery, keeping their ids (= the run ids
     the apps reattach and answer by). Returns (adopted, refused): `adoptable`
-    is asked of each old version (the Mac adopts only its own runs format;
-    the cloud, unset, adopts every release); a refused run is left as it was,
-    for the host to end. Call it after DBOS.launch().
+    is asked of each run's version and id (the Mac adopts only its own runs
+    format; the cloud, unset, adopts every release); a refused run is left as
+    it was, for the host to end. Call it after DBOS.launch().
 
     DBOS.launch() recovers only runs of the current version, so without this
     an update strands every run in flight. Recovery replays the run's recorded
@@ -77,7 +77,7 @@ def adopt_earlier_runs(version: str, executor_ids: list[str], *, adoptable=None,
     )
     with sys_db.engine.begin() as c:
         rows = list(c.execute(sa.select(ws.c.workflow_uuid, ws.c.application_version).where(*pending)))
-        adopted = [r[0] for r in rows if adoptable is None or adoptable(r[1])]
+        adopted = [r[0] for r in rows if adoptable is None or adoptable(r[1], r[0])]
         refused = [r[0] for r in rows if r[0] not in set(adopted)]
         if adopted:
             c.execute(
