@@ -6,6 +6,7 @@ import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
 import com.genflowly.messages.requireInput
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
@@ -472,6 +473,9 @@ class InstructionService(
     suspend fun versionOf(instructionId: String, version: Int): com.genflowly.models.Instruction? =
         instructionRepository.getInstruction(instructionId, version, consistent = true)
 
+    /** [partId] as the newest version of [instructionId] that places it rendered it; null when none does. */
+    suspend fun lastShown(instructionId: String, partId: String): FrozenPart? = instructionRepository.lastShown(instructionId, partId)
+
     /** Every version of [instructionId], oldest first. */
     suspend fun allVersions(instructionId: String): List<com.genflowly.models.Instruction> =
         instructionRepository.listInstructionVersions(instructionId)
@@ -846,7 +850,10 @@ class InstructionService(
         changed(instructionId, instruction.creator)
     }
 
-    /** Takes [targetCustomerId] off [instructionId], as [SharePolicy.mayRevoke] allows [sharedByCustomerId]. */
+    /**
+     * Takes [targetCustomerId] off [instructionId], as [SharePolicy.mayRevoke] allows [sharedByCustomerId].
+     * Anyone may leave any id, so leaving has others read again only when there was a share.
+     */
     suspend fun unshareInstruction(instructionId: String, targetCustomerId: String, sharedByCustomerId: String) {
         if (targetCustomerId != sharedByCustomerId) {
             val instruction = sharedRow(instructionId) ?: throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
@@ -858,8 +865,8 @@ class InstructionService(
                 throw InstructionForbiddenException(InstructionMessage.INSTRUCTION_SHARE_FORBIDDEN)
             }
         }
-        shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
-        changed(instructionId, also = listOf(targetCustomerId))
+        val ended = shareRepository.unshareEntityWithCustomer(instructionId, targetCustomerId)
+        if (ended || targetCustomerId != sharedByCustomerId) changed(instructionId, also = listOf(targetCustomerId))
     }
 
     /** The latest row of [instructionId], whose creator owns its shares. */

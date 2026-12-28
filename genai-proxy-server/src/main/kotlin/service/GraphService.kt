@@ -1068,8 +1068,8 @@ class GraphService(
      * fully valid [GenerationNodeConfig] with a resolvable instruction, which
      * is what resolves the action; a conversation agent's step may have none,
      * like every other node type, but one it names must resolve, and one it
-     * names anew ([storedConfig] named another) must be one [ownerId] may
-     * read ([requireInstructionReadable]).
+     * names anew ([storedConfig] named another, or another version) must be
+     * one [ownerId] may read ([requireInstructionReadable]).
      */
     private suspend fun validateInstructionRef(
         ownerId: String,
@@ -1079,24 +1079,18 @@ class GraphService(
         instructionRequired: Boolean,
         storedConfig: String?,
     ) {
-        val stored = storedConfig?.let(::instructionRefOf)?.id
+        val stored = storedConfig?.let(::instructionRefOf)
         if (nodeType == GENERATION_NODE_TYPE && (instructionRequired || namesInstruction(configJson))) {
             val config = try {
                 nodeConfigJson.decodeFromString(GenerationNodeConfig.serializer(), configJson)
             } catch (e: Exception) {
                 throw InvalidInputException(AgentMessage.AGENT_NODE_GENERATION_CONFIG_INVALID, mapOf("nodeId" to nodeId), e)
             }
-            requireInstructionReadable(ownerId, nodeId, config.instructionId, config.instructionVersion, kept = config.instructionId == stored)
+            requireInstructionReadable(ownerId, nodeId, InstructionRef(config.instructionId, config.instructionVersion), stored)
             return
         }
-        val obj = try {
-            jsonParser.parseToJsonElement(configJson).jsonObject
-        } catch (e: Exception) {
-            return // JSON validity is enforced by GraphValidationService
-        }
-        val instructionId = (obj["instruction_id"] as? JsonPrimitive)?.contentOrNull ?: return
-        val pinnedVersion = (obj["instruction_version"] as? JsonPrimitive)?.intOrNull
-        requireInstructionReadable(ownerId, nodeId, instructionId, pinnedVersion, kept = instructionId == stored)
+        val named = instructionRefOf(configJson) ?: return // JSON validity is enforced by GraphValidationService
+        requireInstructionReadable(ownerId, nodeId, named, stored)
     }
 
     /** Whether a step's config names an instruction; one that isn't a JSON object counts, so the strict check reports it. */
@@ -1109,15 +1103,16 @@ class GraphService(
      * The instruction a step names must exist, and a customer's agent may
      * name only an instruction its owner can read: their own, a System one,
      * or one shared with them ([ReadableInstructions]). One they can't read
-     * answers as one that doesn't exist, so a step can't probe for ids. A reference the
-     * step already had ([kept]: unchanged by this edit, such as a forked
+     * answers as one that doesn't exist, so a step can't probe for ids. The
+     * instruction and version the step already had ([stored], such as a forked
      * System agent's) and the System agents' own steps, which only admins
-     * edit, need it to exist only.
+     * edit, need to exist only; another version of it is asked for anew.
      */
-    private suspend fun requireInstructionReadable(ownerId: String, nodeId: String, instructionId: String, pinnedVersion: Int?, kept: Boolean) {
+    private suspend fun requireInstructionReadable(ownerId: String, nodeId: String, named: InstructionRef, stored: InstructionRef?) {
+        val instructionId = named.id
         val instruction =
-            if (kept || ownerId == SYSTEM_GRAPH_OWNER) instructionRepository.head(instructionId) else readable.head(ownerId, instructionId)
-        val version = pinnedVersion ?: instruction?.version
+            if (named == stored || ownerId == SYSTEM_GRAPH_OWNER) instructionRepository.head(instructionId) else readable.head(ownerId, instructionId)
+        val version = named.version ?: instruction?.version
             ?: invalidInput(AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND, "nodeId" to nodeId, "instructionId" to instructionId)
         requireInput(
             instruction != null && instructionRepository.getInstruction(instructionId, version) != null,

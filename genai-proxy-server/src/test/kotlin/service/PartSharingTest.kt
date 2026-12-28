@@ -208,6 +208,20 @@ class PartSharingTest {
     }
 
     @Test
+    fun `leaving a part bumps its creator and the leaver only when it was shared with them`() = runTest {
+        parts.seed("PRT-library", owner, "Tone", "Be kind.")
+        parts.share("PRT-library", "PUBLIC")
+        parts.share(prt, viewer)
+
+        listOf(prt, "PRT-library", "PRT-nowhere").forEach { service.unsharePart(it, stranger, stranger) }
+        assertEquals(emptyMap(), cache.counters)
+
+        service.unsharePart(prt, viewer, viewer)
+        assertEquals(1L to 1L, cache.of(owner, Resource.PARTS) to cache.of(viewer, Resource.INSTRUCTIONS))
+        assertTrue(cache.of(viewer, Resource.PARTS) >= 1)
+    }
+
+    @Test
     fun `a part shared with someone can be reported, and made private like a shared instruction`() = runTest {
         service.sharePart(prt, viewer, owner, ShareRole.VIEW)
         val reports = mockk<ContentReportRepository>(relaxed = true)

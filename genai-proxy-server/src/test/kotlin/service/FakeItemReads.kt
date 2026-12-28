@@ -50,5 +50,8 @@ fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
     coEvery { repo.findBySyncClientId(any(), any()) } answers {
         rows().firstOrNull { it.creator == firstArg<String>() && it.syncClientId == secondArg<String>() }?.id
     }
+    coEvery { repo.lastShown(any(), any()) } answers {
+        rows().filter { it.id == firstArg<String>() }.sortedByDescending { it.version ?: 1 }.firstNotNullOfOrNull { it.frozen[secondArg()] }
+    }
     coEvery { repo.syncClientIdOf(any()) } answers { rows().firstOrNull { it.id == firstArg<String>() && it.version == 1 }?.syncClientId }
 }

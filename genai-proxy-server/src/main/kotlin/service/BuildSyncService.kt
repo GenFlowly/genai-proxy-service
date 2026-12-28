@@ -40,6 +40,7 @@ import com.genflowly.models.AttachmentRef
 import com.genflowly.models.DEFAULT_ATTACHMENT_MEDIA_TYPE
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
+import com.genflowly.models.TextBlock
 import com.genflowly.models.VersionedType
 import com.genflowly.models.ShareRole
 import com.genflowly.models.Message
@@ -200,7 +201,7 @@ class BuildSyncService(
     /** A row the push didn't take, and why; the rest of the push applied. */
     data class Rejected(val table: String, val id: String, val code: ServerMessage, val params: Map<String, String> = emptyMap())
 
-    /** A row whose `updatedAt` was ahead of the server's clock, and the value the server kept. */
+    /** A row the server kept otherwise than it was pushed (its `updatedAt` ahead of the clock, or a part box), and the time it has there. */
     data class Clamped(val table: String, val id: String, val updatedAt: String)
 
     class PushResult(
@@ -538,11 +539,14 @@ class BuildSyncService(
      * The instructions, after the parts: each part block's id translated
      * through this push's `partIds` (SYNC_UNKNOWN_PART when it names a part
      * the server doesn't have or the caller can't see, unless the instruction
-     * already places it just so), a pin past the part's latest version pinned
-     * to it and the row answered in `clamped`. A Mac id nothing was made from
-     * becomes a new instruction rendered from its blocks (its persona after
-     * the reply), whose server id goes back in `instructionIds`; a known one
-     * changes as a part does, its blocks rendered into one IMPORTED version.
+     * places it or did: [boxOfUnseen]), a pin past the part's latest version
+     * pinned to it. A Mac id nothing was made from becomes a new instruction
+     * rendered from its blocks (its persona after the reply), whose server id
+     * goes back in `instructionIds`; a known one changes as a part does, its
+     * blocks rendered into one IMPORTED version. A row whose part boxes the
+     * server changed is answered in `clamped`, at the time of the copy the
+     * Mac then takes from the pull; one that lost to a later change isn't,
+     * since the pull's copy wins by itself.
      */
     private suspend fun applyInstructions(context: PushContext, rows: List<JsonObject>) {
         val instructions = instructions ?: return
@@ -553,7 +557,7 @@ class BuildSyncService(
             if (updatedAt == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "updatedAt"); continue }
             val draft = snapshotOf(row)?.let { runCatching { InstructionSnapshot.from(it) }.getOrNull() }
             if (draft == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "snapshot"); continue }
-            var pinClamped = false
+            var boxChanged = false
             val blocks = mutableListOf<InstructionBlock>()
             for (block in draft.content) {
                 if (block !is PartBlock) { blocks += block; continue }
@@ -561,26 +565,31 @@ class BuildSyncService(
                 val latest = partId?.let { parts.latestFor(context.customerId, it)?.first }
                 if (partId == null || latest == null) {
                     // The commit renders as the instruction's owner, who may see parts the caller can't.
-                    val kept = partId?.let { PartBlock(it, block.version) }?.takeIf { it in placedBy(context, instructions, id) }
-                    if (kept == null) {
+                    val box = partId?.let { boxOfUnseen(context, instructions, id, it) }
+                    if (box == null) {
                         context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
                         continue@rows
                     }
-                    blocks += kept
+                    if (box != PartBlock(partId, block.version)) boxChanged = true
+                    blocks += box
                     continue
                 }
                 val pinned = block.version?.let { minOf(it, latest.version) }
-                if (pinned != block.version) pinClamped = true
+                if (pinned != block.version) boxChanged = true
                 blocks += PartBlock(partId, pinned)
             }
             val name = row.string("name") ?: draft.name
+            var takenAt: String? = null
             refusing(context, INSTRUCTIONS, id) {
                 context.instructions.apply(
                     id,
                     create = {
                         instructions.createInstructionWithGeneratedPersona(
                             context.customerId, name, "", null, bearerToken = context.bearerToken, blocks = blocks, syncClientId = id,
-                        ).id.also { logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" } }
+                        ).id.also {
+                            takenAt = context.now.toString()
+                            logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" }
+                        }
                     },
                     update = update@{ instructionId ->
                         val (latest, role) = instructions.latestFor(context.customerId, instructionId)
@@ -588,18 +597,31 @@ class BuildSyncService(
                         if (!role.canEdit) return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
                         if (!wins(updatedAt, latest.createdAt)) return@update
                         val pushed = InstructionSnapshot(name, blocks = blocks)
-                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) return@update
+                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) {
+                            takenAt = latest.createdAt
+                            return@update
+                        }
                         versioning?.commitSystem(context.customerId, VersionedType.INSTRUCTION, instructionId, pushed.toJson(), VersionReason.IMPORTED)
+                        takenAt = context.now.toString()
                     },
                 )
-                if (pinClamped) context.clamped += Clamped(INSTRUCTIONS, id, context.now.toString())
+                if (boxChanged) takenAt?.let { context.clamped += Clamped(INSTRUCTIONS, id, it) }
             }
         }
     }
 
-    /** The part blocks of the instruction [id] names as published, when the caller can see it. */
-    private suspend fun placedBy(context: PushContext, instructions: InstructionService, id: String): List<PartBlock> =
-        context.instructions.serverId(id)?.let { instructions.latestFor(context.customerId, it) }?.first?.content.orEmpty().filterIsInstance<PartBlock>()
+    /**
+     * What a pushed box of [partId], which the caller can't see, becomes in the instruction [id] names, so the rest
+     * of their change goes through: the box as published, which is not theirs to change, or, once it is gone from
+     * there, the text it last showed. Null when no version of that instruction placed the part, or the caller can't
+     * see the instruction: then the part is unknown.
+     */
+    private suspend fun boxOfUnseen(context: PushContext, instructions: InstructionService, id: String, partId: String): InstructionBlock? {
+        val instructionId = context.instructions.serverId(id) ?: return null
+        val (published, _) = instructions.latestFor(context.customerId, instructionId) ?: return null
+        return published.content.find { it is PartBlock && it.partId == partId }
+            ?: instructions.lastShown(instructionId, partId)?.let { TextBlock(it.text) }
+    }
 
     /** Whether a row pushed as changed at [pushedAt] wins over the server's copy, last changed at [serverAt]. */
     private fun wins(pushedAt: String, serverAt: String?): Boolean {

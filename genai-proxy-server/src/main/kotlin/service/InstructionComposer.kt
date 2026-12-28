@@ -110,6 +110,9 @@ class InstructionComposer(private val parts: PartService?) {
      * One entry per part block of [blocks], as [readerId] sees that part,
      * through [seen] when the request has one for [readerId] (a list reads
      * every instruction's parts through one), else through one of its own.
+     * A part they can't see is told from a deleted one, and its maker named,
+     * only when these blocks were published with it ([frozen]): anyone can put
+     * any id in a draft.
      */
     suspend fun describe(
         readerId: String,
@@ -128,11 +131,11 @@ class InstructionComposer(private val parts: PartService?) {
                 InstructionPartResponse(
                     partId = block.partId,
                     name = shown?.name.orEmpty(),
-                    creatorName = latest?.let { reader.shownCreatorName(it) },
+                    creatorName = latest?.takeIf { shown != null }?.let { reader.shownCreatorName(it) },
                     version = block.version,
                     renderedVersion = shown?.version,
                     unavailable = true,
-                    deleted = reader != null && latest == null,
+                    deleted = reader != null && (latest == null || shown == null),
                     text = shown?.text.orEmpty(),
                 )
             } else {

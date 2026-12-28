@@ -11,6 +11,7 @@ import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.CustomerProfile
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.Instruction
 import com.genflowly.models.InstructionBlock
@@ -306,6 +307,69 @@ class BuildSyncItemsTest {
     }
 
     @Test
+    fun `someone else's instruction is refused as one that doesn't exist, whether it places the part or did`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        val placed = "INS-33333333-3333-4333-8333-333333333333"
+        val removed = "INS-44444444-4444-4444-8444-444444444444"
+        val nowhere = "INS-55555555-5555-4555-8555-555555555555"
+        parts.seed(theirPart, other, "Private", "Bo's private text.")
+        listOf(placed, removed).forEach { rows[it to 1] = placing(it, 1, theirPart to FrozenPart("Private", 1, "Bo's private text.")) }
+        rows[removed to 2] = placing(removed, 2)
+
+        val refused = listOf(placed, removed, nowhere).map { id ->
+            val result = push("instructions" to listOf(instruction(id, """[{"type":"part","partId":"$theirPart","version":1}]""", at(600))))
+            assertEquals(emptyList(), result.clamped)
+            result.rejected.map { Triple(it.table, it.code, it.params - "id") }
+        }
+
+        assertEquals(listOf(Triple("instructions", SyncMessage.SYNC_UNKNOWN_PART, mapOf("partId" to theirPart))), refused[0])
+        assertEquals(refused[2], refused[0])
+        assertEquals(refused[2], refused[1])
+        assertEquals(setOf(placed to 1, removed to 1, removed to 2), rows.keys.toSet())
+    }
+
+    @Test
+    fun `an editor's change goes through when the owner re-pinned or took out a part the editor can't see (UA-838)`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        val shared = "INS-33333333-3333-4333-8333-333333333333"
+        parts.seed(theirPart, other, "Style", "Be kind.", "Be kinder.")
+        rows[shared to 1] = placing(shared, 1, theirPart to FrozenPart("Style", 1, "Be kind."), pin = 1)
+        rows[shared to 2] = placing(shared, 2, theirPart to FrozenPart("Style", 2, "Be kinder."))
+        parts.share(shared, cid, ShareRole.EDIT)
+        fun edit(text: String, updatedAt: String) = push(
+            "instructions" to listOf(instruction(shared, """[{"type":"text","text":"$text"},{"type":"part","partId":"$theirPart","version":1}]""", updatedAt, name = "Shared")),
+        ).also { assertEquals(emptyList(), it.rejected) }
+        fun later(seconds: Long) = Instant.now().plusSeconds(seconds).toString()
+
+        val lost = edit("Too old.", at(-60))
+        assertEquals(emptyList(), lost.clamped)
+        assertEquals(2, latest(shared).version)
+
+        val repinned = edit("Hi.", later(60))
+        assertEquals(listOf<InstructionBlock>(TextBlock("Hi."), PartBlock(theirPart, null)), latest(shared).blocks)
+        assertEquals(3 to "Hi.\n\nBe kinder.", latest(shared).let { it.version to it.instructions })
+        assertEquals(listOf("instructions" to shared), repinned.clamped.map { it.table to it.id })
+        assertTrue(Instant.parse(repinned.clamped.single().updatedAt) <= Instant.now())
+
+        rows[shared to 3] = latest(shared).copy(createdAt = at(700))
+        val same = edit("Hi.", later(60))
+        assertEquals(3, latest(shared).version)
+        assertEquals(listOf(at(700)), same.clamped.map { it.updatedAt })
+
+        rows[shared to 4] = placing(shared, 4)
+        val removed = edit("Hey.", later(60))
+        assertEquals(5 to "Hey.\n\nBe kinder.", latest(shared).let { it.version to it.instructions })
+        assertTrue(latest(shared).content.all { it is TextBlock })
+        assertEquals(listOf(shared), removed.clamped.map { it.id })
+    }
+
+    /** Bo's instruction [id] at [version], with [part] rendered in it when given. */
+    private fun placing(id: String, version: Int, part: Pair<String, FrozenPart>? = null, pin: Int? = null) = Instruction(
+        id, other, "Shared", listOfNotNull("Hello.", part?.second?.text).joinToString("\n\n"), version = version, createdAt = at(version.toLong()),
+        blocks = listOfNotNull(TextBlock("Hello."), part?.let { PartBlock(it.first, pin) }), frozen = listOfNotNull(part).toMap(),
+    )
+
+    @Test
     fun `an edit made offline before the owner's sign-in gave the instruction a persona still wins (UA-837)`() = runBlocking {
         DynamoDbLocal.recreate(INSTRUCTION_TABLE)
         val real = InstructionRepository(ddb, logger)
@@ -331,7 +395,7 @@ class BuildSyncItemsTest {
     }
 
     @Test
-    fun `an instruction keeps a part its author can no longer see while the box stays as it is`() {
+    fun `an instruction keeps a part its author can no longer see, whose box they can't change`() {
         val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
         parts.seed(theirPart, other, "Style", "Be kind.")
         parts.share(theirPart, cid, ShareRole.VIEW)
@@ -344,9 +408,12 @@ class BuildSyncItemsTest {
         assertEquals(emptyList(), kept.rejected)
         assertEquals("New line.\n\nBe kind.", latest(mine).instructions)
 
+        assertEquals(emptyList(), kept.clamped)
+
         val moved = push("instructions" to listOf(instruction(mine, """[{"type":"part","partId":"$theirPart","version":null}]""", Instant.now().plusSeconds(120).toString())))
-        assertEquals(listOf(SyncMessage.SYNC_UNKNOWN_PART), moved.rejected.map { it.code })
-        assertEquals("New line.\n\nBe kind.", latest(mine).instructions)
+        assertEquals(emptyList(), moved.rejected)
+        assertEquals(listOf(mine), moved.clamped.map { it.id })
+        assertEquals(listOf<InstructionBlock>(PartBlock(theirPart, 1)), latest(mine).blocks)
     }
 
     @Test

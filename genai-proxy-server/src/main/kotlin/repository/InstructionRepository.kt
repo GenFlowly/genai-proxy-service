@@ -10,6 +10,7 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
 import com.genflowly.config.ItemLimits
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.InstructionBlocksJson
 import com.genflowly.models.TextBlock
@@ -17,6 +18,8 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.TextCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import mu.KLogger
@@ -140,6 +143,24 @@ class InstructionRepository(
                     .build()
             ).items().mapNotNull(::itemToInstruction)
         }
+
+    /** [partId] as the newest version of [id] that places it rendered it; null when none does. About 1 MB of rows is read at a time. */
+    suspend fun lastShown(id: String, partId: String): FrozenPart? {
+        if (id.isBlank()) return null
+        val newestFirst = QueryRequest.builder()
+            .tableName(INSTRUCTION_TABLE)
+            .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
+            .projectionExpression("#frozen")
+            .expressionAttributeNames(mapOf("#frozen" to DynamoDBConstants.INSTRUCTION_FROZEN_KEY))
+            .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(id).build()))
+            .scanIndexForward(false)
+            .build()
+        return dynamoDbClient.queryPages(newestFirst).mapNotNull { page ->
+            page.items().firstNotNullOfOrNull { row ->
+                row[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen)?.get(partId)
+            }
+        }.firstOrNull()
+    }
 
     /** The write that adds [instruction] as a new version; refused when that version exists. */
     fun instructionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem =
