@@ -468,7 +468,7 @@ final class InstructionEditorModel: ObservableObject {
             part.texts[committed.version] = text
             known[partId] = part
         } catch {
-            toast(L("instructionsPage.sheet.renameFailed"))
+            toast(error.changeFailure(L("instructionsPage.sheet.renameFailed")))
         }
     }
 

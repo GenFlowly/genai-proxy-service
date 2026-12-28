@@ -21,17 +21,17 @@ final class ReconnectGate {
     static let shared = ReconnectGate()
 
     private let monitor = NWPathMonitor()
-    private var online = true
+    private(set) var isOnline = true
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = path.status == .satisfied
-            Task { @MainActor in self?.online = satisfied }
+            Task { @MainActor in self?.isOnline = satisfied }
         }
         monitor.start(queue: DispatchQueue(label: "ReconnectGate"))
     }
 
-    var isOpen: Bool { online && UIApplication.shared.applicationState == .active }
+    var isOpen: Bool { isOnline && UIApplication.shared.applicationState == .active }
 
     /// Returns once the app is in the foreground and online. A suspended app doesn't run, so this
     /// costs nothing while away; the check after return is at most half a second late.
@@ -65,7 +65,7 @@ final class BackgroundTime {
 /// or this client hung up. The server's run carries on, so it's resumed, never reported.
 enum NetworkLoss {
     static func matches(_ error: Error) -> Bool {
-        if error is StreamTruncatedError || error is CancellationError { return true }
+        if error is StreamTruncatedError || error is CancellationError || (error as? APIError)?.status == APIError.noAnswer { return true }
         guard let code = (error as? URLError)?.code else { return false }
         return [.networkConnectionLost, .notConnectedToInternet, .timedOut, .cancelled,
                 .cannotConnectToHost, .dataNotAllowed, .internationalRoamingOff].contains(code)

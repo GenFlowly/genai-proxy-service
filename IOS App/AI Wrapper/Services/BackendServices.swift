@@ -11,7 +11,7 @@ enum ClientID {
 enum OnboardUserService {
     static func onboardCustomer(user: Auth0Service.AuthUser, token: String) async throws -> OnboardCustomerResponse {
         let body = request(for: user)
-        let (data, _) = try await APIClient.request(Endpoints.onboardCustomer, method: .post, token: token, body: body, retries: 1)
+        let (data, _) = try await APIClient.request(Endpoints.onboardCustomer, method: .post, token: token, body: body, retries: 1, safeToRepeat: .signIn)
         return try JSONDecoder().decode(OnboardCustomerResponse.self, from: data)
     }
 
@@ -151,7 +151,7 @@ enum ConversationService {
 
     static func shareConversation(token: String, conversationId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         let body = ShareRequest(conversationId: conversationId, instructionId: nil, targetCustomerId: targetCustomerId, role: role)
-        _ = try await APIClient.request(Endpoints.conversationShare, method: .post, token: token, body: body)
+        _ = try await APIClient.request(Endpoints.conversationShare, method: .post, token: token, body: body, safeToRepeat: .share)
     }
 
     static func unshareConversation(token: String, conversationId: String, targetCustomerId: String) async throws {
@@ -193,16 +193,16 @@ enum ConversationHistoryService {
     }
 
     static func pinConversation(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.pinConversation(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.pinConversation(conversationId), method: .post, token: token, safeToRepeat: .pin)
     }
 
     static func unpinConversation(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.unpinConversation(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.unpinConversation(conversationId), method: .post, token: token, safeToRepeat: .pin)
     }
 
     /// Clears the conversation's unread dot: its owner has seen its latest reply.
     static func markConversationRead(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.markConversationRead(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.markConversationRead(conversationId), method: .post, token: token, safeToRepeat: .readMark)
     }
 
     // MARK: - Fork
@@ -233,7 +233,7 @@ enum ConversationHistoryService {
 
     /// The server trims the name and takes 1 to 100 characters.
     static func renameProject(token: String, projectId: String, name: String) async throws {
-        _ = try await APIClient.request(Endpoints.renameProject(projectId), method: .post, token: token, body: RenameProjectRequest(name: name))
+        _ = try await APIClient.request(Endpoints.renameProject(projectId), method: .post, token: token, body: RenameProjectRequest(name: name), safeToRepeat: .projectName)
     }
 
     /// Unassigns the project's conversations and deletes the memories that belonged only to it.
@@ -247,11 +247,11 @@ enum ConversationHistoryService {
     }
 
     static func assignProject(token: String, conversationId: String, projectId: String) async throws {
-        _ = try await APIClient.request(Endpoints.assignConversationProject(conversationId, projectId: projectId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.assignConversationProject(conversationId, projectId: projectId), method: .post, token: token, safeToRepeat: .chatProject)
     }
 
     static func unassignProject(token: String, conversationId: String) async throws {
-        _ = try await APIClient.request(Endpoints.unassignConversationProject(conversationId), method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.unassignConversationProject(conversationId), method: .post, token: token, safeToRepeat: .chatProject)
     }
 }
 
@@ -308,7 +308,7 @@ enum AgentsService {
             entryPoint: graph.entryPoint, edges: graph.edges,
             nodes: graph.nodes.map { Node(nodeId: $0.nodeId, nodeType: $0.nodeType, name: $0.name, config: $0.config) }
         ))
-        let (data, _) = try await APIClient.request(Endpoints.agentCheck, method: .post, token: token, body: body, retries: 0)
+        let (data, _) = try await APIClient.request(Endpoints.agentCheck, method: .post, token: token, body: body, retries: 0, safeToRepeat: .check)
         return try JSONDecoder().decode(AgentValidationResponse.self, from: data)
     }
 }
@@ -421,7 +421,7 @@ enum InstructionService {
     static func shareInstruction(token: String, instructionId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         let url = AppConfig.backendBaseURL.appendingPathComponent("api/v1/instruction/share")
         struct Body: Codable { var instructionId: String; var targetCustomerId: String; var role: String }
-        _ = try await APIClient.request(url, method: .post, token: token, body: Body(instructionId: instructionId, targetCustomerId: targetCustomerId, role: role))
+        _ = try await APIClient.request(url, method: .post, token: token, body: Body(instructionId: instructionId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share)
     }
 
     static func unshareInstruction(token: String, instructionId: String, targetCustomerId: String) async throws {
@@ -499,7 +499,7 @@ enum PartService {
     /// Shares with a person, or with PUBLIC (the Library).
     static func share(token: String, partId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         struct Body: Codable { var partId: String; var targetCustomerId: String; var role: String }
-        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role))
+        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share)
     }
 
     static func unshare(token: String, partId: String, targetCustomerId: String) async throws {
@@ -541,7 +541,7 @@ enum VersioningService {
 
     /// Saves your draft over the one at `rev` (none when nil); 409 when it was saved elsewhere since.
     static func saveDraft<Snapshot: Codable>(token: String, type: String, id: String, request: SaveDraftRequest<Snapshot>) async throws -> DraftState<Snapshot> {
-        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, as: DraftState<Snapshot>.self)
+        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, safeToRepeat: .draftSave, as: DraftState<Snapshot>.self)
     }
 
     static func discardDraft(token: String, type: String, id: String, rev: Int?) async throws {
@@ -600,6 +600,7 @@ enum AttachmentService {
         let presign = try await APIClient.requestJSON(
             Endpoints.attachments, method: .post, token: token,
             body: Body(fileName: fileName, mediaType: mediaType, sizeBytes: data.count),
+            safeToRepeat: .fileUpload,
             as: CreateAttachmentUploadResponse.self
         )
         guard let url = URL(string: presign.uploadUrl) else { throw APIError(status: -1, message: "Invalid upload URL") }
@@ -701,7 +702,7 @@ enum SaveAIConfigService {
         )
         let body = SaveAIConfigPreferencesRequest(aiConfigPreferences: context.map(preferences.with) ?? preferences)
         do {
-            _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body)
+            _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body, safeToRepeat: .setting)
         } catch let error as APIError {
             throw saveError(error)
         }
@@ -743,7 +744,7 @@ enum StoreConfigService {
     static func storeVendorApiKey(token: String, customerId: String?, aiVendor: String, apiKey: String) async throws -> StoreCustomerVendorApiKeyResponse {
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), as: StoreCustomerVendorApiKeyResponse.self)
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreCustomerVendorApiKeyResponse.self)
         } catch let error as APIError {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
@@ -755,7 +756,7 @@ enum StoreConfigService {
         let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
         let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
         do {
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), as: StoreCustomerVectorDBConfigResponse.self)
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreCustomerVectorDBConfigResponse.self)
         } catch {
             ToolsService.forgetSealingKey()
             throw error
@@ -765,7 +766,7 @@ enum StoreConfigService {
     /// Model + failover priority (1 = primary) internal generations use for a vendor.
     static func storeVendorConfig(token: String, request: StoreCustomerVendorConfigRequest) async throws {
         do {
-            _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request)
+            _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request, safeToRepeat: .providerKey)
         } catch let error as APIError {
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": error.statusText]))
         }
@@ -798,7 +799,7 @@ enum UserService {
     }
 
     static func updateDiscoverability(token: String, isDiscoverable: Bool) async throws {
-        _ = try await APIClient.request(Endpoints.updateDiscoverability, method: .post, token: token, body: UpdateDiscoverabilityRequest(isDiscoverable: isDiscoverable))
+        _ = try await APIClient.request(Endpoints.updateDiscoverability, method: .post, token: token, body: UpdateDiscoverabilityRequest(isDiscoverable: isDiscoverable), safeToRepeat: .setting)
     }
 }
 

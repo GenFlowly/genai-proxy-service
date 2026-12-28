@@ -254,6 +254,20 @@ enum GenerateTextStreamService {
         return error.isAuthError ? Auth0Service.AuthError.loginRequired : error
     }
 
+    /// The error of a turn refused before any stream. `opensChat`: the turn is the first of a new chat, which the server
+    /// opens before it finds that it has no room for the reply.
+    static func refusal(status: Int, body: Data, opensChat: Bool) -> Error {
+        if status == 401 || status == 403 { return authRefusal(status: status, body: body) }
+        if status == 422, ModerationRefusal(body: body) == .contentBlocked {
+            return APIError(status: status, message: L("moderation.postRefusedByFilter"))
+        }
+        if let refusal = paygoRefusal(status: status, body: body) { return refusal }
+        let message = ServerMessage(body: body)
+        let outcome = RepeatRule.outcome(status: status, code: message?.code)
+        if outcome == .unknown || (opensChat && message?.code == RepeatRule.serverBusy) { return APIClient.answerLost(status: status) }
+        return APIError(status: status, message: serverMessageText(message, fallback: L("errors.ai.generateTextStreamFailed")), body: body)
+    }
+
     /// Normalize the retrieval-server's snake_case artifact shape to AttachmentRef.
     private static func normalizeAttachment(_ a: [String: Any]) -> AttachmentRef {
         AttachmentRef(
@@ -285,29 +299,22 @@ enum GenerateTextStreamService {
             request.httpBody = try JSONEncoder().encode(body)
             request.timeoutInterval = 300
 
-            let (bytes, response) = try await APIClient.session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw APIError(status: -1, message: "Invalid response")
-            }
-            if http.statusCode == 401 || http.statusCode == 403 {
-                var body = Data()
-                if http.statusCode == 403 { for try await byte in bytes { body.append(byte) } }
-                throw authRefusal(status: http.statusCode, body: body)
-            }
-            if http.statusCode == 422 {
-                var body = Data()
-                for try await byte in bytes { body.append(byte) }
-                if ModerationRefusal(body: body) == .contentBlocked {
-                    throw APIError(status: 422, message: L("moderation.postRefusedByFilter"))
+            let wasOnline = APIClient.transport.isOnline()
+            let bytes: URLSession.AsyncBytes
+            let http: HTTPURLResponse
+            do {
+                let (stream, response) = try await APIClient.session.bytes(for: request)
+                guard let answer = response as? HTTPURLResponse else {
+                    throw APIError(status: -1, message: "Invalid response")
                 }
-            }
-            if http.statusCode == 429 || http.statusCode == 503 {
-                var body = Data()
-                for try await byte in bytes { body.append(byte) }
-                if let refusal = paygoRefusal(status: http.statusCode, body: body) { throw refusal }
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                throw APIError(status: http.statusCode, message: L("errors.ai.generateTextStreamFailed"))
+                if !(200..<300).contains(answer.statusCode) {
+                    var refused = Data()
+                    for try await byte in stream { refused.append(byte) }
+                    throw refusal(status: answer.statusCode, body: refused, opensChat: body.conversationId.isEmpty && body.testRun != true)
+                }
+                (bytes, http) = (stream, answer)
+            } catch let error as URLError where error.code != .cancelled && !APIClient.neverLeft(wasOnline: wasOnline) {
+                throw APIClient.answerLost()
             }
             PaygoStore.shared.clearRefusal()
 

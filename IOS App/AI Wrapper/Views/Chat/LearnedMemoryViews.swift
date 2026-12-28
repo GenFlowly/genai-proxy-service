@@ -365,7 +365,7 @@ struct LearnedMemorySheet: View {
             if memory.facts.isEmpty { onClose() }
         } catch {
             AppObservability.capture(error, context: ["where": "deleteLearnedMemory"])
-            toasts.showToast(L("memoryPage.delete.failed"))
+            toasts.showToast(error.changeFailure(L("memoryPage.delete.failed")))
         }
     }
 }

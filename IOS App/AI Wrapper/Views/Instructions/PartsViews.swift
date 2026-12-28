@@ -531,7 +531,7 @@ struct PartDetailView: View {
             await reload()
             if let part { auth.updatePart(part) }
         } catch {
-            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? L("instructionsPage.partPage.publishFailed"))
+            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? error.changeFailure(L("instructionsPage.partPage.publishFailed")))
         }
     }
 

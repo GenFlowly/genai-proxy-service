@@ -242,9 +242,15 @@ final class AgentTryItModel: ObservableObject, Identifiable {
     func answer(_ value: [String: String]) async -> Bool {
         guard let waiting = shown, let request = waiting.awaiting, let runId = waiting.runId,
               let token = try? await getToken() else { return false }
-        let ok = await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: "", answer: value)
-        if !ok {
-            patch(waiting.id) { $0.error = L("agentsPage.graphEditorPage.tryIt.replyFailed") }
+        var failure = L("agentsPage.graphEditorPage.tryIt.replyFailed")
+        var isTaken = false
+        do {
+            isTaken = try await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: "", answer: value)
+        } catch {
+            failure = error.changeFailure(failure)
+        }
+        if !isTaken {
+            patch(waiting.id) { $0.error = failure }
             return false
         }
         patch(waiting.id) { run in

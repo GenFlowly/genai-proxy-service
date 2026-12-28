@@ -104,6 +104,7 @@ struct ConnectorsSettingsView: View {
             if let keyTarget { keyDialog(keyTarget) }
         }
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .changeUnconfirmed)) { _ in Task { await load() } }
     }
 
     private func emptyState(_ text: String) -> some View {

@@ -96,7 +96,7 @@ struct ConversationHistoryPanel: View {
             }
             deleteTarget = nil
         } catch {
-            deleteError = L("conversation.conversationHistory.deleteFailed")
+            deleteError = error.changeFailure(L("conversation.conversationHistory.deleteFailed"))
         }
     }
 
@@ -112,7 +112,7 @@ struct ConversationHistoryPanel: View {
             if conversation.pendingProjectId == target.projectId { conversation.pendingProjectId = nil }
             deleteProjectTarget = nil
         } catch {
-            deleteProjectError = L("conversation.conversationHistory.deleteProjectFailed")
+            deleteProjectError = error.changeFailure(L("conversation.conversationHistory.deleteProjectFailed"))
         }
     }
 

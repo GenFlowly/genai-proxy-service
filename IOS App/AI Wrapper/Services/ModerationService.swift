@@ -164,7 +164,7 @@ enum ModerationService {
     }
 
     static func block(token: String, customerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: BlockRequest(targetCustomerId: customerId))
+        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: BlockRequest(targetCustomerId: customerId), safeToRepeat: .block)
     }
 
     /// Blocks the owner of an item this person can see; the server finds who that is.
@@ -174,14 +174,14 @@ enum ModerationService {
     }
 
     static func unblock(token: String, customerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.blocks.appendingPathComponent(customerId), method: .delete, token: token)
+        _ = try await APIClient.request(Endpoints.blocks.appendingPathComponent(customerId), method: .delete, token: token, safeToRepeat: .block)
     }
 
     /// Lifts either kind of block: by the person, or by the item a block by item was made from.
     static func unblock(token: String, user: BlockedUser) async throws {
         if let customerId = user.customerId { return try await unblock(token: token, customerId: customerId) }
         guard let url = unblockByItemURL(user) else { throw APIError(status: 400, message: L("moderation.blockedUsers.unblockFailed", ["name": user.label])) }
-        _ = try await APIClient.request(url, method: .delete, token: token)
+        _ = try await APIClient.request(url, method: .delete, token: token, safeToRepeat: .block)
     }
 
     nonisolated static func unblockByItemURL(_ user: BlockedUser) -> URL? {

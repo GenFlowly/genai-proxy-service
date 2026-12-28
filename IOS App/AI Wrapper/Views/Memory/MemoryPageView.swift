@@ -683,7 +683,7 @@ struct MoveMemoryForm: View {
         } catch let error as APIError where error.status == 409 {
             toasts.showToast(L("memoryPage.detail.conflict"))
         } catch {
-            toasts.showToast(L("memoryPage.move.failed"))
+            toasts.showToast(error.changeFailure(L("memoryPage.move.failed")))
         }
     }
 }
@@ -738,7 +738,7 @@ struct DeleteMemoryForm: View {
             onClose()
             onDone(deleted)
         } catch {
-            toasts.showToast(L("memoryPage.delete.failed"))
+            toasts.showToast(error.changeFailure(L("memoryPage.delete.failed")))
         }
     }
 }

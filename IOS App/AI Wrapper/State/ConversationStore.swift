@@ -90,8 +90,8 @@ final class ConversationStore: ObservableObject {
         try await GenerateTextStreamService.generateTextStream(token: token, request: request, onMetadata: onMetadata, callbacks: callbacks)
     }
     /// Replaced in tests.
-    var sendRunAnswer: (_ token: String, _ runId: String, _ conversationId: String, _ answer: [String: String]) async -> Bool = { token, runId, id, answer in
-        await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: id, answer: answer)
+    var sendRunAnswer: (_ token: String, _ runId: String, _ conversationId: String, _ answer: [String: String]) async throws -> Bool = { token, runId, id, answer in
+        try await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: id, answer: answer)
     }
     /// Replaced in tests.
     var createTitle: (_ token: String, _ request: CreateConversationTitleRequest) async throws -> CreateConversationTitleResponse = { token, request in
@@ -326,7 +326,7 @@ final class ConversationStore: ObservableObject {
             toasts?.showToast(L("conversation.conversationHistory.forkedToast"))
             await loadConversation(fork.conversationId)
         } catch {
-            toasts?.showToast(L("conversation.conversationHistory.forkFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.forkFailed")))
         }
     }
 
@@ -831,9 +831,17 @@ final class ConversationStore: ObservableObject {
     @discardableResult
     func submitRunAnswer(messageId: String, answer: [String: String]) async -> Bool {
         guard let pending = awaitingInputs[messageId], let runId = pending.runId else { return false }
-        guard let token = try? await auth?.getAccessTokenSilently(),
-              await sendRunAnswer(token, runId, conversationId, answer) else {
-            toasts?.showToast(L("conversation.approval.notSent"))
+        var failure = L("conversation.approval.notSent")
+        var isTaken = false
+        do {
+            if let token = try await auth?.getAccessTokenSilently() {
+                isTaken = try await sendRunAnswer(token, runId, conversationId, answer)
+            }
+        } catch {
+            failure = error.changeFailure(failure)
+        }
+        guard isTaken else {
+            toasts?.showToast(failure)
             return false
         }
         // Clear only the request answered: the stream may already carry the next one.
@@ -1038,7 +1046,7 @@ final class ConversationStore: ObservableObject {
             let instructionId = ai?.selectedInstructionId ?? ""
             let instructionVersion = instruction.map { String($0.version) } ?? ""
 
-            func run(_ index: Int, explicitId: String?, onIdResolved: ((String) -> Void)?) async throws {
+            func run(_ index: Int, explicitId: String?, onIdResolved: ((String) -> Void)?) async throws -> Bool {
                 try await runStream(
                     session: session, token: token, config: prep.aiConfigs[index], blockId: id,
                     placeholderMessageId: initialMessages[index].messageId,
@@ -1056,39 +1064,38 @@ final class ConversationStore: ObservableObject {
                 repliedId = currentId
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     for index in prep.aiConfigs.indices {
-                        group.addTask { try await run(index, explicitId: currentId, onIdResolved: nil) }
+                        group.addTask { _ = try await run(index, explicitId: currentId, onIdResolved: nil) }
                     }
                     try await group.waitForAll()
                 }
             } else {
                 // New conversation: try each vendor as the "starter" until one yields a
                 // conversation id. A failed starter marks only its own message as errored
-                // and the next vendor takes over, so the rest still run.
+                // and the next vendor takes over, so the rest still run. Not when nobody knows
+                // whether the server took its turn: another starter could open a second chat.
+                enum Start { case opened(String), refused, unsure }
+                var isUnsure = false
                 var pending: [Task<Void, Error>] = []
                 var starterIndex = 0
                 var establishedId: String?
 
                 while starterIndex < prep.aiConfigs.count, establishedId == nil {
                     let index = starterIndex
-                    let outcome = AsyncStream<String?> { continuation in
+                    let starts = AsyncStream<Start> { continuation in
                         let task = Task {
-                            do {
-                                try await run(index, explicitId: nil) { continuation.yield($0) }
-                                continuation.yield(nil)
-                                continuation.finish()
-                            } catch {
-                                continuation.yield(nil)
-                                continuation.finish()
-                                throw error
-                            }
+                            defer { continuation.finish() }
+                            let isLost = try await run(index, explicitId: nil) { continuation.yield(.opened($0)) }
+                            continuation.yield(isLost ? .unsure : .refused)
                         }
                         pending.append(task)
                     }
-                    for await value in outcome {
-                        if let value, !value.isEmpty { establishedId = value }
+                    for await start in starts {
+                        if case .opened(let newId) = start { establishedId = newId }
+                        if case .unsure = start { isUnsure = true }
                         break
                     }
                     if establishedId == nil {
+                        if isUnsure { break }
                         // Stopped before the server answered: the stopped request may already
                         // have opened the conversation, so another starter would open a second one.
                         if stopRequested.contains("\(id)-\(prep.aiConfigs[index].aiVendor.rawValue)") { break }
@@ -1097,12 +1104,17 @@ final class ConversationStore: ObservableObject {
                 }
 
                 if establishedId == nil, starterIndex + 1 < prep.aiConfigs.count {
-                    // Vendors that never launched: the turn was stopped.
+                    // Vendors that never launched: the turn was stopped, or may be in a chat already.
                     let unlaunched = Set(prep.aiConfigs[(starterIndex + 1)...].map(\.aiVendor.rawValue))
                     settle { block in
                         for index in block.responseMessages.indices
                         where block.responseMessages[index].isLoading && unlaunched.contains(block.responseMessages[index].aiVendor.rawValue) {
-                            Self.markStopped(&block.responseMessages[index])
+                            if isUnsure {
+                                block.responseMessages[index].isLoading = false
+                                block.responseMessages[index].error = L("errors.answerLost")
+                            } else {
+                                Self.markStopped(&block.responseMessages[index])
+                            }
                         }
                     }
                 }
@@ -1127,7 +1139,7 @@ final class ConversationStore: ObservableObject {
                         // Small delay to let the initial write settle on the backend.
                         try? await Task.sleep(nanoseconds: 200_000_000)
                         for index in (starterIndex + 1)..<prep.aiConfigs.count {
-                            pending.append(Task { try await run(index, explicitId: newId, onIdResolved: nil) })
+                            pending.append(Task { _ = try await run(index, explicitId: newId, onIdResolved: nil) })
                         }
                     }
                 }
@@ -1199,6 +1211,7 @@ final class ConversationStore: ObservableObject {
         message.usageByModel = metrics.usageByModel
     }
 
+    /// Streams one vendor's reply into its message. Returns whether nobody knows if the server took the turn.
     private func runStream(
         session: UUID,
         token: String,
@@ -1214,7 +1227,7 @@ final class ConversationStore: ObservableObject {
         explicitConversationId: String?,
         turnResponseCount: Int? = nil,
         onIdResolved: ((String) -> Void)?
-    ) async throws {
+    ) async throws -> Bool {
         let key = "\(blockId)-\(config.aiVendor.rawValue)"
         let generationId = generationIds[key]
         let cursor = ReplyCursor()
@@ -1341,13 +1354,13 @@ final class ConversationStore: ObservableObject {
         } catch is CancellationError {
             // User stopped this vendor — keep whatever streamed, no error. The stop
             // reason keeps the card on screen even when nothing streamed yet.
-            guard streamSession == session else { return }
+            guard streamSession == session else { return false }
             finish(error: nil, stopReason: StopReasonNote.cancelled)
-            return
+            return false
         } catch let error as URLError where error.code == .cancelled {
-            guard streamSession == session else { return }
+            guard streamSession == session else { return false }
             finish(error: nil, stopReason: StopReasonNote.cancelled)
-            return
+            return false
         } catch Auth0Service.AuthError.loginRequired {
             throw Auth0Service.AuthError.loginRequired
         } catch where cursor.runId != nil && !(error is StreamGenerationError) {
@@ -1362,15 +1375,15 @@ final class ConversationStore: ObservableObject {
             do {
                 try await resume.value
             } catch is CancellationError {
-                guard streamSession == session else { return }
+                guard streamSession == session else { return false }
                 finish(error: nil, stopReason: StopReasonNote.cancelled)
-                return
+                return false
             } catch {
                 AppObservability.capture(error, context: ["where": "replyRecoveryFailed"])
                 finish(error: (error as? StreamGenerationError)?.message ?? L("errors.ai.generateTextStreamFailed"))
-                return
+                return false
             }
-            guard streamSession == session else { return }
+            guard streamSession == session else { return false }
             if !cursor.active, let saved = await fetchPersistedResponse(token: token, conversationId: targetConversation, messageId: currentMessageId) {
                 replyText.text = saved.text
                 update { message in
@@ -1404,12 +1417,12 @@ final class ConversationStore: ObservableObject {
                     // text is whatever was salvaged, so still flag it. Anything else (a
                     // dropped connection while the run kept going) recovered a real answer.
                     finish(error: (error as? StreamGenerationError)?.message)
-                    return
+                    return false
                 }
             }
             let reason = (error as? StreamGenerationError)?.message ?? (error is StreamTruncatedError ? L("errors.ai.generateTextStreamFailed") : error.localizedDescription)
             finish(error: reason)
-            return
+            return error.isAnswerLost
         }
 
         replyText.flush(everywhere: true)
@@ -1425,6 +1438,7 @@ final class ConversationStore: ObservableObject {
             update { apply(metrics, to: &$0) }
         }
         update { $0.isLoading = false }
+        return false
     }
 
     /// The activity log to show once a reply's saved copy is in: the saved log is the whole

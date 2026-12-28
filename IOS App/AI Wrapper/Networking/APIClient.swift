@@ -9,16 +9,22 @@ enum HttpMethod: String {
 }
 
 struct APIError: Error, LocalizedError {
+    static let answerLostCode = "ANSWER_LOST"
+    /// The status of a call that got no answer.
+    static let noAnswer = 0
+
     let status: Int
     let message: String
     /// The error response's body, for callers that read a machine-readable code from it.
     var body: Data? = nil
 
     var errorDescription: String? { message }
+    /// The server message code that the body names.
+    var code: String? { body.flatMap(ServerMessage.init(body:))?.code }
     /// The session is over: a 401, or a 403 whose body names no server message code. A 403 that
     /// does is the server refusing this one request (a conversation the person can't write to).
     var isAuthError: Bool {
-        status == 401 || (status == 403 && (body.flatMap(ServerMessage.init(body:))?.code ?? "").isEmpty)
+        status == 401 || (status == 403 && (code ?? "").isEmpty)
     }
 
     /// `response.statusText`. Credential saves show this, never the response body.
@@ -27,18 +33,28 @@ struct APIError: Error, LocalizedError {
     }
 }
 
-/// Mirrors genai-react-app/src/utils/apiUtils.ts (fetchWithRetry) — exponential
-/// backoff on 429/5xx and network errors.
+/// Mirrors genai-react-app/src/utils/apiUtils.ts (fetchWithRetry): exponential
+/// backoff on 429/5xx and network errors, for the calls that RepeatRule lets through.
 enum APIClient {
     static let defaultRetries = 3
-    static let defaultBackoff: TimeInterval = 1.0
     static let retryOnStatuses: Set<Int> = [429, 500, 502, 503, 504]
     static let browserFetchTimeout: TimeInterval = 300
 
     /// API responses hold account data, and the app caches what it needs in `CacheStore`, which
     /// logout clears. URLSession's own cache would keep a second copy on disk, and a response
     /// finishing during logout could land there after the wipe.
-    static let session: URLSession = {
+    static var session: URLSession { transport.session }
+
+    /// What requests go out through. A test gives a call one of its own, which the tasks started in it keep.
+    struct Transport {
+        var session: URLSession
+        var backoff: TimeInterval = 1
+        var isOnline: @MainActor () -> Bool = { ReconnectGate.shared.isOnline }
+    }
+
+    @TaskLocal static var transport = Transport(session: ownSession)
+
+    private static let ownSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -49,12 +65,14 @@ enum APIClient {
         return URLSession(configuration: configuration)
     }()
 
+    /// `safeToRepeat` names a change's entry on the list of those that may be sent again after any failure.
     static func request(
         _ url: URL,
         method: HttpMethod = .get,
         token: String? = nil,
         body: (some Encodable)? = Optional<Int>.none,
-        retries: Int = defaultRetries
+        retries: Int = defaultRetries,
+        safeToRepeat: RepeatRule.SafeChange? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.httpMethod = method.rawValue
@@ -69,8 +87,10 @@ enum APIClient {
             request.httpBody = try JSONEncoder().encode(body)
         }
 
+        let mayRepeat = method == .get || safeToRepeat != nil
         var attempt = 0
         while true {
+            let wasOnline = transport.isOnline()
             do {
                 let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse else {
@@ -79,9 +99,12 @@ enum APIClient {
                 if (200..<300).contains(http.statusCode) {
                     return (data, http)
                 }
+                let refusal = ServerMessage(body: data)
+                let outcome = RepeatRule.outcome(status: http.statusCode, code: refusal?.code)
+                if !mayRepeat, outcome == .unknown { throw answerLost(status: http.statusCode) }
                 // A FREE cap or no provider for the plan: a retry within seconds can't change it.
-                if retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(ServerMessage(body: data)) {
-                    try await Task.sleep(nanoseconds: UInt64(defaultBackoff * pow(2, Double(attempt)) * 1_000_000_000))
+                if mayRepeat || outcome == .nothingDone, retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(refusal) {
+                    try await Task.sleep(nanoseconds: UInt64(transport.backoff * pow(2, Double(attempt)) * 1_000_000_000))
                     attempt += 1
                     continue
                 }
@@ -93,14 +116,30 @@ enum APIClient {
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
             } catch {
+                guard mayRepeat || neverLeft(wasOnline: wasOnline) else { throw answerLost() }
                 if attempt < retries {
-                    try await Task.sleep(nanoseconds: UInt64(defaultBackoff * pow(2, Double(attempt)) * 1_000_000_000))
+                    try await Task.sleep(nanoseconds: UInt64(transport.backoff * pow(2, Double(attempt)) * 1_000_000_000))
                     attempt += 1
                     continue
                 }
                 throw error
             }
         }
+    }
+
+    /// Whether a call that got no answer can't have reached the server: the device had no network before it, nor has it now.
+    static func neverLeft(wasOnline: Bool) -> Bool { !wasOnline && !transport.isOnline() }
+
+    /// The error of a change that nobody knows the outcome of: no answer came, or one that doesn't tell. Has what the app
+    /// shows asked for again, once the server can be reached.
+    static func answerLost(status: Int = APIError.noAnswer) -> APIError {
+        Task {
+            await ReconnectGate.shared.waitUntilOpen()
+            NotificationCenter.default.post(name: .changeUnconfirmed, object: nil)
+        }
+        let text = L("errors.answerLost")
+        let body = try? JSONEncoder().encode(["code": APIError.answerLostCode, "error": text])
+        return APIError(status: status, message: text, body: body)
     }
 
     /// A failed response: the server's message for a person, or the status. The body is kept for
@@ -115,9 +154,10 @@ enum APIClient {
         method: HttpMethod = .get,
         token: String? = nil,
         body: (some Encodable)? = Optional<Int>.none,
+        safeToRepeat: RepeatRule.SafeChange? = nil,
         as type: T.Type
     ) async throws -> T {
-        let (data, _) = try await request(url, method: method, token: token, body: body)
+        let (data, _) = try await request(url, method: method, token: token, body: body, safeToRepeat: safeToRepeat)
         return try JSONDecoder().decode(T.self, from: data)
     }
 }

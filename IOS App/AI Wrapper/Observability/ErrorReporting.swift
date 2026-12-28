@@ -84,7 +84,7 @@ enum AppObservability {
     static func reportable(_ error: Error) -> Error {
         switch error {
         case let failure as APIError:
-            return ReportedFailure(kind: "APIError", status: failure.status, code: failure.body.flatMap(ServerMessage.init(body:))?.code)
+            return ReportedFailure(kind: "APIError", status: failure.status, code: failure.code)
         case let failure as StreamGenerationError:
             return ReportedFailure(kind: "StreamGenerationError", code: failure.serverMessage?.code)
         case let failure as ReplyRecoveryFailed:

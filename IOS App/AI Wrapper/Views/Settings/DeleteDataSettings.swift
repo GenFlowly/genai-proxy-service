@@ -248,7 +248,7 @@ private func runDelete(
         toasts.showToast(message)
     } catch {
         AppObservability.capture(error, context: ["where": "settingsDelete"])
-        errorText.wrappedValue = failure
+        errorText.wrappedValue = error.changeFailure(failure)
     }
 }
 
@@ -422,7 +422,7 @@ struct DeleteAccountDialog: View {
             busy = false
         } catch {
             AppObservability.capture(error, context: ["where": "deleteAccount"])
-            self.error = L("settingsPage.profileSettings.deleteData.accountError")
+            self.error = error.changeFailure(L("settingsPage.profileSettings.deleteData.accountError"))
             busy = false
         }
     }

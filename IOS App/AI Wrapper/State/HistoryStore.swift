@@ -88,6 +88,12 @@ final class HistoryStore: ObservableObject {
         ensureExpandedProjectsLoaded(activeId: nil)
     }
 
+    /// Asks again for every list shown, the members of the opened projects too.
+    func reload() async {
+        await load()
+        for projectId in loadedProjects { await fetchProjectConversations(projectId) }
+    }
+
     /// Everything held for the account, at logout.
     func clear() {
         attachedCustomerId = nil
@@ -331,7 +337,7 @@ final class HistoryStore: ObservableObject {
             toasts?.showToast(L("conversation.conversationHistory.projectCreated"))
             return true
         } catch {
-            toasts?.showToast(L("conversation.conversationHistory.createProjectFailed"))
+            toasts?.showToast(error.changeFailure(L("conversation.conversationHistory.createProjectFailed")))
             return false
         }
     }

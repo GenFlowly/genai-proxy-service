@@ -54,6 +54,7 @@ struct AI_WrapperApp: App {
                 .environment(\.openURL, OpenURLAction { url in ContentLinks.sanitized(url).map { .systemAction($0) } ?? .discarded })
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
+                .onReceive(NotificationCenter.default.publisher(for: .changeUnconfirmed)) { _ in Task { await reloadLists() } }
                 .onAppear {
                     AppObservability.start()
                     conversation.configure(auth: auth, ai: ai, toasts: toasts, history: history)
@@ -348,6 +349,18 @@ struct AI_WrapperApp: App {
                     }
                 }
         }
+    }
+
+    /// The lists as the server has them now.
+    private func reloadLists() async {
+        guard auth.isAuthenticated else { return }
+        async let chats: Void = history.reload()
+        async let memory: Void = memories.load()
+        async let instructions: Void = auth.refreshInstructions(force: true)
+        async let parts: Void = auth.refreshParts(force: true)
+        _ = await (chats, memory, instructions, parts)
+        guard let token = try? await auth.getAccessTokenSilently() else { return }
+        await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"], force: true)
     }
 
     #if DEBUG

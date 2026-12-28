@@ -62,7 +62,7 @@ Notes:
 
 - `Config/` — endpoints + Auth0 config (mirrors `src/config/`)
 - `Auth/` — PKCE login, Keychain token storage (mirrors `Auth0Provider`/`AuthContext`)
-- `Networking/`, `Services/`, `Models/` — API client with retry, one service per web service, Codable models (mirrors `src/services` + `src/models`)
+- `Networking/`, `Services/`, `Models/` — API client (`RepeatRule` says which failed calls are sent again), one service per web service, Codable models (mirrors `src/services` + `src/models`)
 - `State/` — `AuthStore`, `AIStore`, `ConversationStore`, `AppRouter`, `ToastCenter` (mirrors the React contexts + router)
 - `Views/` — SwiftUI pages matching the web pages (Chat, History, Memory, Agents, Instructions, Settings) with the web's mobile layout
 - `Theme/` — color palette from `src/styles/themes.scss`; icons in `Assets.xcassets` are copied from `src/assets/icons`

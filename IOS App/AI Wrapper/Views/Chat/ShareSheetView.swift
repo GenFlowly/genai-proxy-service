@@ -314,7 +314,7 @@ struct ShareModal: View {
                 toasts.showToast(L("conversation.conversationHeader.shareSettingsUpdated"))
             }
         } catch {
-            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? L("conversation.conversationHeader.shareSettingsUpdateFailed"))
+            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? error.changeFailure(L("conversation.conversationHeader.shareSettingsUpdateFailed")))
         }
         onClose()
     }

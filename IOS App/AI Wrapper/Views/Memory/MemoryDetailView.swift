@@ -614,7 +614,7 @@ struct NewMemoryView: View {
             router.memoryScope = projectId.map { .project($0) } ?? .profile(kind)
             router.navigate(.memoryDetail(memory.memoryId))
         } catch {
-            toasts.showToast(L("memoryPage.newMemory.failed"))
+            toasts.showToast(error.changeFailure(L("memoryPage.newMemory.failed")))
         }
     }
 }

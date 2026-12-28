@@ -514,7 +514,7 @@ struct InstructionDetailView: View {
             auth.removeInstruction(currentId)
             router.navigate(.instructions)
         } catch {
-            toasts.showToast(L("instructionsPage.sheet.deleteFailed"))
+            toasts.showToast(error.changeFailure(L("instructionsPage.sheet.deleteFailed")))
         }
     }
 }
