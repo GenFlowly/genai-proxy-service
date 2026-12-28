@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useLocation, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 import {
     ConversationWidget,
     ConversationWidgetProvider,
@@ -29,7 +29,9 @@ import ConversationNote from './ConversationNote'
 import { memoryPath, memoryInferencePath } from '../../../../pages/MemoryPage/memoryPaths'
 import { serverMessageText } from '../../../../utils/serverMessage'
 import { useSpace } from '../../../../hooks/useSpace'
-import { citedConversationRoute, revealMessageIdOf } from './citedConversation'
+import { citedConversationRoute } from './citedConversation'
+import { useCitedReply } from './useCitedReply'
+import OlderTurns from './OlderTurns'
 
 /**
  * Adapter between the app's contexts/services and the shared
@@ -88,8 +90,7 @@ export default function ConversationListWidget() {
         const route = citedConversationRoute(source, space)
         if (route) navigate(route.path, { state: route.state })
     }, [navigate, space])
-    const location = useLocation()
-    const revealMessageId = revealMessageIdOf(location.state)
+    const revealMessageId = useCitedReply()
     const conversationWithReveal = useMemo(
         () => ({ ...conversation, revealMessageId }),
         [conversation, revealMessageId]
@@ -101,7 +102,8 @@ export default function ConversationListWidget() {
     }), [canCompose])
 
     // A paused run's request takes the composer's place. The owner and editors
-    // answer it; a viewer reads who it waits for (the person who asked).
+    // answer it; a viewer reads who it waits for: the person who asked in that
+    // turn, else the first one named in the loaded turns.
     // A turn answered by more than one model names the model each request is for.
     const asker = conversation.conversationBlockList.find(b => b.sender)?.sender?.name ?? undefined
     const blocks = conversation.conversationBlockList
@@ -115,7 +117,7 @@ export default function ConversationListWidget() {
                 messageId,
                 request: runRequestOf(payload),
                 canAnswer: canCompose,
-                answererName: asker,
+                answererName: block?.sender?.name ?? asker,
                 source: vendor ? getVendorDisplayName(vendor) : undefined,
             }
         }),
@@ -204,6 +206,7 @@ export default function ConversationListWidget() {
         <>
             {noteOnly ? codeAgentNote : (
                 <ConversationWidgetProvider value={value}>
+                    <OlderTurns revealMessageId={revealMessageId} />
                     <ConversationWidget />
                     <NewChatProjectHint />
                     {codeAgentNote}

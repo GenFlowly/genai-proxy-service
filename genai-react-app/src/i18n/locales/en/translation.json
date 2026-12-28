@@ -420,6 +420,10 @@
             "title": "Couldn't open this chat",
             "retry": "Try again"
         },
+        "olderTurns": {
+            "loading": "Loading earlier messages",
+            "failed": "Couldn't load earlier messages."
+        },
         "instructionPicker": {
             "error": "Failed to load instructions. Please try again.",
             "loading": "Loading…",
