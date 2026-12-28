@@ -44,10 +44,11 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     folderExists: (folder) => folder === '/Users/someone/site',
     agentData: {} as SettingsBridgeDeps['agentData'],
     updates: { state: AVAILABLE, action: jest.fn(async () => undefined) },
-    identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
+    identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: { run: jest.fn(async () => ({ keysRemoved: 0 })) } },
     sync: {
       status: jest.fn(() => SYNC_STATUS),
       syncNow: jest.fn(async () => ({ ...SYNC_STATUS, pendingCount: 0 })),
+      offerAttach: jest.fn(async () => undefined),
       attachLocalData: jest.fn(async () => ({ rows: 3 })),
       dismissAttachOffer: jest.fn(),
       removeAccountData: jest.fn(async (id: string) => {
@@ -414,7 +415,7 @@ describe("the main window's page", () => {
 
   it('a sign-out answers what keys left this Mac, for the page to say so (UA-636)', async () => {
     const signOut = jest.fn(async () => ({ keysRemoved: 3 }));
-    const t = setup({ identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut } });
+    const t = setup({ identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: { run: signOut } } });
     try {
       expect(await t.bridge.signOut()).toEqual({ keysRemoved: 3 });
       expect(signOut).toHaveBeenCalled();
@@ -443,8 +444,8 @@ describe('the identity (bridge v3)', () => {
       await bridge.signIn();
       await bridge.signOut();
       expect(deps.identity.signIn).toHaveBeenCalledTimes(1);
-      expect(deps.identity.signOut).toHaveBeenCalledTimes(1);
-      expect(log.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining(['sign-in asked', 'sign-out asked']));
+      expect(deps.identity.signOut.run).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining(['sign-in asked']));
     } finally {
       cleanup();
     }

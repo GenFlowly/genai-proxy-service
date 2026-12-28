@@ -343,6 +343,30 @@ describe('customerToolsService API calls', () => {
             await expect(open(body.sealed, privateKey)).resolves.toEqual({ api_key: SECRET });
         });
 
+        test('the addresses the key is for go with it, as the cloud lists them; its connector is for the Mac app alone (UA-810)', async () => {
+            const { sealingKey } = await keyPair();
+            ok({ ...sealingKey, takesAddresses: true });
+            ok(stored);
+
+            await storeToolCredentials(token, {
+                ...payload, addresses: ['https://MCP.example.com/mcp', 'https://mcp.example.com', 'http://nas.local/mcp'], connectorId: 'example',
+            }, 'cust-1');
+
+            expect(Object.keys(postedBody()).sort()).toEqual(['addresses', 'authType', 'sealed', 'settings', 'toolType']);
+            // One that is none stays as it is: the cloud refuses the key and names it
+            expect(postedBody().addresses).toEqual(['https://mcp.example.com', 'http://nas.local/mcp']);
+        });
+
+        test('a cloud that takes no addresses is sent none', async () => {
+            const { sealingKey } = await keyPair();
+            ok(sealingKey);
+            ok(stored);
+
+            await storeToolCredentials(token, { ...payload, addresses: ['https://mcp.example.com/mcp'], connectorId: 'example' }, 'cust-1');
+
+            expect(Object.keys(postedBody()).sort()).toEqual(['authType', 'sealed', 'settings', 'toolType']);
+        });
+
         test('asks for the sealing key once per page load', async () => {
             const { sealingKey } = await keyPair();
             ok(sealingKey);
@@ -372,9 +396,20 @@ describe('customerToolsService API calls', () => {
             ok({ local: true });
             ok(stored);
 
-            await storeToolCredentials(token, payload, 'local');
+            const typedFor = { ...payload, addresses: ['https://mcp.example.com/mcp'] };
+            await storeToolCredentials(token, typedFor, 'local');
 
-            expect(postedBody()).toEqual(payload);
+            // With what the Mac app goes by to send the key nowhere else (UA-663)
+            expect(postedBody()).toEqual(typedFor);
+        });
+
+        test('for a new key of a connector the Mac app settles the addresses itself', async () => {
+            ok({ local: true });
+            ok(stored);
+
+            await storeToolCredentials(token, { ...payload, addresses: ['https://mcp.example.com'], connectorId: 'example' }, 'local');
+
+            expect(postedBody()).toEqual({ ...payload, connectorId: 'example' });
         });
 
         test('a cloud without the sealing key route gets nothing, never the plain map', async () => {

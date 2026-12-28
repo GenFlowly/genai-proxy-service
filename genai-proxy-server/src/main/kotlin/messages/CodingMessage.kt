@@ -30,6 +30,7 @@ enum class CodingMessage(
     CODING_MCP_TOOL_NOT_FOUND("The connector '{connector}' has no tool '{tool}'."),
     CODING_MCP_CONNECTOR_NOT_ACTIVE("The connector '{connector}' isn't turned on. Test it and turn it on in Settings → Connectors → Tools."),
     CODING_MCP_NOT_CONNECTED("The connector '{connector}' has no key saved. Add it in Settings → Connectors."),
+    CODING_MCP_KEY_NOT_FOR_ADDRESS("The address of the connector '{connector}' is {address}, and its key isn't for that address. If the address is right, type the key again in Settings → Connectors."),
     CODING_MCP_TIMEOUT("The connector '{connector}' didn't answer within {seconds} seconds."),
     CODING_MCP_UNREACHABLE("Couldn't reach the connector '{connector}'. Try again."),
     CODING_MCP_SERVERS_ALREADY_SAVED("This coding job's MCP servers come from its saved coding preference. Change them in Settings → Mac app → Coding permissions."),

@@ -113,6 +113,16 @@ describe('https only', () => {
   });
 });
 
+describe('the server a spec names', () => {
+  it('no path can make it another one: only what starts with a slash is imported', async () => {
+    const op = (operationId: string) => ({ get: { operationId, summary: 'Get the items of the list.' } });
+    const spec = { openapi: '3.0.0', info: { title: 'Items' }, servers: [{ url: 'https://api.example.com' }], paths: { '/ok': op('ok'), '.evil.example/a': op('suffix'), '@evil.example/b': op('userinfo'), ':8443/c': op('port'), '': op('none') } };
+    const reply = await previewSpec('https://specs.example.com/spec.json', { fetch: async () => new Response(JSON.stringify(spec)), lookup: publicDns });
+    expect(reply.operations.map((o) => (o.request as { url: string }).url)).toEqual(['https://api.example.com/ok']);
+    expect(reply.skipped.map((s) => s.reason)).toEqual(Array(4).fill("the path does not start with '/'"));
+  });
+});
+
 describe('size caps', () => {
   it('stops reading a spec past 4 MiB, and lets the server go', async () => {
     const { stream, state } = endless(new Uint8Array(64 * 1024).fill(0x20));

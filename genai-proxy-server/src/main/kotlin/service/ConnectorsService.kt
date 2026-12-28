@@ -79,22 +79,30 @@ class ConnectorsService(
     private val localServers: LocalMcpServerService? = null,
     private val codingPreferences: CodingPreferenceRepository? = null,
     private val credentials: CustomerCredentialsService? = null,
+    private val keyAddresses: ConnectorKeyAddresses? = null,
 ) {
 
     // ── Listing: connectors derived from the rows that already exist ──────────
 
     suspend fun listConnectors(customerId: String): ListConnectorsResponse {
         val local = localServers?.list(customerId).orEmpty().map { localConnector(it) }
-        val keys = storedKeys(customerId)
-        val remote = deriveConnectors(customerToolsRepository.listCustomerTools(customerId))
-            .map { it.copy(cloud = it.credentialRef.isBlank() || it.credentialRef in keys) }
+        val rows = customerToolsRepository.listCustomerTools(customerId)
+        val hasKey = connectorKeys(customerId)
+        val remote = deriveConnectors(rows).map { connector ->
+            val its = rowsOf(rows, connector)
+            connector.copy(
+                cloud = hasKey(connector.credentialRef, its),
+                addresses = its.mapNotNull(ConnectorKeyAddresses::addressOf).distinct().sorted(),
+            )
+        }
         return ListConnectorsResponse(connectors = (remote + local).sortedWith(compareBy({ it.label.lowercase() }, { it.id })))
     }
 
-    /** The credential refs the customer stored a key under, sealed or not; never the keys. */
-    private suspend fun storedKeys(customerId: String): Set<String> =
-        credentials?.listToolCredentialStatuses(customerId)?.toolCredentialStatuses.orEmpty()
-            .filter { it.connected }.map { it.toolType }.toSet()
+    /** Whether a connector has the key it needs: none is needed, or one is stored that goes to the address of each of its rows. */
+    private suspend fun connectorKeys(customerId: String): (String, List<CustomerTool>) -> Boolean {
+        val goesTo = keyAddresses?.goesTo(customerId) ?: { _, _ -> false }
+        return { ref, rows -> ref.isBlank() || rows.all { goesTo(ref, ConnectorKeyAddresses.addressOf(it)) } }
+    }
 
     // ── OpenAPI: preview (writes nothing) then import ─────────────────────────
 
@@ -151,8 +159,11 @@ class ConnectorsService(
         request: ImportOpenApiConnectorRequest,
     ): ImportConnectorResponse {
         val specUrl = request.specUrl.trim()
-        val drafts = openApiDrafts(specUrl, request.credentialRef.trim(), request.operations)
+        val drafts = openApiDrafts(
+            specUrl, request.credentialRef.trim(), request.operations, stored = customerToolsRepository.listCustomerTools(customerId),
+        )
 
+        keyAddresses?.settle(customerId, request.credentialRef.trim())
         val saved = drafts.map { draft -> persist(customerId, draft) }
         logger.info { "Imported ${saved.size} draft tools from $specUrl for customer $customerId" }
 
@@ -164,10 +175,14 @@ class ConnectorsService(
 
     /**
      * The ticked operations as validated drafts, all or nothing: every one goes through
-     * [CustomerToolValidator], and when any fails none is returned and the message names each.
+     * [CustomerToolValidator] and [KeyPlaces], and when any fails none is returned and the message
+     * names each. [stored] are the rows an operation may be unchanged from.
      */
-    private fun openApiDrafts(specUrl: String, credentialRef: String, operations: List<ConnectorOperation>): List<UpsertCustomerToolRequest> {
+    private fun openApiDrafts(
+        specUrl: String, credentialRef: String, operations: List<ConnectorOperation>, stored: List<CustomerTool>,
+    ): List<UpsertCustomerToolRequest> {
         requireInput(specUrl.isNotBlank(), ConnectorMessage.CONNECTOR_IMPORT_SPEC_URL_MISSING)
+        ConnectorKeyAddresses.requireOwnName(credentialRef)
         requireInput(operations.isNotEmpty(), ConnectorMessage.CONNECTOR_IMPORT_NOTHING_SELECTED)
         requireInput(
             operations.size <= MAX_IMPORTED_OPERATIONS,
@@ -193,6 +208,7 @@ class ConnectorsService(
         val failures = drafts.mapNotNull { (operation, draft) ->
             try {
                 CustomerToolValidator.validate(draft)
+                KeyPlaces.require(draft, stored.firstOrNull { it.name == draft.name })
                 null
             } catch (e: IllegalArgumentException) {
                 operation.label() to (e.message ?: "The generated tool definition is not valid.")
@@ -223,6 +239,8 @@ class ConnectorsService(
         val serverUrl = request.serverUrl.trim()
         requireInput(serverUrl.isNotBlank(), ConnectorMessage.CONNECTOR_MCP_URL_MISSING)
         requireNoCredentialValues(request.headers)
+        request.headers.forEach { (name, value) -> CustomerToolValidator.validateHeaderShape(name, value) }
+        ConnectorKeyAddresses.requireOwnName(request.credentialRef)
 
         val payload = wireJson.encodeToString(
             McpDiscoverPayload(
@@ -284,6 +302,7 @@ class ConnectorsService(
         )
         CustomerToolValidator.validate(draft)
 
+        keyAddresses?.settle(customerId, draft.credentialRef)
         val saved = persist(customerId, draft, label = shortLabel(request.label))
         logger.info {
             "Connected MCP server $serverUrl as '${saved.name}' with ${request.tools.size} approved tools " +
@@ -448,6 +467,7 @@ class ConnectorsService(
         CustomerToolValidator.validate(draft)
         val existing = customerToolsRepository.getCustomerTool(customerId, name)
         if (existing == null || wins(updatedAt, existing.updatedAt)) {
+            keyAddresses?.settle(customerId, draft.credentialRef)
             syncedRow(draft, existing, shortLabel(label), updatedAt)?.let { customerToolsRepository.saveCustomerTool(customerId, it, updatedAt = updatedAt) }
         }
         return name
@@ -469,13 +489,14 @@ class ConnectorsService(
         updatedAt: String,
     ): String {
         val url = specUrl.trim()
-        val drafts = openApiDrafts(url, credentialRef.trim(), operations)
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val group = rows.filter { it.isSpecGenerated() && it.originRef.trim() == url }
+        val drafts = openApiDrafts(url, credentialRef.trim(), operations, stored = group)
         val serverId = slugFor(url)
         if (group.isNotEmpty() && !wins(updatedAt, lastChange(group))) return serverId
         val others = (rows - group.toSet()).map { it.name }.toSet()
         drafts.firstOrNull { it.name in others }?.let { invalidInput(SyncMessage.SYNC_TOOL_NAME_TAKEN, "id" to id, "name" to it.name) }
+        keyAddresses?.settle(customerId, credentialRef.trim())
         val changed = drafts.mapNotNull { draft -> syncedRow(draft, group.firstOrNull { it.name == draft.name }, "", updatedAt) }
         val removed = group.map { it.name } - drafts.map { it.name }.toSet()
         if (changed.isNotEmpty() || removed.isNotEmpty()) customerToolsRepository.replaceCustomerTools(customerId, changed, removed, updatedAt)
@@ -488,7 +509,7 @@ class ConnectorsService(
      */
     suspend fun synced(customerId: String): List<JsonObject> {
         val rows = customerToolsRepository.listCustomerTools(customerId)
-        val keys = storedKeys(customerId)
+        val hasKey = connectorKeys(customerId)
         val mcp = rows.filter { it.isMcp() }.map { row ->
             val connector = mcpConnector(row)
             buildJsonObject {
@@ -500,7 +521,7 @@ class ConnectorsService(
                 put("headers", (parsed(row.request) as? JsonObject)?.get("headers") as? JsonObject ?: JsonObject(emptyMap()))
                 put("tools", parsed(row.discoveredTools) as? JsonArray ?: JsonArray(emptyList()))
                 put("updatedAt", row.updatedAt ?: row.createdAt)
-                put("cloud", connector.credentialRef.isBlank() || connector.credentialRef in keys)
+                put("cloud", hasKey(connector.credentialRef, listOf(row)))
             }
         }
         val specs = rows.filter { it.isSpecGenerated() }.groupBy { it.originRef.trim() }.map { (ref, group) ->
@@ -521,7 +542,7 @@ class ConnectorsService(
                     }
                 }))
                 put("updatedAt", lastChange(group))
-                put("cloud", connector.credentialRef.isBlank() || connector.credentialRef in keys)
+                put("cloud", hasKey(connector.credentialRef, group))
             }
         }
         return (mcp + specs).sortedBy { (it["id"] as JsonPrimitive).content }

@@ -242,17 +242,27 @@ fun appModule(): Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
             refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
             refusePlaintextVendorKeys = get<AppConfig>().refusePlaintextVendorKeys,
+            requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
+                com.genflowly.service.KeyAddressMigration.Mode.APPLY,
+            keyAddresses = get(),
             accountEmbeddingModel = get(), engineVectors = get(), devices = get(),
         )
     }
     single {
         com.genflowly.service.CustomerToolsService(
-            get(), get(), get(), get<AppConfig>().retrievalServerUrl
+            get(), get(), get(), get<AppConfig>().retrievalServerUrl, keyAddresses = get(),
         )
     }
     single {
         com.genflowly.service.ConnectorsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get(), credentials = get(),
+            keyAddresses = get(),
+        )
+    }
+    single { com.genflowly.service.ConnectorKeyAddresses(get(), get()) }
+    single {
+        com.genflowly.service.KeyAddressMigration(
+            get(), get(), get(), com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration),
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get(), cacheVersionService = get()) }

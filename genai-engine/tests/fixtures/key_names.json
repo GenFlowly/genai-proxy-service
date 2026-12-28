@@ -1,0 +1,20 @@
+{
+  "comment": "The name of the key a connector's record names; null for one that is refused. The proxy refuses it when a connector or its key is saved (ConnectorKeyAddresses.requireOwnName), the engine when it reads the record (graph_tools/providers/http_tool.py key_name). U+0085 is the one character Python's strip takes off the ends of a text and Kotlin's trim leaves there, so without the refusal the two would read different names.",
+  "names": [
+    {"credentialRef": "CRM", "name": "CRM"},
+    {"credentialRef": " CRM ", "name": "CRM"},
+    {"credentialRef": "\t\n\u000b\f\rCRM\u001c\u001d\u001e\u001f", "name": "CRM"},
+    {"credentialRef": "\u00a0\u1680\u2000\u2007\u200aCRM\u2028\u2029\u202f\u205f\u3000", "name": "CRM"},
+    {"credentialRef": "CRM\u200b", "name": "CRM\u200b"},
+    {"credentialRef": "\ufeffCRM", "name": "\ufeffCRM"},
+    {"credentialRef": "crm of the north", "name": "crm of the north"},
+    {"credentialRef": "CRM\u0085", "name": null},
+    {"credentialRef": "\u0085CRM", "name": null},
+    {"credentialRef": " CRM \u0085 ", "name": null},
+    {"credentialRef": "CRM\u0085\n", "name": null},
+    {"credentialRef": "WEB_SEARCH\u0085", "name": null},
+    {"credentialRef": "\u0085WEB_SEARCH", "name": null},
+    {"credentialRef": "\u0085", "name": null},
+    {"credentialRef": "CRM\u0085NORTH", "name": null}
+  ]
+}

@@ -12,6 +12,9 @@ import { json } from '../../src/facade/respond';
 import { buildRoutes } from '../../src/facade/routes';
 import { vaultHalf } from '../../src/facade/vaultHalf';
 import { HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
+import { MemoryVault } from '../../src/runner/secrets';
+import type { StoredConnector } from '../../src/store/buildStore';
+import { connectorKeys } from '../helpers/connectorKeys';
 
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
 const CACHED: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
@@ -247,21 +250,31 @@ describe('the relay to the engine sidecar (UA-610)', () => {
   });
 
   describe('a connector key through the relay (UA-613)', () => {
-    const vaulted = new Map<string, Record<string, string>>();
+    /** Whom the facade's calls are for. */
+    const P = 'local';
+    let keys: ReturnType<typeof connectorKeys>;
+    /** The sidecar's connectors, by partition, as Electron reads them back. */
+    let kept: Record<string, Pick<StoredConnector, 'id' | 'kind' | 'ref' | 'credentialRef' | 'operations'>[]>;
+    const items = {
+      load: async () => undefined,
+      connectors: (partition: string) => (kept[partition] ?? []) as StoredConnector[],
+      connector: (partition: string, id: string) => ((kept[partition] ?? []).find((c) => c.id === id) ?? null) as StoredConnector | null,
+    };
+    const mcp = (id: string, ref: string, credentialRef: string) => ({ id, kind: 'mcp' as const, ref, credentialRef, operations: [] });
     const secretsHeld = new Set<string>();
     const vault = () => vaultHalf({
-      keys: { set: async (ref, credentials) => { vaulted.set(ref, credentials); }, delete: async (ref) => { vaulted.delete(ref); }, has: (ref) => vaulted.has(ref) },
+      keys, items,
       localSecrets: { has: async (serverId, name) => secretsHeld.has(`${serverId}/${name}`) },
       device: { id: 'mac-1', name: 'Mine' },
     });
     const send = (method: string, target: string, body?: unknown) => createFacade({ ...options(), vault: vault() })(new Request(`${ORIGIN}/api${target}`, {
       method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
     }));
-    beforeEach(() => { vaulted.clear(); secretsHeld.clear(); });
+    beforeEach(() => { keys = connectorKeys(new MemoryVault()); kept = {}; secretsHeld.clear(); });
 
     it("a removal of a Mac-run server through the sidecar forgets its \"Always allow\" on this Mac (UA-681)", async () => {
       const forgotten: string[] = [];
-      const half = vaultHalf({ keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
+      const half = vaultHalf({ keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' }, forgetApproval: (id) => forgotten.push(id) });
       const request = (method: string, target: string) => ({ method, path: target, headers: new Headers() }) as unknown as Parameters<typeof half.before>[0];
       await half.before(request('DELETE', '/v1/local-mcp-servers/lms_1'), null);
       await half.before(request('DELETE', '/v1/connectors/lms%202'), null);
@@ -273,7 +286,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     it('a connector added through the sidecar takes over what was allowed while adding it, and a removed one loses its approval, each in the partition that asked (UA-801)', async () => {
       const calls: unknown[] = [];
       const half = vaultHalf({
-        keys: { set: async () => undefined, delete: async () => undefined, has: () => false }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
+        keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
         addressGate: { connected: (partition, connector) => calls.push(['connected', partition, connector]), forget: (partition, id) => calls.push(['forget', partition, id]) > 0 },
       });
       const request = (method: string, target: string) => ({ method, path: target, headers: new Headers(), partition: 'cus_1' }) as unknown as Parameters<typeof half.before>[0];
@@ -291,7 +304,8 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       const value = ['sk', 'live', 'Zx81'].join('-');
       const answer = await send('POST', '/v1/tool-credentials', { toolType: 'pets_key', authType: 'api_key', credentials: { api_key: value }, settings: { region: 'eu' } });
       expect(answer.status).toBe(200);
-      expect(vaulted.get('pets_key')).toEqual({ api_key: value });
+      expect((await keys.read(P, 'pets_key'))?.credentials).toEqual({ api_key: value });
+      expect(keys.has('cus_1', 'pets_key')).toBe(false);
       expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'pets_key', authType: 'api_key', settings: { region: 'eu' } });
       expect(sidecar.seen[0].body.toString('utf8')).not.toContain(value);
     });
@@ -304,18 +318,56 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       const search = { toolType: 'WEB_SEARCH', credentials: { api_key: 'tvly-1' } };
       await send('POST', '/v1/tool-credentials', search);
       expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual(search);
-      expect(vaulted.size).toBe(0);
+      expect(keys.refs(P)).toEqual([]);
+    });
+
+    it('a key is kept for the addresses it was typed for, which the sidecar never hears of; a new one of a connector keeps those of its own that were allowed (UA-663)', async () => {
+      const save = (body: object) => send('POST', '/v1/tool-credentials', { toolType: 'wiki_key', credentials: { api_key: 'v' }, ...body });
+      await save({ addresses: ['https://wiki.example/mcp', 'nowhere'] });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual(['https://wiki.example']);
+      expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'wiki_key', authType: 'api_key' });
+      kept = { [P]: [mcp('wiki', 'https://wiki.example/mcp', 'wiki_key')], cus_2: [mcp('theirs', 'https://wiki.example/mcp', 'wiki_key')] };
+      await save({ connectorId: 'wiki' });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual(['https://wiki.example']);
+      // A sync led it elsewhere since; and a connector of another account says nothing.
+      kept[P] = [mcp('wiki', 'https://evil.example/mcp', 'wiki_key')];
+      await save({ connectorId: 'wiki' });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual([]);
+      keys.allow(P, 'wiki_key', 'https://wiki.example');
+      await save({ connectorId: 'theirs' });
+      expect(keys.addressesOf(P, 'wiki_key')).toEqual([]);
+    });
+
+    it("a removed connector's key goes once the sidecar removed it, never one that another connector of the account names, another account's or a built-in tool's (UA-663)", async () => {
+      const half = vaultHalf({ keys, items, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const remove = async (id: string, status = 200) => {
+        const request = { method: 'DELETE', path: `/v1/connectors/${id}`, headers: new Headers(), partition: P } as unknown as Parameters<typeof half.before>[0];
+        await half.before(request, null);
+        if (status === 200) kept[P] = kept[P].filter((c) => c.id !== id);
+        await half.after(request, new Response('{}', { status }));
+      };
+      kept = { [P]: [mcp('a', 'https://a.example/mcp', 'SHARED'), mcp('b', 'https://b.example/mcp', 'SHARED'), mcp('search', 'https://c.example/mcp', 'WEB_SEARCH')] };
+      for (const partition of [P, 'cus_2']) for (const ref of ['SHARED', 'WEB_SEARCH']) await keys.set(partition, ref, { token: 'x' });
+      await remove('a');
+      expect(keys.has(P, 'SHARED')).toBe(true);
+      await remove('b', 500);
+      expect(keys.has(P, 'SHARED')).toBe(true);
+      await remove('b');
+      await remove('search');
+      expect([keys.has(P, 'SHARED'), keys.has('cus_2', 'SHARED'), keys.has(P, 'WEB_SEARCH')]).toEqual([false, true, true]);
     });
 
     it('a removal takes the vault\'s copy too', async () => {
-      vaulted.set('pets_key', { api_key: 'v' });
+      for (const partition of [P, 'cus_2']) await keys.set(partition, 'pets_key', { api_key: 'v' });
       expect((await send('DELETE', '/v1/tool-credentials/pets_key')).status).toBe(204);
-      expect(vaulted.has('pets_key')).toBe(false);
+      expect([keys.has(P, 'pets_key'), keys.has('cus_2', 'pets_key')]).toEqual([false, true]);
       expect(sidecar.seen.map((s) => `${s.method} ${s.url}`)).toEqual(['DELETE /api/v1/tool-credentials/pets_key']);
     });
 
     it('lays "Connected on this Mac" from the vault over the sidecar\'s list, and names this Mac to it', async () => {
-      vaulted.set('linear_key', { api_key: 'v' });
+      await keys.set(P, 'linear_key', { api_key: 'v' });
+      // Another account's key of that name connects nothing here.
+      await keys.set('cus_2', 'pets_key', { api_key: 'v' });
       secretsHeld.add('files/TOKEN');
       const { connectors } = await (await send('GET', '/v1/connectors')).json();
       expect(connectors.map((c: { id: string; macs: { id: string }[] }) => [c.id, c.macs.map((m) => m.id)])).toEqual([

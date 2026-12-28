@@ -150,6 +150,9 @@ enum class ToolMessage(
         mapOf("credentialPattern" to "{{credential.*}}"),
     ),
     TOOL_HEADER_NAME_NOT_ALLOWED("Header '{header}' can't be set by a tool: the connection or the platform sets it."),
+    TOOL_KEY_PLACE_NOT_ALLOWED(
+        "{placeholder} stands where a key can't go. Put it in a header, or in a query parameter named for a key, such as api_key."
+    ),
     TOOL_HEADER_INVALID("Header '{header}' has a name or value that can't be sent (for example a line break)."),
     TOOL_PLACEHOLDER_INVALID(
         "Placeholder '{placeholder}' is not valid. Placeholders are spelled " +

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Modal, PillButton, SettingsCard, SettingsRow, StatusPill } from '@genflowly/component-library'
 import i18n from '../../../../i18n'
@@ -65,6 +65,8 @@ export function MacAccountSettings(): React.ReactElement {
     const [failed, setFailed] = useState(false)
     const [busy, setBusy] = useState<string | null>(null)
     const [removing, setRemoving] = useState<MacPartition | null>(null)
+    /** How many statuses the Mac app sent; one that came while the page was read is later than the one read. */
+    const statusesSent = useRef(0)
 
     const load = useCallback(async () => {
         if (!identityBridge) {
@@ -73,13 +75,14 @@ export function MacAccountSettings(): React.ReactElement {
         }
         try {
             setFailed(false)
+            const sentBefore = statusesSent.current
             const [who, sync, accounts] = await Promise.all([
                 identityBridge.identity(),
                 bridge ? bridge.syncStatus() : Promise.resolve(null),
                 bridge ? bridge.partitions() : Promise.resolve([]),
             ])
             setIdentity(who)
-            setStatus(sync)
+            if (statusesSent.current === sentBefore) setStatus(sync)
             setPartitions(accounts)
         } catch (error) {
             console.error(error)
@@ -99,7 +102,10 @@ export function MacAccountSettings(): React.ReactElement {
             setIdentity(next)
             void load()
         })
-        const stopStatus = bridge?.onSyncStatus(next => setStatus(next))
+        const stopStatus = bridge?.onSyncStatus(next => {
+            statusesSent.current += 1
+            setStatus(next)
+        })
         return () => {
             stopIdentity()
             stopStatus?.()
@@ -126,7 +132,12 @@ export function MacAccountSettings(): React.ReactElement {
         const result = await mac.signOut()
         if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }))
     })
+    /** The question names the keys that go along, so it is asked here too. */
     const attach = () => run('attach', async mac => {
+        if (mac.offerAttach) {
+            await mac.offerAttach()
+            return
+        }
         await mac.attachLocalData()
         showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }))
     })
@@ -146,7 +157,7 @@ export function MacAccountSettings(): React.ReactElement {
     const cached = identity?.mode === 'cached'
     const offline = !!status && (!status.online || status.phase === 'offline')
     const local = status?.local ?? { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }
-    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0)
+    const localTotal = local.conversations + local.agents + local.jobs + (local.instructions ?? 0) + (local.parts ?? 0) + (local.connectors ?? 0) + (local.vendorKeys ?? 0)
     const size = narrow ? 'lg' : 'md'
     const ready = !loading && !failed
     const knowledge = [

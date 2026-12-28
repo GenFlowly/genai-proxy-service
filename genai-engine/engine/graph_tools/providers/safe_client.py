@@ -37,21 +37,30 @@ module says no to each of them:
       the model's context. Both are capped.
 
   no caller-controlled transport headers
-      Host, Content-Length and the hop-by-hop headers are ours to set.
+      Host, Content-Length, the hop-by-hop headers and those our own services
+      and their host go by are never a tool's to set.
 
 SAFE_CLIENT_DENIED_HOST_SUFFIXES (comma-separated) adds suffixes to the
 refused names; it cannot remove any.
 """
+import base64
+import html
 import ipaddress
+import json
 import logging
 import os
+import re
 import socket
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 from graph_tools.messages import CodedMessage
 
 logger = logging.getLogger(__name__)
+
+# At INFO these write every request's whole URL, and a tool's or a connector's can hold a secret.
+for _name in ("httpx", "httpx2"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 _DENIED_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
     "0.0.0.0/8",
@@ -128,13 +137,29 @@ ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024
 
-# Headers the caller may not set: transport-level concerns we own, plus the
-# hop-by-hop set, which has no meaning end-to-end.
+# Headers no request of a tool or connector carries. Some belong to the connection.
+# By x-service-*, x-engine-* and x-genflowly-* our own services know a call from
+# another one of ours, so none may leave here in a customer's name; the first two are
+# listed one by one, as a provider may have an X-Service-Token. By fly-* the edge in
+# front of our apps picks the machine and names the caller's address.
 _RESERVED_HEADERS = frozenset({
-    "host", "content-length", "transfer-encoding", "connection",
-    "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
-    "trailer", "upgrade", "expect",
+    "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "expect",
+    "proxy-authenticate", "proxy-authorization",
+    "x-service-timestamp", "x-service-nonce", "x-service-scope", "x-service-signature",
+    "x-engine-auth", "x-engine-partition", "x-engine-origin", "x-engine-nonce", "x-engine-time", "x-engine-run-id",
+    "x-engine-key-slot", "x-engine-calls-signed",
 })
+_RESERVED_HEADER_PREFIXES = ("x-genflowly-", "fly-")
+
+# Headers that tell a proxy on the way where a request goes or who sends it, so that
+# they could lead one with a key in it past the address the key is for. Some may be a
+# provider's own (its X-Customer-Id), so a connector saved with one keeps it until
+# every key is held to its addresses (keys.render_headers).
+_ROUTING_HEADERS = frozenset({
+    "cookie", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app", "x-runner-id", "x-identity",
+})
+_ROUTING_HEADER_PREFIXES = ("proxy-", "x-forwarded-", "x-service-", "x-engine-")
+# The proxy refuses both kinds on save (CustomerToolValidator); tests/fixtures/tool_headers.json has the cases.
 
 
 class UnsafeRequestError(CodedMessage, ValueError):
@@ -307,27 +332,127 @@ def pinned_transport(http_module, destination: Destination):
     return transport
 
 
-def redact(text: str, secrets) -> str:
-    """Replace any of `secrets` appearing in `text` with a marker.
+# What JSON writers put as \uXXXX so that a page can hold it: Go and PHP, Gson, .NET.
+_JSON_FOR_A_PAGE = ("&<>", "&<>='", "&<>\"'+")
+# How HTML writers differ from html.escape: Go, PHP, .NET, Handlebars, Mustache.
+_HTML_WRITERS = (
+    {"&quot;": "&#34;", "&#x27;": "&#39;", "+": "&#43;"}, {"&#x27;": "&#039;"}, {"+": "&#x2B;"},
+    {"=": "&#x3D;", "`": "&#x60;"}, {"=": "&#x3D;", "`": "&#x60;", "/": "&#x2F;"},
+)
 
-    Upstream services echo credentials back in error messages more often than
-    you would hope ("invalid token sk-abc..."), and those messages end up in
-    logs. Since the values are in hand at the point of logging, scrub them
-    rather than trusting every upstream to be careful.
+
+def _for_a_page(text: str, characters: str, digits: str) -> str:
+    """`text`, the inside of a JSON string, with `characters` as \\uXXXX too."""
+    for character in characters:
+        text = text.replace('\\"' if character == '"' else character, f"\\u{ord(character):04{digits}}")
+    return text
+
+
+def _spellings(value: str) -> set[str]:
+    """`value` as it is, and as a URL (or one inside another), JSON and HTML write it."""
+    quoted = {quote_plus(value), *(quote(value, safe=safe) for safe in ("", "/", "!'()*", ";,/?:@&=+$#!'()*"))}
+    quoted |= {quote(once, safe="") for once in quoted}
+    quoted |= {re.sub("%[0-9A-F]{2}", lambda escape: escape.group().lower(), form) for form in quoted}
+    escaped = {json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]}
+    escaped |= {_for_a_page(form, characters, digits) for form in escaped for characters in _JSON_FOR_A_PAGE for digits in "xX"}
+    escaped |= {form.replace("/", "\\/") for form in escaped}
+    page = {html.escape(value), html.escape(value, quote=False)}
+    for writer in _HTML_WRITERS:
+        form = html.escape(value)
+        for character, reference in writer.items():
+            form = form.replace(character, reference)
+        page.add(form)
+    return {value, *quoted, *escaped, *page}
+
+
+def _base64_cores(value: str) -> set[str]:
+    """What base64 makes of `value` whatever stands before and after it ("Bearer <value>", "user:<value>"):
+    one text for each place it can start in a group of three bytes, without the characters its
+    neighbours have a part in, in both alphabets."""
+    raw = value.encode("utf-8", "replace")
+    cores = set()
+    for before, skipped in ((0, 0), (1, 2), (2, 3)):
+        encoded = base64.b64encode(b"\0" * before + raw).decode("ascii")
+        shared = (0, 3, 2)[(before + len(raw)) % 3]
+        cores.add(encoded[skipped:len(encoded) - shared])
+    return cores | {core.replace("+", "-").replace("/", "_") for core in cores}
+
+
+def _needles(secrets) -> list[str]:
+    """Every text that would show one of `secrets`, the longest first. A value of several words
+    ("Bearer sk-...") also counts by its long words. Values under 6 characters are left out, as
+    replacing them would take the text apart."""
+    values = {value.strip().rstrip("=") for value in secrets or [] if isinstance(value, str)}
+    values |= {word for value in values for word in value.split() if len(word) >= 16}
+    parts = {part for value in values if len(value) >= 6 for part in (value, *_base64_cores(value))}
+    return sorted({form for part in parts for form in _spellings(part)}, key=len, reverse=True)
+
+
+_MARKER = "[redacted]"
+_NUMBER = re.compile(r"[-+.0-9eE]+")
+
+
+def _without(text: str, needles: list[str], cut_off: bool = False) -> str:
+    for needle in needles:
+        text = text.replace(needle, _MARKER)
+    if cut_off:
+        started = (n for needle in needles for n in range(4, len(needle)) if text.endswith(needle[:n]))
+        text = text[:len(text) - max(started, default=0)]
+    return text
+
+
+def redact(text: str, secrets, *, cut_off: bool = False) -> str:
+    """Replace any of `secrets` appearing in `text` with a marker, also written
+    as a URL, JSON, HTML or base64 writes it.
+
+    A server can send back what it was sent: "invalid token sk-abc..." in an
+    error, or a whole request it echoes. Whatever a request with a stored key in
+    it brings back passes through here before a person, a model or a log sees
+    it, and before it is cut: half a key is not found any more. `cut_off` is for
+    a text that was cut already: it also loses the start of a key at its end.
     """
-    out = str(text)
-    for value in secrets or []:
-        if isinstance(value, str) and len(value) >= 6:
-            out = out.replace(value, "[redacted]")
-    return out
+    return _without(str(text), _needles(secrets), cut_off)
+
+
+def redact_all(value, secrets):
+    """`value`, any mix of what JSON holds, with `secrets` redacted from each string in it. A number
+    that shows one becomes the marker."""
+    needles = _needles(secrets)
+    shortest = min(map(len, needles), default=0)
+    numbers = [needle for needle in needles if _NUMBER.fullmatch(needle)]
+
+    def clean(part):
+        if isinstance(part, str):
+            return _without(part, needles) if len(part) >= shortest else part
+        if numbers and isinstance(part, (int, float)):
+            return _MARKER if any(needle in str(part) for needle in numbers) else part
+        if isinstance(part, dict):
+            return {clean(key): clean(inner) for key, inner in part.items()}
+        if isinstance(part, (list, tuple)):
+            return [clean(inner) for inner in part]
+        return part
+
+    return clean(value)
+
+
+def without_routing_headers(headers: dict) -> dict:
+    """`headers` without those that could lead a request with a key in it past the key's address."""
+    clean = {}
+    for name, value in headers.items():
+        lowered = str(name).strip().lower()
+        if lowered in _ROUTING_HEADERS or lowered.startswith(_ROUTING_HEADER_PREFIXES):
+            logger.warning("Dropping header '%s' from a request with a key", name)
+            continue
+        clean[name] = value
+    return clean
 
 
 def sanitize_headers(headers: dict) -> dict:
     """Drop headers the caller may not set, and reject header injection."""
     clean: dict[str, str] = {}
     for name, value in (headers or {}).items():
-        lowered = str(name).lower()
-        if lowered in _RESERVED_HEADERS:
+        lowered = str(name).strip().lower()
+        if lowered in _RESERVED_HEADERS or lowered.startswith(_RESERVED_HEADER_PREFIXES):
             logger.warning("Dropping reserved header '%s' from a tool request", name)
             continue
         text = "" if value is None else str(value)

@@ -16,6 +16,7 @@ import routes.tools as tools_route
 from graph_tools.providers.safe_client import HttpResponse, UnsafeRequestError
 from routes.tools import DryRunRequest, dry_run
 from tests.service_auth_support import signed_call
+from tests.stored_keys_support import stored
 
 SECRET = "sk-super-secret-value"
 
@@ -41,7 +42,7 @@ def _tool(**overrides):
 def _creds(values=None):
     return patch.object(
         tools_route, "resolve_tool_credentials",
-        return_value={"TRACKER": values if values is not None else {"api_key": SECRET}},
+        return_value=stored({"TRACKER": values if values is not None else {"api_key": SECRET}}),
     )
 
 
@@ -257,7 +258,7 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
 
         return (
             patch.object(tools_route, "resolve_tool_credentials",
-                         return_value={"NOTION": creds if creds is not None else {"token": SECRET}}),
+                         return_value=stored({"NOTION": creds if creds is not None else {"token": SECRET}})),
             patch.object(tools_route.safe_client, "validate_url", return_value=("h", 443)),
             patch.object(connectors_module, "_list_mcp_tools",
                          AsyncMock(return_value=("Notion", live))),
@@ -321,7 +322,7 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
         import routes.connectors as connectors_module
 
         with patch.object(tools_route, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": SECRET}}), \
+                          return_value=stored({"NOTION": {"token": SECRET}})), \
                 patch.object(tools_route.safe_client, "validate_url", return_value=("h", 443)), \
                 patch.object(connectors_module, "_list_mcp_tools",
                              AsyncMock(side_effect=RuntimeError(f"401 {SECRET}"))):
@@ -353,7 +354,7 @@ class McpDryRunTests(unittest.IsolatedAsyncioTestCase):
         import routes.connectors as connectors_module
 
         with patch.object(tools_route, "resolve_tool_credentials",
-                          return_value={"NOTION": {"token": SECRET}}), \
+                          return_value=stored({"NOTION": {"token": SECRET}})), \
                 patch.object(tools_route.safe_client, "validate_url",
                              side_effect=UnsafeRequestError("UNSAFE_REQUEST_HOST_NOT_PUBLIC", host="h")), \
                 patch.object(connectors_module, "_list_mcp_tools", AsyncMock()) as listed:

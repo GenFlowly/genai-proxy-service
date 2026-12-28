@@ -10,12 +10,14 @@ rejected before it can ever run; the second is where a hostile argument gets
 contained.
 """
 import json
+import sys
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from graph_tools.base import ToolContext
 from graph_tools.providers import http_tool
 from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, pin_origin
+from graph_tools.providers.keys import GATEWAY
 from graph_tools.providers.safe_client import HttpResponse
 from graph_tools.providers.template import TemplateError
 
@@ -46,7 +48,7 @@ def _record(**overrides):
 def _ctx(secrets=None):
     context = ToolContext(customer_id="cust-1", store=object())
     if secrets is not None:
-        context.secrets = lambda ref: secrets.get(ref, {})
+        context.secrets = lambda ref, url, request: secrets.get(ref, {})
     return context
 
 
@@ -213,7 +215,7 @@ class BuildRequestTests(unittest.TestCase):
 class ResponseTransformTests(unittest.TestCase):
     def _transform(self, record_overrides, text):
         tool = HttpTool(_record(**record_overrides))
-        return tool.transform_response(HttpResponse(200, {}, text))
+        return tool.transform_response(HttpResponse(200, {}, text), {})
 
     def test_text_mode_returns_the_body(self):
         self.assertEqual(self._transform({"responseTransform": {"mode": "text"}}, "hello"), "hello")
@@ -247,6 +249,13 @@ class ResponseTransformTests(unittest.TestCase):
         out = self._transform({"responseTransform": {"mode": "json"}}, "not json at all")
         self.assertIn("not valid JSON", out)
         self.assertIn("not json at all", out)
+
+    def test_a_number_too_long_to_read_falls_back_to_the_raw_body_without_the_key(self):
+        number = "7" * (sys.get_int_max_str_digits() + 1)
+        tool = HttpTool(_record(responseTransform={"mode": "json"}))
+        out = tool.transform_response(HttpResponse(200, {}, f'{{"key": "sk-made-up", "n": {number}}}'), {"api_key": "sk-made-up"})
+        self.assertIn("not valid JSON", out)
+        self.assertIn('{"key": "[redacted]", "n": 777', out)
 
     def test_long_output_is_truncated_and_says_so(self):
         out = self._transform(
@@ -309,6 +318,50 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
         req.assert_not_awaited()
         self.assertIn("Could not build the request", result.content)
+
+    async def test_a_key_the_server_sends_back_is_gone_before_the_text_is_cut(self):
+        key = "sk-supersecret-0123456789"
+        for mode, limit in (("text", 200), ("json", 200), ("error", 1000)):
+            for start in range(limit - len(key) - 2, limit + 2):
+                record = _record(responseTransform={"mode": "text" if mode == "error" else mode, "maxChars": 200})
+                text = "x" * start + key
+                response = HttpResponse(500 if mode == "error" else 200, {}, json.dumps(text)[:-1] + '"' if mode == "json" else text)
+                with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=response)):
+                    result = await HttpTool(record).run({"title": "x"}, _ctx({"TRACKER": {"api_key": key}}))
+                self.assertNotIn("sk-s", result.content, (mode, start))
+
+    async def test_a_key_the_client_cut_in_two_is_gone(self):
+        response = HttpResponse(200, {}, "you sent sk-supersec", truncated=True)
+        for record in (_record(responseTransform={"mode": "text"}), _record(responseTransform={"mode": "json"})):
+            with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=response)):
+                result = await HttpTool(record).run({"title": "x"}, _ctx({"TRACKER": {"api_key": "sk-supersecret"}}))
+            self.assertIn("you sent", result.content)
+            self.assertNotIn("sk-s", result.content)
+
+    async def test_a_key_spelled_in_json_escapes_is_gone(self):
+        key = "sk-supersecret"
+        body = '{"data": {"id": "%s"}}' % "".join(f"\\u{ord(c):04x}" for c in key)
+        for transform in ({"mode": "json"}, {"mode": "json_path", "path": "data.id"}, {"mode": "json_path", "path": "data"}):
+            with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=HttpResponse(200, {}, body))):
+                result = await HttpTool(_record(responseTransform=transform)).run({"title": "x"}, _ctx({"TRACKER": {"api_key": key}}))
+            self.assertIn("[redacted]", result.content)
+            self.assertNotIn(key, result.content)
+
+    async def test_a_key_that_is_a_number_leaves_the_answer_readable(self):
+        body = '{"data": {"id": 8800555123, "name": "Ana", "count": 3}}'
+        for transform, shown in (
+            ({"mode": "json"}, {"data": {"id": "[redacted]", "name": "Ana", "count": 3}}), ({"mode": "json_path", "path": "data"}, {"id": "[redacted]", "name": "Ana", "count": 3}),
+        ):
+            with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=HttpResponse(200, {}, body))):
+                result = await HttpTool(_record(responseTransform=transform)).run({"title": "x"}, _ctx({"TRACKER": {"api_key": "8800555123"}}))
+            self.assertEqual(shown, json.loads(result.content))
+
+    async def test_the_stand_in_for_a_key_is_no_secret(self):
+        # On the Mac every key is this word, and the real one is elsewhere (ports/credentials.py).
+        response = HttpResponse(200, {}, '{"data": {"id": "the gateway is up"}}')
+        with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=response)):
+            result = await HttpTool(_record()).run({"title": "x"}, _ctx({"TRACKER": {"api_key": GATEWAY}}))
+        self.assertEqual("the gateway is up", result.content)
 
     async def test_the_credential_never_appears_in_returned_content(self):
         tool = HttpTool(_record())

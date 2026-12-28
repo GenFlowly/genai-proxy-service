@@ -21,6 +21,7 @@ from graph.lookup_pool import LookupPool
 from graph.nodes.tool_executor import tool_executor
 from graph.state import _merge_scratch
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY, GraphTool, Source, ToolContext, ToolResult
+from tests.stored_keys_support import stored
 
 
 class _Recorder(GraphTool):
@@ -60,13 +61,13 @@ async def _run(state, tools, resolved=None, resolve_error=None, settings=None):
     """Execute the node with `tools` as the request's enabled set. `settings`
     maps credential_ref -> plain per-customer tool settings, riding the same
     resolution call as the credentials."""
-    resolver = AsyncMock(return_value=(resolved or {}, settings or {}))
+    resolver = AsyncMock(return_value=(stored(resolved or {}), settings or {}))
     if resolve_error:
         resolver = AsyncMock(side_effect=resolve_error)
     with patch.object(tool_executor_module, "tools_for", return_value=tools), \
             patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as sync_resolver, \
             patch.object(tool_executor_module.asyncio, "to_thread", resolver):
-        sync_resolver.return_value = (resolved or {}, settings or {})
+        sync_resolver.return_value = (stored(resolved or {}), settings or {})
         return await tool_executor("node-1")(state)
 
 
@@ -114,7 +115,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolved={"WEB_SEARCH": {"api_key": "tvly-customer"}},
         )
 
-        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH"), {"api_key": "tvly-customer"})
+        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {"api_key": "tvly-customer"})
         self.assertEqual(tool.seen_context.customer_id, "cust-1")
 
     async def test_a_tool_sees_only_an_empty_map_for_another_tools_ref(self):
@@ -125,7 +126,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolved={"WEB_SEARCH": {"api_key": "k"}},
         )
 
-        self.assertEqual(tool.seen_context.secrets("EMAIL"), {})
+        self.assertEqual(tool.seen_context.secrets("EMAIL", "https://api.tavily.com/search", {}), {})
 
     async def test_resolution_is_skipped_when_no_tool_needs_credentials(self):
         tool = _Recorder("generate_pdf")
@@ -165,7 +166,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolve_error=RuntimeError("kms denied"),
         )
 
-        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH"), {})
+        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {})
         self.assertEqual(out["loop_messages"][1]["content"], "web_search ran")
 
     async def test_credentials_never_appear_in_the_returned_state(self):

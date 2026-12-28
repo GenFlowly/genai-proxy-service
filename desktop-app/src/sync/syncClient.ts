@@ -122,7 +122,7 @@ export interface PullPage {
 }
 
 /** A connector's key going up (POST /tool-credentials): sealed on this Mac, never the key itself. */
-export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed }
+export interface SealedCredentialBody { toolType: string; authType: string; sealed: Sealed; addresses?: string[] }
 
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'manual' }) =>
   Promise<{ status: number; text(): Promise<string> }>;

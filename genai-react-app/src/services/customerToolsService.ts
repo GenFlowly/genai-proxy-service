@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageText } from '../utils/serverMessage'
 import { SealedCredential, sealCredentials } from '../utils/credentialSealing'
+import { keyAddress } from '../utils/keyAddress'
 import { forgetSealingKey, sealingKey, SealingKeyResponse } from './keySealing'
 
 export { forgetSealingKey }
@@ -110,11 +111,32 @@ export interface ListCustomerToolsResponse {
 export interface ToolCredentialStatus {
     toolType: string
     authType: string
+    /** Whether the key works for any connector or tool that uses it; hasKeyFor answers for one address. */
     connected: boolean
     connectedAt?: string | null
     /** Plain non-secret per-tool config, e.g. WEB_SEARCH's max_searches_per_turn. */
     settings?: Record<string, string> | null
+    /** Where a connector's key may be sent; none for a key without a list, or a built-in tool's. */
+    addresses?: string[] | null
 }
+
+/**
+ * What is saved under `ref` for the address of `url`: a key that goes there, one that goes only to
+ * other addresses and has to be typed again, or none. Its addresses say so where it has them;
+ * `connected` is about the connectors that use it already.
+ */
+export function keyStateFor(statuses: ToolCredentialStatus[], ref: string, url: string): 'saved' | 'elsewhere' | 'none' {
+    const address = keyAddress(url.trim())
+    const status = ref ? statuses.find(({ toolType }) => toolType === ref) : undefined
+    if (!status?.addresses) return status?.connected ? 'saved' : 'none'
+    if (address && status.addresses.includes(address)) return 'saved'
+    return status.addresses.length ? 'elsewhere' : 'none'
+}
+
+/** Whether a key is saved under `ref` that goes to the address of `url`. */
+export const hasKeyFor = (statuses: ToolCredentialStatus[], ref: string, url: string): boolean => (
+    keyStateFor(statuses, ref, url) === 'saved'
+)
 
 export interface GetToolCredentialStatusListResponse {
     toolCredentialStatuses: ToolCredentialStatus[]
@@ -127,6 +149,10 @@ export interface StoreToolCredentialsRequest {
     credentials?: Record<string, string>
     /** Omit to update credentials only — stored settings are left untouched. */
     settings?: Record<string, string>
+    /** Where the key was typed for: it is sent to no other address, in the Mac app not without asking. */
+    addresses?: string[]
+    /** The connector whose key this replaces, for the Mac app alone, which settles its addresses itself. */
+    connectorId?: string
 }
 
 export interface StoreToolCredentialsResponse {
@@ -451,12 +477,17 @@ async function storedBody(
     payload: StoreToolCredentialsRequest,
     customerId: string | null
 ): Promise<StoredCredentialsBody> {
-    const { credentials, ...rest } = payload
-    if (!credentials) return payload
+    const { credentials, addresses, connectorId, ...rest } = payload
+    if (!credentials) return rest
     const key = await sealingKey(token)
-    if ('local' in key) return payload
+    if ('local' in key) return connectorId ? { ...rest, credentials, connectorId } : payload
     if (!customerId) throw new ServerMessageError(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'connectors' } }), 401, 'LOGIN_REQUIRED', { feature: 'connectors' })
-    return { ...rest, sealed: await sealCredentials(credentials, customerId, payload.toolType, key) }
+    return {
+        ...rest,
+        // One that isn't an address goes as it is, so that the refusal names it
+        ...(addresses && key.takesAddresses && { addresses: Array.from(new Set(addresses.map(address => keyAddress(address) ?? address))) }),
+        sealed: await sealCredentials(credentials, customerId, payload.toolType, key),
+    }
 }
 
 /**

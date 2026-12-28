@@ -401,7 +401,7 @@ class PartsAndInstructions(ItemsTest):
         h.sign_in()
         await h.synced()
         self.assertEqual(h.storage.attach_partition("local", P)["sync_marks"], 2, "one mark per item, not per version row")
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual((len(h.server.parts), len(h.server.instructions)), (1, 1))
         self.assertEqual(h.state.pending_count(P), 0)

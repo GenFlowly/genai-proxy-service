@@ -373,7 +373,9 @@ export class FakeSyncServer {
       this.loseReplies--;
       return null;
     }
-    return { status: 200, body: result };
+    // As the proxy does, or the Mac sends the same usage again and again.
+    const usage = Array.isArray(body.usage) ? (body.usage as { seq: number }[]) : [];
+    return { status: 200, body: { ...result, ...(usage.length > 0 && { usageSeq: Math.max(...usage.map(({ seq }) => seq)) }) } };
   }
 
   private applyPush(body: Record<string, unknown[]>): {

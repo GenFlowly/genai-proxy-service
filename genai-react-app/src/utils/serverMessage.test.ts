@@ -2,15 +2,16 @@ import fs from 'fs'
 import path from 'path'
 import en from '../i18n/locales/en/translation.json'
 import type { ActivityEvent } from '@genflowly/component-library'
-import { featureName, localTime, serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
+import { bridgeErrorText, featureName, localTime, serverMessageText, translatedActivity, translatedIssue } from './serverMessage'
 
 const repo = path.resolve(__dirname, '../../..')
 
 /**
  * Every code the server can send: the proxy's message enums, the retrieval server's catalogs,
  * and what the Mac app sends in its place: its facade codes (desktop-app/src/facade/types.ts)
- * the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES), and
- * why a run left a server out (mcp-bridge/host.ts LEFT_OUT_MESSAGES).
+ * the codes a coding-only turn ends with on the Mac (orchestrator/messages.ts TURN_MESSAGES),
+ * why a run left a server out (mcp-bridge/host.ts LEFT_OUT_MESSAGES), and why "Sync this Mac" was
+ * refused over a key (sync/syncError.ts KEYS_REFUSED).
  */
 function serverCodes(): string[] {
     const kotlinDir = path.join(repo, 'genai-proxy-server/src/main/kotlin/messages')
@@ -23,7 +24,8 @@ function serverCodes(): string[] {
         .map((file) => fs.readFileSync(path.join(repo, file), 'utf8'))
         .flatMap((text) => Array.from(text.matchAll(/^ {4}"([A-Z][A-Z0-9_]+)":/gm), (m) => m[1]))
     const facade = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/types.ts'), 'utf8')
-    const facadeCodes = Array.from(facade.matchAll(/^ {2}([A-Z][A-Z0-9_]+): '\1',$/gm), (m) => m[1])
+    const sync = fs.readFileSync(path.join(repo, 'desktop-app/src/sync/syncError.ts'), 'utf8')
+    const facadeCodes = Array.from(`${facade}\n${sync}`.matchAll(/^ {2}([A-Z][A-Z0-9_]+): '\1',$/gm), (m) => m[1])
     const turns = fs.readFileSync(path.join(repo, 'desktop-app/src/facade/orchestrator/messages.ts'), 'utf8')
     const turnBlock = turns.slice(turns.indexOf('export const TURN_MESSAGES'), turns.indexOf('\n};', turns.indexOf('export const TURN_MESSAGES')))
     const turnCodes = Array.from(turnBlock.matchAll(/^ {2}([A-Z][A-Z0-9_]+):/gm), (m) => m[1])
@@ -160,6 +162,18 @@ describe('translatedActivity', () => {
     })
 })
 
+describe('bridgeErrorText', () => {
+    it('names the keys a refused "Sync this Mac" is about, and says no more than the app knows', () => {
+        const refused = (message: string) => bridgeErrorText(new Error(`Error invoking remote method 'unbiase:attach-local-data': Error: ${message}`), 'fallback')
+        expect(refused('{"keys":"Jira, {My} \\"Wiki\\""} ATTACH_KEYS_UNREADABLE')).toBe(
+            'Nothing was synced, because this Mac can\'t read the key for Jira, {My} "Wiki". Try again. If that doesn\'t help, sign out, then type the key again or remove it.'
+        )
+        expect(refused('{"keys":"Jira"} ATTACH_KEYS_CHANGED')).toBe('Nothing was synced: the account now has its own key for Jira. Look at the question again, then choose Sync.')
+        expect(refused('{broken} PARTITION_BUSY')).toBe('Runs are still going on this Mac. Let them finish or stop them, then try again.')
+        expect([refused('SOME_CODE_THIS_APP_LACKS'), refused("A key can't be read now.")]).toEqual(['fallback', 'fallback'])
+    })
+})
+
 describe('serverMessages in translation.json', () => {
     const translated = Object.keys((en as { serverMessages: Record<string, string> }).serverMessages)
 
@@ -179,6 +193,16 @@ describe('serverMessages in translation.json', () => {
         expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_ADDRESS_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', 'LOCAL_MCP_SERVER_NOT_ALLOWED', 'LOCAL_MCP_SERVER_TOO_LONG']))
         expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address: 'https://nas.local' } })).toBe(
             "NAS is left out of this run: https://nas.local leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
+        )
+    })
+
+    it("says why a connector's key wasn't sent, and how to allow it (UA-663)", () => {
+        expect(serverCodes()).toEqual(expect.arrayContaining(['CONNECTOR_KEY_NOT_ALLOWED', 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED']))
+        expect(serverMessageText({ code: 'CONNECTOR_KEY_NOT_ALLOWED', params: { address: 'https://mcp.example.com' } })).toBe(
+            "The connector's key wasn't sent to https://mcp.example.com, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens."
+        )
+        expect(serverMessageText({ code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'Wiki', address: 'https://mcp.example.com' } })).toBe(
+            "Wiki is left out of this run: sending its key to https://mcp.example.com wasn't allowed on this Mac. Run it again at this Mac and choose Allow."
         )
     })
 

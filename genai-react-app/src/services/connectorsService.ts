@@ -9,6 +9,7 @@ import {
     ToolResponseTransform,
     errorFrom,
 } from './customerToolsService'
+import { keyAddress } from '../utils/keyAddress'
 import type { MacDevice } from '../utils/macBridge'
 
 // Mirrors the connectors contract. A connector is not a table: it is a view
@@ -78,6 +79,8 @@ export interface Connector {
      * reached the cloud, which only that Mac's app knows.
      */
     macs?: MacDevice[]
+    /** The addresses its requests go to, as the cloud reads them (utils/keyAddress) */
+    addresses?: string[]
 }
 
 export interface ListConnectorsResponse {
@@ -245,6 +248,21 @@ export function suggestedCredentialRef(url: string): string {
     // The registrable name: the label before the top-level one
     const name = labels.length > 1 ? labels[labels.length - 2] : labels[0]
     return name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+}
+
+/**
+ * The name for a new connector's key: the suggested one, or its first free variant where a
+ * connector at another address has that one, whose key would be replaced.
+ */
+export function freeCredentialRef(url: string, address: string, connectors: Connector[]): string {
+    const suggested = suggestedCredentialRef(url)
+    const goesTo = keyAddress(address)
+    const taken = (ref: string) => connectors.some(({ credentialRef, addresses = [] }) => (
+        credentialRef === ref && addresses.some(its => its !== goesTo)
+    ))
+    let ref = suggested
+    for (let n = 2; ref && taken(ref); n += 1) ref = `${suggested}_${n}`
+    return ref
 }
 
 /** Every connector the customer has, derived from their tools. */
