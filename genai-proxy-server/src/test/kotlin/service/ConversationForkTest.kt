@@ -1,15 +1,20 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.MessageHead
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -35,11 +40,12 @@ class ConversationForkTest {
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
     private val indexingService = mockk<ConversationIndexingService>(relaxed = true)
     private val contextSnapshots = mockk<ContextSnapshotService>(relaxed = true)
+    private val deletions = mockk<ContentDeletionService>(relaxed = true)
     private val service = ConversationManagementService(
         conversationService, conversationRepo, mockk(relaxed = true),
         mockk(relaxed = true), indexingService,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        mockk(relaxed = true), com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList()),
+        deletions, com.genflowly.di.AppScope(), mockk(relaxed = true), ContentFilter(emptyList()),
         contextSnapshots = contextSnapshots
     )
 
@@ -82,7 +88,7 @@ class ConversationForkTest {
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns attributes
         conversationRepo.stores(conv, messages)
         coEvery {
-            conversationRepo.createForkedConversation(any(), any(), any(), any())
+            conversationRepo.createForkedConversation(any(), any(), any(), any(), any())
         } returns "2026-10-21T00:00:00Z"
     }
 
@@ -106,7 +112,7 @@ class ConversationForkTest {
         coVerify(exactly = 1) {
             conversationRepo.createForkedConversation(
                 match { it.customerId == owner && it.conversationId == response.conversationId },
-                "Forked Trip plan", null, conv
+                "Forked Trip plan", null, conv, copies.map { it.messageId }
             )
         }
     }
@@ -147,17 +153,47 @@ class ConversationForkTest {
     @Test
     fun `a fork leaves out the snapshots no model reads back to`() = runTest {
         stub()
-        val each = 3L * 1024 * 1024
-        coEvery { conversationRepo.getMessageIndex(conv, any()) } returns ConversationRepository.MessageIndex(
-            messages.map { ConversationRepository.MessageRef(it.messageId, it.sequence!!, it.previousMessageId, it.createdAt, each) }, each * 4
-        )
+        val chat = (0 until 75).map { i ->
+            msg("m$i", if (i % 2 == 0) "user" else "assistant", i, "m${i - 1}".takeIf { i > 0 }).copy(contextSnapshot = i == 23 || i == 27, createdAt = "2026-01-01T00:00:00Z")
+        }
+        conversationRepo.stores(conv, chat, bytesEach = 200_000)
         val copies = captureCopies()
 
-        val response = service.forkConversation(conv, "a2", owner)
+        val response = service.forkConversation(conv, "m74", owner)
 
-        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, any(), emptyList()) }
-        assertTrue(copies.size == 4 && copies.none { it.contextSnapshot })
-        coVerify(exactly = 4) { conversationRepo.createCopies(any()) }
+        // 25 messages take 5 MB, and a model reads back at most 8 MiB.
+        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, any(), listOf("m27")) }
+        assertEquals(listOf("m27"), copies.filter { it.contextSnapshot }.map { it.forkedFromMessageId })
+        assertEquals(chat.map { it.messageId }, copies.map { it.forkedFromMessageId })
+        coVerify(exactly = 3 * 7) { conversationRepo.createCopies(match { it.size <= 4 }) }
+        coVerify(exactly = 1) { conversationRepo.createForkedConversation(any(), any(), any(), conv, copies.takeLast(16).map { it.messageId }) }
+    }
+
+    @Test
+    fun `a message that is gone by the time it is copied fails the fork, and leaves none`() = runTest {
+        stub()
+        val copies = captureCopies()
+        coEvery { conversationRepo.getMessages(conv, any()) } returns messages.filter { it.messageId != "u2" }
+
+        val refused = assertFailsWith<ConversationRefusedException> { service.forkConversation(conv, "a2", owner) }
+
+        assertEquals(GeneralMessage.SERVER_BUSY, refused.serverMessage)
+        assertEquals(emptyList(), copies)
+        coVerify(exactly = 1) { deletions.requestConversationDeletion(owner, any(), conv) }
+        verify(exactly = 0) { indexingService.indexCopiesAsync(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `messages the index lists late are copied too, since the owner's row names them`() = runTest {
+        stub(role = ShareRole.VIEW, caller = other)
+        // The index lists the newest two late; the row names them.
+        coEvery { conversationRepo.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("u2", "a2"))
+        every { conversationRepo.messageHeads(conv, any(), any()) } returns messages.take(2).map { MessageHead.of(it, usageOf = "") }.asFlow()
+        val copies = captureCopies()
+
+        service.forkConversation(conv, "a2", other)
+
+        assertEquals(listOf("u1", "a1", "u2", "a2"), copies.map { it.forkedFromMessageId })
     }
 
     @Test
@@ -182,7 +218,7 @@ class ConversationForkTest {
             assertEquals(space, response.space)
             coVerify(exactly = 1) {
                 conversationRepo.createForkedConversation(
-                    match { it.conversationId == response.conversationId && it.space == space }, any(), any(), conv
+                    match { it.conversationId == response.conversationId && it.space == space }, any(), any(), conv, any()
                 )
             }
         }
@@ -197,7 +233,7 @@ class ConversationForkTest {
 
         assertEquals(Space.BUILD, response.space)
         coVerify(exactly = 1) {
-            conversationRepo.createForkedConversation(match { it.customerId == other && it.space == Space.BUILD }, any(), any(), conv)
+            conversationRepo.createForkedConversation(match { it.customerId == other && it.space == Space.BUILD }, any(), any(), conv, any())
         }
     }
 
@@ -211,7 +247,7 @@ class ConversationForkTest {
         assertEquals("PRJ1", response.projectId)
         coVerify(exactly = 1) {
             conversationRepo.createForkedConversation(
-                match { it.projectId == "PRJ1" }, any(), match { it != null }, conv
+                match { it.projectId == "PRJ1" }, any(), match { it != null }, conv, any()
             )
         }
     }
@@ -228,7 +264,7 @@ class ConversationForkTest {
         assertNull(response.pinnedAt)
         coVerify(exactly = 1) {
             conversationRepo.createForkedConversation(
-                match { it.customerId == other && it.projectId == null }, any(), null, conv
+                match { it.customerId == other && it.projectId == null }, any(), null, conv, any()
             )
         }
         // Author attribution on copies is preserved, not rewritten to the caller
@@ -241,7 +277,7 @@ class ConversationForkTest {
 
         assertFailsWith<ConversationAccessDeniedException> { service.forkConversation(conv, "a1", other) }
 
-        coVerify(exactly = 0) { conversationRepo.createForkedConversation(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { conversationRepo.createForkedConversation(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { conversationRepo.createCopies(any()) }
     }
 
@@ -251,7 +287,7 @@ class ConversationForkTest {
 
         assertFailsWith<IllegalArgumentException> { service.forkConversation(conv, "nope", owner) }
 
-        coVerify(exactly = 0) { conversationRepo.createForkedConversation(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { conversationRepo.createForkedConversation(any(), any(), any(), any(), any()) }
     }
 
     @Test

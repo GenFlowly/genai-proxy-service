@@ -24,6 +24,8 @@ enum class ConversationMessage(override val english: String) : ServerMessage {
     CONVERSATION_TURN_FULL("This message can't take another reply. Send it again as a new message."),
     /** Shown in place of a reply that a page of the conversation has no room for. */
     CONVERSATION_REPLY_TOO_LARGE("This part of the chat is too large to show."),
+    /** A copy that takes more than a fork may, however long one waits. */
+    CONVERSATION_FORK_TOO_LARGE("This chat is too long to fork from here. Fork it from an earlier response instead."),
     CONVERSATION_FORK_LIMIT("You've copied a lot of long chats in a short time. Try again in {minutes} minutes."),
     /** A `cursor` that is none of this conversation's; the apps load the conversation anew. */
     CONVERSATION_CURSOR_INVALID("These messages can't be loaded. Open the chat again."),

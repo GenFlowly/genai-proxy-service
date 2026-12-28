@@ -159,6 +159,21 @@ describe('ConversationContext on Build', () => {
         expect(getByTestId('path')).toHaveTextContent(/^\/build\/c-fork$/);
     });
 
+    test('a fork the server refuses says why, and one that fails otherwise that it failed', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { getByTestId } = renderAt('/build');
+        await act(async () => { getByTestId('stream').click(); });
+
+        mockFork.mockRejectedValueOnce(new ServerMessageError('This chat is too long to fork from here.', 413, 'CONVERSATION_FORK_TOO_LARGE'));
+        await act(async () => { getByTestId('fork').click(); });
+        expect(mockShowToast).toHaveBeenLastCalledWith('This chat is too long to fork from here.');
+
+        mockFork.mockRejectedValueOnce(new ServerMessageError('Failed to fork conversation: 502 Bad Gateway', 502));
+        await act(async () => { getByTestId('fork').click(); });
+        expect(mockShowToast).toHaveBeenLastCalledWith('Failed to fork conversation');
+        expect(getByTestId('path')).toHaveTextContent(/^\/build\/c-build$/);
+    });
+
     describe("the turn's agent", () => {
         const sentAgentId = () => mockGenerate.mock.calls[0][1].agentId;
 

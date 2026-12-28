@@ -74,7 +74,7 @@ class ConversationForkPrivacyTest {
         conversationRepo.stores(conv, listOf(
             prompt("u1", owner, 1, null), reply("a1", owner, 2, "u1"), prompt("u2", reader, 3, "a1"), reply("a2", reader, 4, "u2"),
         ))
-        coEvery { conversationRepo.createForkedConversation(any(), any(), any(), any()) } returns "2026-12-25T00:00:00Z"
+        coEvery { conversationRepo.createForkedConversation(any(), any(), any(), any(), any()) } returns "2026-12-25T00:00:00Z"
         coEvery { conversationRepo.createCopies(any()) } answers { copies += firstArg<List<Message>>() }
         coEvery { conversationService.getConversationRole(conv, reader) } returns ShareRole.VIEW
         coEvery { conversationService.getConversationRole(conv, "PUBLIC") } returns ShareRole.VIEW

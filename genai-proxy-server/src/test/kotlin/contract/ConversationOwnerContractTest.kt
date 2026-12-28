@@ -355,7 +355,7 @@ class ConversationOwnerContractTest {
 
         // A fork may hold no message of its account at all: its parent is on its row.
         val fork = Conversation(customerId = ada, client = "REACT_APP")
-        conversations.createForkedConversation(fork, "Forked", null, parentConversationId = chat)
+        conversations.createForkedConversation(fork, "Forked", null, parentConversationId = chat, newest = emptyList())
         conversations.createMessage(message(fork.conversationId, "CU-someone", "user", "copied"))
         ownRow(fork.conversationId, eve, Space.CHAT)
         assertEquals(ada, conversations.getConversationById(fork.conversationId)?.customerId)
@@ -415,7 +415,7 @@ class ConversationOwnerContractTest {
             assertFalse("job_eves" in editorsTurn)
 
             val fork = Conversation(customerId = eve, client = "REACT_APP", space = space)
-            conversations.createForkedConversation(fork, "Forked", null, parentConversationId = own)
+            conversations.createForkedConversation(fork, "Forked", null, parentConversationId = own, newest = emptyList())
             conversations.createMessage(message(fork.conversationId, ada, "user", "copied from Ada"))
             assertEquals(emptyList(), sync.push(eve, push(fork.conversationId, space)).rejected)
             assertTrue("copied from Ada" in pulled(eve).getValue("messages").toString())

@@ -5,13 +5,12 @@ import com.genflowly.models.Message
 import com.genflowly.models.retrieval.forThread
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ConversationRepository.ConversationHead
-import com.genflowly.repository.ConversationRepository.MessageIndex
-import com.genflowly.repository.ConversationRepository.MessageRef
 import com.genflowly.repository.MessageHead
 import com.genflowly.repository.NEWEST_MESSAGES
 import io.mockk.coEvery
 import io.mockk.every
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
@@ -19,9 +18,7 @@ import kotlinx.serialization.json.JsonElement
 fun ConversationRepository.stores(conversationId: String, messages: List<Message>, bytesEach: Long = 100) {
     val repository = this
     opens(conversationId, messages)
-    coEvery { repository.getMessageIndex(conversationId, any()) } returns MessageIndex(
-        messages.map { MessageRef(it.messageId, it.sequence ?: 0, it.previousMessageId, it.createdAt, bytesEach) }, messages.size * bytesEach
-    )
+    coEvery { repository.getStoredBytes(conversationId, any()) } answers { secondArg<List<String>>().size * bytesEach }
     val heads = messages.map { MessageHead.of(it, usageOf = "") }.sortedWith(ChatMap.ORDER)
     coEvery { repository.getConversationHead(any(), conversationId) } returns ConversationHead(null, emptyList(), emptyList())
     coEvery { repository.getNewestMessages(conversationId, any()) } returns heads.takeLast(NEWEST_MESSAGES)
@@ -29,8 +26,8 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
     coEvery { repository.getMessageHeads(conversationId, any(), any()) } answers { heads.filter { it.messageId in secondArg<List<String>>() } }
     coEvery { repository.getMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getThreadMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() }?.forThread() }
-    coEvery { repository.getMessages(any()) } answers {
-        firstArg<List<Pair<String, String>>>().mapNotNull { (_, id) -> messages.firstOrNull { it.messageId == id } }
+    coEvery { repository.getMessages(conversationId, any()) } answers {
+        secondArg<List<String>>().mapNotNull { id -> messages.firstOrNull { it.messageId == id } }
     }
     coEvery { repository.forEachText(conversationId, any(), any()) } answers { messages.forEach { thirdArg<(String) -> Unit>()(it.text) } }
 }
@@ -44,7 +41,11 @@ fun ConversationRepository.opens(conversationId: String, messages: List<Message>
 
 /** Every message of the conversation as stored, by id. */
 suspend fun ConversationRepository.storedMessages(conversationId: String): List<Message> =
-    getMessages(getMessageIndex(conversationId).refs.map { conversationId to it.messageId }).sortedBy { it.messageId }
+    getMessages(conversationId, messageHeads(conversationId, usageOf = "").toList().map { it.messageId }).sortedBy { it.messageId }
+
+/** What the whole conversation takes in the table. */
+suspend fun ConversationRepository.storedBytes(conversationId: String): Long =
+    getStoredBytes(conversationId, messageHeads(conversationId, usageOf = "").toList().map { it.messageId })
 
 /** A stored log as a reader of the answer parses it: the server writes it without parsing it whole. */
 fun JsonElement?.asRead(): JsonElement? = this?.let { Json.parseToJsonElement(it.toString()) }

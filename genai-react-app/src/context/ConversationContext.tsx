@@ -782,7 +782,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             navigate(spacePath(spaceRef.current, fork.conversationId))
         } catch (err) {
             console.error('Failed to fork conversation:', err)
-            showToast(i18n.t('conversation.conversationHistory.forkFailed'))
+            showToast(err instanceof ServerMessageError && err.code ? err.message : i18n.t('conversation.conversationHistory.forkFailed'))
         }
     }, [getAccessTokenSilently, navigate, showToast])
 

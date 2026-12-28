@@ -402,9 +402,14 @@ class LongChatTest {
                 else -> ddb.batchWriteItem(firstArg<BatchWriteItemRequest>())
             }
         }
-        // Nor does it always answer for every key it was asked for.
+        // Nor does it always have the capacity for every key it was asked for.
+        val current = mutableSetOf<Boolean?>()
         every { slow.batchGetItem(any<BatchGetItemRequest>()) } answers {
-            ddb.batchGetItem(firstArg<BatchGetItemRequest>()).let { page -> page.toBuilder().responses(page.responses().mapValues { it.value.drop(1) }).build() }
+            val asked = firstArg<BatchGetItemRequest>().requestItems().getValue(MESSAGE_TABLE)
+            if (asked.projectionExpression() == null) current += asked.consistentRead()
+            fun of(keys: List<Map<String, AttributeValue>>) = mapOf(MESSAGE_TABLE to asked.toBuilder().keys(keys).build())
+            ddb.batchGetItem(firstArg<BatchGetItemRequest>().toBuilder().requestItems(of(asked.keys().drop(1))).build())
+                .toBuilder().unprocessedKeys(of(asked.keys().take(1))).build()
         }
         val fork = Instance(slow).management.forkConversation("c", "c-r44", ada).conversationId
         val copies = Instance().conversations.storedMessages(fork).sortedBy { it.sequence }
@@ -412,5 +417,6 @@ class LongChatTest {
         assertEquals((0 until 90).toList(), copies.map { it.sequence })
         assertEquals(listOf("") + copies.dropLast(1).map { it.messageId }, copies.map { it.previousMessageId })
         assertTrue(sizes.max() == 25, "$sizes")
+        assertEquals(setOf<Boolean?>(true), current, "what is copied is what the messages are now")
     }
 }

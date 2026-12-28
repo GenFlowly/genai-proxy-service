@@ -3518,6 +3518,7 @@
         "CONVERSATION_FULL": "This chat has reached its maximum length. Start a new chat to keep going.",
         "CONVERSATION_TURN_FULL": "This message can't take another reply. Send it again as a new message.",
         "CONVERSATION_REPLY_TOO_LARGE": "This part of the chat is too large to show.",
+        "CONVERSATION_FORK_TOO_LARGE": "This chat is too long to fork from here. Fork it from an earlier response instead.",
         "CONVERSATION_FORK_LIMIT": "You've copied a lot of long chats in a short time. Try again in {{minutes}} minutes.",
         "CONVERSATION_CURSOR_INVALID": "These messages can't be loaded. Open the chat again.",
         "CONVERSATION_OPENS_IN_MAC_APP": "Open in Unbiase Code.",

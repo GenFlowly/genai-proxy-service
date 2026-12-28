@@ -408,15 +408,7 @@ class ConversationService(
 
     /** The conversation's map: every message the index lists, and those its row ([head]) names that the index doesn't list yet. */
     private suspend fun mapOf(reader: Reader, head: ConversationRepository.ConversationHead, room: ConversationReads.Gathering): ChatMap {
-        val messages = mutableListOf<MessageHead>()
-        conversationRepository.messageHeads(reader.conversationId, usageOf = reader.customerId).collect {
-            room.take(HeapWeight.ofHead(it))
-            messages += it
-        }
-        val listed = messages.mapTo(mutableSetOf()) { it.messageId }
-        val late = head.recentMessageIds.filter { it !in listed }
-        if (late.isNotEmpty()) messages += conversationRepository.getMessageHeads(reader.conversationId, late, usageOf = reader.customerId)
-        messages.sortWith(ChatMap.ORDER)
+        val messages = chatHeads(conversationRepository, reader.conversationId, head.recentMessageIds, usageOf = reader.customerId, room)
         return ChatMap(messages, sameTextIn(conversationRepository, reader.conversationId, promptsToCompare(messages)))
     }
 

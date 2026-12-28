@@ -674,6 +674,17 @@ class ConversationPagesTest {
     }
 
     @Test
+    fun `what follows a fork comes after its copies, however late the index lists them`() = runBlocking<Unit> {
+        plainChat(60)
+        val lagging = Instance(seeing(IndexStatus.ACTIVE, hides = { row -> !row.getValue("messageId").s().startsWith(chat) && row.getValue("sequence").n().toInt() >= 100 }))
+        val fork = lagging.management.forkConversation(chat, "$chat-r59", ada).conversationId
+        val last = lagging.service.getLatestMessageId(fork, ada)!!
+        assertEquals("$chat-r59", lagging.conversations.getMessage(fork, last)?.forkedFromMessageId)
+        lagging.service.addMessageInConversation(message("next", "user", "And then?", last).copy(conversationId = fork))
+        assertEquals(120, lagging.conversations.getMessage(fork, "next")?.sequence)
+    }
+
+    @Test
     fun `a fork that was made is answered even when nobody can say what the index lists of it`() = runBlocking<Unit> {
         plainChat(3)
         val broken = seeing(IndexStatus.ACTIVE)

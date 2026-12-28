@@ -68,6 +68,25 @@ internal fun promptsToCompare(messages: List<MessageHead>): List<MessageHead> {
     return compared.toList()
 }
 
+/**
+ * Every message of the conversation without its content, in its order, each counted by [room]: those the index lists, and those its row
+ * names ([recent]) that the index doesn't list yet.
+ */
+internal suspend fun chatHeads(
+    conversations: ConversationRepository, conversationId: String, recent: List<String>, usageOf: String, room: ConversationReads.Gathering,
+): List<MessageHead> {
+    val messages = mutableListOf<MessageHead>()
+    conversations.messageHeads(conversationId, usageOf).collect {
+        room.take(HeapWeight.ofHead(it))
+        messages += it
+    }
+    val listed = messages.mapTo(mutableSetOf()) { it.messageId }
+    val late = recent.filter { it !in listed }
+    if (late.isNotEmpty()) messages += conversations.getMessageHeads(conversationId, late, usageOf)
+    messages.sortWith(ChatMap.ORDER)
+    return messages
+}
+
 /** The thread that ends at [messageId], newest first and without its content, found among the whole conversation's heads, which [room] counts. */
 internal suspend fun threadHeads(
     conversations: ConversationRepository, conversationId: String, messageId: String, room: ConversationReads.Gathering,

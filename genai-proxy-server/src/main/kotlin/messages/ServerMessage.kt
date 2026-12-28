@@ -150,6 +150,7 @@ class ConversationRefusedException private constructor(
         fun turnFull() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TURN_FULL)
         fun busy(retryAfterSeconds: Long) =
             ConversationRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = retryAfterSeconds)
+        fun forkTooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FORK_TOO_LARGE)
         fun forkLimit(retryAfterSeconds: Long) = ConversationRefusedException(
             HttpStatusCode.TooManyRequests, ConversationMessage.CONVERSATION_FORK_LIMIT,
             params("minutes" to (retryAfterSeconds + 59) / 60), retryAfterSeconds,

@@ -201,7 +201,6 @@ class MessageSequenceIndexContractTest {
 
         assertEquals(5, rows(chat).size)
         assertEquals(listOf(0, 1, 2, 3), rows(chat, index.indexName).map { it.number() })
-        assertEquals(listOf(0, 1, 2, 3), conversations.getMessageIndex(chat).refs.map { it.sequence }.sorted(), "nor does the chat show it today")
     }
 
     // ─── What the index keeps of a message stays short ────────────────────────
