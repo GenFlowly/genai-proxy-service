@@ -18,7 +18,7 @@ const HOST = 'nas.home.arpa';
 const noCoding: CodingPort = {
   start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false,
 };
-const noMcp: McpPort = { servers: async () => [], call: async () => null };
+const noMcp: McpPort = { call: async () => null };
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("a connector's calls through the gateway, over TLS to addresses that were checked (UA-801)", () => {

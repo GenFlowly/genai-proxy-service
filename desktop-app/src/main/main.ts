@@ -649,7 +649,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
-  const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
+  const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-tools-reported.json'), () => []);
   // A Mac-run server's secret kept or removed here changes which servers this Mac holds every secret of, which sync tells the account.
   let secretsChanged = (): void => undefined;
   const { secrets, names: secretNames } = noticed(localSecrets(log, vault), () => secretsChanged());

@@ -312,6 +312,25 @@ class Pull(SettingsTest):
         self.assertEqual((row["label"], len(row["description"]) < 200), (long[:64].strip(), True))
         self.assertEqual(h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["name"], long[:64].strip())
 
+    async def test_a_pulled_server_keeps_the_tools_arguments_reported_here_while_its_command_is_the_same(self):
+        from hosts.mac.sync import settings
+
+        h = SettingsHarness(self)
+        schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+        kept = {"serverId": SERVER_ID, "name": "files", "command": "npx", "args": ["server-files"], "tools": [{"name": "read_file", "inputSchema": schema}],
+                "updatedAt": "2026-12-01T00:00:00Z"}
+        pulled = {"id": SERVER_ID, "name": "Files", "command": "npx", "args": ["server-files"], "tools": [{"name": "read_file"}, {"name": "new"}],
+                  "updatedAt": "2026-12-20T00:00:00Z"}
+
+        def tools(row: dict) -> list:
+            h.storage.put_item(P, "CustomerLocalMcpServers", kept)
+            h.state.unmark(P, [("CustomerLocalMcpServers", SERVER_ID)])
+            settings._apply_server(h.storage, h.state, P, row)
+            return h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["tools"]
+
+        self.assertEqual(tools(pulled), [{"name": "read_file", "description": None, "inputSchema": schema}, {"name": "new", "description": None}])
+        self.assertEqual(tools({**pulled, "command": "node"}), [{"name": "read_file", "description": None}, {"name": "new", "description": None}])
+
     async def test_lets_the_later_change_win_either_way_and_a_removal_made_here_over_an_earlier_change_there(self):
         from items import connectors
 

@@ -305,7 +305,7 @@ Build works on this Mac without an account (the Mac app v4 project, UA-443 to UA
 | `identity.json` | The remembered account's display fields (id, name, email, picture); never a token. |
 | `models/` | Downloaded embedding models, one folder per model id; the bundled one is in the app's resources. |
 | `mcp-server-approvals.json`, `connector-address-approvals.json` | What the person always allows on this Mac: a local server's command line, and a connector's address on a private network. Mode 0600; never synced. |
-| `workspaces.json`, `runner.json`, `current-job.json`, `mcp-reported.json` | The folders by name, the runner's id, the job a crash may have cut off, the local servers whose tools were reported. |
+| `workspaces.json`, `runner.json`, `current-job.json`, `mcp-tools-reported.json` | The folders by name, the runner's id, the job a crash may have cut off, the local servers whose tools were reported. |
 | `logs/runner.log` (a `--user-data-dir` profile) or `~/Library/Logs/<name>/runner.log` | One line per facade call and runner event; never a token, a prompt or a body. |
 
 **What needs sign-in:** any step of an agent that isn't a Coding agent step (an LLM, memory, tools, human-check or flow step) runs on the server, so such an agent is refused here, from the editor and from the composer, with `LOGIN_REQUIRED` and the page's "Sign in to use agents with LLM steps."; a connector through our server (`connectors`); attachments; and every page that is the server's. The route table (`src/facade/routes.ts`) is the one list.

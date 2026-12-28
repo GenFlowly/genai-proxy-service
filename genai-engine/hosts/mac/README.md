@@ -248,8 +248,8 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 
 **MCP host:**
 
-* `GET /mcp/servers` returns `{"servers": [{"id", "name", "tools": [{"name", "description", "inputSchema"}], "askBeforeAgentUse"}]}`, the Mac-run servers with their pinned manifests. A server's tools are offered to agents as `<name>_<tool>`.
-* `askBeforeAgentUse` is the person's setting, with Electron's default already applied (on for a server that holds secrets). While it is on, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. A server without the field counts as on (`approvals.py`).
+* The Mac-run servers and their tools are the engine's own rows (`CustomerLocalMcpServers`, `items/mcp_servers.py`): it never asks Electron which there are, since that question would need this same engine to answer. A server's tools are offered to agents as `<name>_<tool>`, with the arguments the Mac reported (`PUT /api/v1/local-mcp-servers/{id}/tools`, `inputSchema` up to 16,000 characters).
+* `askBeforeAgentUse` is the person's setting on the row. Unless it is `false`, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. Electron asks its own question besides, by the server's command line.
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments", "agentName"?}` (the agent that calls, for the question the person may get) returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
 
 **Keys (UA-615):** values go in, never out. The sidecar never asks for a key's value. The page's Settings save a key through the sidecar's `/store-api-key` and the other key routes; the sidecar hands the value on at once and keeps only its name.
@@ -316,7 +316,7 @@ Embeddings:
 * `search.py`: the index and its indexer, and `ports.search`. `memory.py`: memories, their change log and learning.
 * `routes/`: the `/api/v1` routers (`routes/memory.py`, `routes/search.py`, `routes/attachments.py`, `routes/voice.py`, ...), listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
-* `approvals.py`: a Mac-run server's "ask before an agent uses its tools". `crash_reports.py`: crash and error reports through the host socket.
+* `crash_reports.py`: crash and error reports through the host socket.
 * `bootstrap.py`: wiring. `__main__.py`: the process.
 * The Mac tree is `requirements.txt` / `requirements.lock.txt` in this folder. It excludes boto3, pymilvus and the Postgres pool and saver, and is installed with `pip install --no-deps -r requirements.lock.txt`.
 

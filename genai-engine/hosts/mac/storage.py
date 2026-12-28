@@ -45,9 +45,8 @@ def _key_of(table: str, key_or_item: dict) -> str:
 
 
 class SqliteStorage:
-    def __init__(self, db, mcp=None, vectors=None, blobs=None):
+    def __init__(self, db, vectors=None, blobs=None):
         self.db = db
-        self.mcp = mcp
         self.vectors = vectors
         self.blobs = blobs
         self._listeners: list = []
@@ -202,13 +201,9 @@ class SqliteStorage:
         self.db.write(record)
 
     def tool_records(self, account_id):
-        records = self.query(account_id, "CustomerTools")
-        if self.mcp is not None:
-            try:
-                records += [host_mcp_record(server) for server in self.mcp.servers(account_id)]
-            except Exception:
-                logger.warning("The MCP host's servers could not be listed", exc_info=True)
-        return records
+        from items import mcp_servers
+
+        return self.query(account_id, "CustomerTools") + [mcp_servers.tool_record(row) for row in mcp_servers.rows(self, account_id)]
 
     def helper_rows(self, account_id, helper_ids):
         found = {}
@@ -399,18 +394,3 @@ def _account_tables(conn) -> list[str]:
     tables += [t for t in KEYED_ACCOUNT_TABLES if _has_table(conn, t)]
     tables += [r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]
     return tables
-
-
-def host_mcp_record(server: dict) -> dict:
-    """A Mac-run MCP server as a tool record: its tools are `<server>_<tool>`."""
-    from hosts.mac import approvals
-
-    return {
-        "toolId": f"host_mcp:{server.get('id')}",
-        "name": server.get("name") or server.get("id"),
-        "provider": "host_mcp",
-        "status": "active",
-        "serverId": server.get("id"),
-        "discoveredTools": server.get("tools") or [],
-        approvals.FIELD: approvals.asks_before_use(server),
-    }

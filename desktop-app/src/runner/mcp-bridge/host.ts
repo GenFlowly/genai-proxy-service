@@ -13,13 +13,13 @@ import { type MessageCode, messageText, MESSAGES } from '../../connectors/messag
 import { checkOperation, OperationRow, runOperation } from '../../connectors/httpTool';
 import type { FetchDeps } from '../../connectors/safeClient';
 import type { Partition, StoredConnector } from '../../store/buildStore';
-import type { ApiReply } from '../api';
+import type { ApiReply, ReportedTool } from '../api';
 import type { JobMcpServer } from '../job';
 import type { LogFields } from '../log';
 import type { SecretStore } from '../secrets';
 import { addressOf, type ConnectorAddressGate } from './addressApproval';
 import type { LocalServerGate } from './localApproval';
-import { connectLocal, serverEnv } from './localServer';
+import { connectLocal, reportedTool, serverEnv } from './localServer';
 import type { AskedBy } from './questions';
 import { isRecallTool, recallHandlers, Searcher } from './recall';
 
@@ -27,7 +27,7 @@ import { isRecallTool, recallHandlers, Searcher } from './recall';
 export interface BridgeApi {
   mcpTools(jobId: string): Promise<ApiReply>;
   mcpCall(jobId: string, call: { connector: string; tool: string; arguments: Record<string, unknown> }): Promise<ApiReply>;
-  reportLocalTools(serverId: string, tools: { name: string; description?: string }[]): Promise<ApiReply>;
+  reportLocalTools(serverId: string, tools: ReportedTool[]): Promise<ApiReply>;
 }
 
 /** A permission request or an AskUserQuestion the CLI sends to the prompt tool (UA-480). */
@@ -112,7 +112,7 @@ export interface McpHostOptions {
   ask?: (request: AskRequest) => Promise<AskReply>;
   /** The recall tools over past work in the job's folder (UA-477); when given, the app's server offers them. */
   recall?: RecallOptions;
-  /** The local servers whose tools this Mac already reported, by id and command line. */
+  /** The local servers whose tools this Mac already reported with their arguments, by id and command line. */
   reported: { has(key: string): boolean; add(key: string): void };
   /** A local server's environment before its secrets: PATH and the system basics (SERVER_ENV); nothing else is passed on. */
   env: NodeJS.ProcessEnv;
@@ -544,7 +544,7 @@ export class McpHost {
     if (!this.options.reported.has(key)) {
       try {
         const { tools } = await client.listTools();
-        const reply = await this.options.api.reportLocalTools(server.id, tools.map((t) => ({ name: t.name, ...(t.description && { description: t.description }) })));
+        const reply = await this.options.api.reportLocalTools(server.id, tools.map(reportedTool));
         if (reply.status === 200) this.options.reported.add(key);
         log('mcp tools reported', { server: server.id, tools: tools.length, status: reply.status });
       } catch {

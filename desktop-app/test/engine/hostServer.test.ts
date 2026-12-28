@@ -266,8 +266,7 @@ describe('the coding and MCP ports on the host socket', () => {
     expect(stopped).toEqual(['job_from_port_1']);
   });
 
-  it("lists this partition's Mac-run servers with their tools, and calls one with its secrets", async () => {
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [{ id: 'files', name: 'Files', tools: [{ name: 'read', description: 'Reads a file' }], askBeforeAgentUse: true }] });
+  it("calls one of this partition's Mac-run servers with its secrets", async () => {
     const reply = await call('POST', '/mcp/servers/files/call', { tool: 'read', arguments: { path: 'a.txt' } });
     expect(reply.body).toEqual({ content: [{ type: 'text', text: 'contents' }], isError: false });
     expect(calls[0]).toEqual({ env: { PATH: '/usr/bin:/bin', FILES_TOKEN: 'files-secret-123456' }, tool: 'read', args: { path: 'a.txt' } });
@@ -298,15 +297,15 @@ describe('the coding and MCP ports on the host socket', () => {
 
   it('refuses the ports on a call that names no partition, and answers another partition from its own rows', async () => {
     partition = null;
-    expect((await call('GET', '/mcp/servers')).body.code).toBe('PARTITION_REQUIRED');
+    expect((await call('POST', '/mcp/servers/files/call', { tool: 'read' })).body.code).toBe('PARTITION_REQUIRED');
     expect((await call('POST', '/coding/jobs', JOB)).body.code).toBe('PARTITION_REQUIRED');
     partition = 'cus_other';
-    expect((await call('GET', '/mcp/servers')).body).toEqual({ servers: [] });
+    expect((await call('POST', '/mcp/servers/files/call', { tool: 'read' })).body.code).toBe('MCP_SERVER_NOT_FOUND');
   });
 
   it('never answers an unsigned call', async () => {
     const status = await new Promise<number>((resolve) => {
-      const req = http.request({ socketPath: socket, path: '/mcp/servers' }, (res) => {
+      const req = http.request({ socketPath: socket, path: '/mcp/servers/files/call' }, (res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
       });
@@ -341,7 +340,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     host = new EngineHost({
       gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
       coding: noCoding,
-      mcp: { servers: async () => [], call: async () => null },
+      mcp: { call: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
       uploadKeys: async (p, items) => {
         uploads.push({ partition: p, items });
@@ -419,7 +418,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     const bare = new EngineHost({
       gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
       coding: { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false },
-      mcp: { servers: async () => [], call: async () => null },
+      mcp: { call: async () => null },
       runActive: () => undefined,
       knownPartition: () => true,
       log: () => undefined,

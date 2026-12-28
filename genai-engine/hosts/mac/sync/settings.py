@@ -331,7 +331,11 @@ def _apply_server(storage, state, account: str, pulled: dict) -> int:
     if _keeps(state, account, [(SERVERS, server_id)], [local] if local else [], updated_at):
         storage.put_item(account, SERVERS, {**local, "macs": macs})
         return 0
-    tools = [{"name": t["name"], "description": t.get("description") if isinstance(t.get("description"), str) else None}
+    # The wire has no argument schemas: the ones reported on this Mac stay with the tools of the same command.
+    same = local and [local.get("command"), local.get("args") or []] == [pulled["command"], pulled.get("args") or []]
+    schemas = {t["name"]: {"inputSchema": t["inputSchema"]} for t in local.get("tools") or [] if "inputSchema" in t} if same else {}
+    tools = [{"name": t["name"], "description": t.get("description") if isinstance(t.get("description"), str) else None,
+              **schemas.get(t["name"], {})}
              for t in pulled.get("tools") or [] if isinstance(t, dict) and _text(t.get("name"))]
     row = {**(local or {}), "serverId": server_id, "name": connectors.short_label(pulled["name"]), "command": pulled["command"],
            "args": [a for a in pulled.get("args") or [] if isinstance(a, str)],

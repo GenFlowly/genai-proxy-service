@@ -121,7 +121,7 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
       host = new EngineHost({
         gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
         coding: { start: async () => ({ status: 404, code: 'NOT_FOUND' }), get: () => null, events: () => null, questions: () => [], ended: () => null, answer: () => false, stop: () => false, watch: () => () => undefined } as never,
-        mcp: { servers: async () => [], call: async () => null } as never,
+        mcp: { call: async () => null } as never,
         wrappedKeys: port(),
         runActive: () => undefined,
         knownPartition: (p) => p === ACCOUNT,

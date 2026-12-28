@@ -1,12 +1,14 @@
-"""A Mac-run server set to ask before an agent uses its tools, on a real
-sidecar (UA-626): the LLM step's call parks the run on a `tool_approval`
-request, Approve runs it and records it in the activity, Reject ends the step
-with TOOL_CALL_DENIED and the server is never called."""
+"""A Mac-run server's tools in the hands of a Chat agent, on a real sidecar
+(UA-626, UA-831). The sidecar has them from its own rows: the fake host answers
+no list, as the app doesn't. The LLM step's call parks the run on a
+`tool_approval` request unless the person turned that off, Approve runs it and
+records it in the activity, Reject ends the step with TOOL_CALL_DENIED and the
+server is never called."""
 import json
 import sqlite3
 import unittest
 
-from hosts.mac.tests.harness import IDENTITY
+from hosts.mac.tests.harness import FILES_TOOLS, IDENTITY, add_files_server
 from hosts.mac.tests.test_durability import _Durable
 
 GRAPH = "GRfiles"
@@ -33,7 +35,6 @@ CALL_ARGS = {"purpose": "Read it", "path": "README.md"}
 class ToolApprovalOnTheMacTest(_Durable):
     def setUp(self):
         super().setUp()
-        self.script.mcp_asks["files"] = True
         self.script.tool_calls["READ"] = [{"id": "call_1", "type": "function", "function": {
             "name": "files_read_file", "arguments": json.dumps(CALL_ARGS)}}]
         self.script.answers["READ"] = "It says hello."
@@ -42,6 +43,12 @@ class ToolApprovalOnTheMacTest(_Durable):
                      (GRAPH, json.dumps(_graph())))
         conn.commit()
         conn.close()
+        self.server = add_files_server(self.sidecar)
+
+    def ask_before(self, asks: bool) -> None:
+        with self.sidecar.client() as c:
+            c.put(f"/api/v1/local-mcp-servers/{self.server}", headers={"X-Identity": IDENTITY},
+                  json={"name": "files", "command": "npx", "args": ["server-files"], "askBeforeAgentUse": asks}).raise_for_status()
 
     def answer(self, run_id: str, body: dict) -> None:
         response = self.sidecar.post(f"/api/v1/runs/{run_id}/resume", json=body, headers={"X-Identity": IDENTITY})
@@ -69,7 +76,7 @@ class ToolApprovalOnTheMacTest(_Durable):
         end = self.done(run, timeout=60)
         self.assertEqual(end["event"]["status"], "completed", end)
         self.assertEqual(end["event"]["generated_response"], "It says hello.")
-        self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file", "arguments": CALL_ARGS,
+        self.assertEqual(self.script.mcp_calls, [{"server": self.server, "tool": "read_file", "arguments": CALL_ARGS,
                                                   "agentName": "Files"}])
         activity = [r["event"]["activity"] for r in self.events(run) if "activity" in r["event"]]
         self.assertTrue(any("files_read_file" in json.dumps(a) and '"approve"' in json.dumps(a) for a in activity),
@@ -88,13 +95,24 @@ class ToolApprovalOnTheMacTest(_Durable):
         self.assertEqual(self.calls("READ"), 1, "the model isn't asked again after the denial")
         self.assert_in_order(run)
 
-    def test_a_server_set_not_to_ask_runs_without_parking(self):
-        self.script.mcp_asks["files"] = False
+    def test_a_server_set_not_to_ask_runs_without_parking_and_one_set_to_ask_again_asks_at_once(self):
+        self.ask_before(False)
         run = self.turn("READ the readme", graph=GRAPH)
         end = self.done(run, timeout=60)
         self.assertEqual(end["event"]["status"], "completed", end)
         self.assertFalse(any("awaiting_input" in r["event"] for r in self.events(run)))
         self.assertEqual(len(self.script.mcp_calls), 1)
+
+        self.ask_before(True)
+        self.script.mcp_calls.clear()
+        self.asked(self.turn("READ the readme", graph=GRAPH))
+
+    def test_the_model_is_offered_the_tool_with_its_arguments(self):
+        self.asked(self.turn("READ the readme", graph=GRAPH))
+        [offered] = [call["parameters"]["files_read_file"] for call in self.script.calls if call["prompt"].startswith("READ")]
+        wanted = FILES_TOOLS[0]["inputSchema"]
+        self.assertEqual(offered["properties"]["path"], wanted["properties"]["path"])
+        self.assertLessEqual(set(wanted["required"]), set(offered["required"]))
 
 
 if __name__ == "__main__":

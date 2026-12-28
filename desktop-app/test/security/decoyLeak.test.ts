@@ -177,7 +177,6 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
         stop: () => false,
       },
       mcp: {
-        servers: async () => [{ id: 'files', name: 'files', tools: [{ name: 'read_file', description: 'Reads a file' }], askBeforeAgentUse: false }],
         call: async () => ({ content: [{ type: 'text', text: 'contents' }], isError: false }),
       },
       keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),

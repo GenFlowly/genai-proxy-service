@@ -10,7 +10,7 @@ import numpy as np
 
 from hosts.mac import db
 from hosts.mac.blobs import FolderBlobs, UnsafeKey
-from hosts.mac.storage import SqliteStorage, host_mcp_record
+from hosts.mac.storage import SqliteStorage
 from hosts.mac.vectors import SqliteVectors
 from ports.blobs import BlobNotFound
 
@@ -105,11 +105,15 @@ class StorageTest(_Folder):
         self.assertEqual([h["text"] for h in kept], ["a", "c"])
         self.assertEqual(kept[0]["conversation_title"], "t")
 
-    def test_a_mac_run_server_is_a_tool_record(self):
-        record = host_mcp_record({"id": "files", "name": "files", "tools": [{"name": "read_file"}]})
+    def test_a_mac_run_server_is_a_tool_record_of_its_own_partition(self):
         from graph.customer_tools import build_tools
 
-        self.assertEqual(list(build_tools(record)), ["files_read_file"])
+        self.store.put_item("local", "CustomerLocalMcpServers", {"serverId": "lms_1", "name": "files", "tools": [{"name": "read_file"}]})
+        self.store.put_item("cust-1", "CustomerLocalMcpServers", {"serverId": "lms_2", "name": "notes", "tools": [{"name": "read_note"}]})
+        [record] = self.store.tool_records("local")
+        [tool] = build_tools(record).values()
+        self.assertEqual((tool.name, tool.server_id, tool.asks_before_use), ("files_read_file", "lms_1", True))
+        self.assertEqual([r["serverId"] for r in self.store.tool_records("cust-1")], ["lms_2"])
 
     def test_attach_moves_this_macs_rows_and_remove_deletes_an_account(self):
         self.store.put_item("local", "Conversation", {"conversationId": "C1"})

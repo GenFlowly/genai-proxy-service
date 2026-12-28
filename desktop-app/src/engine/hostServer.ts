@@ -47,14 +47,6 @@ export interface CodingPort {
   stop(partition: string, jobId: string): boolean;
 }
 
-export interface McpServerManifest {
-  id: string;
-  name: string;
-  tools: { name: string; description?: string; inputSchema?: unknown }[];
-  /** The engine asks the person before an agent's call to one of its tools runs (UA-626). */
-  askBeforeAgentUse: boolean;
-}
-
 /** An MCP tool call's result as the server gave it: its content blocks, whether it is an error, its structured content. */
 export interface McpCallResult {
   content: unknown[];
@@ -62,9 +54,8 @@ export interface McpCallResult {
   structuredContent?: unknown;
 }
 
-/** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. */
+/** The MCP port: the Mac-run servers the person configured, called through Electron's MCP host. The sidecar has their list and tools itself (UA-831). */
 export interface McpPort {
-  servers(partition: string): Promise<McpServerManifest[]>;
   /** `caller` is aborted once the sidecar no longer waits for the answer; `by` is the agent that calls, when the sidecar names it. */
   call(partition: string, serverId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
 }
@@ -215,7 +206,7 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
 /**
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
- * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), the keys port (`/host/keys…`, values in only:
+ * port (`/coding/jobs…`), the MCP port (`/mcp/servers/<id>/call`), the keys port (`/host/keys…`, values in only:
  * a key never leaves this process), our API for the sync (`/cloud/…`, the account's token added here),
  * the agents Electron holds (`/agents/<id>`), `/host/run-active` and `/host/crash-report`.
  */
@@ -504,9 +495,6 @@ export class EngineHost implements HostSocket {
 
   private async mcp(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const parts = url.pathname.split('/').filter(Boolean);
-    if (parts.length === 2 && method === 'GET') {
-      return send(res, 200, { servers: await this.options.mcp.servers(partition) });
-    }
     if (parts.length === 4 && parts[3] === 'call' && method === 'POST') {
       const serverId = decodeURIComponent(parts[2]);
       const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown; agentName?: unknown } | null | undefined;

@@ -82,10 +82,17 @@ def records_for(customer_id: str) -> list[dict]:
 
     A load failure serves stale records when we have them and an empty list
     otherwise: losing a custom tool should degrade the answer, never fail the
-    request.
+    request. A host's own rows are read each time: they cost no request, and
+    "ask before use" holds from the moment the person turns it on.
     """
     if not customer_id:
         return []
+    if ports.installed("storage") is not None:
+        try:
+            return _load_records(customer_id)
+        except Exception:
+            logger.exception("Failed to read this host's tool records")
+            return []
     now = time.monotonic()
     cached = _cache.get(customer_id)
     if cached and now - cached[0] < _CACHE_TTL_SECONDS:

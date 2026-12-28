@@ -22,9 +22,9 @@ describe("Settings' Test of a local MCP server", () => {
     const outcome = await testLocalServer(server, t.options);
     expect(outcome).toEqual({ tools: ['secret_present', 'echo', 'fail'], reported: true });
     expect(t.report).toHaveBeenCalledWith('lms_1', [
-      { name: 'secret_present', description: 'Says whether FAKE_TOKEN is set.' },
-      { name: 'echo', description: 'Returns its text.' },
-      { name: 'fail', description: 'Always fails.' },
+      { name: 'secret_present', description: 'Says whether FAKE_TOKEN is set.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'echo', description: 'Returns its text.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+      { name: 'fail', description: 'Always fails.', inputSchema: { type: 'object', properties: {} } },
     ]);
   });
 

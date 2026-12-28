@@ -47,7 +47,6 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
-        self.mcp_asks: dict[str, bool] = {"files": False}
         self.crash_reports: list[bytes] = []
         self.partitions: list = []
         self.run_active: list = []
@@ -175,7 +174,9 @@ def build_fake_host(token: bytes, script: Script):
             script.calls.append({"prompt": prompt, "messages": body.get("messages") or [],
                                  "auth": request.headers.get("authorization"),
                                  "partition": request.headers.get("x-engine-partition"),
-                                 "tools": [t["function"]["name"] for t in body.get("tools") or []], "at": time.time()})
+                                 "tools": [t["function"]["name"] for t in body.get("tools") or []],
+                                 "parameters": {t["function"]["name"]: t["function"].get("parameters") for t in body.get("tools") or []},
+                                 "at": time.time()})
             failing = next((k for k, n in script.fail_first.items() if prompt.startswith(k) and n > 0), None)
             if failing:
                 script.fail_first[failing] -= 1
@@ -459,16 +460,6 @@ def build_fake_host(token: bytes, script: Script):
             return JSONResponse({"code": "AGENT_NOT_FOUND"}, status_code=404)
         return found
 
-    @app.get("/mcp/servers")
-    async def servers(request: Request):
-        script.partitions.append(request.headers.get("x-engine-partition"))
-        server = {"id": "files", "name": "files", "tools": [
-            {"name": "read_file", "description": "Read a file", "inputSchema": {
-                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]}
-        if "files" in script.mcp_asks:
-            server["askBeforeAgentUse"] = script.mcp_asks["files"]
-        return {"servers": [server]}
-
     @app.post("/mcp/servers/{server_id}/call")
     async def mcp_call(server_id: str, request: Request):
         body = await request.json()
@@ -609,6 +600,20 @@ class Sidecar:
         conn = sqlite3.connect(f"file:{self.data_dir}/engine.sqlite?mode=ro", uri=True, timeout=30)
         conn.row_factory = sqlite3.Row
         return conn
+
+
+FILES_TOOLS = [{"name": "read_file", "description": "Read a file", "inputSchema": {
+    "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}]
+
+
+def add_files_server(sidecar: Sidecar, identity: str = IDENTITY, **settings) -> str:
+    """A Mac-run server named `files`, added and its tools reported as the app does it; its id."""
+    servers = "/api/v1/local-mcp-servers"
+    with sidecar.client() as c:
+        made = c.post(servers, json={"name": "files", "command": "npx", "args": ["server-files"], **settings}, headers={"X-Identity": identity})
+        made.raise_for_status()
+        c.put(f"{servers}/{made.json()['id']}/tools", json={"tools": FILES_TOOLS}, headers={"X-Identity": identity}).raise_for_status()
+    return made.json()["id"]
 
 
 def frames_of(text: str) -> list[dict]:

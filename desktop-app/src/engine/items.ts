@@ -26,7 +26,6 @@ export interface ItemSource {
   load(partition: Partition): Promise<void>;
   connector(partition: Partition, id: string): StoredConnector | null;
   localServer(partition: Partition, id: string): LocalMcpServer | null;
-  localServers(partition: Partition): LocalMcpServer[];
   preference(partition: Partition, scope: CodingScope, id: string): Pick<CodingPreference, 'level' | 'mcpServers'> | null;
   resolvePreference(partition: Partition, query: { conversationId?: string | null; agentId?: string | null; testRun?: boolean }): ResolvedPreference;
   savePreference(partition: Partition, input: { scope: CodingScope; id: string; level: string; mcpServers?: McpServerRef[] }): Promise<SavedPreference>;
@@ -43,7 +42,6 @@ export function storeItems(store: BuildStore): ItemSource {
     load: async () => undefined,
     connector: (partition, id) => store.connector(partition, id),
     localServer: (partition, id) => store.localServer(partition, id),
-    localServers: (partition) => store.localServers(partition),
     preference: (partition, scope, id) => store.preference(partition, scope, id),
     resolvePreference: (partition, query) => store.resolvePreference(partition, query),
     savePreference: async (partition, input) => store.savePreference(partition, input),
@@ -61,7 +59,6 @@ export class SwitchedItems implements ItemSource {
   load(partition: Partition): Promise<void> { return this.current.load(partition); }
   connector(partition: Partition, id: string): StoredConnector | null { return this.current.connector(partition, id); }
   localServer(partition: Partition, id: string): LocalMcpServer | null { return this.current.localServer(partition, id); }
-  localServers(partition: Partition): LocalMcpServer[] { return this.current.localServers(partition); }
   preference(partition: Partition, scope: CodingScope, id: string) { return this.current.preference(partition, scope, id); }
   resolvePreference(partition: Partition, query: Parameters<ItemSource['resolvePreference']>[1]): ResolvedPreference { return this.current.resolvePreference(partition, query); }
   savePreference(partition: Partition, input: Parameters<ItemSource['savePreference']>[1]): Promise<SavedPreference> { return this.current.savePreference(partition, input); }
@@ -90,7 +87,7 @@ const parsed = (value: unknown): unknown => {
 const refsOf = (value: unknown): McpServerRef[] => (Array.isArray(value) ? value : [])
   .filter((r): r is McpServerRef => !!r && (r.kind === 'connector' || r.kind === 'local') && isString(r.id));
 
-/** A Mac-run server as the item layer lists it (LocalMcpServer), with Electron's default for "ask before an agent uses it". */
+/** A Mac-run server as the item layer lists it (LocalMcpServer). */
 function serverFrom(partition: Partition, row: Row): LocalMcpServer | null {
   if (!isString(row.id) || !isString(row.command)) return null;
   const secretNames = Array.isArray(row.secretNames) ? row.secretNames.filter(isString) : [];
@@ -104,7 +101,7 @@ function serverFrom(partition: Partition, row: Row): LocalMcpServer | null {
     tools: (Array.isArray(row.tools) ? row.tools : []).filter((t): t is { name: string; description?: string | null } => !!t && isString(t.name)),
     toolsReportedAt: isString(row.toolsReportedAt) ? row.toolsReportedAt : null,
     macs: Array.isArray(row.macs) ? row.macs.filter((m): m is { id: string; name: string } => !!m && isString(m.id) && isString(m.name)) : [],
-    askBeforeAgentUse: typeof row.askBeforeAgentUse === 'boolean' ? row.askBeforeAgentUse : secretNames.length > 0,
+    askBeforeAgentUse: row.askBeforeAgentUse !== false,
     createdAt: isString(row.createdAt) ? row.createdAt : '',
     updatedAt: isString(row.updatedAt) ? row.updatedAt : '',
   };
@@ -216,10 +213,6 @@ export class EngineItems implements ItemSource {
 
   localServer(partition: Partition, id: string): LocalMcpServer | null {
     return this.snapshot(partition).servers.find((s) => s.id === id) ?? null;
-  }
-
-  localServers(partition: Partition): LocalMcpServer[] {
-    return this.snapshot(partition).servers;
   }
 
   preference(partition: Partition, scope: CodingScope, id: string) {
