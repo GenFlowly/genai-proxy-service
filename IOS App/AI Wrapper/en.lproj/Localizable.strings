@@ -2899,6 +2899,7 @@
 "serverMessages.KEY_ADDRESS_INVALID" = "A connector's key can only be saved for public https addresses, such as https://crm.example.com ({{address}}).";
 "serverMessages.KEY_NAME_RESERVED" = "The key name '{{name}}' belongs to a built-in tool. Give the connector's key another name.";
 "serverMessages.KEY_NAME_INVALID" = "The key's name has an invisible character in it that can't be used. Type the name again.";
+"serverMessages.KEY_TYPE_ON_WEBSITE" = "The Mac app couldn't save this connector's key in the cloud. Type the key again on the website, in Settings → Connectors.";
 "serverMessages.KEY_VECTOR_DB_ENDPOINT_REFUSED" = "The vector database endpoint must be an https address on a public host name, on port 443 or 19530.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
@@ -3061,7 +3062,7 @@
 "serverMessages.TURN_FAILED" = "Generation failed";
 "serverMessages.TURN_RETRIEVAL_SERVER_ERROR" = "Retrieval server returned {{status}}";
 "serverMessages.TURN_CONNECTION_LOST" = "Connection to the retrieval server was lost mid-response.";
-"serverMessages.TURN_REPLY_NOT_SAVED" = "This response couldn't be saved. Copy it if you want to keep it: it won't be here the next time you open this chat.";
+"serverMessages.TURN_REPLY_NOT_SAVED" = "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.";
 "serverMessages.VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED" = "model and instructions are required";
 "serverMessages.VOICE_NO_OPENAI_KEY" = "No OpenAI API key stored for this account — store one before minting voice client secrets.";
 "serverMessages.VOICE_CLIENT_SECRET_FAILED" = "Failed to mint client secret";

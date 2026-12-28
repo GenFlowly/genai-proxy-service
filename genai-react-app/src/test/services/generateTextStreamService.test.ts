@@ -707,7 +707,7 @@ describe('readNdjsonStream, resuming a durable run', () => {
         const frames = ['{"t":"c","v":"The whole answer.","s":1}', '{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":2}'];
         await expect(readNdjsonStream(responseOf(frames), { onDelta })).rejects.toMatchObject({
             code: REPLY_NOT_SAVED,
-            message: "This response couldn't be saved. Copy it if you want to keep it: it won't be here the next time you open this chat.",
+            message: "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.",
         });
         expect(onDelta.mock.calls).toEqual([['The whole answer.']]);
     });
