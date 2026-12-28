@@ -222,6 +222,61 @@ describe('ConversationContext after a failed stream', () => {
         expect(getByTestId('activity')).toHaveTextContent('turn.start');
     });
 
+    describe('a reply made again whose message is in an older part of the chat by now', () => {
+        const asked = (...replies: object[]) => ({ conversationBlockId: 'b1', prompt: { prompt: 'hi' }, responseMessages: replies });
+        const old = { messageId: 'r0', aiVendor: 'OPENAI', text: 'hello', isLoading: false, previousMessageId: 'm1' };
+        const since = { conversationBlockId: 'b9', prompt: { prompt: 'since then' }, responseMessages: [{ messageId: 'r9', aiVendor: 'OPENAI', text: 'Since', previousMessageId: 'm9' }] };
+        let isSaved = false;
+        const read = () => mockGetConversation.mock.calls.map(call => call[2]);
+
+        /** The page shows the message; by the time its reply is made again, two parts have come after it. */
+        const regenerate = async (withRun: boolean) => {
+            mockGetConversation.mockResolvedValue({ conversationId: 'c1', blocks: [asked(old)], role: 'OWNER' });
+            const rendered = renderTester();
+            await act(async () => { rendered.getByTestId('load').click(); });
+            mockGetConversation.mockReset();
+            isSaved = false;
+            mockGetConversation.mockImplementation(async (_token: string, _id: string, cursor?: string) => ({
+                conversationId: 'c1',
+                role: 'OWNER',
+                older: cursor === 'p1' ? null : { cursor: cursor ? 'p1' : 'p2', turns: 1, usage: [] },
+                blocks: cursor === 'p1' ? [asked(old, { ...old, messageId: 'rm1', text: isSaved ? 'the full answer' : '' })] : [since],
+            }));
+            mockGenerate.mockImplementation((...args: any[]) => {
+                args[3]?.({ conversationId: 'c1', responseMessageId: 'rm1' });
+                if (withRun) args.find(arg => arg?.onRun)?.onRun('run-1');
+                args[2]?.('the fu');
+                return Promise.reject(new StreamTruncatedError('Connection lost'));
+            });
+            return rendered;
+        };
+
+        test('its saved copy is found there, each look but the first starting at that part', async () => {
+            const { getByTestId } = await regenerate(false);
+            await act(async () => { getByTestId('regenerate').click(); });
+            await pollIntervals(1);
+            expect(read()).toEqual([undefined, 'p2', 'p1']);
+            expect(getByTestId('loading')).toHaveTextContent('true');
+            isSaved = true;
+            await pollIntervals(1);
+            expect(read()).toEqual([undefined, 'p2', 'p1', 'p1']);
+            expect(getByTestId('text')).toHaveTextContent('the full answer');
+            expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(getByTestId('error').textContent).toBe('');
+        });
+
+        test('its run was over before the page came back: the whole answer takes the place of the part that streamed', async () => {
+            const { getByTestId } = await regenerate(true);
+            isSaved = true;
+            mockReattach.mockResolvedValue(false);
+            await act(async () => { getByTestId('regenerate').click(); });
+            await act(async () => { jest.advanceTimersByTime(1000); });
+            expect(mockReattach).toHaveBeenCalled();
+            expect(getByTestId('text')).toHaveTextContent('the full answer');
+            expect(getByTestId('loading')).toHaveTextContent('false');
+        });
+    });
+
     describe('the sign-in is refused', () => {
         beforeEach(() => {
             mockLogout.mockClear();

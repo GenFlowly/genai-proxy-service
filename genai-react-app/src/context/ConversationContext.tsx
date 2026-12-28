@@ -8,7 +8,7 @@ import { useToast } from './ToastContext'
 import { generateText } from '../services/generateTextService'
 import { generateTextStream, StreamMetadata, AwaitingInput, StreamCallbacks, StreamGenerationError, STOP_REASON_CANCELLED } from '../services/generateTextStreamService'
 import { followRun, newRunCursor, turnClockEvent } from '../services/followRunService'
-import { attachmentIdsOf, findLostTurn, FoundTurn, sameFiles } from '../services/lostTurnService'
+import { attachmentIdsOf, findLostTurn, FoundTurn, pageWith, sameFiles } from '../services/lostTurnService'
 import { loadHistoryCache } from '../components/widgets/ConversationHistoryWidget/historyCache'
 import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
@@ -161,26 +161,36 @@ async function recoverPersistedResponse(
     token: string,
     conversationId: string,
     responseMessageId: string,
-    maxAttempts = 36
+    maxAttempts = 36,
+    promptId?: string
 ): Promise<Message | null> {
     const POLL_INTERVAL_MS = 5000
+    const place = {}
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
         await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
-        const found = await fetchPersistedResponse(token, conversationId, responseMessageId)
+        const found = await fetchPersistedResponse(token, conversationId, responseMessageId, promptId, place)
         if (found) return found
     }
     return null
 }
 
-/** The saved copy of a reply, if it has text yet. Only the latest turn's replies are looked for: the newest page has them. */
+/**
+ * The saved copy of a reply, if it has text yet. The newest page has those of the latest turn; one made again is looked for
+ * on the page that holds its message [promptId], from the [place] where the last look found that page.
+ */
 async function fetchPersistedResponse(
     token: string,
     conversationId: string,
-    responseMessageId: string
+    responseMessageId: string,
+    promptId?: string,
+    place: { cursor?: string } = {}
 ): Promise<Message | null> {
     try {
-        const data = await getConversation(token, conversationId)
-        const found = data?.blocks
+        const { page, cursor } = promptId
+            ? await pageWith(token, conversationId, promptId, place.cursor)
+            : { page: await getConversation(token, conversationId), cursor: undefined }
+        place.cursor = cursor
+        const found = page?.blocks
             ?.flatMap(b => b.responseMessages)
             .find(m => m.messageId === responseMessageId)
         return found?.text ? found : null
@@ -1520,7 +1530,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                             return
                         }
                         if (!cursor.active) {
-                            const saved = await fetchPersistedResponse(token, targetConversation, currentMsgId)
+                            const saved = await fetchPersistedResponse(token, targetConversation, currentMsgId, regenerateMessageId)
                             if (saved) {
                                 accumulatedText = saved.text
                                 setConversationBlockList(prev => prev.map(block => {
@@ -1555,7 +1565,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 token,
                                 explicitConversationId || found?.conversationId || conversationIdRef.current,
                                 currentMsgId,
-                                isFinal ? 1 : undefined
+                                isFinal ? 1 : undefined,
+                                regenerateMessageId
                             )
                             if (recovered) {
                                 setConversationBlockList(prev => prev.map(block => {

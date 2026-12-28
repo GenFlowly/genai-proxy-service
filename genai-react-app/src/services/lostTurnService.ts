@@ -15,6 +15,8 @@ const LOOK_AFTER_MS = 3000
 const CLOCK_SLACK_MS = 60_000
 /** The newest chats of a space that a look reads. */
 const NEWEST_CHATS = 5
+/** The pages of a chat that one look back reads: some chats go back further than is worth waiting for. */
+const MOST_PAGES = 10
 
 /** A turn that went out and got no answer. */
 export interface LostTurn {
@@ -108,9 +110,26 @@ function replyOf(chat: GetConversationResponse, turn: LostTurn): FoundTurn | nul
     if (pendingRunId && !turn.siblingsAtWork && message === last && !pendingRuns.some(run => run.runId === pendingRunId)) {
         return { conversationId, reply, runId: pendingRunId }
     }
-    // Nobody has stopped this turn: a stopped reply is the one from before.
-    const isOld = reply.stopReason === STOP_REASON_CANCELLED || (replaces(reply) && reply.text === turn.replaced?.text)
+    // Nobody has stopped this turn: a stopped reply is the one from before. One that the server left out for its size
+    // comes with an error in place of its text, which doesn't tell the two apart.
+    const isOld = reply.stopReason === STOP_REASON_CANCELLED
+        || (replaces(reply) && (reply.text === turn.replaced?.text || (!reply.text && !!reply.error)))
     return isOld ? null : { conversationId, reply }
+}
+
+/**
+ * The page of a chat that holds the message [promptId], looked for from the page at [cursor] back (the newest one without
+ * it), and the cursor that leads there. The last page read when none of [MOST_PAGES] holds it.
+ */
+export async function pageWith(
+    token: string, conversationId: string, promptId: string, cursor?: string, signal?: AbortSignal,
+): Promise<{ page: GetConversationResponse | null; cursor?: string }> {
+    for (let read = 1; ; read++) {
+        const page = await getConversation(token, conversationId, cursor)
+        const isHeld = page?.blocks.some(b => promptIdOf(b) === promptId)
+        if (!page?.older || isHeld || read === MOST_PAGES || signal?.aborted) return { page, cursor }
+        cursor = page.older.cursor
+    }
 }
 
 async function openedBy(token: string, turn: LostTurn): Promise<FoundTurn | null> {
@@ -123,7 +142,7 @@ async function openedBy(token: string, turn: LostTurn): Promise<FoundTurn | null
     for (const { conversationId } of candidates) {
         const chat = await getConversation(token, conversationId)
         // A fork made just now holds older messages.
-        if (chat?.blocks.length !== 1 || !messageOf(chat, turn)) continue
+        if (chat?.blocks.length !== 1 || chat.older || !messageOf(chat, turn)) continue
         const found = replyOf(chat, turn)
         if (found) return found
         if (!chat.blocks[0].responseMessages.some(m => m.aiVendor === turn.vendor)) return { conversationId }
@@ -133,8 +152,9 @@ async function openedBy(token: string, turn: LostTurn): Promise<FoundTurn | null
 
 /**
  * Looks once for a turn whose answer never came: the server may have saved the message, and be at work on the reply.
- * Waits until the page can reach it. Null when nothing is found, which doesn't say that the message never arrived.
- * Rejects with an AbortError when [signal] aborts (Stop).
+ * Waits until the page can reach it. For a message made again it goes back to the page of the chat that holds it.
+ * Null when nothing is found, which doesn't say that the message never arrived.
+ * Rejects with an AbortError when [signal] aborts the wait (Stop); aborted later, it reads no further page.
  */
 export async function findLostTurn(getToken: () => Promise<string>, turn: LostTurn, signal?: AbortSignal): Promise<FoundTurn | null> {
     if (needsNetwork(endpoints.generateTextStream)) await waitUntilReachable(signal)
@@ -143,7 +163,12 @@ export async function findLostTurn(getToken: () => Promise<string>, turn: LostTu
         const token = await getToken()
         if (!turn.conversationId) return await openedBy(token, turn)
         const chat = await getConversation(token, turn.conversationId)
-        return chat && replyOf(chat, turn)
+        if (!chat) return null
+        const found = replyOf(chat, turn)
+        // The newest page names every run; what is saved to a message made again can lie before it.
+        if (found || !turn.messageId || !chat.older || messageOf(chat, turn)) return found
+        const { page } = await pageWith(token, turn.conversationId, turn.messageId, chat.older.cursor, signal)
+        return page && replyOf({ ...chat, blocks: [...page.blocks, ...chat.blocks] }, turn)
     } catch (error) {
         console.warn('Looking for the turn failed', error)
         return null

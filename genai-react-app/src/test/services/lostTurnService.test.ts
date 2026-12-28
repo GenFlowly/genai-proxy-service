@@ -148,6 +148,100 @@ describe('findLostTurn', () => {
             expect(await look(again({ shownMessageIds: new Set(['r1', 'x1']), siblingsAtWork: true }))).toBeNull()
         })
 
+        describe('in a long chat that comes in parts', () => {
+            const newest = [block('And then', reply('r9', 'Then'))]
+            const shownMessageIds = new Set(['r1', 'r9'])
+            const made = reply('r1-again', 'Later', AIVendor.OPENAI, { previousMessageId: 'u1' })
+            const held = block('Go on', old(), made)
+            /** The parts of the chat, the newest first: each but the last names the one before it. */
+            const parts = (pages: object[][], pendingRuns: { messageId: string; runId: string }[] = []) => chats.mockImplementation(async (_token, id, cursor) => {
+                const at = cursor ? Number(cursor) : 0
+                return { ...chat(id, pages[at], at ? [] : pendingRuns), older: at + 1 < pages.length ? { cursor: String(at + 1), turns: 1, usage: [] } : null }
+            })
+            const read = () => chats.mock.calls.map(call => call[2])
+            const elsewhere = block('Something else', reply('x5', 'Else', AIVendor.OPENAI, { previousMessageId: 'u5' }))
+
+            test('saved in an older part: it reads back to the part that holds the message, and no further', async () => {
+                parts([newest, [elsewhere], [held], [elsewhere]])
+                expect(await look(again({ shownMessageIds }))).toEqual({ conversationId: 'c1', reply: expect.objectContaining({ messageId: 'r1-again', text: 'Later' }) })
+                expect(read()).toEqual([undefined, '1', '2'])
+            })
+
+            test('the part that holds the message has only the reply from before: nothing is found', async () => {
+                parts([newest, [block('Go on', old())], [elsewhere]])
+                expect(await look(again({ shownMessageIds }))).toBeNull()
+                expect(read()).toEqual([undefined, '1'])
+            })
+
+            test('it goes back ten parts, not eleven, and says nothing of a message that it did not reach', async () => {
+                const before = (count: number) => Array.from({ length: count }, () => [elsewhere])
+                parts([newest, ...before(9), [held], [elsewhere]])
+                expect(await look(again({ shownMessageIds }))).toMatchObject({ reply: { messageId: 'r1-again' } })
+                chats.mockClear()
+                parts([newest, ...before(10), [held]])
+                expect(await look(again({ shownMessageIds }))).toBeNull()
+                expect(read()).toHaveLength(11)
+            })
+
+            test('nor of one that is in no part', async () => {
+                parts([newest, [elsewhere]])
+                expect(await look(again({ shownMessageIds }))).toBeNull()
+                expect(read()).toEqual([undefined, '1'])
+            })
+
+            test('what the newest part tells is enough: its run, or the message itself', async () => {
+                const last = block('And then', reply('r9', 'Then'), running('r1-again', 'u9'))
+                parts([[last], [block('Go on', old())]], [{ messageId: 'r1-again', runId: 'run-1' }])
+                expect(await look(again({ shownMessageIds }))).toMatchObject({ reply: { messageId: 'r1-again', previousMessageId: 'u1' }, runId: 'run-1' })
+                parts([[block('Go on', old())], [elsewhere]])
+                expect(await look(again())).toBeNull()
+                expect(read()).toEqual([undefined, undefined])
+            })
+
+            test('a run of the chat that the server names no reply for belongs to the last message, not to this one', async () => {
+                parts([newest, [block('Go on', old())]])
+                const page = chats.getMockImplementation()!
+                chats.mockImplementation(async (...args: unknown[]) => ({ ...await page(...args), ...(args[2] ? {} : { pendingRunId: 'run-9' }) }))
+                expect(await look(again({ shownMessageIds }))).toBeNull()
+            })
+
+            test('a new message is in the newest part or nowhere', async () => {
+                parts([newest, [held]])
+                expect(await look(turn({ shownMessageIds: new Set(['r9']) }))).toBeNull()
+                expect(read()).toEqual([undefined])
+            })
+
+            test('a part that cannot be read: nobody knows', async () => {
+                parts([newest, [elsewhere], [held]])
+                const page = chats.getMockImplementation()!
+                chats.mockImplementation(async (...args: unknown[]) => {
+                    if (args[2] === '2') throw new Error('network')
+                    return page(...args)
+                })
+                expect(await look(again({ shownMessageIds }))).toBeNull()
+            })
+
+            test('stopped between two parts, it reads no further one', async () => {
+                const stop = new AbortController()
+                parts([newest, [elsewhere], [held]])
+                const page = chats.getMockImplementation()!
+                chats.mockImplementation(async (...args: unknown[]) => {
+                    if (args[2] === '1') stop.abort()
+                    return page(...args)
+                })
+                expect(await look(again({ shownMessageIds }), stop.signal)).toBeNull()
+                expect(read()).toEqual([undefined, '1'])
+            })
+        })
+
+        test('too large to be sent: under the old id nobody can tell it from the one before, under a new id it is the new one', async () => {
+            const leftOut = { text: '', error: 'This reply is too large to show.' }
+            chats.mockResolvedValue(chat('c1', [block('Go on', old(leftOut))]))
+            expect(await look(again())).toBeNull()
+            chats.mockResolvedValue(chat('c1', [block('Go on', old(), reply('r1-again', '', AIVendor.OPENAI, { previousMessageId: 'u1', error: leftOut.error }))]))
+            expect(await look(again())).toMatchObject({ reply: { messageId: 'r1-again', error: leftOut.error } })
+        })
+
         test('the stopped reply it replaces is not the new one, also when the server had more of it than the page', async () => {
             chats.mockResolvedValue(chat('c1', [block('Go on', old({ text: 'Earlier and more', stopReason: 'cancelled' }))]))
             expect(await look(again())).toBeNull()
@@ -239,6 +333,12 @@ describe('findLostTurn', () => {
         ])('not a chat when %s', async (_what, listed, blocks) => {
             list.mockResolvedValue({ conversations: [listed] })
             chats.mockResolvedValue(chat(listed.conversationId, blocks))
+            expect(await look(first)).toBeNull()
+        })
+
+        test('nor one whose newest part holds that one message: it has older ones', async () => {
+            list.mockResolvedValue({ conversations: [summary('new')] })
+            chats.mockResolvedValue({ ...chat('new', [block('Go on')]), older: { cursor: '1', turns: 60, usage: [] } })
             expect(await look(first)).toBeNull()
         })
     })
