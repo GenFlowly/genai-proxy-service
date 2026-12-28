@@ -293,6 +293,11 @@ class LongChatTest {
         assertEquals(GeneralMessage.SERVER_BUSY, refused.serverMessage)
         instance.service.addMessageInConversation(message("c", "reply", "assistant", "So.", "asked"))
         assertEquals(mapOf("asked" to 40, "reply" to 41), numbersOf("c").filterKeys { !it.startsWith("c-") })
+
+        // A row from before it named messages: the one it answers is all there is.
+        ddb.updateItem { it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to s(ada), "conversationId" to s("c"))).updateExpression("REMOVE recentMessages") }
+        instance.service.addMessageInConversation(message("c", "another", "assistant", "Or so.", "asked"))
+        assertEquals(41, numbersOf("c")["another"])
     }
 
     @Test
@@ -420,6 +425,7 @@ class LongChatTest {
         val before = numbersOf("c")
         for ((way, ask) in instance.asks("x".repeat(400 * 1024)) + instance.asks("é".repeat(200 * 1024)).mapKeys { "${it.key}, two bytes a character" } +
             instance.asks("x".repeat(400 * 1024), chat = "c").mapKeys { "${it.key}, in a chat" }) tooLong(way) { ask() }
+        for (chat in listOf(null, "c")) tooLong("generated again, with no stored prompt in $chat") { instance.asks("x".repeat(400 * 1024), chat, regenerate = "gone").getValue("streamed")() }
         assertEquals(listOf("c"), instance.conversations.getConversationsByCustomerPaginated(ada, pageSize = 10).conversations.map { it.conversationId })
         assertEquals(before, numbersOf("c"))
         assertEquals(emptyList(), instance.threads.toList(), "nor is a model asked")

@@ -792,8 +792,9 @@ class GenerationOrchestrator(
             instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
             developerKeyId = developerKeyId
         )
-        // A test run and a regenerated reply store no prompt.
-        if (!testRun && regenerateMessageId.isNullOrBlank()) conversationService.requireStorable(draft)
+        // A test run stores no prompt, nor does a regenerated reply, whose prompt is in its conversation.
+        val regenerates = !regenerateMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()
+        if (!testRun && !regenerates) conversationService.requireStorable(draft)
         aiConfig.firstOrNull()?.let { config ->
             val model = chatKey?.model ?: config.model
             requireMessageFits(
@@ -829,14 +830,15 @@ class GenerationOrchestrator(
 
         var actualPreviousMessageId = selectedResponseId
         var existingUserMessage: Message? = null
-        if (!regenerateMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
+        if (regenerates) {
             // Regenerate click: the client told us exactly which turn's user
             // message to reuse — trust that id rather than guessing, and
             // chain the new AI reply off the SAME previousMessageId so it
             // lands in that turn's response group instead of starting a new one.
-            existingUserMessage = conversationService.getMessage(activeConversationId, regenerateMessageId)
+            existingUserMessage = conversationService.getMessage(activeConversationId, regenerateMessageId.orEmpty())
                 ?.takeIf { it.role == "user" }
                 ?.also { conversationService.requireRoomForReply(activeConversationId, customerId) }
+            if (existingUserMessage == null) conversationService.requireStorable(draft)
             actualPreviousMessageId = existingUserMessage?.previousMessageId ?: actualPreviousMessageId
         } else if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
             // A parallel per-vendor stream call for the same turn may have already

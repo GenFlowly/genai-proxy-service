@@ -362,8 +362,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         "toolResultsJson": json.dumps(tool_results, separators=(",", ":")) if tool_results else None,
     }
     # Before a new conversation is made, so a refused first message leaves none behind; a
-    # regenerated reply stores no prompt.
-    if not test_run and not body.get("regenerateMessageId"):
+    # regenerated reply stores no prompt when its conversation has it.
+    if not test_run and not (body.get("regenerateMessageId") and conversation_id):
         _require_storable(store, draft)
     if text or tool_results:
         fits = context.budget(max_in, max_tokens, "", 0, _budget_cap())
