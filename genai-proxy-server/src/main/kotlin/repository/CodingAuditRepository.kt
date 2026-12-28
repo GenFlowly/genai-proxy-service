@@ -178,7 +178,8 @@ class CodingAuditRepository(
         code?.let { set("errorCode", s(it)) }
         params?.let { set("errorParams", s(it.toString())) }
         val job = itemsMark(customerId, jobId)
-        if (job.isEmpty()) set(OWN_ITEMS, bool(true))
+        val itemsId = itemsId(customerId, jobId, job)
+        if (itemsId != jobId) set(OWN_ITEMS, bool(true))
         var diffChunks = 0
         if (result != null) {
             result.str("finalAnswer")?.let { set("finalAnswer", s(it)) }
@@ -186,7 +187,7 @@ class CodingAuditRepository(
             for (key in listOf("usage", "git", "filesChanged")) result[key]?.let { set(key, s(it.toString())) }
             (result["diffTruncated"] as? JsonPrimitive)?.content?.let { set("diffTruncated", bool(it == "true")) }
             val diff = result.str("diff").orEmpty()
-            diffChunks = putDiff(itemsId(customerId, jobId, job), diff)
+            diffChunks = putDiff(itemsId, diff)
             set("diffBytes", n(diff.toByteArray(Charsets.UTF_8).size))
             set("diffChunks", n(diffChunks))
         }
@@ -292,13 +293,14 @@ class CodingAuditRepository(
             }
         }
         val newLast = seqs.last()
+        val own = itemsId != jobId
         if (newLast > lastSeq) {
             try {
                 dynamoDbClient.updateItem(
                     UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                        .updateExpression("SET lastSeq = :l")
+                        .updateExpression(if (own) "SET lastSeq = :l, $OWN_ITEMS = :own" else "SET lastSeq = :l")
                         .conditionExpression("attribute_not_exists(lastSeq) OR lastSeq < :l")
-                        .expressionAttributeValues(mapOf(":l" to n(newLast)))
+                        .expressionAttributeValues(mapOf(":l" to n(newLast)) + if (own) mapOf(":own" to bool(true)) else emptyMap())
                         .build()
                 )
             } catch (_: ConditionalCheckFailedException) {
@@ -354,13 +356,13 @@ class CodingAuditRepository(
      * is on the job's item, so two calls at once can't both take the last one.
      */
     suspend fun reserveMcpCall(customerId: String, jobId: String, max: Int): Int? = withContext(Dispatchers.IO) {
-        val isNew = itemsMark(customerId, jobId).isEmpty()
+        val own = itemsId(customerId, jobId, itemsMark(customerId, jobId)) != jobId
         try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                    .updateExpression(if (isNew) "SET $OWN_ITEMS = :own ADD mcpCalls :one" else "ADD mcpCalls :one")
+                    .updateExpression(if (own) "SET $OWN_ITEMS = :own ADD mcpCalls :one" else "ADD mcpCalls :one")
                     .conditionExpression("attribute_not_exists(mcpCalls) OR mcpCalls < :max")
-                    .expressionAttributeValues(mapOf(":one" to n(1), ":max" to n(max)) + if (isNew) mapOf(":own" to bool(true)) else emptyMap())
+                    .expressionAttributeValues(mapOf(":one" to n(1), ":max" to n(max)) + if (own) mapOf(":own" to bool(true)) else emptyMap())
                     .returnValues(ReturnValue.UPDATED_NEW)
                     .build()
             ).attributes()["mcpCalls"]?.n()?.toInt()
@@ -545,7 +547,11 @@ class CodingAuditRepository(
     private fun itemsId(job: CodingJobRecord): String =
         itemsId(job.fields.getValue(CUSTOMER_ID_KEY).s(), job.fields.getValue(CODING_JOB_ID_KEY).s(), job.fields)
 
-    /** What [itemsId] needs of the account's row; empty when it has no job by that id. A row the caller then creates carries [OWN_ITEMS]. */
+    /**
+     * What [itemsId] needs of the account's row; empty when it has no job by that id. A write that can
+     * create the row (the row may be deleted meanwhile) sets [OWN_ITEMS] on it, unless the job has its
+     * items by the bare id.
+     */
     private fun itemsMark(customerId: String, jobId: String): Map<String, AttributeValue> = dynamoDbClient.getItem(
         GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
             .projectionExpression("$CODING_JOB_ID_KEY, $OWN_ITEMS").consistentRead(true).build()

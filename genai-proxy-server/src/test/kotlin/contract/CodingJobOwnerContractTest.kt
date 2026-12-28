@@ -51,7 +51,11 @@ import kotlinx.serialization.json.put
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.core.SdkBytes
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -268,6 +272,37 @@ class CodingJobOwnerContractTest {
         assertEquals(Read(null, emptyList(), listOf(ADA), "+ $ADA"), read(ADA, "job_call"))
         assertEquals(Read(null, emptyList(), emptyList(), "+ $ADA"), read(ADA, "job_end"))
         assertTrue(itemKeys().all { "#" in it })
+    }
+
+    /** A repository that finds [customerId]'s job deleted when it comes to update the row. */
+    private fun deletedMidway(customerId: String, jobId: String): CodingAuditRepository {
+        var deleted = false
+        return CodingAuditRepository(Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+            if (args?.firstOrNull() is UpdateItemRequest && !deleted) {
+                deleted = true
+                runBlocking { audit.deleteJob(customerId, jobId) }
+            }
+            try { method.invoke(ddb, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
+        } as DynamoDbClient, logger)
+    }
+
+    @Test
+    fun `a job deleted while something of it is written stays the account's own`() = app {
+        unmarked("job_1", mapOf("runnerId" to s(MAC_1)))
+        val adas = read(ADA, "job_1")
+        val writes: List<suspend (CodingAuditRepository) -> Unit> = listOf(
+            { it.putLocalEvents(VIEWER, "job_1", listOf(event(1, VIEWER))) },
+            { it.recordEnd(VIEWER, "job_1", "finished", result = buildJsonObject { put("diff", "+ $VIEWER") }) },
+            { it.reserveMcpCall(VIEWER, "job_1", 10) },
+        )
+        for ((i, write) in writes.withIndex()) {
+            assertTrue(audit.putLocalJob(VIEWER, buildJsonObject { put("jobId", "job_1"); put("status", "running") }))
+            write(deletedMidway(VIEWER, "job_1"))
+            assertTrue(ADA !in read(VIEWER, "job_1").toString(), "write $i")
+            audit.deleteAll(VIEWER)
+            assertEquals(adas, read(ADA, "job_1"), "write $i")
+            assertEquals(setOf("job_1"), itemKeys().toSet(), "write $i")
+        }
     }
 
     @Test
