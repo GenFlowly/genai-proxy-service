@@ -305,7 +305,7 @@ class EntityVersionRepository(
         return transact(items, "commit ${entityKey(type, id)} v${row.version}")
     }
 
-    /** Deletes every version and draft of one item. Returns how many rows it deleted. */
+    /** Deletes every version and draft of one item, one just stored too. Returns how many rows it deleted. */
     suspend fun deleteItem(type: VersionedType, id: String): Int {
         val keys = withContext(Dispatchers.IO) {
             dynamoDbClient.queryPaginator(
@@ -315,6 +315,7 @@ class EntityVersionRepository(
                     .expressionAttributeNames(mapOf("#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY))
                     .expressionAttributeValues(mapOf(":k" to s(entityKey(type, id))))
                     .projectionExpression("#k, #v")
+                    .consistentRead(true)
                     .build()
             ).items().toList()
         }

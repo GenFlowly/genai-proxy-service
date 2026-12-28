@@ -588,7 +588,7 @@ class AgentSpecService(
             } else {
                 val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken, reason = VersionReason.IMPORTED)
                 instructionsCreated += created.name
-                undo += { instructionService.deleteInstruction(customerId, created.id) }
+                undo += { instructionService.takeBack(customerId, created.id) }
                 ResolvedInstruction(created.id, created.version, created.version)
             }
             si.specId to resolved

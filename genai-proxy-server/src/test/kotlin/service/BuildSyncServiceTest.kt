@@ -770,6 +770,20 @@ class BuildSyncServiceTest {
     }
 
     @Test
+    fun `an agent another commit overtakes is asked for again, and the rest of the push applies (UA-858)`() = runBlocking {
+        val graphId = service.push(cid, body("agents" to listOf(agent(a1, at(1))))).agentIds.getValue(a1)
+        val edit = agent(a1, Instant.now().plusSeconds(60).toString(), codingSpec("Fixer, newer"))
+        f.versionStore.refuseCommits = { it == "AGENT#$graphId" }
+        val overtaken = service.push(cid, body("agents" to listOf(edit), "conversations" to listOf(conversation(c1, "Goes on", at(1)))))
+        assertEquals(listOf(BuildSyncService.Rejected("agents", a1, SyncMessage.SYNC_UNKNOWN_PARENT, mapOf("id" to a1))), overtaken.rejected)
+        assertNotNull(conversations.getConversationRow(cid, c1))
+
+        f.versionStore.refuseCommits = { false }
+        assertEquals(emptyList(), service.push(cid, body("agents" to listOf(edit))).rejected)
+        assertEquals("Fixer, newer", f.graphs[graphId]!!["name"]?.s())
+    }
+
+    @Test
     fun `a refused agent's detail is a coded failure's text or a fixed one, never an exception's (UA-715)`() {
         val parser = kotlinx.serialization.SerializationException("Unexpected JSON token at offset 3 in com.genflowly.models.api.EditorGraph: JSON input: {secret}")
         assertEquals("it is not an agent this server can read", rejectionDetail(parser))

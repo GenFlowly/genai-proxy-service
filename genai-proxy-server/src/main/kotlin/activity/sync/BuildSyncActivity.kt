@@ -59,7 +59,8 @@ fun Route.registerBuildSyncRoutes(
                 "message's space is its conversation's; a chat row is the account's ordinary one, read by the web and the iPhone. " +
                 "Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
                 "back as partIds, instructionIds and agentIds { macId: serverId }; parts and instructions are last-writer-wins by " +
-                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
+                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), one of them or an agent that other changes kept " +
+                "overtaking is SYNC_UNKNOWN_PARENT (pull, then push it again), an instruction naming a part the server " +
                 "doesn't have is SYNC_UNKNOWN_PART (one the caller can't see that the instruction places stays as published, or " +
                 "becomes the text it showed once it is gone from there), a pin past a part's latest version is pinned to it, and " +
                 "a row whose part boxes changed so is answered in clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +

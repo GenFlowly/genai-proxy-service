@@ -453,16 +453,30 @@ class BuildSyncItemsTest {
     }
 
     @Test
-    fun `a push that other commits keep overtaking is refused, not applied over them`() {
+    fun `an item other commits keep overtaking is asked for again, not applied over them, and holds back no other row (UA-858)`() {
         val shared = "INS-33333333-3333-4333-8333-333333333333"
+        val sharedPart = "PRT-33333333-3333-4333-8333-333333333333"
         rows[shared to 1] = placing(shared, 1)
-        parts.share(shared, cid, ShareRole.EDIT)
-        store.refuseCommits = { it == "INSTRUCTION#$shared" }
+        parts.seed(sharedPart, other, "Style", "Be kind.")
+        for (id in listOf(shared, sharedPart)) parts.share(id, cid, ShareRole.EDIT)
+        val edits = arrayOf(
+            "parts" to listOf(part(sharedPart, "The editor's.", moment()), part(macPart, "Cite.", moment())),
+            "instructions" to listOf(instruction(shared, saysHi, moment()), instruction(macInstruction, saysHi, moment())),
+        )
+        store.refuseCommits = { it == "INSTRUCTION#$shared" || it == "PART#$sharedPart" }
 
-        val result = push("instructions" to listOf(instruction(shared, saysHi, at(600))))
+        val result = push(*edits)
 
-        assertEquals(listOf(Triple("instructions", shared, VersionMessage.VERSION_DRAFT_CHANGED)), result.rejected.map { Triple(it.table, it.id, it.code) })
+        // The Mac sends a row refused with this code again (REQUEUE_CODES in genai-engine/hosts/mac/sync/rows.py).
+        val again = SyncMessage.SYNC_UNKNOWN_PARENT
+        assertEquals(listOf(Triple("parts", sharedPart, again), Triple("instructions", shared, again)), result.rejected.map { Triple(it.table, it.id, it.code) })
         assertEquals(placing(shared, 1), latest(shared))
+        assertEquals("Be kind.", parts.latestOf(sharedPart)?.text)
+        assertEquals(setOf(macPart) to setOf(macInstruction), result.partIds.keys to result.instructionIds.keys)
+
+        store.refuseCommits = { false }
+        assertEquals(emptyList(), push(*edits).rejected)
+        assertEquals("Hi." to "The editor's.", latest(shared).instructions to parts.latestOf(sharedPart)?.text)
     }
 
     @Test

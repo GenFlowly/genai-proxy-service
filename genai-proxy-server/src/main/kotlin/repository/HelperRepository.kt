@@ -35,11 +35,13 @@ class HelperRepository(
         ).mapNotNull { itemToHelper(it) }
     }
 
+    /** [ownerId]'s helper [helperId], one just stored too; null when there is none. */
     suspend fun getHelper(ownerId: String, helperId: String): Helper? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(CUSTOMER_HELPERS_TABLE)
                 .key(mapOf(CUSTOMER_ID_KEY to s(ownerId), HELPER_ID_KEY to s(helperId)))
+                .consistentRead(true)
                 .build()
         ).item()
         if (item.isNullOrEmpty()) null else itemToHelper(item)

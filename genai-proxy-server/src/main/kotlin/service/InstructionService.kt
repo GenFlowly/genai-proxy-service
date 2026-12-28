@@ -911,21 +911,34 @@ class InstructionService(
                 // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
                 purge?.scrubReportsOn(instructionId)
                 instructionRepository.deleteInstruction(instructionId)
-                versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
-                followers?.deleteForInstruction(instructionId)
-                changed(instructionId, instruction.creator)
-                // Hard-delete its embeddings asynchronously (same fire-and-forget
-                // convention as notes); a failure leaves orphaned vectors but
-                // never blocks or fails the delete itself.
-                appScope.launch {
-                    try {
-                        retrievalServerClient.deleteInstructionVectors(customerId, instructionId)
-                    } catch (e: Exception) {
-                        logger.error(e) { "Error deleting vectors for instruction $instructionId" }
-                    }
-                }
+                forget(customerId, instructionId)
             } else {
                 throw SecurityException("Customer $customerId does not own instruction $instructionId or it does not exist")
+            }
+        }
+    }
+
+    /**
+     * Takes back the instruction [instructionId], which [customerId] just made for something that then
+     * couldn't be stored. One changed since stays: somebody uses it.
+     */
+    suspend fun takeBack(customerId: String, instructionId: String) {
+        if (instructionRepository.deleteUnchanged(customerId, instructionId)) forget(customerId, instructionId)
+    }
+
+    /** Removes what [creator]'s deleted instruction [instructionId] leaves: its versions, its parts' followers and its embeddings. */
+    private suspend fun forget(creator: String, instructionId: String) {
+        versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
+        followers?.deleteForInstruction(instructionId)
+        changed(instructionId, creator)
+        // Hard-delete its embeddings asynchronously (same fire-and-forget
+        // convention as notes); a failure leaves orphaned vectors but
+        // never blocks or fails the delete itself.
+        appScope.launch {
+            try {
+                retrievalServerClient.deleteInstructionVectors(creator, instructionId)
+            } catch (e: Exception) {
+                logger.error(e) { "Error deleting vectors for instruction $instructionId" }
             }
         }
     }

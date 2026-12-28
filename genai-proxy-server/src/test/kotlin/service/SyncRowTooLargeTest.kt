@@ -47,6 +47,7 @@ import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.repository.UsageSyncRepository
+import com.genflowly.repository.isTooLargeForDynamoDb
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -64,7 +65,9 @@ import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import java.lang.reflect.InvocationTargetException
@@ -87,10 +90,29 @@ class SyncRowTooLargeTest {
 
     /** The table whose next writes are refused for their size. */
     private var tooLargeIn: String? = null
+    /** Runs when the database has refused a write for its size. */
+    private var onTooLarge: () -> Unit = {}
+    /** Whether only a consistent read sees the rows there are. */
+    private var lagging = false
     private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
         if (tooLargeIn != null && tooLargeIn in tablesWritten(args?.firstOrNull())) throw sizeRefusal()
-        try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
+        val sent = if (lagging) args.orEmpty().map(::seeingNothing).toTypedArray() else args.orEmpty()
+        try {
+            method.invoke(DynamoDbLocal.client, *sent)
+        } catch (e: InvocationTargetException) {
+            if (e.targetException.isTooLargeForDynamoDb()) onTooLarge()
+            throw e.targetException
+        }
     } as DynamoDbClient
+
+    /** [request] finding no row, unless it is a consistent read or none at all. */
+    private fun seeingNothing(request: Any?): Any? = when {
+        request is QueryRequest && request.consistentRead() != true ->
+            request.toBuilder().filterExpression(listOfNotNull(request.filterExpression(), "attribute_exists(notThereYet)").joinToString(" AND ")).build()
+        request is GetItemRequest && request.consistentRead() != true ->
+            request.toBuilder().key(request.key().mapValues { (_, value) -> if (value.s() != null) s("notThereYet") else value }).build()
+        else -> request
+    }
 
     private fun tablesWritten(request: Any?): List<String> = when (request) {
         is PutItemRequest -> listOf(request.tableName())
@@ -382,6 +404,26 @@ class SyncRowTooLargeTest {
         val retry = push("agents" to listOf(agent(a1, 10)))
         assertEquals(emptyList(), retry.codes())
         assertEquals(retry.agentIds, push("agents" to listOf(agent(a1, 10))).agentIds)
+    }
+
+    @Test
+    fun `what a refused agent brought goes also while only a consistent read sees it`() {
+        onTooLarge = { lagging = true }
+        assertEquals(tooLarge("agents", a1), push("agents" to listOf(agent(a1, 120_000))).rejected)
+        assertEquals(emptyList(), listOf(INSTRUCTION_TABLE, CUSTOMER_HELPERS_TABLE).flatMap(::items))
+        assertEquals(emptyList(), recorded())
+    }
+
+    @Test
+    fun `an instruction a refused agent brought stays once somebody has changed it`() {
+        onTooLarge = {
+            val made = items(INSTRUCTION_TABLE).single()
+            DynamoDbLocal.client.putItem { it.tableName(INSTRUCTION_TABLE).item(made + ("version" to AttributeValue.fromN("2"))) }
+        }
+        assertEquals(tooLarge("agents", a1), push("agents" to listOf(agent(a1, 120_000))).rejected)
+        assertEquals(listOf("1", "2"), items(INSTRUCTION_TABLE).map { it["version"]!!.n() }.sorted())
+        assertEquals(1, recorded().size)
+        assertEquals(emptyList(), items(CUSTOMER_HELPERS_TABLE))
     }
 
     @Test

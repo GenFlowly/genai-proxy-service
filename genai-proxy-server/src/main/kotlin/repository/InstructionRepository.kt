@@ -25,13 +25,17 @@ import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionCheck
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.Delete
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -276,6 +280,34 @@ class InstructionRepository(
                 .distinct()
                 .take(limit)
         }
+
+    /**
+     * Deletes [creator]'s instruction while its first version is its only one, in one write. False, and
+     * nothing is deleted, once it has another or isn't theirs.
+     */
+    suspend fun deleteUnchanged(creator: String, instructionId: String): Boolean = withContext(Dispatchers.IO) {
+        fun version(number: Int) = mapOf(
+            INSTRUCTION_ID_KEY to AttributeValue.builder().s(instructionId).build(),
+            INSTRUCTION_VERSION_KEY to AttributeValue.builder().n(number.toString()).build(),
+        )
+        val first = Delete.builder().tableName(INSTRUCTION_TABLE).key(version(1))
+            .conditionExpression("#c = :c").expressionAttributeNames(mapOf("#c" to INSTRUCTION_CREATOR_KEY))
+            .expressionAttributeValues(mapOf(":c" to AttributeValue.builder().s(creator).build())).build()
+        val noSecond = ConditionCheck.builder().tableName(INSTRUCTION_TABLE).key(version(2))
+            .conditionExpression("attribute_not_exists(#id)").expressionAttributeNames(mapOf("#id" to INSTRUCTION_ID_KEY)).build()
+        try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder().transactItems(
+                    TransactWriteItem.builder().delete(first).build(), TransactWriteItem.builder().conditionCheck(noSecond).build(),
+                ).build()
+            )
+            instructionCache.removeAll("$instructionId#")
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().none { it.code() == "ConditionalCheckFailed" }) throw e
+            false
+        }
+    }
 
     /** Deletes every version of the instruction, read by a Query on the table key (PK instructionId) before the first delete. */
     suspend fun deleteInstruction(instructionId: String) = withContext(Dispatchers.IO) {

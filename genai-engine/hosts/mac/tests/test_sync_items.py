@@ -303,6 +303,31 @@ class PartsAndInstructions(ItemsTest):
         self.assertEqual(h.state.pending_count(P), 0)
         self.assertFalse(any("parts" in p for p in h.server.pushes), "a read-only part never goes up")
 
+    async def test_a_change_others_keep_overtaking_stays_pending_while_the_rest_goes_and_is_pushed_again(self):
+        from items import versions
+
+        h = self.h
+        h.part("Citations", "Cite sources.")
+        h.instruction("Analyst", [text("Hi.")])
+        h.sign_in()
+        await h.synced()
+        part, instruction = next(iter(h.server.parts)), next(iter(h.server.instructions))
+
+        h.server.overtaken = {part, instruction}
+        h.clock.now += 60
+        h.commit_part(part, "Cite every source.")
+        versions.commit(h.storage, P, "instructions", instruction, {"name": "Analyst", "blocks": [text("Hello.")]}, author_id=P, reason=versions.COMMITTED)
+        conversation = h.conversation("Goes on")
+        await h.client.sync_now()
+        self.assertIn(conversation, h.server.conversations)
+        self.assertEqual((h.pending("Parts"), h.pending("Instructions")), ([part], [instruction]))
+        self.assertEqual(h.client.status()["phase"], "idle")
+
+        h.server.overtaken = set()
+        await h.client.sync_now()
+        self.assertEqual((h.server.parts[part]["versions"][-1]["text"], h.server.text_of(instruction)), ("Cite every source.", "Hello."))
+        self.assertEqual(h.state.pending_count(P), 0)
+
     async def test_after_a_sync_the_servers_numbering_is_the_truth(self):
         h = self.h
         cite = h.part("Citations", "one")

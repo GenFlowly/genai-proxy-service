@@ -35,6 +35,7 @@ import com.genflowly.messages.RefusedException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.SyncMessage
 import com.genflowly.messages.VersionMessage
+import com.genflowly.messages.conflict
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.refusal
 import com.genflowly.messages.requireInput
@@ -502,7 +503,9 @@ class BuildSyncService(
                             context.customerId, graphId, published, snapshot, version = published.version + 1,
                             isDefault = published.row[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false,
                         )
-                        graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)
+                        if (!graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)) {
+                            conflict(VersionMessage.VERSION_DRAFT_CHANGED)
+                        }
                     },
                 )
             }
@@ -522,8 +525,11 @@ class BuildSyncService(
 
     /**
      * Runs [block] for a pushed row, refusing that row alone: with the code of a coded failure, or with
-     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size. Any other failure, and a refusal that trying
-     * again later helps, is the whole push's, since the Mac never sends a refused row again.
+     * SYNC_ROW_TOO_LARGE when the database takes nothing of its size. The Mac never sends such a row again, so any
+     * other failure, and a refusal that trying again later helps, is the whole push's. An item that other commits kept
+     * overtaking is refused with SYNC_UNKNOWN_PARENT, which the Mac answers by sending that row again after its next
+     * pull, whatever kind it is, while every other row goes on. A refused tombstone is final whatever its code: the Mac
+     * takes the item back.
      */
     private suspend fun refusing(context: PushContext, table: String, id: String, block: suspend () -> Unit) {
         try {
@@ -533,6 +539,8 @@ class BuildSyncService(
         } catch (e: Exception) {
             when {
                 e is RefusedException && e.retryAfterSeconds != null -> throw e
+                e is ConflictException && e.serverMessage == VersionMessage.VERSION_DRAFT_CHANGED && table != TOMBSTONES ->
+                    context.reject(table, id, SyncMessage.SYNC_UNKNOWN_PARENT, "id" to id)
                 e is HasServerMessage -> context.reject(table, id, e.serverMessage, *e.params.toList().toTypedArray())
                 e.isTooLargeForDynamoDb() -> context.reject(table, id, SyncMessage.SYNC_ROW_TOO_LARGE, "table" to table, "id" to id)
                 else -> throw e
