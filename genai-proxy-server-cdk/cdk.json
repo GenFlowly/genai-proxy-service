@@ -64,8 +64,7 @@
     "@aws-cdk/custom-resources:logApiResponseDataPropertyTrueDefault": false,
     "genai-proxy-service:stages": {
       "development": {
-        "attachmentsCorsOrigins": ["https://development.genflowly.com", "http://localhost:3000", "http://localhost:3500", "unbiase-app://app"],
-        "auditedExternalBuckets": ["genflowly-development-customer-documents"]
+        "attachmentsCorsOrigins": ["https://development.genflowly.com", "http://localhost:3000", "http://localhost:3500", "unbiase-app://app"]
       },
       "production": {
         "attachmentsCorsOrigins": ["https://genflowly.com", "https://www.genflowly.com", "unbiase-app://app"],
