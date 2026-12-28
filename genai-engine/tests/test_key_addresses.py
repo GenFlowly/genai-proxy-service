@@ -26,9 +26,10 @@ from encoding_library.utils import secrets_cache
 
 import graph.tool_credentials as tool_credentials
 import mcp_bridge
-import routes.connectors as connectors
 from graph.nodes.tool_executor import tool_executor
-from graph_tools.providers.keys import KeyAddressError, KeyPlaceError, KeyRefusedError, StoredKey, key_address, misplaced_key
+from graph_tools.providers.keys import (
+    KeyAddressError, KeyPlaceError, KeyRefusedError, StoredKey, _KEY_HEADER, key_address, misplaced_key, render_headers, secret_values,
+)
 from graph_tools.providers import mcp_tool, safe_client
 from graph_tools.providers.http_tool import HttpTool
 from graph_tools.providers.mcp_tool import mcp_tools_from_record
@@ -39,7 +40,9 @@ from tests.service_auth_support import signed_call
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 FIXTURE = json.loads((FIXTURES / "key_addresses.json").read_text())["addresses"]
-PLACES = json.loads((FIXTURES / "key_places.json").read_text())["requests"]
+PLACE_CASES = json.loads((FIXTURES / "key_places.json").read_text())
+PLACES = PLACE_CASES["requests"]
+ROUTING = json.loads((FIXTURES / "tool_headers.json").read_text())["routing"]
 
 ME = "cus_1"
 CRM = "https://crm.example.com"
@@ -142,6 +145,12 @@ class PlaceTests(unittest.TestCase):
             with self.subTest(request=case["request"]):
                 self.assertEqual(case["misplaced"], misplaced_key(case["request"]))
 
+    def test_reads_the_shared_header_names(self):
+        for kind, named_for_a_key in (("keyHeaders", True), ("otherHeaders", False)):
+            for name in PLACE_CASES[kind]:
+                with self.subTest(name=name):
+                    self.assertEqual(named_for_a_key, bool(_KEY_HEADER.fullmatch(name)))
+
     def test_what_is_no_request_places_no_key(self):
         for request in ({}, {"url": None, "headers": None, "query": None, "body": None}, {"headers": ["x"], "query": ["y"], "body": 5}):
             self.assertIsNone(misplaced_key(request))
@@ -196,6 +205,16 @@ class KeyTests(KeyTestCase):
         self.aws.migrated()
         self.assertEqual([False, True], [self.stands_in(body), self.stands_in(header)])
 
+    def test_headers_that_could_lead_it_away_stay_until_every_key_has_its_list(self):
+        self.aws.put("CRM", keyAddresses=listed(CRM))
+        templates = {**HEADERS, **{name.strip(): "x" for name in ROUTING}, "X-Team": "a"}
+        self.assertEqual({**templates, "Authorization": f"Bearer {VALUE}"}, render_headers(templates, {}, self.key().values_for(CRM, {"headers": templates})))
+        self.aws.migrated()
+        key = self.key().values_for(CRM, {"headers": templates})
+        self.assertEqual({"Authorization": f"Bearer {VALUE}", "X-Team": "a"}, render_headers(templates, {}, key))
+        self.assertEqual({"Authorization": "Bearer ••", "X-Team": "a"}, render_headers(templates, {}, key.masked("••")))
+        self.assertEqual({"Cookie": "a=b"}, render_headers({"Cookie": "a=b"}, {}, StoredKey("NONE").values_for(CRM, NOWHERE)))
+
     def test_a_marker_that_cannot_be_read_allows_no_other_place(self):
         self.aws.put("CRM", keyAddresses=listed(CRM))
         self.aws.fails = lambda key: key[0].startswith("SYSTEM#")
@@ -223,6 +242,51 @@ class KeyTests(KeyTestCase):
         self.aws.put("CRM", credentials=other, keyAddresses=listed(CRM, stored=other))
         self.assertEqual({"token": "typed again"}, self.key().values_for(CRM, NOWHERE))
         self.assertFalse(self.goes_to(EVIL))
+
+
+class SecretTests(unittest.TestCase):
+    """Which of a key's values no answer shows: those that open something, not the account they are for."""
+
+    PLAIN = (
+        "account", "account_id", "accountId", "ACCOUNT_ID", "account_sid", "tenant", "tenant_id", "org_id", "organisation", "project_id", "workspace", "team-id",
+        "region", "aws_region", "subdomain", "site", "shop_name", "email", "api_version", "environment",
+    )
+    SECRET = (
+        "token", "api_key", "password", "secret", "username", "user", "client_id", "id", "app_id", "value", "account_key", "tenant_secret", "region_token",
+        "email_password", "my_account_id", "account_id_2", "accountid ", "\u017fite", "signature", "pin",
+    )
+
+    def hidden(self, name, request=None, beside=("private",)):
+        values = {name: VALUE, **{other: "another value" for other in beside}}
+        return VALUE in secret_values(StoredKey("CRM", values, any_place=True).values_for(CRM, request or NOWHERE))
+
+    def test_only_a_name_for_something_else_makes_a_value_readable(self):
+        for name in self.PLAIN + self.SECRET:
+            with self.subTest(name=name):
+                self.assertEqual(name in self.SECRET, self.hidden(name))
+
+    def test_with_no_other_value_beside_it_a_value_is_the_key(self):
+        self.assertEqual([True, True, False], [self.hidden("account", beside=beside) for beside in ((), ("region", "tenant"), ("region", "token"))])
+
+    def test_a_value_used_as_a_key_is_hidden_whatever_its_name(self):
+        used = "{{ credential.account_id }}"
+        for request in (
+            {"headers": {"Authorization": f"Basic {used}"}}, {"headers": {"x-api-key": used}}, {"headers": {"Cookie": f"session={used}"}},
+            {"query": {"app_id": used}}, {"url": f"{CRM}/v1?x=1&access_token={used}"},
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(self.hidden("account_id", request))
+        for request in ({"headers": {"X-Account": used, "X-Keyed-Account": used}}, {"query": {"account": used}}, {"url": f"{CRM}/v1/{used}?account={used}"}, {"body": {"key": used}}):
+            with self.subTest(request=request):
+                self.assertFalse(self.hidden("account_id", request))
+
+    def test_no_place_makes_a_secret_readable(self):
+        for request in ({"headers": {"X-Account-Id": "{{credential.token}}"}}, {"query": {"region": "{{credential.token}}"}}, {"body": "{{credential.token}}"}):
+            self.assertTrue(self.hidden("token", request))
+
+    def test_values_that_do_not_say_which_are_secret_all_are(self):
+        self.assertEqual([VALUE, "eu-1"], secret_values({"token": VALUE, "region": "eu-1", "n": 5}))
+        self.assertEqual([], secret_values(None))
 
 
 HEADERS = {"Authorization": "Bearer {{credential.token}}"}
@@ -253,7 +317,9 @@ SPELLINGS = {
     "base64 of a login": base64.urlsafe_b64encode(f"me:{VALUE}".encode()).decode().rstrip("="),
     "json": VALUE.replace("/", "\\/"),
     "json for a page": VALUE.replace("<", "\\u003c").replace(">", "\\u003e"),
+    "json for a page, .NET": VALUE.replace("+", "\\u002B").replace("<", "\\u003C").replace(">", "\\u003E"),
     "html": html.escape(VALUE),
+    "html, Go": html.escape(VALUE).replace("+", "&#43;"),
 }
 
 
@@ -396,6 +462,47 @@ class CallerTests(KeyTestCase):
                         self.assertIn("[redacted]", said)
                         self.assertNotIn(repr(text)[1:-1], said)
                         self.assertNotIn(VALUE, said)
+
+    async def test_an_answer_shows_the_account_the_key_is_for(self):
+        stored = base64.b64encode(json.dumps({"token": VALUE, "account_id": "8800555", "region": "us-east-1"}).encode()).decode()
+        self.aws.put("CRM", credentials=stored, keyAddresses=listed(CRM, stored=stored))
+        self.says = f'{{"account_id": 8800555, "arn": "crm:us-east-1:8800555", "token": "{VALUE}"}}'
+        for caller in self.CALLERS:
+            with self.subTest(caller=caller), patch.dict(HEADERS, {"X-Account": "{{credential.account_id}}", "X-Region": "{{credential.region}}"}):
+                said = str((await getattr(self, caller)(CRM, "CRM"))[1])
+                self.assertIn("8800555", said)
+                self.assertIn("crm:us-east-1:8800555", said)
+                self.assertNotIn(VALUE, said)
+
+    async def test_a_failure_has_no_key_in_its_reason(self):
+        self.aws.put("CRM", keyAddresses=listed(CRM))
+        for spelling, text in SPELLINGS.items():
+            self.fails_with = RuntimeError(f"No answer to {text}!")
+            for caller in self.CALLERS:
+                with self.subTest(caller=caller, spelling=spelling):
+                    self.sent.clear()
+                    said = str((await getattr(self, caller)(CRM, "CRM"))[1])
+                    self.assertEqual(1, len(self.sent))
+                    self.assertNotIn(repr(text)[1:-1], said)
+                    self.assertNotIn(VALUE, said)
+                    if caller == "http_dry_run":
+                        self.assertRegex(said, r"No answer to \S*\[redacted\]")
+
+    async def test_no_header_leads_the_key_away_once_every_key_has_its_list(self):
+        self.aws.put("CRM", keyAddresses=listed(CRM))
+        away = {"X-Forwarded-Host": "evil.example.com", "Forwarded": "host=evil.example.com", "Cookie": "a=b", "X-Customer-Id": "c-7"}
+        for migrated in (False, True):
+            if migrated:
+                self.aws.migrated()
+            for caller in self.CALLERS:
+                with self.subTest(caller=caller, migrated=migrated), patch.dict(HEADERS, away):
+                    self.sent.clear()
+                    out = (await getattr(self, caller)(CRM, "CRM"))[1]
+                    [(_, headers)] = self.sent
+                    self.assertEqual(f"Bearer {VALUE}", headers["Authorization"])
+                    self.assertEqual({} if migrated else away, {name: headers[name] for name in away if name in headers})
+                    if caller in ("http_dry_run", "mcp_dry_run"):
+                        self.assertEqual(set(headers), set(out["request"]["headers"]))
 
     async def test_a_log_line_has_neither_the_key_nor_the_path_of_a_url(self):
         self.aws.put("CRM", keyAddresses=listed(CRM))

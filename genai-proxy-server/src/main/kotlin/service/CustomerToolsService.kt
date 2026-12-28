@@ -346,12 +346,21 @@ object CustomerToolValidator {
 
     /** An RFC 9110 field name. */
     private val HEADER_NAME_REGEX = Regex("""^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$""")
+
+    /** What no request carries: the connection's own headers, and those our services and Fly's edge in front of them go by. */
     private val RESERVED_HEADERS = setOf(
-        "host", "cookie", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
-        "content-length", "expect", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app",
-        "x-runner-id", "x-identity", "fly-client-ip",
+        "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "expect",
+        "proxy-authenticate", "proxy-authorization",
+        "x-service-timestamp", "x-service-nonce", "x-service-scope", "x-service-signature",
+        "x-engine-auth", "x-engine-partition", "x-engine-origin", "x-engine-nonce", "x-engine-time", "x-engine-run-id",
+        "x-engine-key-slot", "x-engine-calls-signed",
     )
-    private val RESERVED_HEADER_PREFIXES = listOf("proxy-", "x-forwarded-", "x-service-", "x-engine-", "x-genflowly-", "fly-")
+    private val RESERVED_HEADER_PREFIXES = listOf("x-genflowly-", "fly-")
+
+    /** What tells a proxy on the way where a request goes or who sends it. */
+    private val ROUTING_HEADERS =
+        setOf("cookie", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app", "x-runner-id", "x-identity")
+    private val ROUTING_HEADER_PREFIXES = listOf("proxy-", "x-forwarded-", "x-service-", "x-engine-")
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -693,7 +702,8 @@ object CustomerToolValidator {
      * A header a tool may send: a valid name that neither the connection nor the platform owns
      * (Host, Cookie, hop-by-hop and proxy headers, forwarding headers, the identity headers the
      * platform's services trust), and a value with no line breaks or other control characters. The
-     * engine drops the same ones: genai-engine/tests/fixtures/tool_headers.json has the cases.
+     * engine drops the same ones, those of [hasRoutingHeader] only from a request with a key that is
+     * held to its addresses: genai-engine/tests/fixtures/tool_headers.json has the cases.
      */
     fun validateHeaderShape(name: String, value: String) {
         requireInput(
@@ -701,12 +711,25 @@ object CustomerToolValidator {
             ToolMessage.TOOL_HEADER_INVALID,
             "header" to name.filterNot { it.isISOControl() }.take(100),
         )
-        val lower = name.lowercase()
-        requireInput(
-            lower !in RESERVED_HEADERS && RESERVED_HEADER_PREFIXES.none { lower.startsWith(it) },
-            ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED,
-            "header" to name,
-        )
+        requireInput(!isReserved(name) && !isRouting(name), ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED, "header" to name)
+    }
+
+    /**
+     * Whether a tool's or connector's [request], saved before these were refused, has a header that
+     * the engine leaves out from the day every key is held to its addresses.
+     */
+    fun hasRoutingHeader(request: String): Boolean {
+        val headers = runCatching { jsonParser.parseToJsonElement(request) as? JsonObject }.getOrNull()?.get("headers") as? JsonObject
+        return headers.orEmpty().keys.any { !isReserved(it) && isRouting(it) }
+    }
+
+    private fun isReserved(header: String) = named(header, RESERVED_HEADERS, RESERVED_HEADER_PREFIXES)
+
+    private fun isRouting(header: String) = named(header, ROUTING_HEADERS, ROUTING_HEADER_PREFIXES)
+
+    private fun named(header: String, names: Set<String>, prefixes: List<String>): Boolean {
+        val lower = header.trim().lowercase()
+        return lower in names || prefixes.any { lower.startsWith(it) }
     }
 
     private fun validatePlaceholders(value: String, declaredArgs: Set<String>) {

@@ -305,12 +305,12 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_client_sends_no_header_that_belongs_to_the_connection(self):
         with self._resolves_to("93.184.216.34"):
             client = mcp_tool.mcp_http_client("https://mcp.example.com/mcp", {
-                "Host": "other.example.com", "X-Forwarded-Host": "other.example.com", "Fly-Replay": "app=other", "X-Api-Key": "k",
+                "Host": "other.example.com", "X-Service-Signature": "s", "Fly-Replay": "app=other", "X-Api-Key": "k",
             })
             async with client:
                 sent = client.build_request("POST", "https://mcp.example.com/mcp").headers
             self.assertEqual(("mcp.example.com", "k"), (sent["Host"], sent["X-Api-Key"]))
-            self.assertFalse({"x-forwarded-host", "fly-replay"} & set(sent))
+            self.assertFalse({"x-service-signature", "fly-replay"} & set(sent))
             with self.assertRaises(mcp_tool.UnsafeRequestError):
                 mcp_tool.mcp_http_client("https://mcp.example.com/mcp", {"X-Api-Key": "k\r\nHost: other.example.com"})
 

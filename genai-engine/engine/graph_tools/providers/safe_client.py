@@ -37,8 +37,8 @@ module says no to each of them:
       the model's context. Both are capped.
 
   no caller-controlled transport headers
-      Host, Content-Length, the hop-by-hop headers and those a proxy on the way
-      routes or identifies by are never a tool's to set.
+      Host, Content-Length, the hop-by-hop headers and those our own services
+      and their host go by are never a tool's to set.
 
 SAFE_CLIENT_DENIED_HOST_SUFFIXES (comma-separated) adds suffixes to the
 refused names; it cannot remove any.
@@ -137,17 +137,29 @@ ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 DEFAULT_TIMEOUT_SECONDS = 20.0
 DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024
 
-# Headers a tool or connector may not set: they belong to the connection, or tell
-# a proxy on the way where the request goes or who sends it, so with a key in the
-# same request they could lead it past the address it is for. The proxy refuses
-# the same ones on save (CustomerToolValidator); tests/fixtures/tool_headers.json
-# holds both to it.
+# Headers no request of a tool or connector carries. Some belong to the connection.
+# By x-service-*, x-engine-* and x-genflowly-* our own services know a call from
+# another one of ours, so none may leave here in a customer's name; the first two are
+# listed one by one, as a provider may have an X-Service-Token. By fly-* the edge in
+# front of our apps picks the machine and names the caller's address.
 _RESERVED_HEADERS = frozenset({
-    "host", "cookie", "content-length", "transfer-encoding", "connection",
-    "keep-alive", "te", "trailer", "upgrade", "expect", "forwarded", "via",
-    "x-real-ip", "x-customer-id", "x-client-app", "x-runner-id", "x-identity",
+    "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "expect",
+    "proxy-authenticate", "proxy-authorization",
+    "x-service-timestamp", "x-service-nonce", "x-service-scope", "x-service-signature",
+    "x-engine-auth", "x-engine-partition", "x-engine-origin", "x-engine-nonce", "x-engine-time", "x-engine-run-id",
+    "x-engine-key-slot", "x-engine-calls-signed",
 })
-_RESERVED_HEADER_PREFIXES = ("proxy-", "x-forwarded-", "x-service-", "x-engine-", "x-genflowly-", "fly-")
+_RESERVED_HEADER_PREFIXES = ("x-genflowly-", "fly-")
+
+# Headers that tell a proxy on the way where a request goes or who sends it, so that
+# they could lead one with a key in it past the address the key is for. Some may be a
+# provider's own (its X-Customer-Id), so a connector saved with one keeps it until
+# every key is held to its addresses (keys.render_headers).
+_ROUTING_HEADERS = frozenset({
+    "cookie", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app", "x-runner-id", "x-identity",
+})
+_ROUTING_HEADER_PREFIXES = ("proxy-", "x-forwarded-", "x-service-", "x-engine-")
+# The proxy refuses both kinds on save (CustomerToolValidator); tests/fixtures/tool_headers.json has the cases.
 
 
 class UnsafeRequestError(CodedMessage, ValueError):
@@ -320,15 +332,37 @@ def pinned_transport(http_module, destination: Destination):
     return transport
 
 
+# What JSON writers put as \uXXXX so that a page can hold it: Go and PHP, Gson, .NET.
+_JSON_FOR_A_PAGE = ("&<>", "&<>='", "&<>\"'+")
+# How HTML writers differ from html.escape: Go, PHP, .NET, Handlebars, Mustache.
+_HTML_WRITERS = (
+    {"&quot;": "&#34;", "&#x27;": "&#39;", "+": "&#43;"}, {"&#x27;": "&#039;"}, {"+": "&#x2B;"},
+    {"=": "&#x3D;", "`": "&#x60;"}, {"=": "&#x3D;", "`": "&#x60;", "/": "&#x2F;"},
+)
+
+
+def _for_a_page(text: str, characters: str, digits: str) -> str:
+    """`text`, the inside of a JSON string, with `characters` as \\uXXXX too."""
+    for character in characters:
+        text = text.replace('\\"' if character == '"' else character, f"\\u{ord(character):04{digits}}")
+    return text
+
+
 def _spellings(value: str) -> set[str]:
     """`value` as it is, and as a URL (or one inside another), JSON and HTML write it."""
     quoted = {quote_plus(value), *(quote(value, safe=safe) for safe in ("", "/", "!'()*", ";,/?:@&=+$#!'()*"))}
     quoted |= {quote(once, safe="") for once in quoted}
     quoted |= {re.sub("%[0-9A-F]{2}", lambda escape: escape.group().lower(), form) for form in quoted}
     escaped = {json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]}
-    escaped |= {form.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e") for form in escaped}
+    escaped |= {_for_a_page(form, characters, digits) for form in escaped for characters in _JSON_FOR_A_PAGE for digits in "xX"}
     escaped |= {form.replace("/", "\\/") for form in escaped}
-    return {value, *quoted, *escaped, html.escape(value), html.escape(value, quote=False)}
+    page = {html.escape(value), html.escape(value, quote=False)}
+    for writer in _HTML_WRITERS:
+        form = html.escape(value)
+        for character, reference in writer.items():
+            form = form.replace(character, reference)
+        page.add(form)
+    return {value, *quoted, *escaped, *page}
 
 
 def _base64_cores(value: str) -> set[str]:
@@ -354,9 +388,13 @@ def _needles(secrets) -> list[str]:
     return sorted({form for part in parts for form in _spellings(part)}, key=len, reverse=True)
 
 
+_MARKER = "[redacted]"
+_NUMBER = re.compile(r"[-+.0-9eE]+")
+
+
 def _without(text: str, needles: list[str], cut_off: bool = False) -> str:
     for needle in needles:
-        text = text.replace(needle, "[redacted]")
+        text = text.replace(needle, _MARKER)
     if cut_off:
         started = (n for needle in needles for n in range(4, len(needle)) if text.endswith(needle[:n]))
         text = text[:len(text) - max(started, default=0)]
@@ -377,12 +415,17 @@ def redact(text: str, secrets, *, cut_off: bool = False) -> str:
 
 
 def redact_all(value, secrets):
-    """`value`, any mix of dicts, lists and strings, with `secrets` redacted from each string in it."""
+    """`value`, any mix of what JSON holds, with `secrets` redacted from each string in it. A number
+    that shows one becomes the marker."""
     needles = _needles(secrets)
+    shortest = min(map(len, needles), default=0)
+    numbers = [needle for needle in needles if _NUMBER.fullmatch(needle)]
 
     def clean(part):
         if isinstance(part, str):
-            return _without(part, needles)
+            return _without(part, needles) if len(part) >= shortest else part
+        if numbers and isinstance(part, (int, float)):
+            return _MARKER if any(needle in str(part) for needle in numbers) else part
         if isinstance(part, dict):
             return {clean(key): clean(inner) for key, inner in part.items()}
         if isinstance(part, (list, tuple)):
@@ -390,6 +433,18 @@ def redact_all(value, secrets):
         return part
 
     return clean(value)
+
+
+def without_routing_headers(headers: dict) -> dict:
+    """`headers` without those that could lead a request with a key in it past the key's address."""
+    clean = {}
+    for name, value in headers.items():
+        lowered = str(name).strip().lower()
+        if lowered in _ROUTING_HEADERS or lowered.startswith(_ROUTING_HEADER_PREFIXES):
+            logger.warning("Dropping header '%s' from a request with a key", name)
+            continue
+        clean[name] = value
+    return clean
 
 
 def sanitize_headers(headers: dict) -> dict:

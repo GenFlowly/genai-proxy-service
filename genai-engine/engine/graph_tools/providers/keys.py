@@ -11,8 +11,8 @@ from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 from graph_tools.messages import CodedMessage
-from graph_tools.providers.safe_client import ascii_host
-from graph_tools.providers.template import placeholders
+from graph_tools.providers.safe_client import ascii_host, without_routing_headers
+from graph_tools.providers.template import placeholders, render_mapping
 
 # What stands in for every key on a host that keeps the real ones out of the engine (ports/credentials.py).
 GATEWAY = "gateway"
@@ -22,6 +22,17 @@ _NAME = re.compile(r"[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-
 # The query parameters that carry a key: api_key, access_token, client_secret, appid, ...
 _KEY_PARAMETER = re.compile(
     r"([a-z0-9_.-]*(key|token|secret|password|signature)|auth|authorization|app[_.-]?id|sig)", re.IGNORECASE | re.ASCII
+)
+
+# The headers that carry one: Authorization, X-Api-Key, PRIVATE-TOKEN, X-Company-Auth, ...
+_KEY_HEADER = re.compile(rf"{_KEY_PARAMETER.pattern}|[a-z0-9_.-]*[_.-](auth|authorization)|cookie", re.IGNORECASE | re.ASCII)
+
+# What a value is stored as when it only says whose key it is, or where: account_id, tenant, region, ...
+# Not client_id or a user's name, which are the whole key of some APIs.
+_PLAIN_VALUE = re.compile(
+    r"(account|tenant|customer|org|organi[sz]ation|project|workspace|team|site|shop|company)([_-]?(id|name|slug|number))?"
+    r"|account[_-]?sid|email|(aws[_-]?)?region|zone|(sub[_-]?)?domain|host|environment|locale|language|currency|(api[_-]?)?version",
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -54,15 +65,67 @@ def key_address(url: str) -> Optional[str]:
     return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
 
 
+class KeyValues(dict):
+    """A key's values for one request, by the names its templates use. `secrets` are the ones to keep
+    out of whatever the request brings back; `bound` says that the key is held to its addresses."""
+
+    __slots__ = ("secrets", "bound")
+
+    def __init__(self, values: dict, secrets: Iterable[str] = (), *, bound: bool = False):
+        super().__init__(values)
+        self.secrets = list(secrets)
+        self.bound = bound
+
+    def masked(self, mask: str) -> "KeyValues":
+        """The same key with `mask` for every value, to show the request it makes."""
+        return KeyValues({name: mask for name in self}, bound=self.bound)
+
+
 def secret_values(credentials: Optional[dict]) -> list[str]:
-    """The values to keep out of an answer to a request they went into (safe_client.redact)."""
+    """The values to keep out of an answer to a request they went into (safe_client.redact): of
+    values that don't say which are secret, all."""
+    if isinstance(credentials, KeyValues):
+        return credentials.secrets
     return [value for value in (credentials or {}).values() if isinstance(value, str) and value != GATEWAY]
+
+
+def render_headers(templates: Optional[dict], args: dict, credentials: dict) -> dict[str, str]:
+    """The request's headers. With a key that is held to its addresses, those are left out that could
+    lead the request past them."""
+    headers = render_mapping(templates, args, credentials)
+    return without_routing_headers(headers) if getattr(credentials, "bound", False) else headers
+
+
+def _credentials_in(text) -> set[str]:
+    return {key for namespace, key in placeholders(text) if namespace == "credential"} if isinstance(text, str) else set()
+
+
+def _in_key_places(request: dict) -> set[str]:
+    """The credentials the request's templates put into a header or a query parameter named for a key."""
+    parameters = (part.partition("=") for part in str(request.get("url") or "").partition("?")[2].split("&"))
+    placed = [value for name, _, value in parameters if _KEY_PARAMETER.fullmatch(name)]
+    for mapping, named_for_a_key in ((request.get("query"), _KEY_PARAMETER), (request.get("headers"), _KEY_HEADER)):
+        if isinstance(mapping, dict):
+            placed += [value for name, value in mapping.items() if named_for_a_key.fullmatch(str(name))]
+    return set().union(*map(_credentials_in, placed))
+
+
+def _secrets(values: dict, request: dict) -> list[str]:
+    """The values no answer may show: all but those stored beside the key under a name for something
+    else, unless the request uses one as a key. The names were stored with the values, so nobody who
+    only has the account can change them; where a value stands is up to whoever saves a tool, so a
+    place alone never makes a value readable."""
+    texts = {name: value for name, value in values.items() if isinstance(value, str) and value != GATEWAY}
+    plain = {name for name in texts if _PLAIN_VALUE.fullmatch(name)} - _in_key_places(request)
+    if len(plain) == len(texts):
+        plain = set()  # One of them has to be the key.
+    return [value for name, value in texts.items() if name not in plain]
 
 
 def _credential_in(value) -> Optional[str]:
     """The first credential placeholder anywhere in `value`, a dict's keys included."""
     if isinstance(value, str):
-        names = sorted(key for namespace, key in placeholders(value) if namespace == "credential")
+        names = sorted(_credentials_in(value))
         return f"{{{{credential.{names[0]}}}}}" if names else None
     if isinstance(value, dict):
         value = [*value.keys(), *value.values()]
@@ -98,7 +161,8 @@ class StoredKey:
     `addresses` is where the values may go: a list as key_address writes them, or None for a key
     whose destination is checked elsewhere (the Mac's gateway holds the key itself) or that has no
     list yet (graph/tool_credentials.py says until when). `any_place` is for the tools saved before
-    misplaced_key was checked: until then too, a key goes wherever a request puts it.
+    misplaced_key was checked: until then too, a key goes wherever a request puts it, beside
+    whatever headers the request has (render_headers).
     """
 
     __slots__ = ("_values", "_ref", "_addresses", "_any_place")
@@ -117,12 +181,12 @@ class StoredKey:
     def __repr__(self) -> str:
         return f"StoredKey({self._ref!r}, {len(self._values)} values)"
 
-    def values_for(self, url: str, request: dict) -> dict:
+    def values_for(self, url: str, request: dict) -> KeyValues:
         """The values, for the one request to `url` that is rendered from the templates in `request`;
-        {} when none are stored. Raises KeyRefusedError: KeyAddressError when the key isn't for that
+        empty when none are stored. Raises KeyRefusedError: KeyAddressError when the key isn't for that
         address, KeyPlaceError when the request puts it where no key goes."""
         if not self._values:
-            return {}
+            return KeyValues({})
         if self._addresses is not None:
             address = key_address(url)
             if address is None:
@@ -132,4 +196,4 @@ class StoredKey:
         misplaced = None if self._any_place else misplaced_key(request)
         if misplaced:
             raise KeyPlaceError("TOOL_KEY_PLACE_NOT_ALLOWED", placeholder=misplaced)
-        return dict(self._values)
+        return KeyValues(self._values, _secrets(self._values, request), bound=not self._any_place)

@@ -339,6 +339,15 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("[redacted]", result.content)
             self.assertNotIn(key, result.content)
 
+    async def test_a_key_that_is_a_number_leaves_the_answer_readable(self):
+        body = '{"data": {"id": 8800555123, "name": "Ana", "count": 3}}'
+        for transform, shown in (
+            ({"mode": "json"}, {"data": {"id": "[redacted]", "name": "Ana", "count": 3}}), ({"mode": "json_path", "path": "data"}, {"id": "[redacted]", "name": "Ana", "count": 3}),
+        ):
+            with patch.object(http_tool.safe_client, "request", AsyncMock(return_value=HttpResponse(200, {}, body))):
+                result = await HttpTool(_record(responseTransform=transform)).run({"title": "x"}, _ctx({"TRACKER": {"api_key": "8800555123"}}))
+            self.assertEqual(shown, json.loads(result.content))
+
     async def test_the_stand_in_for_a_key_is_no_secret(self):
         # On the Mac every key is this word, and the real one is elsewhere (ports/credentials.py).
         response = HttpResponse(200, {}, '{"data": {"id": "the gateway is up"}}')

@@ -1,12 +1,16 @@
 {
-  "comment": "The headers a tool or a connector may not set. The proxy refuses them when one is saved or its tools are looked up (CustomerToolValidator.validateHeaderShape), the engine drops them from every request (graph_tools/providers/safe_client.py).",
+  "comment": "The headers a tool or a connector may not set. The proxy refuses both kinds when one is saved or its tools are looked up (CustomerToolValidator.validateHeaderShape). For those saved before, the engine (graph_tools/providers/safe_client.py) leaves `reserved` out of every request, and `routing` out of one with a key that is held to its addresses; the migration counts the connectors that send one (KeyAddressMigration).",
   "reserved": [
-    "Host", "HOST", " host", "Cookie", "Connection", "Keep-Alive", "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Content-Length", "Expect",
-    "Forwarded", "Via", "X-Real-IP", "X-Customer-Id", "X-Client-App", "X-Runner-Id", "X-Identity",
-    "Proxy-Authorization", "Proxy-Connection", "X-Forwarded-Host", "X-Forwarded-For", "X-Forwarded-Proto",
-    "X-Service-Token", "X-Engine-Key", "X-Genflowly-User", "Fly-Replay", "fly-replay", "Fly-Client-IP", "Fly-Prefer-Region"
+    "Host", "HOST", " host", "Connection", "Keep-Alive", "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Content-Length",
+    "Expect", "Proxy-Authenticate", "Proxy-Authorization", "X-Service-Signature", "X-Service-Nonce", "X-Service-Scope", "X-Service-Timestamp", "X-Engine-Auth", "X-Engine-Partition", "X-Engine-Key-Slot",
+    "X-Genflowly-User", "Fly-Replay", "fly-replay", "Fly-Client-IP", "Fly-Prefer-Region"
+  ],
+  "routing": [
+    "Cookie", "cookie ", "Forwarded", "Via", "X-Real-IP", "X-Customer-Id", "X-Client-App", "X-Runner-Id", "X-Identity", "Proxy-Connection",
+    "X-Forwarded-Host", "X-Forwarded-For", "X-Forwarded-Proto", "X-Service-Token", "X-Engine-Key"
   ],
   "allowed": [
-    "Authorization", "Accept", "Content-Type", "User-Agent", "X-Api-Key", "Api-Key", "X-Auth-Token", "PRIVATE-TOKEN", "Notion-Version", "X-GitHub-Api-Version", "OpenAI-Organization", "Mcp-Protocol-Version"
+    "Authorization", "Accept", "Content-Type", "User-Agent", "X-Api-Key", "Api-Key", "X-Auth-Token", "PRIVATE-TOKEN", "Notion-Version", "X-GitHub-Api-Version",
+    "OpenAI-Organization", "Mcp-Protocol-Version"
   ]
 }

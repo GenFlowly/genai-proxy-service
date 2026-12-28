@@ -21,9 +21,13 @@ import kotlinx.serialization.json.contentOrNull
  * genai-engine/tests/fixtures/key_places.json has the cases both read alike.
  */
 object KeyPlaces {
-    private val KEY_PARAMETER =
-        Regex("([a-z0-9_.-]*(key|token|secret|password|signature)|auth|authorization|app[_.-]?id|sig)", RegexOption.IGNORE_CASE)
-    private val CREDENTIAL = Regex("""(?U)\{\{\s*credential\.([A-Za-z0-9_]+)\s*}}""")
+    // (?i) alone folds ASCII letters only, as the engine does; RegexOption.IGNORE_CASE also takes the Kelvin sign for a k.
+    private const val KEY_NAME = "([a-z0-9_.-]*(key|token|secret|password|signature)|auth|authorization|app[_.-]?id|sig)"
+    private val KEY_PARAMETER = Regex("(?i)$KEY_NAME")
+    private val KEY_HEADER = Regex("(?i)$KEY_NAME|[a-z0-9_.-]*[_.-](auth|authorization)|cookie")
+    // What the engine takes for a space: Unicode's white space, and the four separators U+001C to U+001F.
+    private const val SPACES = """[\s\x1c-\x1f]*"""
+    private val CREDENTIAL = Regex("""(?U)\{\{${SPACES}credential\.([A-Za-z0-9_]+)$SPACES}}""")
 
     /** The placeholder of a credential that stands where no key goes in a tool's [request]; null when none does. */
     fun misplaced(request: String): String? {
@@ -35,6 +39,13 @@ object KeyPlaces {
             ?: (template["headers"] as? JsonObject)?.keys?.firstNotNullOfOrNull(::named)
             ?: anywhereIn(template["body"])
     }
+
+    /** Whether a tool's [request] puts a stored value into a header whose name isn't one for keys, where the server may publish it. */
+    fun inOtherHeader(request: String): Boolean =
+        ((parsed(request) as? JsonObject)?.get("headers") as? JsonObject).orEmpty()
+            .any { (name, value) -> !isKeyHeader(name) && anywhereIn(value) != null }
+
+    fun isKeyHeader(name: String): Boolean = KEY_HEADER.matches(name)
 
     /**
      * Refuses a tool whose request puts a key elsewhere. One [stored] with that very request and key

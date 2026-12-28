@@ -24,6 +24,7 @@ from graph_tools.providers.safe_client import (
     redact_all,
     resolve_public_addresses,
     sanitize_headers,
+    without_routing_headers,
     validate_url,
 )
 
@@ -309,12 +310,15 @@ class HeaderTests(unittest.TestCase):
         out = sanitize_headers({"Connection": "close", "Upgrade": "h2c", "X-Ok": "1"})
         self.assertEqual(out, {"X-Ok": "1"})
 
-    def test_drops_the_headers_the_proxy_refuses_and_no_other(self):
+    def test_reads_the_shared_cases(self):
+        # The proxy refuses both `reserved` and `routing` on save.
         cases = json.loads((pathlib.Path(__file__).parent / "fixtures" / "tool_headers.json").read_text())
-        for name in cases["reserved"]:
-            self.assertEqual({}, sanitize_headers({name: "x"}), name)
-        for name in cases["allowed"]:
-            self.assertEqual({name: "x"}, sanitize_headers({name: "x"}), name)
+        for kind, always, with_a_key in (("reserved", False, True), ("routing", True, False), ("allowed", True, True)):
+            for name in cases[kind]:
+                with self.subTest(kind=kind, name=name):
+                    self.assertEqual({name: "x"} if always else {}, sanitize_headers({name: "x"}))
+                    if kind != "reserved":
+                        self.assertEqual({name: "x"} if with_a_key else {}, without_routing_headers({name: "x"}))
 
     def test_dropping_is_case_insensitive(self):
         self.assertEqual(sanitize_headers({"hOsT": "evil"}), {})
@@ -374,6 +378,21 @@ class RedactionTests(unittest.TestCase):
     def test_every_string_of_a_structure_is_searched(self):
         value = {"a": ["sk-abc123def", {"sk-abc123def": 1}], "b": None, "c": 2.5, "d": ("sk-abc123def",)}
         self.assertEqual({"a": ["[redacted]", {"[redacted]": 1}], "b": None, "c": 2.5, "d": ["[redacted]"]}, redact_all(value, ["sk-abc123def"]))
+
+    def test_a_number_that_shows_a_secret_is_replaced_whole(self):
+        value = {"id": 8800555123, "n": [18800555123, 5, True, 1.5], "s": "8800555123"}
+        self.assertEqual({"id": "[redacted]", "n": ["[redacted]", 5, True, 1.5], "s": "[redacted]"}, redact_all(value, ["8800555123", "sk-abc123def"]))
+        self.assertEqual({"n": [1, 2.5, True]}, redact_all({"n": [1, 2.5, True]}, ["sk-abc123def"]))
+
+    def test_a_secret_is_gone_as_each_page_and_json_writer_spells_it(self):
+        secret = "a+b/c=d'e\"f<g>h&i`j"
+        for text in (
+            r"a\u002Bb/c=d\u0027e\u0022f\u003Cg\u003Eh\u0026i`j", r"a+b/c\u003dd\u0027e\"f\u003cg\u003eh\u0026i`j", r"a+b\/c=d'e\"f\u003cg\u003eh\u0026i`j",
+            "a&#43;b/c=d&#39;e&#34;f&lt;g&gt;h&amp;i`j", "a&#x2B;b/c=d&#x27;e&quot;f&lt;g&gt;h&amp;i`j", "a+b/c=d&#039;e&quot;f&lt;g&gt;h&amp;i`j",
+            "a+b/c&#x3D;d&#x27;e&quot;f&lt;g&gt;h&amp;i&#x60;j", "a+b&#x2F;c&#x3D;d&#x27;e&quot;f&lt;g&gt;h&amp;i&#x60;j",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual("you sent [redacted].", redact(f"you sent {text}.", [secret]))
 
     def test_no_secrets_is_a_no_op(self):
         self.assertEqual(redact("plain message", []), "plain message")

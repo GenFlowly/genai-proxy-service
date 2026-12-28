@@ -8,6 +8,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
@@ -19,8 +20,8 @@ import kotlinx.serialization.json.jsonPrimitive
 /** The proxy refuses on save what the engine refuses when it opens the key: both read the shared cases alike (UA-810). */
 class KeyPlacesTest {
 
-    private val cases = Json.parseToJsonElement(File("../genai-engine/tests/fixtures/key_places.json").readText())
-        .jsonObject.getValue("requests").jsonArray.map { it.jsonObject }
+    private val fixture = Json.parseToJsonElement(File("../genai-engine/tests/fixtures/key_places.json").readText()).jsonObject
+    private val cases = fixture.getValue("requests").jsonArray.map { it.jsonObject }
         .map { it.getValue("request").toString() to it.getValue("misplaced").jsonPrimitive.contentOrNull }
 
     private val inBody = """{"method":"POST","url":"https://crm.example.com/v1/notes","body":{"text":"{{credential.token}}"}}"""
@@ -34,8 +35,24 @@ class KeyPlacesTest {
 
     @Test
     fun `reads the cases the engine reads`() {
-        assertTrue(cases.size > 30)
+        assertTrue(cases.size >= 60)
         for ((request, misplaced) in cases) assertEquals(misplaced, KeyPlaces.misplaced(request), request)
+    }
+
+    @Test
+    fun `reads the header names the engine reads, and finds a stored value under any other`() {
+        fun names(of: String) = fixture.getValue(of).jsonArray.map { it.jsonPrimitive.content }
+        fun request(name: String, value: String) = """{"url":"https://crm.example.com/mcp","headers":{"X-Team":"a","$name":"$value"}}"""
+        for (name in names("keyHeaders")) {
+            assertTrue(KeyPlaces.isKeyHeader(name), name)
+            assertFalse(KeyPlaces.inOtherHeader(request(name, "Bearer {{credential.token}}")), name)
+        }
+        for (name in names("otherHeaders")) {
+            assertFalse(KeyPlaces.isKeyHeader(name), name)
+            assertTrue(KeyPlaces.inOtherHeader(request(name, "x-{{ credential.token }}")), name)
+            assertFalse(KeyPlaces.inOtherHeader(request(name, "{{args.token}}")), name)
+        }
+        for (none in listOf("", "{", "[]", "{}", """{"headers":null}""", """{"headers":["{{credential.token}}"]}""")) assertFalse(KeyPlaces.inOtherHeader(none), none)
     }
 
     @Test

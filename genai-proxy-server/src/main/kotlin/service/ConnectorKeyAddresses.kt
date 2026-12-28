@@ -36,22 +36,20 @@ class ConnectorKeyAddresses(
 ) {
     /**
      * Before a connector or tool that uses [credentialRef] is saved: a key without a list gets the
-     * addresses of those that use it already, so the one being saved never adds its own. A key typed
-     * within [ON_ITS_WAY] waits: an app that names no address stores the key first and saves its
-     * connector next.
+     * addresses of those that use it already, so the one being saved never adds its own. A key keeps
+     * going wherever it went, until the migration, when a list would stop it: one that nothing uses
+     * yet, and one used at an address no list can name. One typed within [ON_ITS_WAY] waits too: an
+     * app that names no address stores the key first and saves its connector next.
      */
     suspend fun settle(customerId: String, credentialRef: String) {
         if (credentialRef.isBlank() || credentialRef in BUILT_IN_TOOL_TYPES) return
         val row = credentials.getCustomerToolCredentials(customerId, credentialRef) ?: return
         if (!holdsKey(row) || KeyAddressList.read(row) != null || isOnItsWay(row) || credentials.isKeyAddressMigrationDone()) return
-        credentials.listToolKeyAddresses(customerId, row, inUse(customerId)[credentialRef].orEmpty())
+        val used = tools.listCustomerTools(customerId).filter { it.credentialRef.trim() == credentialRef }.map(::addressOf)
+        if (used.isEmpty() || null in used) return
+        credentials.listToolKeyAddresses(customerId, row, used.filterNotNull().distinct().sorted())
         logger.info { "Listed the addresses of a connector key before a connector was saved for customer $customerId" }
     }
-
-    /** The addresses each key name is used at now, by every connector and tool of the customer whatever its status. */
-    suspend fun inUse(customerId: String): Map<String, List<String>> =
-        tools.listCustomerTools(customerId).filter { it.credentialRef.isNotBlank() }
-            .groupBy { it.credentialRef.trim() }.mapValues { (_, its) -> addressesOf(its) }
 
     /** Which of the customer's keys the engine sends where: `(name, address) -> Boolean`, false for a name without a key. */
     suspend fun goesTo(customerId: String): (String, String?) -> Boolean =

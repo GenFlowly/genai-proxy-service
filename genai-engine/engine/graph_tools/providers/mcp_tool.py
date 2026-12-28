@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
-from graph_tools.providers.keys import KeyRefusedError, key_address, secret_values
+from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict
 from graph_tools.providers.safe_client import (
     UnsafeRequestError,
@@ -51,7 +51,6 @@ from graph_tools.providers.safe_client import (
 from graph_tools.providers.template import (
     TemplateError,
     has_placeholder,
-    render_mapping,
 )
 
 logger = logging.getLogger(__name__)
@@ -172,7 +171,7 @@ class McpTool(GraphTool):
             return McpCallOutcome(code="MCP_NOT_CONNECTED")
 
         try:
-            headers = render_mapping(self.header_templates, args or {}, credentials or {})
+            headers = render_headers(self.header_templates, args or {}, credentials or {})
         except TemplateError as e:
             return McpCallOutcome(code="MCP_REQUEST_INVALID", text=str(e))
 

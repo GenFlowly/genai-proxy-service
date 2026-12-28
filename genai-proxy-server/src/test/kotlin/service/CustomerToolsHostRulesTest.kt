@@ -87,11 +87,16 @@ class CustomerToolsHostRulesTest {
     fun `refuses the headers the engine drops and no other`() {
         val cases = Json.parseToJsonElement(File("../genai-engine/tests/fixtures/tool_headers.json").readText()).jsonObject
         fun names(of: String) = cases.getValue(of).jsonArray.map { it.jsonPrimitive.content }
-        for (name in names("reserved")) {
+        for (name in names("reserved") + names("routing")) {
             assertFailsWith<InvalidInputException>(name) { CustomerToolValidator.validateHeaderShape(name, "x") }
             assertFailsWith<InvalidInputException>(name) { CustomerToolValidator.validate(http(headers = """{"$name":"x"}"""), resolver) }
         }
         for (name in names("allowed")) CustomerToolValidator.validateHeaderShape(name, "x")
+        // Only the routing ones are sent until every key is held to its addresses, so only they stop then.
+        for (of in listOf("reserved", "routing", "allowed")) for (name in names(of)) {
+            assertEquals(of == "routing", CustomerToolValidator.hasRoutingHeader("""{"url":"https://crm.example.com/mcp","headers":{"X-Team":"a","$name":"x"}}"""), name)
+        }
+        for (none in listOf("", "{", "[]", "{}", """{"headers":["Cookie"]}""")) assertEquals(false, CustomerToolValidator.hasRoutingHeader(none), none)
     }
 
     @Test

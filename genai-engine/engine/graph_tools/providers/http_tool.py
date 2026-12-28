@@ -31,7 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from graph_tools.messages import CodedMessage
 from graph_tools.base import GraphTool, ToolContext, ToolResult
-from graph_tools.providers.keys import KeyRefusedError, secret_values
+from graph_tools.providers.keys import KeyRefusedError, render_headers, secret_values
 from graph_tools.providers import safe_client, template
 from graph_tools.providers.template import TemplateError
 
@@ -229,25 +229,25 @@ class HttpTool(GraphTool):
         return {
             "method": self.method,
             "url": url,
-            "headers": template.render_mapping(self.header_templates, args, credentials),
+            "headers": render_headers(self.header_templates, args, credentials),
             "query": template.render_mapping(self.query_templates, args, credentials),
             "body": template.render_body(self.body_template, args, credentials),
             "bodyType": self.body_type,
         }
 
     def transform_response(self, response: safe_client.HttpResponse, credentials: dict) -> str:
-        """Turn the HTTP response into the string the model will read, without the values the
-        request was made with."""
+        """Turn the HTTP response into the string the model will read, without the secrets the
+        request was made with. JSON is read first and cleaned then: a key that is a number would
+        take the text apart, and JSON may spell any character of one as an escape."""
         secrets = secret_values(credentials)
-        body = safe_client.redact(response.text, secrets, cut_off=response.truncated)
         if self.response_mode == "text":
-            text, cut = _truncate(body, self.max_chars)
+            text, cut = _truncate(safe_client.redact(response.text, secrets, cut_off=response.truncated), self.max_chars)
             return text + ("\n\n[truncated]" if cut or response.truncated else "")
 
         try:
-            data = json.loads(body) if body.strip() else None
-        except json.JSONDecodeError:
-            text, cut = _truncate(body, self.max_chars)
+            data = json.loads(response.text) if response.text.strip() else None
+        except ValueError:
+            text, cut = _truncate(safe_client.redact(response.text, secrets, cut_off=response.truncated), self.max_chars)
             return (
                 "The response was not valid JSON. Raw body:\n"
                 + text + ("\n\n[truncated]" if cut else "")
@@ -262,7 +262,6 @@ class HttpTool(GraphTool):
                 )
             data = value
 
-        # Again, as JSON may spell any character of a value as an escape, which reading it undoes.
         data = safe_client.redact_all(data, secrets)
         rendered = data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
         text, cut = _truncate(rendered, self.max_chars)

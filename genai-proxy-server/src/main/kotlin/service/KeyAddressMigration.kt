@@ -74,6 +74,10 @@ class KeyAddressMigration(
         val connectorsAtNoAddress: Int = 0,
         /** The connectors and tools that put their key where no key goes ([KeyPlaces]). */
         val connectorsWithMisplacedKey: Int = 0,
+        /** The connectors and tools that send a header the engine leaves out once this is done ([CustomerToolValidator.hasRoutingHeader]). */
+        val connectorsWithRoutingHeader: Int = 0,
+        /** The connectors and tools that put a stored value in a header not named for a key ([KeyPlaces.inOtherHeader]); it keeps working. */
+        val connectorsWithKeyInOtherHeader: Int = 0,
     )
 
     fun start(context: CoroutineContext = EmptyCoroutineContext): Job? {
@@ -114,6 +118,10 @@ class KeyAddressMigration(
                         unused = result.unused + if (users.isEmpty()) 1 else 0,
                         connectorsAtNoAddress = result.connectorsAtNoAddress + connectors(users) { ConnectorKeyAddresses.addressOf(it) == null },
                         connectorsWithMisplacedKey = result.connectorsWithMisplacedKey + connectors(users) { KeyPlaces.misplaced(it.request) != null },
+                        connectorsWithRoutingHeader =
+                            result.connectorsWithRoutingHeader + connectors(users) { CustomerToolValidator.hasRoutingHeader(it.request) },
+                        connectorsWithKeyInOtherHeader =
+                            result.connectorsWithKeyInOtherHeader + connectors(users) { KeyPlaces.inOtherHeader(it.request) },
                     )
                 }
             }
@@ -123,10 +131,11 @@ class KeyAddressMigration(
         logger.warn(
             "Key address migration {}: {} connector keys, {} with their addresses already, {} without; {} used at several addresses, " +
                 "{} used by no connector; {} connectors name a built-in tool's key, {} are at an address no key goes to, " +
-                "{} put their key elsewhere than in a header or a key's query parameter",
+                "{} put their key elsewhere than in a header or a key's query parameter, {} send a header that is left out from then on, " +
+                "{} put a stored value in a header not named for a key",
             if (mode == Mode.APPLY) "done" else "dry run, nothing written",
             result.keys, result.listed, result.unlisted, result.atSeveralAddresses, result.unused, result.connectorsWithBuiltInKey,
-            result.connectorsAtNoAddress, result.connectorsWithMisplacedKey,
+            result.connectorsAtNoAddress, result.connectorsWithMisplacedKey, result.connectorsWithRoutingHeader, result.connectorsWithKeyInOtherHeader,
         )
         return result
     }

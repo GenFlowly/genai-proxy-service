@@ -296,6 +296,24 @@ class ConnectorKeyAddressesContractTest {
     }
 
     @Test
+    fun `an API whose key stands elsewhere can be imported again as it is, by its own customer`() = runTest {
+        suspend fun import(customerId: String = ME, ref: String = "CRM", vararg operations: ConnectorOperation = arrayOf(noteOperation(), operation("crm_read", CRM))) =
+            connectors.importOpenApi(customerId, ImportOpenApiConnectorRequest(specUrl = "$CRM/openapi.json", credentialRef = ref, operations = operations.toList()))
+        existing("crm_note", CRM, provider = "http", request = inBody, originRef = "$CRM/openapi.json")
+        import()
+        assertEquals(setOf("crm_note", "crm_read"), tools.listCustomerTools(ME).map { it.name }.toSet())
+        assertEquals(json.parseToJsonElement(inBody), json.parseToJsonElement(tools.getCustomerTool(ME, "crm_note")!!.request))
+        for ((case, act) in mapOf<String, suspend () -> Any>(
+            "changed" to { import(operations = arrayOf(noteOperation(request = inBody.replace("notes", "posts")))) },
+            "with another key" to { import(ref = "WIKI") },
+            "a new operation" to { import(operations = arrayOf(noteOperation(), noteOperation("crm_other"))) },
+            "another customer's" to { import(customerId = OTHER) },
+        )) assertTrue("{{credential.token}} stands where a key can't go" in assertFailsWith<InvalidInputException>(case) { act() }.message.orEmpty(), case)
+        assertEquals(emptyList(), tools.listCustomerTools(OTHER))
+        assertEquals(2, tools.listCustomerTools(ME).size)
+    }
+
+    @Test
     fun `discovery sends no header that isn't a connector's to set`() = runTest {
         for (name in listOf("Host", "X-Forwarded-Host", "Fly-Replay", "Bad Name")) {
             assertFailsWith<InvalidInputException>(name) {
@@ -321,10 +339,14 @@ class ConnectorKeyAddressesContractTest {
             saves.getValue("tool save")("$EVIL:8443", "CRM")
             assertEquals(listOf(CRM), list(), way)
 
-            setUp()
-            storeOld()
-            save(EVIL, "CRM")
-            assertEquals(emptyList(), list(), "$way, with a key nothing used")
+            // Nor do the addresses of others, for a key that works where no list can name it.
+            for (used in listOf(emptyList(), listOf(V6), listOf(V6, CRM))) {
+                setUp()
+                used.forEachIndexed { i, address -> existing("crm_$i", address) }
+                storeOld()
+                save(EVIL, "CRM")
+                assertNull(list(), "$way, with a key used at $used")
+            }
 
             setUp()
             storeTyped(CRM)
@@ -356,10 +378,26 @@ class ConnectorKeyAddressesContractTest {
 
     @Test
     fun `saving settings doesn't make an old key a new one`() = runTest {
+        existing("crm", CRM)
         storeOld()
         credentials().storeToolCredentials(ME, "CRM", "api_key", null, settings = mapOf("x" to "1"))
         saves.getValue("connect")(EVIL, "CRM")
-        assertEquals(emptyList(), list())
+        assertEquals(listOf(CRM), list())
+    }
+
+    @Test
+    fun `a key that no connector used works for its next one, and the migration lists that`() = runTest {
+        storeOld()
+        saves.getValue("connect")(CRM, "CRM")
+        assertNull(list())
+        saves.getValue("tool save")(EVIL, "CRM")
+        assertEquals(listOf(CRM), list())
+
+        setUp()
+        storeOld()
+        saves.getValue("connect")(CRM, "CRM")
+        migration(Mode.APPLY).run()
+        assertEquals(listOf(CRM), list())
     }
 
     @Test
@@ -435,14 +473,21 @@ class ConnectorKeyAddressesContractTest {
         storeOld("WEB_SEARCH")
         storeTyped("https://wiki.example.com", name = "WIKI")
         // Where no key goes, or not that way: three connectors at no address, two with their key elsewhere.
-        existing("crm_v6", "https://[2606:2800:220:1::1]")
+        existing("crm_v6", V6)
         existing("wiki_umlaut", "https://b\u00fccher.example.com", ref = "WIKI")
         existing("wiki_user", "https://me@wiki.example.com", ref = "WIKI")
-        existing("no_key", "https://[2606:2800:220:1::1]", ref = "NOT_SAVED")
+        existing("no_key", V6, ref = "NOT_SAVED")
         existing("crm_note", CRM, provider = "http", request = inBody)
         for (name in listOf("crm_post", "crm_get")) {
             existing(name, CRM, provider = "http", originRef = "$CRM/openapi.json", request = """{"method":"GET","url":"$CRM/v1/{{credential.token}}"}""")
         }
+        // What is left out of a request once this is done: one connector and one API. What a page could show: one.
+        fun wiki(headers: String) = """{"method":"GET","url":"https://wiki.example.com/mcp","headers":$headers}"""
+        existing("wiki_cookie", "", ref = "WIKI", request = wiki("""{"Cookie":"s={{credential.token}}","X-Customer-Id":"7"}"""))
+        for (name in listOf("wiki_post", "wiki_get")) {
+            existing(name, "", ref = "WIKI", provider = "http", originRef = "https://wiki.example.com/openapi.json", request = wiki("""{"X-Forwarded-Host":"a"}"""))
+        }
+        existing("wiki_file", "", ref = "WIKI", request = wiki("""{"Host":"a","X-File-Name":"{{credential.token}}"}"""))
         existing("crm", "https://other.example.com", customerId = OTHER)
         storeOld("CRM", customerId = OTHER)
         credentials().storeToolCredentials(ME, "ONLY_SETTINGS", "api_key", null, settings = mapOf("x" to "1"))
@@ -450,7 +495,7 @@ class ConnectorKeyAddressesContractTest {
 
     private val counts = KeyAddressMigration.Result(
         alreadyDone = false, keys = 4, listed = 1, unlisted = 3, atSeveralAddresses = 1, unused = 1, connectorsWithBuiltInKey = 2,
-        connectorsAtNoAddress = 3, connectorsWithMisplacedKey = 2,
+        connectorsAtNoAddress = 3, connectorsWithMisplacedKey = 2, connectorsWithRoutingHeader = 2, connectorsWithKeyInOtherHeader = 1,
     )
 
     @Test
@@ -525,6 +570,7 @@ class ConnectorKeyAddressesContractTest {
         const val OTHER = "CU-other"
         const val CRM = "https://crm.example.com"
         const val EVIL = "https://evil.example.com"
+        const val V6 = "https://[2606:2800:220:1::1]"
         const val SCHEMA = """{"type":"object","properties":{}}"""
         val MANIFEST = listOf(McpConnectorTool(name = "read", description = "Reads."))
     }

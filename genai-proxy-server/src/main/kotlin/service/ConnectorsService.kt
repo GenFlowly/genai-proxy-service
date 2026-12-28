@@ -159,7 +159,9 @@ class ConnectorsService(
         request: ImportOpenApiConnectorRequest,
     ): ImportConnectorResponse {
         val specUrl = request.specUrl.trim()
-        val drafts = openApiDrafts(specUrl, request.credentialRef.trim(), request.operations)
+        val drafts = openApiDrafts(
+            specUrl, request.credentialRef.trim(), request.operations, stored = customerToolsRepository.listCustomerTools(customerId),
+        )
 
         keyAddresses?.settle(customerId, request.credentialRef.trim())
         val saved = drafts.map { draft -> persist(customerId, draft) }
@@ -174,10 +176,10 @@ class ConnectorsService(
     /**
      * The ticked operations as validated drafts, all or nothing: every one goes through
      * [CustomerToolValidator] and [KeyPlaces], and when any fails none is returned and the message
-     * names each. [stored] are the connector's rows an operation may be unchanged from.
+     * names each. [stored] are the rows an operation may be unchanged from.
      */
     private fun openApiDrafts(
-        specUrl: String, credentialRef: String, operations: List<ConnectorOperation>, stored: List<CustomerTool> = emptyList(),
+        specUrl: String, credentialRef: String, operations: List<ConnectorOperation>, stored: List<CustomerTool>,
     ): List<UpsertCustomerToolRequest> {
         requireInput(specUrl.isNotBlank(), ConnectorMessage.CONNECTOR_IMPORT_SPEC_URL_MISSING)
         ConnectorKeyAddresses.requireOwnName(credentialRef)

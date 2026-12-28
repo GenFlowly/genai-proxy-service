@@ -26,11 +26,11 @@ import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
-from graph_tools.providers.keys import KeyRefusedError, key_address, secret_values
+from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers import safe_client
 from graph_tools.providers.mcp_tool import DEFAULT_TIMEOUT_SECONDS as MCP_TIMEOUT_SECONDS
 from graph_tools.providers.openapi import SpecError, operations_from_spec
-from graph_tools.providers.template import TemplateError, render_mapping
+from graph_tools.providers.template import TemplateError
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +227,7 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
             return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_NO_CREDENTIALS"))
 
     try:
-        headers = render_mapping(req.headers or {}, {}, credentials)
+        headers = render_headers(req.headers or {}, {}, credentials)
     except TemplateError as e:
         return McpDiscoverResponse(ok=False, **_coded(e))
 
