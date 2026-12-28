@@ -1711,14 +1711,12 @@ class ConversationRepository(
         }
     }
 
-    /** Numbers a build row for the sync, setting [clocks] to now. Best effort: the row's own write stands. */
+    /** Numbers a build row for the sync, setting [clocks] to now. The row's own write stands, whatever becomes of it. */
     private suspend fun stampBuildRow(customerId: String, conversationId: String, vararg clocks: String) {
         val sequence = syncSequence ?: return
-        try {
-            val now = Instant.now().toString()
+        val now = Instant.now().toString()
+        sequence.numberStored("conversation") {
             sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq, clocks.toSet(), now).asItem()) }
-        } catch (e: Exception) {
-            logger.error("Build sync: could not number conversation $conversationId", e)
         }
     }
 
@@ -1929,19 +1927,19 @@ class ConversationRepository(
     /**
      * Numbers messages the server wrote into a build conversation (a reply, a fork's copies) and the
      * conversation with them, so the Mac's next pull carries them. Nothing for a chat conversation.
-     * Best effort: the messages stand either way.
+     * The messages stand, whatever becomes of it.
      */
     suspend fun recordBuildMessages(customerId: String, conversationId: String, messageIds: List<String>) {
         val sequence = syncSequence ?: return
         if (messageIds.isEmpty()) return
-        try {
+        sequence.numberStored("message") {
             val row = withContext(Dispatchers.IO) {
                 dynamoDbClient.getItem(
                     GetItemRequest.builder().tableName(CONVERSATION_TABLE).key(conversationKey(customerId, conversationId))
                         .projectionExpression("#sp").expressionAttributeNames(mapOf("#sp" to SPACE_KEY)).consistentRead(true).build()
                 ).item()
             }
-            if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return
+            if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return@numberStored
             val now = Instant.now().toString()
             messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { chunk ->
                 sequence.allocate(customerId) { seq ->
@@ -1958,8 +1956,6 @@ class ConversationRepository(
                     } + stampUpdate(customerId, conversationId, seq, emptySet(), now).asItem()
                 }
             }
-        } catch (e: Exception) {
-            logger.error("Build sync: could not number the messages of conversation $conversationId", e)
         }
     }
 

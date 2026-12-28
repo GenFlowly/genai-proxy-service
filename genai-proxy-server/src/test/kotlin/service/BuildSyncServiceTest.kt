@@ -127,7 +127,7 @@ class BuildSyncServiceTest {
         }
     }
     private val cache = FakeCacheVersions()
-    private val memoryOps = MemoryOpLog(ddb, sequence, logger)
+    private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), ops = memoryOps)
     private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), purge, projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)

@@ -63,13 +63,17 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -81,6 +85,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -95,8 +100,11 @@ class SyncPagesTest {
     @Volatile private var afterCounter: (suspend () -> Unit)? = null
     @Volatile private var afterListing: (suspend () -> Unit)? = null
     @Volatile private var listing = CONVERSATION_SYNC_GSI_KEY
+    /** While it is set, the table takes no transaction, and so no number. */
+    @Volatile private var refusing = false
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
     private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+        if (refusing && method.name == "transactWriteItems") throw DynamoDbException.builder().message("unavailable").statusCode(503).build()
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         when (val request = args?.firstOrNull()) {
             is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
@@ -109,13 +117,13 @@ class SyncPagesTest {
     } as DynamoDbClient
     private val logger = KotlinLogging.logger("SyncPagesTest")
     private val reads = ConversationReads(limits)
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
-    private val feed = SyncChangeRepository(ddb, sequence, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, background = CoroutineScope(Dispatchers.IO))
+    private val feed = SyncChangeRepository(ddb, sequence)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, reads)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val graphs = GraphRepository(ddb, logger)
     private val lists = ItemLists(ddb, reads)
-    private val memoryOps = MemoryOpLog(ddb, sequence, logger)
+    private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, lists.versions, ops = memoryOps)
     private val agents = GraphService(graphs, lists.instructionRepository, mockk(relaxed = true), mockk(relaxed = true), reads = reads)
     private val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = reads)
@@ -184,13 +192,13 @@ class SyncPagesTest {
     }
 
     /** Another message in [conversation], as a turn stores it: written, its conversation moved to the front, then numbered. */
-    private suspend fun say(conversation: String, id: String, size: Int = 50) {
-        conversations.createMessage(
+    private suspend fun say(conversation: String, id: String, size: Int = 50, server: ConversationRepository = conversations) {
+        server.createMessage(
             Message(messageId = id, conversationId = conversation, text = "z".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = 1,
                 systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, createdAt = Instant.now().toString()), preserveCreatedAt = true,
         )
-        conversations.touchConversation(ada, conversation)
-        conversations.recordBuildMessages(ada, conversation, listOf(id))
+        server.touchConversation(ada, conversation)
+        server.recordBuildMessages(ada, conversation, listOf(id))
     }
 
     /** [chats] conversations of [space], each with three messages of [size] from yesterday; conv-0 is the last one a history lists. The messages' ids. */
@@ -571,6 +579,20 @@ class SyncPagesTest {
     }
 
     @Test
+    fun `every message has its number once it is stored, however many write to the account at once on two servers`() = runBlocking<Unit> {
+        val servers = List(2) { ConversationRepository(ddb, logger, mockk(relaxed = true), BuildSyncSequenceRepository(ddb, logger), reads) }
+        val chats = List(16) { "conv-$it" }
+        chats.forEach { conversation(it) }
+
+        withContext(Dispatchers.IO) { chats.forEachIndexed { i, chat -> launch { repeat(6) { n -> say(chat, "$chat-$n", server = servers[i % 2]) } } } }
+
+        val numbers = chats.flatMap { chat ->
+            DynamoDbLocal.client.query { it.tableName(MESSAGE_TABLE).keyConditionExpression("conversationId = :c").expressionAttributeValues(mapOf(":c" to AttributeValue.fromS(chat))) }.items()
+        }.filter { !it.getValue("messageId").s().endsWith("m") }.map { it["syncSeq"]?.n()?.toLong() }
+        assertEquals(16 * 6, numbers.filterNotNull().toSet().size, "${numbers.count { it == null }} without a number")
+    }
+
+    @Test
     fun `nothing is lost to a Mac that pulls while others write`() = runBlocking<Unit> {
         val all = List(4) { "conv-$it" }
         all.forEach { conversation(it) }
@@ -590,6 +612,26 @@ class SyncPagesTest {
         repeat(2) { mac.pages.clear(); cursor = pullAll(cursor, mac = mac).second }
 
         assertEquals(emptySet(), stored - mac.ids("messages").toSet() - mac.ids("projects").toSet())
+    }
+
+    @Test
+    fun `a message, a project and a part whose numbers can't be taken at once come with a later pull`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val project = projects.createProject(ada, "P", Space.BUILD).projectId
+        val (_, cursor) = pullAll()
+        val numbered = sequence.current(ada)
+        refusing = true
+        say("conv-1", "late"); projects.renameProject(ada, project, "Renamed"); feed.mark(listOf(ada), "parts", "PRT-gone")
+        assertEquals(numbered, sequence.current(ada))
+        assertEquals(emptyMap(), pullAll(cursor).first.held, "stored, but no pull knows it yet")
+
+        refusing = false
+        withTimeout(60_000) { while (sequence.current(ada) < numbered + 3) delay(100) }
+
+        val (mac, _) = pullAll(cursor)
+        assertEquals(listOf("late"), mac.ids("messages"))
+        assertEquals("Renamed", mac.held.getValue("projects" to project).field("name"))
+        assertEquals(setOf("parts" to "PRT-gone"), mac.gone)
     }
 
     @Test

@@ -184,8 +184,8 @@ fun appModule(): Module = module {
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
-    single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get()) }
-    single { com.genflowly.repository.SyncChangeRepository(get(), get(), get()) }
+    single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get(), background = get<AppScope>()) }
+    single { com.genflowly.repository.SyncChangeRepository(get(), get()) }
     single { ConversationReads(get<AppConfig>().serving.conversations) }
     single { ConversationRepository(get(), get(), get(), syncSequence = get(), reads = get()) }
     single { CustomerProfileRepository(get(), get()) }
@@ -211,7 +211,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
-    single { com.genflowly.repository.MemoryOpLog(get(), get(), get()) }
+    single { com.genflowly.repository.MemoryOpLog(get(), get()) }
     single { com.genflowly.repository.MemoryRepository(get(), get(), get(), ops = get()) }
     single { com.genflowly.repository.UsageSyncRepository(get()) }
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }

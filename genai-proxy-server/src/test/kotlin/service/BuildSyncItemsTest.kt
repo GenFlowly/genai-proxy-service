@@ -62,7 +62,7 @@ class BuildSyncItemsTest {
     private val other = "CU-bo"
 
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
-    private val feed = SyncChangeRepository(ddb, sequence, logger)
+    private val feed = SyncChangeRepository(ddb, sequence)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val audit = CodingAuditRepository(ddb, logger)

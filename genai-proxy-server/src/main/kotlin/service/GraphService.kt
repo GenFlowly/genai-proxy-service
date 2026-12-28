@@ -973,11 +973,10 @@ class GraphService(
         return true
     }
 
-    /** Numbers a Code agent's live row for the Build sync, so the Mac's next pull carries it. Best effort. */
+    /** Numbers a Code agent's live row for the Build sync, so the Mac's next pull carries it. The commit stands, whatever becomes of it. */
     private suspend fun numberForSync(ownerId: String, graphId: String) {
         val sequence = buildSync ?: return
-        runCatching { sequence.allocate(ownerId) { seq -> listOf(graphRepository.syncStamp(graphId, seq)) } }
-            .onFailure { logger.error(it) { "Build sync: could not number agent $graphId" } }
+        sequence.numberStored("agent") { sequence.allocate(ownerId) { seq -> listOf(graphRepository.syncStamp(graphId, seq)) } }
     }
 
     /** After a commit to one of [ownerId]'s agents: the client caches that list agents follow it. */
