@@ -38,6 +38,8 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredJson
 import com.genflowly.utils.StoredTextScrub
+import com.genflowly.utils.redactedForLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
@@ -946,9 +948,21 @@ class ConversationService(
     /**
      * [message] with the number after the conversation's newest, whatever message it answers: replies of several vendors and a
      * regenerated one all answer the same. Two saved at the same moment may still get the same number; [ChatMap.ORDER] then decides.
+     * A reply is paid for by then, so it is never refused: when the end of the conversation can't be read, it is numbered by the messages
+     * the row names and the one it answers.
      */
     private suspend fun numbered(message: Message, owner: String): Message {
-        val newest = newestOf(message.conversationId, owner)
+        val recent = conversationRepository.getConversationHead(owner, message.conversationId).recentMessageIds
+        val newest = try {
+            conversationRepository.getNewestMessages(message.conversationId, recent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (message.role != MessageHead.ASSISTANT) throw e
+            logger.warn("Numbering reply ${message.messageId} by the messages its conversation's row names", e.redactedForLog())
+            conversationRepository.getMessageHeads(message.conversationId, recent + listOfNotNull(message.previousMessageId?.ifBlank { null }), usageOf = "")
+                .sortedWith(ChatMap.ORDER)
+        }
         val latest = newest.lastOrNull() ?: return message
         if (message.role == MessageHead.USER && TurnRoom(conversationRepository).joins(message, newest)) requireRoomInTurn(message.conversationId, newest)
         message.sequence = latest.sequence + 1

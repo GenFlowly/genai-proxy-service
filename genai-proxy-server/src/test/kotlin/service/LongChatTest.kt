@@ -14,6 +14,9 @@ import com.genflowly.config.ConversationReads
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
@@ -274,6 +277,21 @@ class LongChatTest {
     }
 
     @Test
+    fun `a reply is saved with the next number even when nobody can read how the chat ends, and a prompt is told to wait`() = runBlocking<Unit> {
+        chat("c", 20, size = 90_000)
+        Instance().service.addMessageInConversation(message("c", "asked", "user", "And?", "c-r19"))
+        val failing = spyk(ddb)
+        every { failing.query(match<QueryRequest> { it.indexName() == MESSAGE_SEQUENCE_GSI_KEY }) } throws
+            ProvisionedThroughputExceededException.builder().message("slow down").awsErrorDetails(AwsErrorDetails.builder().errorCode("ProvisionedThroughputExceededException").build()).build()
+        val instance = Instance(failing, limits = small)
+
+        val refused = assertFailsWith<ConversationRefusedException> { instance.service.addMessageInConversation(message("c", "prompt", "user", "And?", "asked")) }
+        assertEquals(GeneralMessage.SERVER_BUSY, refused.serverMessage)
+        instance.service.addMessageInConversation(message("c", "reply", "assistant", "So.", "asked"))
+        assertEquals(mapOf("asked" to 40, "reply" to 41), numbersOf("c").filterKeys { !it.startsWith("c-") })
+    }
+
+    @Test
     fun `replies saved at the same moment that get one number are in one order everywhere`() = runBlocking<Unit> {
         chat("c", 3)
         store("c", listOf("b" to 5, "a" to 5, "z" to 1).map { (id, second) -> row("c", id, "assistant", 6, id, "c-p2") + ("createdAt" to s(Instant.EPOCH.plusSeconds(second * 100L).toString())) })
@@ -343,6 +361,21 @@ class LongChatTest {
             val pairs = instance.service.getConversationHistory(chat, ada).promptAndResponseList
             assertEquals(replies, pairs[1].responses!!.size, chat)
         }
+    }
+
+    @Test
+    fun `what follows a pushed reply its turn has no room for is told the same, in that push and in a later one`() = runBlocking<Unit> {
+        val instance = Instance(limits = small)
+        val full = wideTurn(uuid("replies"), 49)
+        val open = wideTurn(uuid("open"), 2)
+        suspend fun codes(chat: String, vararg messages: Triple<String, String, String>) = instance.sync.push(ada, Json.parseToJsonElement(
+            messages.joinToString(",", prefix = """{"conversations":[],"messages":[""", postfix = "]}") { (name, parent, role) -> pushedMessage(chat, uuid(name), parent, role) }
+        ).jsonObject).rejected.associate { it.id to it.code }
+
+        val left = codes(full, Triple("mac-3", uuid("mac-2"), "assistant"), Triple("mac-2", uuid("mac-1"), "user"), Triple("mac-1", id(full, "p1"), "assistant"))
+        assertEquals((1..3).associate { uuid("mac-$it") to SyncMessage.SYNC_CONVERSATION_FULL }, left)
+        assertEquals(mapOf(uuid("mac-4") to SyncMessage.SYNC_CONVERSATION_FULL), codes(full, Triple("mac-4", uuid("mac-3"), "user")))
+        assertEquals(mapOf(uuid("early") to SyncMessage.SYNC_UNKNOWN_PARENT), codes(open, Triple("early", uuid("not yet"), "user")))
     }
 
     private fun pushedMessage(chat: String, id: String, parent: String, role: String) =

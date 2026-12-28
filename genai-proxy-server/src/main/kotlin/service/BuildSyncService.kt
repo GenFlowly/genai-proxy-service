@@ -889,6 +889,8 @@ class BuildSyncService(
     private class Thread(val row: Map<String, AttributeValue>?, val known: MutableSet<String>, var newest: List<MessageHead>) {
         /** Set by the first message past the conversation's maximum: the later ones, which may answer it, stay out too. */
         var full = false
+        /** Replies the newest turn had no room for, and what follows them. */
+        val leftOut = mutableSetOf<String>()
         /** The first message has the number 1. */
         val nextSequence get() = (newest.lastOrNull()?.sequence ?: 0) + 1
         val live get() = row != null && !row.containsKey(ARCHIVED_AT_KEY)
@@ -932,13 +934,19 @@ class BuildSyncService(
                 val parentId = row.string("previousMessageId")?.takeIf { it.isNotBlank() }
                 if (parentId != null && parentId !in thread.known) {
                     if (pending.none { it.string("id") == parentId && it.string("conversationId") == conversationId && it !== row }) {
-                        context.reject(MESSAGES, id, SyncMessage.SYNC_UNKNOWN_PARENT); iterator.remove(); progress = true
+                        // The Mac pushes a message again as long as its parent is unknown. One that was left out never comes; after an
+                        // earlier push, all that is left to tell it by is that its turn still has no room.
+                        val isLeftOut = parentId in thread.leftOut || turnRoom.isFull(conversationId, thread.newest)
+                        if (isLeftOut) thread.leftOut += id
+                        context.reject(MESSAGES, id, if (isLeftOut) SyncMessage.SYNC_CONVERSATION_FULL else SyncMessage.SYNC_UNKNOWN_PARENT)
+                        iterator.remove(); progress = true
                     }
                     continue
                 }
                 val message = messageOf(context, row, id, conversationId, parentId, thread.nextSequence, thread.row)
                 if (message == null) { iterator.remove(); progress = true; continue }
                 if ((message.role == MessageHead.ASSISTANT || turnRoom.joins(message, thread.newest)) && turnRoom.isFull(conversationId, thread.newest)) {
+                    thread.leftOut += id
                     context.reject(MESSAGES, id, SyncMessage.SYNC_CONVERSATION_FULL); iterator.remove(); progress = true; continue
                 }
                 if (conversations.insertSyncedMessage(context.customerId, message, thread.space)) {
