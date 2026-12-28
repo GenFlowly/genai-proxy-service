@@ -1,9 +1,11 @@
 """The engine turn's rows on DynamoDB keep the proxy's keys and atomic set
 updates (hosts/cloud/turn_store.py, UA-582). Run with
 `python -m unittest tests.test_cloud_turn_store`."""
+import asyncio
 import json
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -65,36 +67,67 @@ class ReplyClientTest(unittest.TestCase):
         self.addCleanup(env.stop)
         return DynamoTurnStore(), requests
 
-    def test_every_try_and_pause_of_a_save_fits_into_the_streams_wait(self):
-        """By a clock of its own: each try takes `took` seconds, and every pause is the longest there is."""
-        with patch.dict("os.environ"):
-            for name in ("TURN_SAVE_CONNECT_TIMEOUT_SEC", "TURN_SAVE_READ_TIMEOUT_SEC"):
-                turn_store.os.environ.pop(name, None)
-            config = turn_store._reply_config()
-            self.assertEqual(config.retries["total_max_attempts"], 1)
-            slowest = config.connect_timeout + config.read_timeout
-            for took, failure, least in ((slowest, ReadTimeoutError(endpoint_url="https://dynamodb"), 2),
-                                         (0.4, cancelled("ThrottlingError", "None"), 4), (0.0, cancelled("ThrottlingError", "None"), 7)):
-                with self.subTest(took=took):
-                    now, tries = [100.0], []
+    SILENT = ReadTimeoutError(endpoint_url="https://dynamodb")
+    THROTTLED = cancelled("ThrottlingError", "None")
 
-                    def pass_time(seconds):
-                        now[0] += seconds
+    def _saved_after(self, item, took, failure, away, pause=max):
+        """A save by a clock of its own while the database fails with `failure` for `away` seconds, each
+        try taking `took`, the last one as long as a try can: the seconds it took, and its error."""
+        config = turn_store._reply_config()
+        slowest = config.connect_timeout + config.read_timeout
+        limit = turn_store._REPLY_SEC if item["role"] == "assistant" else turn_store._WAITED_SEC
+        now = [100.0]
 
-                    def write(**_):
-                        tries.append(now[0])
-                        # The last try is as slow as a try can be.
-                        pass_time(slowest if now[0] - 100 >= turn_store._REPLY_SEC - slowest else took)
-                        raise failure
+        def pass_time(seconds):
+            now[0] += seconds
 
-                    db = MagicMock()
-                    db.meta.client.transact_write_items.side_effect = write
-                    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=pass_time)
-                    with patch.object(turn_store, "time", clock), patch.object(turn_store.random, "uniform", lambda low, high: high), \
-                            self.assertRaises(type(failure)):
-                        DynamoTurnStore(db).put_message("cust-1", self.REPLY)
-                    self.assertGreaterEqual(len(tries), least)
-                    self.assertLess(now[0] - 100 + turns.RATES_WAIT_SEC, turns.SAVE_WAIT_SEC)
+        def write(**_):
+            began = now[0] - 100
+            if began >= away:
+                return
+            pass_time(slowest if began >= limit - slowest - 1e-6 else took or slowest)
+            raise failure
+
+        db = MagicMock()
+        db.meta.client.transact_write_items.side_effect = write
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=pass_time)
+        error = None
+        with patch.object(turn_store, "time", clock), patch.object(turn_store.random, "uniform", lambda *ends: pause(ends)):
+            try:
+                DynamoTurnStore(db).put_message("cust-1", item)
+            except Exception as e:
+                error = e
+        return now[0] - 100, error
+
+    def _with_the_usual_timeouts(self):
+        env = patch.dict("os.environ")
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("TURN_SAVE_CONNECT_TIMEOUT_SEC", "TURN_SAVE_READ_TIMEOUT_SEC"):
+            turn_store.os.environ.pop(name, None)
+
+    def test_a_reply_outlasts_a_database_that_is_away_for_seconds(self):
+        self._with_the_usual_timeouts()
+        for took, failure in ((0.005, self.THROTTLED), (None, self.SILENT)):
+            for away in (2, 3, 8, 12, 25):
+                for pause in (min, max):
+                    with self.subTest(failure=type(failure).__name__, away=away, pause=pause.__name__):
+                        seconds, error = self._saved_after(self.REPLY, took, failure, away, pause)
+                        self.assertIsNone(error)
+                        self.assertLess(seconds, away + 2.5)
+
+    def test_what_a_turn_waits_for_is_over_in_time(self):
+        self._with_the_usual_timeouts()
+        self.assertEqual(turn_store._reply_config().retries["total_max_attempts"], 1)
+        prompt = {**self.REPLY, "role": "user"}
+        for took, failure in ((0.005, self.THROTTLED), (0.4, self.THROTTLED), (None, self.SILENT)):
+            with self.subTest(took=took, failure=type(failure).__name__):
+                seconds, error = self._saved_after(prompt, took, failure, away=1000)
+                self.assertIs(error, failure)
+                self.assertLess(seconds, turns.SAVE_WAIT_SEC - turns.RATES_WAIT_SEC)
+                seconds, error = self._saved_after(self.REPLY, took, failure, away=1000)
+                self.assertIs(error, failure)
+                self.assertLess(seconds, turn_store._REPLY_SEC + 0.01)
 
     def _assert_one_write(self, requests):
         self.assertGreater(len(requests), 1)
@@ -118,7 +151,7 @@ class ReplyClientTest(unittest.TestCase):
     def test_a_database_that_stays_busy_or_never_answers_fails_the_save(self):
         for answer, failure in ((self.CANCELLED, ClientError), (self.BUSY, ClientError), (None, ReadTimeoutError)):
             store, requests = self._database(answer)
-            with patch.object(turn_store.time, "sleep"), self.assertRaises(failure):
+            with patch.object(turn_store, "_REPLY_SEC", 1.5), self.assertRaises(failure):
                 store.put_message("cust-1", self.REPLY)
             self._assert_one_write(requests)
 
@@ -128,7 +161,8 @@ class ReplyClientTest(unittest.TestCase):
         with patch.object(turn_store.time, "sleep"):
             self.assertEqual(store.catalog_rates("OPENAI", "x"), {"input": 2.0})
             self.assertEqual(len(requests), 2)
-            store, requests = self._database(None)
+        store, requests = self._database(None)
+        with patch.object(turn_store, "_WAITED_SEC", 1.5):
             self.assertIsNone(store.catalog_rates("OPENAI", "x"))
         self.assertGreater(len(requests), 1)
 
@@ -148,6 +182,23 @@ class ReplyClientTest(unittest.TestCase):
         add.assert_called_once()
 
 
+class SaveThreadsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_reply_is_saved_while_other_writes_hold_every_thread_of_the_loop(self):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+        answered = threading.Event()
+        self.addCleanup(answered.set)
+        other = asyncio.create_task(asyncio.to_thread(answered.wait, 10))
+        await asyncio.sleep(0)
+        store = DynamoTurnStore(MagicMock())
+        self.addCleanup(store.save_threads.shutdown)
+        turn = turns.Turn("r1", "cust-1", "c", "m", "r", "OPENAI", "x", "REACT_APP", None)
+        await asyncio.wait_for(turns._save(store, turn, ReplyClientTest.REPLY), 5)
+        store._dynamodb.meta.client.transact_write_items.assert_called_once()
+        self.assertFalse(other.done())
+        answered.set()
+        await other
+
+
 class CloudTurnStoreTest(unittest.TestCase):
     def setUp(self):
         self.tables = {}
@@ -164,9 +215,13 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.write = db.meta.client.transact_write_items
         self.s3 = MagicMock()
         self.store = DynamoTurnStore(db, self.s3)
-        sleep = patch.object(turn_store.time, "sleep")
-        self.sleep = sleep.start()
-        self.addCleanup(sleep.stop)
+        self.now = 100.0
+        clock = patch.object(turn_store, "time", SimpleNamespace(monotonic=lambda: self.now, sleep=self._pass_time))
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def _pass_time(self, seconds):
+        self.now += seconds
 
     def test_a_message_is_keyed_by_conversation_and_its_floats_are_decimals(self):
         self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "customerId": "cust-1",
@@ -199,6 +254,22 @@ class CloudTurnStoreTest(unittest.TestCase):
         with self.assertRaises(TurnRefused):
             self.store.put_message("cust-1", {**reply, "role": "user"})
         self.s3.put_object_tagging.assert_not_called()
+
+    def test_a_reply_never_replaces_a_newer_one_with_its_id(self):
+        reply = {"conversationId": "c", "messageId": "m", "customerId": "cust-1", "role": "assistant"}
+        self.store.put_message("cust-1", reply)
+        put = self.write.call_args.kwargs["TransactItems"][1]["Put"]
+        self.assertEqual(put["ConditionExpression"], "attribute_not_exists(createdAt) OR createdAt <= :own")
+        self.assertEqual(put["ExpressionAttributeValues"], {":own": put["Item"]["createdAt"]})
+        self.store.put_message("cust-1", {**reply, "role": "user"})
+        self.assertNotIn("ConditionExpression", self.write.call_args.kwargs["TransactItems"][1]["Put"])
+
+    def test_a_reply_that_a_newer_one_overtook_is_not_kept_and_is_no_deletion(self):
+        self.write.reset_mock()
+        self.write.side_effect = cancelled("None", "ConditionalCheckFailed")
+        with self.assertRaises(ClientError):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
+        self.write.assert_called_once()
 
     def test_a_write_that_met_another_or_a_busy_table_is_made_again(self):
         for reasons in (("TransactionConflict", "None"), ("ThrottlingError", "None"), ("None", "ProvisionedThroughputExceeded"),

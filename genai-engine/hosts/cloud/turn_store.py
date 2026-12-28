@@ -9,10 +9,11 @@ import os
 import random
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 from ports.cloud.lazy import boto3
-from turn_semantics.turn import RATES_WAIT_SEC, SAVE_WAIT_SEC, conversation_deleted, now_iso
+from turn_semantics.turn import conversation_deleted, now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +23,13 @@ _LIVE_ROW_NAMES = {"#cid": "conversationId", "#aa": "archivedAt"}
 # A call that may succeed a moment later is made again, as the proxy's DynamoDbRetries does.
 _ATTEMPTS = 8
 _PAUSE_BASE_SEC = 0.025
-# How long a call a finished reply waits for may take with all its repeats: what SAVE_WAIT_SEC leaves
-# beside the prices and the read of the run's last events.
-_REPLY_SEC = SAVE_WAIT_SEC - RATES_WAIT_SEC - 0.2
+_PAUSE_MAX_SEC = 1.0
+# How long a call that holds a turn up may take with all its repeats: the save of a prompt, a price.
+_WAITED_SEC = 3.8
+# How long a finished reply is tried for, most of it after its stream has ended: it was paid for, and
+# nobody sends it again. DynamoDB knows a transaction by its token for ten minutes.
+_REPLY_SEC = 30.0
+_SAVE_THREADS = 8  # within the ten connections of the client
 # The reasons of a cancelled transaction, and the errors of a call, that are over a moment later.
 _PASSING_REASONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
 _PASSING_CODES = {"TransactionConflictException", "TransactionInProgressException", "ThrottlingException",
@@ -61,9 +66,9 @@ def _plain(value):
     return value
 
 
-def _reasons(error) -> set:
-    """Why a transaction was cancelled; empty for any other error."""
-    return {r.get("Code") for r in (getattr(error, "response", None) or {}).get("CancellationReasons", [])}
+def _reasons(error) -> list:
+    """Why each write of a transaction was cancelled, in their order; empty for any other error."""
+    return [r.get("Code") for r in (getattr(error, "response", None) or {}).get("CancellationReasons", [])]
 
 
 def _conflicted(error) -> bool:
@@ -79,7 +84,7 @@ def _passing(error) -> bool:
     response = getattr(error, "response", None)
     if response is None:
         return isinstance(error, (exceptions.ConnectionError, exceptions.HTTPClientError))
-    reasons = _reasons(error) - {"None"}
+    reasons = set(_reasons(error)) - {"None"}
     if reasons:
         return reasons <= _PASSING_REASONS
     return (response.get("Error", {}).get("Code") in _PASSING_CODES
@@ -87,27 +92,30 @@ def _passing(error) -> bool:
 
 
 def _repeated(call, passes=_conflicted, within=None):
-    """What `call` returns, made again while its failure `passes`; with `within`, only as long as one
-    more try, however slow, ends that many seconds after the first began."""
+    """What `call` returns, made again while its failure `passes`: _ATTEMPTS times in all or, with
+    `within`, for as long as one more try, however slow, ends that many seconds after the first began."""
     last_start = None if within is None else time.monotonic() + within - sum(_reply_timeouts())
-    for attempt in range(_ATTEMPTS):
+    attempt = 0
+    while True:
         try:
             return call()
         except Exception as e:
             left = None if last_start is None else last_start - time.monotonic()
-            if attempt == _ATTEMPTS - 1 or not passes(e) or (left is not None and left <= 0):
+            over = attempt == _ATTEMPTS - 1 if left is None else left <= 0
+            if over or not passes(e):
                 raise
-            pause = random.uniform(0, _PAUSE_BASE_SEC * 2 ** attempt)
+            pause = random.uniform(0, min(_PAUSE_MAX_SEC, _PAUSE_BASE_SEC * 2 ** min(attempt, _ATTEMPTS)))
             time.sleep(pause if left is None else min(pause, left))
+        attempt += 1
 
 
 def _reply_timeouts() -> tuple[float, float]:
-    """The seconds to connect and to read of one try of a call a finished reply waits for."""
+    """The seconds to connect and to read of one try of a call that a turn waits for."""
     return float(os.getenv("TURN_SAVE_CONNECT_TIMEOUT_SEC", "0.5")), float(os.getenv("TURN_SAVE_READ_TIMEOUT_SEC", "0.9"))
 
 
 def _reply_config():
-    """One try per call: _repeated makes the next, within _REPLY_SEC."""
+    """One try per call: _repeated makes the next."""
     from botocore.config import Config
 
     connect, read = _reply_timeouts()
@@ -116,6 +124,8 @@ def _reply_config():
 
 class DynamoTurnStore:
     def __init__(self, dynamodb=None, s3=None):
+        # A database that doesn't answer holds a turn's other writes, and their threads, for minutes.
+        self.save_threads = ThreadPoolExecutor(max_workers=_SAVE_THREADS, thread_name_prefix="save-reply")
         self._dynamodb = dynamodb
         self._reply_dynamodb = dynamodb
         self._s3_client = s3
@@ -127,7 +137,7 @@ class DynamoTurnStore:
         return self._dynamodb
 
     def _reply_db(self):
-        """The database for what a finished reply waits for. Not for usage: an addition repeated after a timeout can count twice."""
+        """The database for what a turn waits for. Not for usage: an addition repeated after a timeout can count twice."""
         if self._reply_dynamodb is None:
             self._reply_dynamodb = boto3.resource("dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"), config=_reply_config())
         return self._reply_dynamodb
@@ -167,8 +177,14 @@ class DynamoTurnStore:
     def put_message(self, account_id, item):
         """The message and the check of its conversation's row are one transaction, as the proxy's
         createMessage: a deletion comes before both or after both. Every repeat has the same token, so
-        a message stored by a try whose answer was lost isn't stored again after a deletion."""
+        a message stored by a try whose answer was lost isn't stored again after a deletion. A reply is
+        tried for _REPLY_SEC, and never replaces a newer one with its id: that was asked for since."""
         stamp = now_iso()
+        put = {"TableName": self._messages().name, "Item": _dynamo({**item, "createdAt": stamp, "updatedAt": stamp})}
+        reply = item.get("role") == "assistant"
+        if reply:
+            put |= {"ConditionExpression": "attribute_not_exists(createdAt) OR createdAt <= :own",
+                    "ExpressionAttributeValues": {":own": stamp}}
         client = self._reply_db().meta.client
         writes = [
             {"ConditionCheck": {
@@ -176,13 +192,14 @@ class DynamoTurnStore:
                 "Key": {"customerId": account_id, "conversationId": item["conversationId"]},
                 "ConditionExpression": _LIVE_ROW, "ExpressionAttributeNames": _LIVE_ROW_NAMES,
             }},
-            {"Put": {"TableName": self._messages().name, "Item": _dynamo({**item, "createdAt": stamp, "updatedAt": stamp})}},
+            {"Put": put},
         ]
         try:
             token = uuid.uuid4().hex
-            _repeated(lambda: client.transact_write_items(TransactItems=writes, ClientRequestToken=token), _passing, _REPLY_SEC)
+            _repeated(lambda: client.transact_write_items(TransactItems=writes, ClientRequestToken=token),
+                      _passing, _REPLY_SEC if reply else _WAITED_SEC)
         except Exception as e:
-            if "ConditionalCheckFailed" not in _reasons(e):
+            if _reasons(e)[:1] != ["ConditionalCheckFailed"]:
                 raise
             self._expire_files(account_id, item)
             raise conversation_deleted() from e
@@ -260,7 +277,7 @@ class DynamoTurnStore:
         catalog = os.getenv("AI_MODEL_CATALOG_TABLE", "AIModelCatalog")
         try:
             item = _repeated(lambda: self._reply_db().Table(catalog).get_item(
-                Key={"aiVendor": key[0], "model": model}), _passing, _REPLY_SEC).get("Item")
+                Key={"aiVendor": key[0], "model": model}), _passing, _WAITED_SEC).get("Item")
         except Exception:
             item = None
         rates = None

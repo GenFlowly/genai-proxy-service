@@ -360,13 +360,23 @@ unpickled, and at startup runs an earlier serializer left pending end `CANCELLED
 read. Startup also turns on row-level security for every table in the DBOS schema.
 
 **Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
-`turn_semantics/turn.py`) for the reply to be in DynamoDB. The store gives up within that time, so a
-reply it can't store says so (`TURN_REPLY_NOT_SAVED`): the calls a reply waits for use a client of
-their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default 0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9).
-A call that met another transaction, a busy table or no answer is made again, with the same client
-token, as long as one more try fits into what `RATES_WAIT_SEC` leaves of `SAVE_WAIT_SEC`; so a try's
-two timeouts together should stay well under half of that. A transaction cancelled by a condition or
-for its content is never made again.
+`turn_semantics/turn.py`) for the reply to be in DynamoDB. A reply that isn't there by then ends with
+`TURN_REPLY_NOT_SAVED`, which says that it may not be saved, and its save goes on in the background for
+up to `_REPLY_SEC` (30 s, `hosts/cloud/turn_store.py`). `turn_done_unsaved_total` counts the streams
+that ended so, `turn_reply_lost_total` the replies that were given up in the end. A turn without a
+stream (`/turns/generate-text`) waits as long and answers 200 with the text, and with that code when
+the reply isn't saved: any other status makes the proxy run the turn again, and it was paid for.
+
+The calls a turn waits for use a client of their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default
+0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9). One that met another transaction, a busy table or no
+answer is made again, with the same client token, as long as one more try fits into its time: 30 s
+for a reply, `_WAITED_SEC` (3.8 s) for a prompt and a price; so a try's two timeouts together should
+stay well under half of that. A transaction cancelled by a condition or for its content is never made
+again, and a reply never replaces a newer one with its id. The saves of replies have threads of their
+own, so a database that doesn't answer a turn's other writes holds no reply up.
+
+Usage (`add_usage`) is added by one call of the usual client. Its own repeat after a timeout can count
+a reply's usage twice, when the database had taken the first try.
 
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process

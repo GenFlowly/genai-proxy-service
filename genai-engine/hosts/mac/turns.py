@@ -247,7 +247,8 @@ async def generate_text(request: Request):
         out.append({"text": result["text"], "aiVendor": turn.ai_vendor, "messageId": turn.response_message_id,
                     "conversationId": turn.conversation_id,
                     "inputTokens": result["usage"].get("input_tokens"),
-                    "outputTokens": result["usage"].get("output_tokens")})
+                    "outputTokens": result["usage"].get("output_tokens"),
+                    **({} if result["saved"] else {"code": turns.REPLY_NOT_SAVED["code"]})})
     return {"results": out}
 
 

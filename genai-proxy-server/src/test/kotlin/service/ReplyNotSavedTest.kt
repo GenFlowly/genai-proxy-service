@@ -89,8 +89,8 @@ class ReplyNotSavedTest {
 
     private fun frames(): List<String> = runBlocking { withTimeout(5_000) { turn().flow.toList() } }.filter { it.isNotBlank() }
 
-    private val notSaved = """{"t":"done","status":"error","m":"This response couldn't be saved. Copy it if you want to keep it: """ +
-        """it won't be here the next time you open this chat.","c":"TURN_REPLY_NOT_SAVED"}""" + "\n"
+    private val notSaved = """{"t":"done","status":"error","m":"This response may not be saved. Copy it if you want to keep it: """ +
+        """it might not be here the next time you open this chat.","c":"TURN_REPLY_NOT_SAVED"}""" + "\n"
 
     @Test
     fun `a reply that can't be saved ends with an error of its own, after its whole text`() {
