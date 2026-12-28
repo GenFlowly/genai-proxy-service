@@ -109,6 +109,8 @@ describe('instructionService', () => {
         
         expect(mockFetchWithRetry).toHaveBeenCalledWith(`${endpoints.createInstruction}/share`, {
             method: HttpMethod.POST,
+            safeToRepeat: 'share',
+            changes: expect.anything(),
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${mockToken}`,
@@ -132,6 +134,7 @@ describe('instructionService', () => {
         
         expect(mockFetchWithRetry).toHaveBeenCalledWith(`${endpoints.createInstruction}/share?instructionId=inst-1&targetCustomerId=cust-2`, {
             method: HttpMethod.DELETE,
+            changes: expect.anything(),
             headers: expect.anything(),
         });
     });
@@ -236,6 +239,7 @@ describe('instructionService write-through', () => {
         await expect(createInstructionDraft('tok', { name: 'Seed', blocks })).resolves.toEqual({ id: 'INS-NEW' });
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.instructionDraft, {
             method: HttpMethod.POST,
+            background: true,
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
             body: JSON.stringify({ name: 'Seed', blocks }),
         });

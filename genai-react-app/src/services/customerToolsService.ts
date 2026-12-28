@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageText } from '../utils/serverMessage'
+import { startChange } from '../utils/changeOrder'
 import { SealedCredential, sealCredentials } from '../utils/credentialSealing'
 import { forgetSealingKey, sealingKey, SealingKeyResponse } from './keySealing'
 
@@ -463,6 +464,12 @@ async function storedBody(
     return { ...rest, sealed: await sealCredentials(credentials, customerId, payload.toolType, key) }
 }
 
+/** What a save of a tool's key or settings sets: only the parts it names. Removing the key takes both away. */
+const toolThings = (toolType: string, parts: Pick<StoreToolCredentialsRequest, 'credentials' | 'settings'> = { credentials: {}, settings: {} }): string[] => [
+    ...(parts.credentials ? [`tool-key:${toolType}`] : []),
+    ...(parts.settings ? [`tool-settings:${toolType}`] : []),
+]
+
 /**
  * Store credential values for a tool. On the website they are sealed in this
  * browser to the cloud's public key, bound to the account and the tool, so the
@@ -474,9 +481,12 @@ export async function storeToolCredentials(
     payload: StoreToolCredentialsRequest,
     customerId: string | null
 ): Promise<StoreToolCredentialsResponse> {
+    const changes = startChange(...toolThings(payload.toolType, payload))
     const body = await storedBody(token, payload, customerId)
     const response = await fetchWithRetry(endpoints.toolCredentials, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
+        changes,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -496,6 +506,8 @@ export async function storeToolCredentials(
 export async function deleteToolCredentials(token: string, toolType: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.toolCredential(toolType), {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'provider-key',
+        changes: startChange(...toolThings(toolType)),
         headers: {
             Authorization: `Bearer ${token}`,
         },

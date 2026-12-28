@@ -4,12 +4,24 @@ import App from '../App';
 
 import { mockOnboardResponse } from './fixtures/customerProfile';
 import { onboardCustomer } from '../services/onboardUserService';
+import { answerCalls } from './utils/answerCalls';
 
 jest.mock('../services/onboardUserService', () => ({
   onboardCustomer: jest.fn()
 }));
 
 test('renders App shell and verifies authenticated state', async () => {
+  answerCalls({
+    'GET /health': {},
+    'GET /api/v1/providers': { providers: [] },
+    'GET /api/v1/agents': { agents: [] },
+    'GET /api/v1/conversations': { conversations: [], lastEvaluatedKey: null },
+    'GET /api/v1/conversations/pinned': { conversations: [] },
+    'GET /api/v1/projects': { projects: [] },
+    'GET /api/v1/models': { aiVendorModelList: [] },
+    'GET /api/v1/request-agents': { entries: [] },
+    'GET /api/v1/instructions': { instructions: [] },
+  });
   (onboardCustomer as jest.Mock).mockResolvedValue(mockOnboardResponse);
 
   render(

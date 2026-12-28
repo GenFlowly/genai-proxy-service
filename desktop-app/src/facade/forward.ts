@@ -53,6 +53,14 @@ export function madeFor(headers: Headers, account: PartitionId): 'this' | 'anoth
   return sent.startsWith(`Bearer ${HOST_TOKEN_MARKER}.`) ? 'another' : 'nobody';
 }
 
+/** The network's errors of a call that found no connection to go out on. */
+const NEVER_SENT = /ERR_(INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|CONNECTION_REFUSED|PROXY_CONNECTION_FAILED)\b/;
+
+/** Whether a call that threw surely never left this Mac. Any other error may have come after the server got it. */
+export function neverSent(error: unknown): boolean {
+  return error instanceof Error && NEVER_SENT.test(error.message);
+}
+
 /** Forwards the request to our API and streams the answer back. Throws when the server can't be reached. */
 export async function forward(request: { method: string; url: URL; headers: Headers }, body: string | null, token: string | null, options: ForwardOptions): Promise<Response> {
   const { url, init } = upstreamRequest(request, body, token, options);

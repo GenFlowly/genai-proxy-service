@@ -2,8 +2,7 @@ import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { ToastOptions, useToast } from '../context/ToastContext'
-import { CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
-import { repeatFailedQueries, repeatQueries } from '../queryClient'
+import { refreshShown, repeatFailedQueries } from '../queryClient'
 import { noteEngineReady, takeLostChange } from '../stores/engineStore'
 import { engineBridge, MacEngineBridge, MacEngineState } from '../utils/macBridge'
 
@@ -50,10 +49,8 @@ export function engineToast(state: MacEngineState, t: TFunction, bridge: MacEngi
 
 /** The engine can be asked again: what failed while it couldn't be is, and everything after a change it may have done. */
 function askAgain(): void {
-    if (takeLostChange()) {
-        repeatQueries()
-        window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT))
-    } else repeatFailedQueries()
+    if (takeLostChange()) refreshShown()
+    else repeatFailedQueries()
     noteEngineReady()
 }
 

@@ -17,6 +17,7 @@ import { serverMessageErrorFrom } from '../utils/serverMessage'
 export async function cancelGeneration(token: string, generationId: string): Promise<boolean> {
     const response = await fetchWithRetry(endpoints.cancelGeneration(generationId), {
         method: HttpMethod.POST,
+        safeToRepeat: 'stop-reply',
         headers: {
             Authorization: `Bearer ${token}`,
         },

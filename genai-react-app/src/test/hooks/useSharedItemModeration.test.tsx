@@ -1,4 +1,6 @@
 import React from 'react'
+import { ChangeReplacedError } from '../../utils/changeOrder'
+import { ServerMessageError } from '../../utils/serverMessage'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
@@ -102,7 +104,7 @@ describe('useSharedItemModeration', () => {
         expect(mockBlock).not.toHaveBeenCalled()
         fireEvent.click(screen.getByTestId('block-confirm-button'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1', 'CU-M')
         expect(mockRefresh).toHaveBeenCalled()
         expect(changed).toHaveBeenCalled()
         expect(mockToast).toHaveBeenCalledWith('Blocked @mara.')
@@ -166,7 +168,21 @@ describe('useSharedItemModeration', () => {
     })
 
     test.each([
-        ['no owner id', {}],
+        ['whose answer was lost leaves the words to the notice', new ServerMessageError('x', 502, 'ANSWER_LOST')],
+        ['that a newer change took the place of says nothing', new ChangeReplacedError()],
+    ])('a Remove %s (UA-851)', async (_what, failure) => {
+        const failed = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        ;(deleteConversation as jest.Mock).mockRejectedValue(failure)
+        renderHarness()
+        await sendReport('conversation-report')
+        mockToast.mockClear()
+        fireEvent.click(screen.getByTestId('report-remove'))
+        await waitFor(() => expect(failed).toHaveBeenCalled())
+        expect(mockToast).not.toHaveBeenCalled()
+    })
+
+    test.each([
+        ['no owner id', { ownerCustomerId: undefined }],
         ["the item's stand-in for the owner id", { ownerCustomerId: 'item:CONVERSATION:item-1' }],
     ])('a public-link reader, who gets %s, names the owner and still blocks them by the item', async (_, id) => {
         mockOwner.mockResolvedValue({ ...id, ownerName: 'Mara', canBlock: true, canRemove: false, alreadyReported: false })
@@ -175,7 +191,7 @@ describe('useSharedItemModeration', () => {
         fireEvent.click(screen.getByTestId('conversation-block'))
         fireEvent.click(screen.getByTestId('block-confirm-button'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1', id.ownerCustomerId)
         expect(mockToast).toHaveBeenCalledWith('Blocked Mara.')
         expect(document.body).not.toHaveTextContent('item:')
     })
@@ -185,6 +201,6 @@ describe('useSharedItemModeration', () => {
         await sendReport('conversation-report')
         fireEvent.click(screen.getByTestId('report-block'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1', 'CU-M')
     })
 })

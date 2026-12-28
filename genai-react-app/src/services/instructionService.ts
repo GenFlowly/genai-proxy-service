@@ -15,6 +15,7 @@ import { searchErrorFrom } from "./searchError";
 import { SearchUserResponse } from "../models/user.models";
 import { removeInstruction, upsertInstruction } from "../stores/instructionsStore";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
+import { accessOf, startChange } from '../utils/changeOrder';
 
 export async function getCustomerInstructions(token: string): Promise<GetCustomerInstructionListResponse> {
     const response = await fetchWithRetry(endpoints.getCustomerInstructions, {
@@ -97,6 +98,7 @@ export async function createInstruction(
 export async function createInstructionDraft(token: string, request: CreateInstructionDraftRequest): Promise<CreatedDraftResponse> {
     const response = await fetchWithRetry(endpoints.instructionDraft, {
         method: HttpMethod.POST,
+        background: true,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(request),
     })
@@ -143,6 +145,8 @@ export async function shareInstruction(
 ): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.createInstruction}/share`, {
         method: HttpMethod.POST,
+        safeToRepeat: 'share',
+        changes: startChange(accessOf('instruction', instructionId, targetCustomerId)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -162,6 +166,7 @@ export async function unshareInstruction(
 ): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.createInstruction}/share?instructionId=${instructionId}&targetCustomerId=${targetCustomerId}`, {
         method: HttpMethod.DELETE,
+        changes: startChange(accessOf('instruction', instructionId, targetCustomerId)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

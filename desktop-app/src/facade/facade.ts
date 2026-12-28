@@ -1,6 +1,6 @@
 import type { LogFields } from '../runner/log';
 import { saysAccountGone } from './accountGone';
-import { FetchLike, forward, madeFor } from './forward';
+import { FetchLike, forward, madeFor, neverSent } from './forward';
 import { EngineLink, relay } from './relay';
 import type { Prepared, VaultHalf } from './vaultHalf';
 import { isForward } from './handlers/agentNeeds';
@@ -124,7 +124,7 @@ export function toFacadeRequest(raw: Request, identity: HostIdentity): FacadeReq
  * registered; a handler that answers the FORWARD sentinel (handlers/agentNeeds.ts) hands the
  * request to the server after all, as a `forward` route, its body sent again as it came. `forward`
  * goes to our API with the real token when signed in; as This Mac it is 401 LOGIN_REQUIRED, with a
- * cached account 503 OFFLINE. `public` always goes to our API, with no token. A route not in the
+ * cached account 503 OFFLINE; a change that went out and got no answer is 502 ANSWER_LOST. `public` always goes to our API, with no token. A route not in the
  * table is forwarded.
  */
 /** The page's onboard body keys that name who the page thinks it is: replaced by the account's own claims. */
@@ -208,8 +208,9 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
     let response: Response;
     try {
       response = await forward(request, sent, token, forwardOptions);
-    } catch {
-      return { response: offline(feature), routeClass };
+    } catch (error) {
+      const nothingDone = request.method === 'GET' || request.method === 'HEAD' || neverSent(error);
+      return { response: nothingDone ? offline(feature) : message(502, FACADE_CODES.ANSWER_LOST), routeClass };
     }
     if (routeClass === 'forward' && (response.status === 404 || response.status === 410) && ACCOUNT_ROUTES.includes(request.path)
       && saysAccountGone(response.status, await response.clone().json().catch(() => null))) options.accountGone?.(request.partition);

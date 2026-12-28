@@ -108,7 +108,7 @@ describe('an account switch in the Mac app', () => {
         const made = [
             createInstruction(token, {} as any),
             createInstructionDraft(token, { name: 'private to A' } as any),
-            saveAIConfigPreferences(token, { customerContext: 'private to A' } as any),
+            saveAIConfigPreferences(token, { aiConfigPreferences: { customerContext: 'private to A' } }),
             createMemory(token, 'private to A', 'FACT' as any, null),
         ].map(call => call.catch(error => error))
         await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(4))

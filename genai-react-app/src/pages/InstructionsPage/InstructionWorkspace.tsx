@@ -28,21 +28,21 @@ import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../hooks/useVersionedDraft'
 import { useInstructionSharedUsers, useInstructionUsage } from '../../hooks/queries/useInstructionDetail'
 import { INSTRUCTION_VERSION_QUERY_KEY, VERSION_HISTORY_QUERY_KEY } from '../../hooks/queries/queryKeys'
-import { InstructionResponse } from '../../models/instruction.models'
+import { InstructionResponse, blocksOf } from '../../models/instruction.models'
 import { SearchUserResponse } from '../../models/user.models'
 import {
     createInstructionDraft,
     deleteInstruction,
+    getCustomerInstructions,
     getInstructionSharedUsers,
     getInstructionVersion,
-    shareInstruction,
-    unshareInstruction,
 } from '../../services/instructionService'
-import { ModerationError } from '../../services/moderationService'
+import { saveSharing, SharingError } from '../../services/sharingService'
 import { VersionSummary, getVersionHistory } from '../../services/versioningService'
 import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
 import { formatServerDateOnly } from '../../utils/timeUtils'
 import { ServerMessageError } from '../../utils/serverMessage'
+import { sharingFailureText } from '../../utils/sharingFailure'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
 import InstructionSheet, { AddPartRequest } from './InstructionSheet'
 import { useVersionPartNames } from './useVersionPartNames'
@@ -50,6 +50,7 @@ import { useAccountHint } from '../../components/common/AccountHint/AccountHint'
 import { InstructionSnapshot, countChanges, emptyNewParts, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
 import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
 import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
+import { noticeSaid } from '../../stores/hostRefusalStore'
 import styles from './InstructionsPage.module.scss'
 
 /** What the main panel shows of the instruction. */
@@ -106,6 +107,8 @@ export default function InstructionWorkspace({
     const publishedVersion = instruction?.version ?? 0
     const committed = publishedVersion > 0
     const published = useMemo(() => snapshotOf(instruction), [instruction])
+    // The instructions there were before a new one was sent: the one it made isn't among them.
+    const listedBefore = useRef<ReadonlySet<string>>(new Set())
     const draft = useVersionedDraft<InstructionSnapshot>({
         type: 'instructions',
         id: routeId,
@@ -116,11 +119,23 @@ export default function InstructionWorkspace({
         same: sameSnapshot,
         onStale: refreshInstructions,
         // A new instruction is its author's draft alone until the first commit makes v1.
-        create: async first => (await createInstructionDraft(await getAccessTokenSilently(), {
-            ...(first.name.trim() ? { name: first.name } : {}),
-            blocks: first.blocks,
-        })).id,
+        create: async first => {
+            listedBefore.current = new Set(instructions.map(item => item.id))
+            return (await createInstructionDraft(await getAccessTokenSilently(), {
+                ...(first.name.trim() ? { name: first.name } : {}),
+                blocks: first.blocks,
+            })).id
+        },
+        findCreated: async sent => {
+            const listed = (await getCustomerInstructions(await getAccessTokenSilently())).instructions
+            const sentAs = { ...sent, name: sent.name.trim() ? sent.name : '' }
+            const made = listed.find(item => item.version === 0 && !listedBefore.current.has(item.id)
+                && sameSnapshot({ name: item.name, blocks: blocksOf(item) }, sentAs))
+            if (made) upsertInstruction(made)
+            return made?.id ?? null
+        },
         onCreated,
+        onLeftEmpty: removeInstruction,
     })
     const instructionId = draft.id
     const snapshot = canEdit ? draft.snapshot ?? published : published
@@ -207,14 +222,15 @@ export default function InstructionWorkspace({
             navigate(INSTRUCTIONS_PATH)
         } catch (error) {
             console.error('Failed to delete instruction', error)
-            showToast(t('instructionsPage.sheet.deleteFailed'))
+            if (!noticeSaid(error)) showToast(t('instructionsPage.sheet.deleteFailed'))
         }
     }
 
     const discard = async () => {
         if (!instructionId) return
-        if (!(await draft.discard())) {
-            showToast(t('instructionsPage.sheet.discardFailed'))
+        const outcome = await draft.discard()
+        if (outcome !== 'discarded') {
+            showToast(t(outcome ? 'versionDraft.discardedForOther' : 'instructionsPage.sheet.discardFailed'))
             return
         }
         if (!committed) {
@@ -227,21 +243,18 @@ export default function InstructionWorkspace({
         if (!instructionId) return
         try {
             const token = await getAccessTokenSilently()
-            for (const shared of users) await shareInstruction(token, instructionId, shared.customerId, shared.role || 'VIEW')
-            for (const gone of removed) await unshareInstruction(token, instructionId, gone.customerId)
+            await saveSharing(token, 'instruction', instructionId, users, removed, role === 'OWNER')
             showToast(t('instructionsPage.sharing.updated'))
-            sharesQuery.refetch()
         } catch (error) {
             console.error('Failed to share instruction', error)
-            showToast(error instanceof ModerationError
-                ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
-                : t('instructionsPage.sharing.failed'))
+            showToast(error instanceof SharingError ? sharingFailureText(t, error) : t('instructionsPage.sharing.failed'))
         }
+        sharesQuery.refetch()
     }
 
     const openHistory = instructionId && committed ? () => navigate(instructionPath(instructionId, '/history')) : undefined
     const menuActions: VersionCommitAction[] = [
-        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setConfirming('discard'), testId: 'instruction-menu-discard' }] : []),
+        ...(canEdit && draft.canDiscard ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setConfirming('discard'), testId: 'instruction-menu-discard' }] : []),
         ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: () => setConfirming('delete'), danger: true, testId: 'instruction-menu-delete' }] : []),
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]
@@ -311,7 +324,13 @@ export default function InstructionWorkspace({
                     {openHistory && <button type="button" className={styles.textButton} onClick={openHistory}>{t('versionHistory.title')}</button>}
                 </div>
             )}
-            {compact && canEdit && draft.status === 'failed' && (
+            {canEdit && draft.tryAgain && (
+                <div className={styles.notice} role="alert" data-testid="instruction-not-made">
+                    <span className={styles.noticeText}>{draft.error}</span>
+                    <button type="button" className={styles.textButton} onClick={draft.tryAgain}>{t('versionDraft.tryAgain')}</button>
+                </div>
+            )}
+            {compact && canEdit && draft.status === 'failed' && !draft.tryAgain && (
                 <div className={styles.notice} role="alert" data-testid="instruction-save-failed">
                     <span className={styles.noticeText}>{draft.error}</span>
                 </div>

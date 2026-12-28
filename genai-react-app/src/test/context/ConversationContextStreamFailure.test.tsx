@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { AIVendor } from '../../constants/vendors';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import {
     generateTextStream,
@@ -14,18 +15,28 @@ import { fetchWithRetry } from '../../utils/apiUtils';
 import { localTime } from '../../utils/serverMessage';
 import { getPaygo, setPaygoCustomer } from '../../stores/paygoStore';
 
+const mockLogout = jest.fn();
+const mockShowToast = jest.fn();
+let mockHostIdentity: { mode: string } | null = null;
+const mockGetToken = jest.fn();
+const ONE_MODEL = [{ aiVendor: 'OPENAI', model: 'gpt-4' }];
+const TWO_MODELS = [...ONE_MODEL, { aiVendor: 'CLAUDE', model: 'opus' }];
+let mockConfig = ONE_MODEL;
+
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
         customerId: 'user123',
         isAuthenticated: true,
         isSessionAuthenticated: true,
-        getAccessTokenSilently: jest.fn().mockResolvedValue('token'),
+        getAccessTokenSilently: mockGetToken,
+        logout: mockLogout,
+        hostIdentity: mockHostIdentity,
     }),
 }));
 
 jest.mock('../../context/AIContext', () => ({
     useAI: () => ({
-        config: [{ aiVendor: 'OPENAI', model: 'gpt-4' }],
+        config: mockConfig,
         setSupplementalText: jest.fn(),
         customerInstructions: [],
         systemPrompt: '',
@@ -45,7 +56,7 @@ jest.mock('../../context/LayoutContext', () => ({
     }),
 }));
 
-jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }));
+jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }));
 
 jest.mock('../../services/generateTextStreamService', () => ({
     ...jest.requireActual('../../services/generateTextStreamService'),
@@ -79,6 +90,9 @@ const Tester = () => {
             <div data-testid="loading">{String(!!message?.isLoading)}</div>
             <div data-testid="activity">{(message?.activity ?? []).map(e => e.type).join(',')}</div>
             <button data-testid="stream" onClick={() => conversation.generateResponsesStream('conv-default')}>stream</button>
+            <button data-testid="regenerate" onClick={() => conversation.generateResponsesStream(conversation.conversationBlockList[0].conversationBlockId, undefined, null, AIVendor.OPENAI)}>regenerate</button>
+            <button data-testid="add" onClick={() => conversation.addNewConversationBlockWithId('next')}>add</button>
+            <button data-testid="stream-next" onClick={() => conversation.generateResponsesStream('next', 'and then?')}>stream next</button>
             <button data-testid="load" onClick={() => conversation.loadConversation('c1')}>load</button>
         </div>
     );
@@ -112,6 +126,7 @@ const pollIntervals = async (count: number) => {
 describe('ConversationContext after a failed stream', () => {
     beforeEach(() => {
         jest.useFakeTimers();
+        mockGetToken.mockResolvedValue('token');
         mockCreateTitle.mockResolvedValue({ title: 'A title' });
     });
     afterEach(() => jest.useRealTimers());
@@ -205,6 +220,121 @@ describe('ConversationContext after a failed stream', () => {
         await pollIntervals(1);
 
         expect(getByTestId('activity')).toHaveTextContent('turn.start');
+    });
+
+    describe('the sign-in is refused', () => {
+        beforeEach(() => {
+            mockLogout.mockClear();
+            mockShowToast.mockClear();
+            mockGenerate.mockImplementation(realGenerateTextStream);
+            models();
+        });
+        afterEach(() => {
+            mockHostIdentity = null;
+            mockConfig = ONE_MODEL;
+        });
+
+        const refused = () => new Response('{}', { status: 401 });
+        let asked = 0;
+        /** What the models asked get, in turn; after that, each one is refused. */
+        const models = (...answers: unknown[]) => {
+            asked = 0;
+            mockFetchWithRetry.mockImplementation(async (url: string) => {
+                if (!url.includes('generate-text-stream')) return new Response('{}', { status: 200 });
+                asked += 1;
+                return answers.shift() ?? refused();
+            });
+        };
+        /** The headers that say the server has the message; the reply goes on. */
+        const answered = {
+            ok: true,
+            status: 200,
+            headers: new Map([['X-Conversation-Id', 'c1'], ['X-Message-Id', 'm1'], ['X-Response-Message-Id', 'rm1']]),
+            body: { getReader: () => ({ read: () => new Promise(() => {}), releaseLock: jest.fn() }) },
+        };
+
+        const press = async (...what: string[]) => {
+            const rendered = renderTester();
+            for (const testId of what) {
+                await act(async () => { rendered.getByTestId(testId).click(); });
+                await act(async () => { jest.advanceTimersByTime(1000); });
+                await act(async () => {});
+            }
+            return rendered;
+        };
+        const saysOnly = (text: string) => {
+            expect(mockShowToast.mock.calls).toEqual([[text]]);
+            expect(mockLogout).toHaveBeenCalledTimes(1);
+            expect(mockLogout).toHaveBeenCalledWith(expect.objectContaining({ localOnly: true }));
+        };
+        const NOT_SENT = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.";
+        const SENT = 'Session expired before every model answered. Your message is in the chat. Log in to see it.';
+        const UNSURE = "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there.";
+
+        describe('in a browser the session is over, and it says what became of the message', () => {
+            const chat = (reply: object) => mockGetConversation.mockResolvedValue({
+                conversationId: 'c1',
+                blocks: [{ conversationBlockId: 'b1', prompt: { prompt: 'hi' }, responseMessages: [{ messageId: 'rm1', aiVendor: 'OPENAI', text: 'hello', isLoading: false, ...reply }] }],
+                role: 'OWNER',
+            });
+
+            test('the one model asked refused it: it is lost', async () => {
+                await press('stream');
+                saysOnly(NOT_SENT);
+            });
+
+            test('it was over before any model was asked: it is lost', async () => {
+                mockConfig = TWO_MODELS;
+                mockGetToken.mockRejectedValue(Object.assign(new Error('Login required'), { error: 'login_required' }));
+                await press('stream');
+                saysOnly(NOT_SENT);
+                expect(asked).toBe(0);
+            });
+
+            test('Regenerate of a message that the server has: only the reply is missing', async () => {
+                chat({ previousMessageId: 'm1' });
+                await press('load', 'regenerate');
+                saysOnly("Session expired. The response wasn't regenerated. Log in to try again.");
+            });
+
+            test("Regenerate of a message that the server never said it has: nobody knows", async () => {
+                await press('regenerate');
+                saysOnly(UNSURE);
+            });
+
+            test('a new chat, one model answered and the next refused: the message is in the chat', async () => {
+                mockConfig = TWO_MODELS;
+                models(answered);
+                await press('stream');
+                expect(asked).toBe(2);
+                saysOnly(SENT);
+            });
+
+            test('a later message, one model answered and the other refused: the message is in the chat', async () => {
+                mockConfig = TWO_MODELS;
+                chat({ previousMessageId: 'm0' });
+                models(answered, new Promise(resolve => { setTimeout(() => resolve(refused()), 100); }));
+                await press('load', 'add', 'stream-next');
+                saysOnly(SENT);
+            });
+
+            test('a later message, one model refused and the other not heard from yet: nobody knows', async () => {
+                mockConfig = TWO_MODELS;
+                chat({ previousMessageId: 'm0' });
+                models(new Promise(() => {}));
+                await press('load', 'add', 'stream-next');
+                saysOnly(UNSURE);
+            });
+        });
+
+        test.each(['stream', 'regenerate'] as const)('in the Mac app the message stays, and its card says why it has no response: %s', async what => {
+            mockHostIdentity = { mode: 'signedIn' };
+            const { getByTestId } = await press(what);
+            expect(getByTestId('error').textContent).toBe("Your sign-in wasn't accepted, so there is no response. Try again, or copy your message first, then log out and log in.");
+            expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(mockShowToast).not.toHaveBeenCalled();
+            expect(mockLogout).not.toHaveBeenCalled();
+        });
     });
 
     describe('a PAYGO refusal', () => {

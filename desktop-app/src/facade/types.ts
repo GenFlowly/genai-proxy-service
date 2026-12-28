@@ -98,6 +98,8 @@ export const FACADE_CODES = {
   /** A turn or a search while the engine sidecar is starting (UA-605). Params: `retryAfterMs`; the answer carries Retry-After. */
   ENGINE_STARTING: 'ENGINE_STARTING',
   ENGINE_STOPPED: 'ENGINE_STOPPED',
+  /** A change that went out to our server and got no answer (UA-851): it may have been done. */
+  ANSWER_LOST: 'ANSWER_LOST',
   /** A turn or a search once the engine sidecar can't run; the page offers Export diagnostics. */
   ENGINE_FAILED: 'ENGINE_FAILED',
   /** The call was made for an account that isn't the one in use any more (UA-846): nothing was done. The page never repeats it. */

@@ -57,6 +57,15 @@ export interface AwaitingInput {
     [k: string]: unknown;
 }
 
+/**
+ * The statuses a turn may be sent again after, for fetchWithRetry: all of its own, but for the first message of a chat no
+ * SERVER_BUSY (503). The server opens the chat and saves the message before it finds that it has no room for the reply,
+ * so each repeat would open another chat.
+ */
+export function statusesToRepeatTurn(request: { conversationId?: string | null; testRun?: boolean }): number[] | undefined {
+    return request.conversationId || request.testRun ? undefined : [429]
+}
+
 /** Handlers for the NDJSON chat wire protocol, shared by the live and reattach streams. */
 export interface StreamCallbacks {
     onDelta: (chunk: string) => void;
@@ -250,6 +259,7 @@ export async function generateTextStream(
             signal,
             // The reply card shows a refusal of the turn; no notice beside it.
             notice: false,
+            retryOn: statusesToRepeatTurn(request),
         });
 
         if (await isSessionFailure(response)) {

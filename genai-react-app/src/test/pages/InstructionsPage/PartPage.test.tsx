@@ -1,19 +1,21 @@
 import React from 'react'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom'
 import * as instructionService from '../../../services/instructionService'
 import * as moderationService from '../../../services/moderationService'
 import * as partService from '../../../services/partService'
 import * as versioningService from '../../../services/versioningService'
+import { VersioningError } from '../../../services/versioningService'
 import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
+import { ChangeReplacedError } from '../../../utils/changeOrder'
 import { ServerMessageError, serverMessageText } from '../../../utils/serverMessage'
 import { ModerationError } from '../../../services/moderationService'
 import { PartFollowersResponse } from '../../../models/part.models'
-import { editorView, typeInEditor } from '../../utils/codeMirror'
+import { clearEditor, editorView, typeInEditor } from '../../utils/codeMirror'
 import { replaceInstructions } from '../../../stores/instructionsStore'
 import {
-    ALL, CITATIONS_TEXT, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, desktop, mockAuth, mockRefresh, part, phone, renderAt, seedStore,
+    ALL, CITATIONS_TEXT, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, desktop, keepDrafts, mockAuth, mockRefresh, part, phone, renderAt, seedStore,
 } from './instructionsPageHarness'
 
 jest.mock('../../../components/navbar/Navbar', () => () => <div data-testid="navbar" />)
@@ -33,7 +35,7 @@ jest.mock('../../../components/common/ShareModal/ShareModal', () => function Moc
     if (!props.isOpen) return null
     return (
         <div data-testid="share-modal">
-            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c7', role: 'VIEW' }], [{ customerId: 'c8' }])}>Save sharing</button>
+            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c7', username: 'cy', role: 'VIEW' }], [{ customerId: 'c8', username: 'bo' }])}>Save sharing</button>
         </div>
     )
 })
@@ -72,6 +74,7 @@ beforeEach(() => {
     jest.spyOn(partService, 'deletePart').mockResolvedValue(undefined)
     jest.spyOn(partService, 'createPartDraft').mockResolvedValue({ id: 'PRT-NEW' })
     jest.spyOn(instructionService, 'getInstructionUsage').mockResolvedValue({ usageCount: 0, conversations: [] })
+    jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
     jest.spyOn(moderationService, 'getSharedItemOwner').mockResolvedValue({ ownerCustomerId: 'C2', ownerName: 'Alex', ownerUsername: 'alex', canBlock: true } as any)
     jest.spyOn(versioningService, 'getDraft').mockImplementation(async (_t, _k, id) => (
         id === 'PRT-NEW'
@@ -146,11 +149,28 @@ describe('the part page', () => {
         expect(await within(details).findByTestId('part-publish')).toBeInTheDocument()
     })
 
+    test('a publish that a newer change took the place of says nothing (UA-851)', async () => {
+        ;(partService.sharePart as jest.Mock).mockRejectedValue(new ChangeReplacedError())
+        renderAt('/instructions/parts/PRT-CIT')
+        await userEvent.click(await screen.findByTestId('part-publish'))
+        await waitFor(() => expect(partService.sharePart).toHaveBeenCalled())
+        await act(async () => {})
+        expect(mockShowToast).not.toHaveBeenCalled()
+        expect(screen.getByTestId('part-publish')).toBeInTheDocument()
+    })
+
     test('a publish the content rules refuse says so', async () => {
         ;(partService.sharePart as jest.Mock).mockRejectedValue(new ModerationError('Blocked', 'CONTENT_BLOCKED'))
         renderAt('/instructions/parts/PRT-CIT')
         await userEvent.click(await screen.findByTestId('part-publish'))
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(expect.stringMatching(/content rules|filter|allowed/i)))
+    })
+
+    test('a publish of a part that is gone says so, without its id', async () => {
+        ;(partService.sharePart as jest.Mock).mockRejectedValue(new ServerMessageError('Not found', 404, 'PART_NOT_FOUND', { name: 'PRT-CIT' }))
+        renderAt('/instructions/parts/PRT-CIT')
+        await userEvent.click(await screen.findByTestId('part-publish'))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("This part doesn't exist any more, or you can't see it."))
     })
 
     test('a publish that fails for another reason says the part\'s words', async () => {
@@ -170,8 +190,11 @@ describe('the part page', () => {
 
         const body = { error: "Only the part's creator and people it's shared with to edit can share it.", code: 'PART_SHARE_FORBIDDEN' }
         ;(partService.sharePart as jest.Mock).mockRejectedValue(new ServerMessageError(serverMessageText(body), 403, body.code))
+        await screen.findByTestId('part-manage-sharing')
+        const read = (partService.getPartSharedUsers as jest.Mock).mock.calls.length
         await userEvent.click(screen.getByText('Save sharing'))
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(serverMessageText(body)))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(`Access not saved: @cy. ${serverMessageText(body)}`))
+        await waitFor(() => expect(partService.getPartSharedUsers).toHaveBeenCalledTimes(read + 1))
     })
 
     test('Delete names the instructions that keep its text, then deletes', async () => {
@@ -204,6 +227,21 @@ describe('the part page', () => {
         expect(await screen.findByTestId('delete-part-blocked')).toHaveTextContent(serverMessageText(body))
         expect(screen.queryByTestId('delete-part-confirm')).not.toBeInTheDocument()
         expect(screen.getByTestId('delete-part-cancel')).toHaveTextContent('Close')
+    })
+
+    test('PART_DELETE_BUSY says to try again shortly: the part stays, and is deleted only when it is pressed again', async () => {
+        const body = { code: 'PART_DELETE_BUSY', error: "An instruction that uses this part is being changed right now, so the part wasn't deleted. Try again shortly." }
+        ;(partService.deletePart as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText(body), 409, body.code))
+        renderAt('/instructions/parts/PRT-CIT')
+        await screen.findByTestId('part-follower-INS-VC')
+        await userEvent.click(screen.getByTestId('part-more'))
+        await userEvent.click(await screen.findByTestId('part-menu-delete'))
+        await userEvent.click(screen.getByTestId('delete-part-confirm'))
+        expect(await screen.findByRole('alert')).toHaveTextContent(body.error)
+        expect(partService.deletePart).toHaveBeenCalledTimes(1)
+        expect(location()).toBe('/instructions/parts/PRT-CIT')
+        await userEvent.click(screen.getByTestId('delete-part-confirm'))
+        await waitFor(() => expect(location()).toBe('/instructions/parts'))
     })
 
     test('PART_IN_USE naming only your own instructions asks again, then deletes keeping their text', async () => {
@@ -257,6 +295,27 @@ describe('the part page', () => {
         expect(window.confirm).not.toHaveBeenCalled()
     })
 
+    test('Discard after the draft was saved somewhere else opens that one and says so; it stays in the list as a draft (UA-861)', async () => {
+        const changed = () => new VersioningError('Saved somewhere else.', 409, 'VERSION_DRAFT_CHANGED')
+        const removed = jest.spyOn(versioningService, 'discardDraft').mockRejectedValue(changed())
+        renderAt('/instructions/parts/PRT-CIT')
+        await waitFor(() => expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toBe(CITATIONS_TEXT))
+        ;(versioningService.saveDraft as jest.Mock).mockRejectedValue(changed())
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 4, draft: { baseVersion: 4, rev: 9, updatedAt: 'now' }, snapshot: { name: 'Citations', text: 'Theirs.' },
+        })
+        typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), ' Mine.')
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
+
+        await userEvent.click(screen.getByTestId('part-more'))
+        await userEvent.click(await screen.findByTestId('part-menu-discard'))
+        await userEvent.click(screen.getByTestId('part-confirm-confirm'))
+        await waitFor(() => expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toBe('Theirs.'))
+        expect(mockShowToast).toHaveBeenCalledWith('What you typed here is discarded. This is your draft as it was saved somewhere else.')
+        expect(removed).not.toHaveBeenCalled()
+        expect(location()).toBe('/instructions/parts/PRT-CIT')
+    }, 15000)
+
     test('a part you can\'t see says so', async () => {
         renderAt('/instructions/parts/PRT-GONE')
         expect(await screen.findByTestId('part-not-found')).toHaveTextContent("This part doesn't exist, or it isn't shared with you.")
@@ -296,6 +355,57 @@ describe('a new part', () => {
         expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2')
         expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)
     })
+
+    test('emptied after its first save, the part stays, and what is typed next is saved into it; left empty, it goes (UA-861)', async () => {
+        keepDrafts()
+        const removed = jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 0, draft: null })
+        const saves = () => (versioningService.saveDraft as jest.Mock).mock.calls.map(([, , id, req]) => [id, req.snapshot])
+        renderAt('/instructions/parts/new')
+        await userEvent.type(await screen.findByTestId('part-sheet-title'), 'Tone')
+        await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'), { timeout: 3000 })
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2'))
+
+        await userEvent.clear(screen.getByTestId('part-sheet-title'))
+        await waitFor(() => expect(saves()).toContainEqual(['PRT-NEW', { name: '', text: '' }]), { timeout: 3000 })
+        expect(removed).not.toHaveBeenCalled()
+
+        typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), 'Be brief.')
+        await waitFor(() => expect(saves()).toContainEqual(['PRT-NEW', { name: '', text: 'Be brief.' }]), { timeout: 3000 })
+        expect(removed).not.toHaveBeenCalled()
+
+        clearEditor(editorView(screen.getByTestId('part-sheet-editor')))
+        await userEvent.click(screen.getByTestId('instruction-row-INS-VC'))
+        await waitFor(() => expect(removed).toHaveBeenCalledWith('tok', 'parts', 'PRT-NEW', expect.any(Number)))
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine1'))
+    }, 15000)
+
+    test('a first save without an answer: the part is looked for, and made again only by Try again (UA-851)', async () => {
+        ;(partService.createPartDraft as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST'))
+        const find = jest.spyOn(partService, 'findCreatedPart').mockResolvedValue(null)
+        renderAt('/instructions/parts/new')
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine1'))
+        await userEvent.type(await screen.findByTestId('part-sheet-title'), 'Tone')
+        await waitFor(() => expect(find).toHaveBeenCalledTimes(1), { timeout: 6000 })
+        const [, sent, before, draft] = find.mock.calls[0]
+        expect([sent, before.has('PRT-CIT'), draft]).toEqual([{ name: 'Tone', text: '' }, true, true])
+        expect(await screen.findByTestId('part-not-made')).toHaveTextContent("This isn't saved yet. What you typed is still here.Try again")
+        await userEvent.type(screen.getByTestId('part-sheet-title'), ' rules')
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        expect(partService.createPartDraft).toHaveBeenCalledTimes(1)
+
+        await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+        await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'))
+        expect(partService.createPartDraft).toHaveBeenLastCalledWith('tok', { name: 'Tone rules' })
+    }, 15000)
+
+    test('a first save that made the part without an answer: it opens (UA-851)', async () => {
+        ;(partService.createPartDraft as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST'))
+        jest.spyOn(partService, 'findCreatedPart').mockResolvedValue(part('PRT-NEW', 'Tone', { version: 0 }))
+        renderAt('/instructions/parts/new')
+        await userEvent.type(await screen.findByTestId('part-sheet-title'), 'Tone')
+        await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'), { timeout: 6000 })
+        expect(partService.createPartDraft).toHaveBeenCalledTimes(1)
+    }, 15000)
 })
 
 test('phone: rows for Details, Used in and Versions under the sheet', async () => {

@@ -1,25 +1,46 @@
 
 import { isPaygoRefusal } from '../stores/paygoStore'
 import { isHostRefusal, recordHostRefusal, recordLeftChange, saysOutcome } from '../stores/hostRefusalStore'
-import { noteNetworkFailure } from '../stores/connectivityStore'
+import { noteNetworkFailure, whenReachable } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
-import { ServerMessage, serverMessageOf } from './serverMessage'
+import { refreshShown } from '../queryClient'
+import { Change, ChangeReplacedError } from './changeOrder'
+import { cannotLeave, isRead, noteUnknownEnd, outcomeOf, SafeChange } from './repeatRule'
+import { ServerMessage, serverMessageOf, serverMessageText } from './serverMessage'
+import { isHostToken } from './macBridge'
 // In place of the browser's: the answer to a call for an account that has left the page is dropped there
-import { accountFetch as fetch, hasLeftPage, tokenOf } from './accountFetch'
+import { accountFetch as fetch, hasLeftPage, leftThePage, sameStay, tokenOf } from './accountFetch'
 
 export interface FetchRetryOptions extends RequestInit {
     retries?: number;
     backoff?: number; // Initial backoff in ms
     retryOn?: number[]; // status codes to retry on
-    /** False when the caller shows a host's refusal where it happened (a reply card): no notice then. */
-    notice?: boolean;
+    /** The entry of the list of changes (repeatRule) that this call is, when it may be sent again after any failure. */
+    safeToRepeat?: SafeChange;
+    /**
+     * False when the caller shows a refusal where it happened (a reply card): no notice then. 'outcome' leaves out all
+     * but what became of a change, for a caller with words of its own for the rest.
+     */
+    notice?: boolean | 'outcome';
     /** True for a change the page makes by itself (a read mark, a title), or a POST that changes nothing (a check, a preview): the person isn't told that it wasn't done. */
     background?: boolean;
+    /**
+     * Asks the server what it holds once this change's own answer is lost: that answer when the change was done, null
+     * when it wasn't or nothing tells. Only with null does the person hear that it may have been done.
+     */
+    readBack?: () => Promise<unknown>;
+    /** The change that this call makes. It isn't sent, or sent again, once a newer one of the same thing has begun: a ChangeReplacedError. */
+    changes?: Change;
 }
 
 const DEFAULT_RETRIES = 3;
 const DEFAULT_BACKOFF = 1000;
 const DEFAULT_RETRY_ON = [429, 500, 502, 503, 504];
+const LOST = { code: 'ANSWER_LOST' };
+/** A host's refusals that leave open what became of a change: its engine stopped with it, or our cloud was out of reach at some point of it. */
+const OPEN_ENDS: readonly string[] = ['ENGINE_STOPPED', 'OFFLINE'];
+/** The status of an ANSWER_LOST with no answer behind it. */
+const NO_ANSWER_STATUS = 502;
 /** The longest an ENGINE_STARTING answer's Retry-After is waited for; the engine toast covers a longer start. */
 const MAX_ENGINE_WAIT_MS = 10_000;
 
@@ -37,21 +58,20 @@ function isPaygoRefusalResponse(response: Response, message: ServerMessage | nul
  * for; also where the caller would show it (notice: false) when its account, and with it that place, is off the page.
  * Any other refusal of an account that has left is nothing to the one on the page.
  */
-function tellsPerson(code: string | null | undefined, call: RequestInit, notice: boolean, background: boolean): boolean {
-    if (!saysOutcome(code)) return notice && !hasLeftPage(tokenOf(call))
-    return isChange(call) && !background && (notice || code === 'ACCOUNT_CHANGED')
-}
-
-function isChange(call: RequestInit): boolean {
-    return !!call.method && call.method !== 'GET' && call.method !== 'HEAD'
+function tellsPerson(code: string | null | undefined, call: RequestInit, notice: boolean | 'outcome', background: boolean): boolean {
+    if (!saysOutcome(code)) return notice === true && !hasLeftPage(tokenOf(call))
+    return !isRead(call.method) && !background && (!!notice || code === 'ACCOUNT_CHANGED')
 }
 
 /**
- * Whether a failure leaves open what became of the call: the Mac app didn't reach the cloud, its engine stopped, the
- * server failed at any point of the work, or a gateway answered in its place.
+ * The answer for a change whose own never came, or says nothing of what was done: ANSWER_LOST, with the params of the
+ * failure (its request id).
  */
-function mayHaveBeenDone(status: number, code: string | null | undefined): boolean {
-    return code === 'OFFLINE' || code === 'ENGINE_STOPPED' || status === 500 || (status > 500 && !code)
+function answerLost(status: number, message: ServerMessage | null): Response {
+    const said = { ...LOST, params: message?.params ?? undefined }
+    return new Response(JSON.stringify({ ...said, error: serverMessageText(said) }), {
+        status, headers: { 'Content-Type': 'application/json' },
+    })
 }
 
 /** How long an ENGINE_STARTING answer asks to wait: its Retry-After (seconds or a date), else its `retryAfterMs`. */
@@ -67,30 +87,69 @@ export function retryAfterMs(response: Response, message: ServerMessage | null):
 }
 
 /**
- * Wrapper around fetch that implements exponential backoff retry logic.
+ * fetch, sent again after a failure that a moment may mend, with exponential backoff: a read, a change named in
+ * [FetchRetryOptions.safeToRepeat], and any change the server did nothing of (repeatRule). Another change with no
+ * answer, or one that says nothing of what was done, is ANSWER_LOST: the person hears that it may have been done, and
+ * what the page shows is asked for again. A failed answer that such a try came before is marked so (endsUnknown).
+ * Nothing is sent again over a newer change of the same thing ([FetchRetryOptions.changes]), nor for an account that has
+ * left the page meanwhile: that call ends as an aborted one, and a change of a host's account is told to whoever is on it.
  */
 export async function fetchWithRetry(url: string, options: FetchRetryOptions = {}): Promise<Response> {
     const {
         retries = DEFAULT_RETRIES,
         backoff = DEFAULT_BACKOFF,
         retryOn = DEFAULT_RETRY_ON,
+        safeToRepeat,
         notice = true,
         background = false,
+        readBack,
+        changes,
         ...fetchOptions
     } = options;
+    const repeatable = isRead(fetchOptions.method) || !!safeToRepeat;
+
+    const token = tokenOf(fetchOptions);
+    const stays = changes?.stays ?? sameStay();
+    /** Whether the account the call is for is off the page, or was meanwhile. */
+    const left = () => !stays() || hasLeftPage(token);
+
+    const found = async (): Promise<Response | null> => {
+        if (left()) return null;
+        const held = await readBack?.().catch(() => null);
+        return held ? new Response(JSON.stringify(held), { status: 200, headers: { 'Content-Type': 'application/json' } }) : null;
+    };
+
+    const lost = async (status: number, message: ServerMessage | null, unreachable: boolean): Promise<Response> => {
+        const done = await found();
+        if (done) return done;
+        tell(LOST);
+        if (tellsPerson(LOST.code, fetchOptions, notice, background)) {
+            if (unreachable) void whenReachable().then(refreshShown);
+            else refreshShown();
+        }
+        return answerLost(status, message);
+    };
 
     let attempt = 0;
     let waitedForEngine = false;
-    let mayBeDone = false;
+    // A try ended without a word of what was done of it.
+    let unknownEnd = false;
+    const last = (response: Response): Response => unknownEnd ? noteUnknownEnd(response) : response;
 
     /** The page tells its person of a failure that goes back to it. A change whose account has left it is the app's to tell. */
     const tell = (message: ServerMessage | null) => {
-        const left = isChange(fetchOptions) && !background && hasLeftPage(tokenOf(fetchOptions));
-        if (left && (mayBeDone || message?.code !== 'ACCOUNT_CHANGED')) recordLeftChange(mayBeDone);
+        const appTells = !isRead(fetchOptions.method) && !background && isHostToken(token) && left();
+        if (appTells && (unknownEnd || message?.code !== 'ACCOUNT_CHANGED')) recordLeftChange(unknownEnd);
         else if (tellsPerson(message?.code, fetchOptions, notice, background)) recordHostRefusal(message);
     };
 
     while (attempt <= retries) {
+        if (changes && !changes.isNewest()) throw new ChangeReplacedError();
+        if (!stays() || (hasLeftPage(token) && (attempt > 0 || waitedForEngine))) {
+            if (!fetchOptions.signal?.aborted) tell(unknownEnd ? LOST : null);
+            throw leftThePage();
+        }
+        const unsent = cannotLeave(url);
         try {
             const response = await fetch(url, fetchOptions);
 
@@ -102,20 +161,30 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             // notice; a starting engine, which has done nothing of the call, is waited for once,
             // as long as it asks, unless the caller wants no repeat.
             const message = await serverMessageOf(response);
-            mayBeDone ||= mayHaveBeenDone(response.status, message?.code);
-            if (isHostRefusal(message)) {
+            // The Mac app got no answer from the cloud: as a lost connection here.
+            const cutOff = message?.code === LOST.code;
+            const outcome = outcomeOf(response.status, message?.code);
+            if (cutOff || outcome === 'unknown' || OPEN_ENDS.includes(message?.code ?? '')) unknownEnd = true;
+            if (cutOff && (!repeatable || attempt === retries)) return lost(response.status, message, true);
+            if (!cutOff && isHostRefusal(message)) {
                 if (message?.code === 'ENGINE_STARTING' && retries > 0 && !waitedForEngine && !fetchOptions.signal?.aborted) {
                     waitedForEngine = true;
                     await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
                     continue;
                 }
-                if (message?.code === 'ENGINE_STOPPED') noteLostChange();
+                if (message?.code === 'ENGINE_STOPPED') {
+                    noteLostChange();
+                    const done = await found();
+                    if (done) return done;
+                }
                 tell(message);
-                return response;
+                return last(response);
             }
 
+            if (!repeatable && outcome === 'unknown') return lost(response.status, message, false);
+
             // check if status is in retryOn list
-            if (retryOn.includes(response.status)) {
+            if ((repeatable || outcome !== 'said') && retryOn.includes(response.status)) {
                 if (attempt < retries && !isPaygoRefusalResponse(response, message)) {
                     const delay = backoff * Math.pow(2, attempt);
                     console.warn(`Request failed with status ${response.status}. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`);
@@ -127,7 +196,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
 
             // If not retryable or retries exhausted, return response (caller handles error)
             tell(message);
-            return response;
+            return last(response);
 
         } catch (error) {
             // A deliberate abort (user hit Stop) must surface immediately —
@@ -138,9 +207,11 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             ) {
                 throw error
             }
-            mayBeDone = true;
             // Network errors (fetch throws) are also candidates for retry; the connection is checked
             if (attempt === 0) noteNetworkFailure();
+            const sent = !(unsent && cannotLeave(url));
+            if (sent) unknownEnd = true;
+            if (!repeatable && sent) return lost(NO_ANSWER_STATUS, null, true);
             if (attempt < retries) {
                 const delay = backoff * Math.pow(2, attempt);
                 console.warn(`Request failed with network error. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`, error);

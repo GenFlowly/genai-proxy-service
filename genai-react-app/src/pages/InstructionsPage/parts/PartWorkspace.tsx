@@ -26,7 +26,7 @@ import { useToast } from '../../../context/ToastContext'
 import { useResponsiveBreakpoints } from '../../../hooks/useResponsiveBreakpoints'
 import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useVersionedDraft } from '../../../hooks/useVersionedDraft'
-import { dropPartFromLists, showPartInLists, usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
+import { dropPartFromLists, listedPartIds, showPartInLists, usePart, usePartFollowers, usePartShares } from '../../../hooks/queries/useParts'
 import {
     PART_FOLLOWERS_QUERY_KEY,
     PART_QUERY_KEY,
@@ -34,11 +34,14 @@ import {
     VERSION_HISTORY_QUERY_KEY,
 } from '../../../hooks/queries/queryKeys'
 import { PartFollowersResponse, PartResponse, PartSnapshot } from '../../../models/part.models'
-import { SearchUserResponse } from '../../../models/user.models'
+import { PUBLIC, SearchUserResponse } from '../../../models/user.models'
 import { ModerationError } from '../../../services/moderationService'
-import { createPartDraft, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
+import { createPartDraft, findCreatedPart, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
+import { saveSharing, SharingError } from '../../../services/sharingService'
 import { getVersionHistory } from '../../../services/versioningService'
+import { isReplaced } from '../../../utils/changeOrder'
 import { ServerMessageError } from '../../../utils/serverMessage'
+import { isPartGone, sharingFailureText } from '../../../utils/sharingFailure'
 import { formatServerDateOnly } from '../../../utils/timeUtils'
 import { KeyValue, VersionsCard } from '../dockCards'
 import { committedWhen } from '../instructionLabels'
@@ -57,7 +60,6 @@ const EMPTY: PartSnapshot = { name: '', text: '' }
 const samePart = (a: PartSnapshot, b: PartSnapshot) => a.name === b.name && a.text === b.text
 const snapshotOfPart = (part: PartResponse | undefined): PartSnapshot =>
     part && part.version > 0 ? { name: part.name, text: part.text } : EMPTY
-const PUBLIC = 'PUBLIC'
 // The dock's Versions card lists the newest few; History has the rest.
 const DOCK_VERSIONS = 5
 const noop = () => {}
@@ -210,6 +212,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         onCreated(id)
     }, [queryClient, cacheVersions, customerId, user, onCreated])
 
+    // The parts there were before a new one was sent: the one it made isn't among them.
+    const listedBefore = useRef<ReadonlySet<string>>(new Set())
     const draft = useVersionedDraft<PartSnapshot>({
         type: 'parts',
         id: routeId,
@@ -217,11 +221,20 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         publishedVersion,
         enabled: canEdit && (!routeId || !!part),
         same: samePart,
-        create: async first => (await createPartDraft(await getAccessTokenSilently(), {
-            ...(first.name.trim() ? { name: first.name } : {}),
-            ...(first.text.trim() ? { text: first.text } : {}),
-        })).id,
+        create: async first => {
+            listedBefore.current = listedPartIds(queryClient)
+            return (await createPartDraft(await getAccessTokenSilently(), {
+                ...(first.name.trim() ? { name: first.name } : {}),
+                ...(first.text.trim() ? { text: first.text } : {}),
+            })).id
+        },
+        findCreated: async sent => {
+            const sentAs = { name: sent.name.trim() ? sent.name : '', text: sent.text.trim() ? sent.text : '' }
+            return (await findCreatedPart(await getAccessTokenSilently(), sentAs, listedBefore.current, true))?.id ?? null
+        },
         onCreated: created,
+        onLeftEmpty: left => dropPartFromLists(queryClient, left),
+        onStale: () => { void queryClient.invalidateQueries({ queryKey: [PART_QUERY_KEY, routeId] }) },
     })
     const partId = draft.id
     const snapshot = canEdit ? draft.snapshot ?? published : published
@@ -275,8 +288,9 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     }
 
     const shareFailure = (error: unknown) => {
+        if (isReplaced(error)) return
         console.error('Failed to change who can use the part', error)
-        showToast(error instanceof ModerationError
+        showToast(isPartGone(error) ? t('common.shareFailure.partGone') : error instanceof ModerationError
             ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
             : error instanceof ServerMessageError ? error.message : t('instructionsPage.partPage.publishFailed'))
     }
@@ -285,14 +299,14 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         if (!partId) return
         try {
             const token = await getAccessTokenSilently()
-            for (const shared of users) await sharePart(token, partId, shared.customerId, shared.role || 'VIEW')
-            for (const gone of removed) await unsharePart(token, partId, gone.customerId)
+            await saveSharing(token, 'part', partId, users, removed, role === 'OWNER')
             showToast(t('instructionsPage.sharing.updated'))
             if (part && part.visibility !== 'public') showPartInLists(queryClient, { ...part, visibility: users.length > 0 ? 'shared' : 'private' })
-            refresh()
         } catch (error) {
-            shareFailure(error)
+            if (error instanceof SharingError) showToast(sharingFailureText(t, error))
+            else shareFailure(error)
         }
+        refresh()
     }
 
     const inLibrary = part?.visibility === 'public'
@@ -312,8 +326,9 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     const discard = async () => {
         if (!partId) return
-        if (!(await draft.discard())) {
-            showToast(t('instructionsPage.sheet.discardFailed'))
+        const outcome = await draft.discard()
+        if (outcome !== 'discarded') {
+            showToast(t(outcome ? 'versionDraft.discardedForOther' : 'instructionsPage.sheet.discardFailed'))
             return
         }
         if (!committed) {
@@ -326,7 +341,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     const openHistory = partId && committed ? () => navigate(partPath(partId, '/history')) : undefined
     const menuActions: VersionCommitAction[] = [
-        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setDiscarding(true), testId: 'part-menu-discard' }] : []),
+        ...(canEdit && draft.canDiscard ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setDiscarding(true), testId: 'part-menu-discard' }] : []),
         ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.part.deletePart'), onClick: () => setDeleting(true), danger: true, testId: 'part-menu-delete' }] : []),
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]
@@ -447,7 +462,13 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
                             <button type="button" className={pageStyles.textButton} onClick={() => setDiscarding(true)}>{t('instructionsPage.sheet.discardDraft')}</button>
                         </div>
                     )}
-                    {compact && canEdit && draft.status === 'failed' && (
+                    {canEdit && draft.tryAgain && (
+                        <div className={pageStyles.notice} role="alert" data-testid="part-not-made">
+                            <span className={pageStyles.noticeText}>{draft.error}</span>
+                            <button type="button" className={pageStyles.textButton} onClick={draft.tryAgain}>{t('versionDraft.tryAgain')}</button>
+                        </div>
+                    )}
+                    {compact && canEdit && draft.status === 'failed' && !draft.tryAgain && (
                         <div className={pageStyles.notice} role="alert" data-testid="part-save-failed">
                             <span className={pageStyles.noticeText}>{draft.error}</span>
                         </div>

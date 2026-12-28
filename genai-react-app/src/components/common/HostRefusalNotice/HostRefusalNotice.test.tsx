@@ -2,7 +2,7 @@ import React from 'react'
 import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { HostRefusalNotice } from './HostRefusalNotice'
-import { ToastProvider } from '../../../context/ToastContext'
+import { ToastProvider, useToast } from '../../../context/ToastContext'
 import { clearHostRefusal, recordHostRefusal, recordLeftChange } from '../../../stores/hostRefusalStore'
 import { noteHostRefusal } from '../../../queryClient'
 import { ServerMessageError } from '../../../utils/serverMessage'
@@ -14,6 +14,8 @@ const renderNotice = () => render(
         </ToastProvider>
     </MemoryRouter>
 )
+
+const LOST = 'Something went wrong. This may have been done, so check before you try again.'
 
 describe('HostRefusalNotice', () => {
     beforeEach(() => clearHostRefusal())
@@ -54,6 +56,27 @@ describe('HostRefusalNotice', () => {
         for (const mayBeDone of [false, false, true]) act(() => recordLeftChange(mayBeDone))
         expect(screen.getAllByText("A change you made before you switched accounts wasn't done.")).toHaveLength(2)
         expect(screen.getAllByText('A change you made before you switched accounts may not have been done.')).toHaveLength(1)
+    })
+
+    test.each([['before', true], ['after', false]])(
+        'the same words of the page whose change it was, %s the notice, are said once; the next lost change is told of again (UA-851)', (_when, pageFirst) => {
+            let showToast: ReturnType<typeof useToast>['showToast'] = () => ''
+            const Page = () => { showToast = useToast().showToast; return null }
+            render(<MemoryRouter><ToastProvider><HostRefusalNotice /><Page /></ToastProvider></MemoryRouter>)
+            const steps = [() => { showToast(LOST) }, () => { recordHostRefusal({ code: 'ANSWER_LOST' }) }]
+            for (const step of pageFirst ? steps : steps.reverse()) act(step)
+            expect(screen.getAllByText(LOST)).toHaveLength(1)
+            act(() => { recordHostRefusal({ code: 'ANSWER_LOST' }) })
+            expect(screen.getAllByText(LOST)).toHaveLength(2)
+        })
+
+    test('two toasts of the page itself with the same words both show', () => {
+        let showToast: ReturnType<typeof useToast>['showToast'] = () => ''
+        const Page = () => { showToast = useToast().showToast; return null }
+        render(<MemoryRouter><ToastProvider><Page /></ToastProvider></MemoryRouter>)
+        act(() => { showToast('Saved') })
+        act(() => { showToast('Saved') })
+        expect(screen.getAllByText('Saved')).toHaveLength(2)
     })
 
     test('ignores a code that is not a host refusal', () => {

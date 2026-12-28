@@ -27,6 +27,7 @@ export async function renderAgentSpec(
     const response = await fetchWithRetry(endpoints.agentSpec, {
         background: true,
         method: HttpMethod.POST,
+        safeToRepeat: 'check',
         headers: headers(token),
         body: JSON.stringify({
             graph: {
@@ -55,6 +56,7 @@ export async function checkAgentSpec(
     const response = await fetchWithRetry(endpoints.agentSpecValidate, {
         background: true,
         method: HttpMethod.POST,
+        safeToRepeat: 'check',
         headers: headers(token),
         body: JSON.stringify({ spec, format, stepIds }),
         retries: 0,

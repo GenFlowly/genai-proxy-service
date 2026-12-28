@@ -1,4 +1,5 @@
 import { QueryCache, QueryClient } from '@tanstack/react-query'
+import { CONVERSATION_LIST_CHANGED_EVENT } from './constants/events'
 import { recordHostRefusal, saysOutcome } from './stores/hostRefusalStore'
 import { ServerMessageError } from './utils/serverMessage'
 
@@ -33,6 +34,7 @@ export function repeatFailedQueries(): void {
 }
 
 /** Asks again for everything the page shows: a change may have been done that no answer told of. */
-export function repeatQueries(): void {
+export function refreshShown(): void {
     void queryClient.invalidateQueries()
+    window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT))
 }

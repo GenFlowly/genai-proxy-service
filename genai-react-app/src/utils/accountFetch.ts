@@ -3,9 +3,29 @@ import { isHostToken } from './macBridge'
 /** Whose page this is, as its calls name it (hostToken); null when no host says who it is, undefined until the page asked. */
 let onPage: string | null | undefined
 
+/** How many accounts have left the page. */
+let left = 0
+
 /** Says whose page this is now. Set the moment the host announces an account, before anything of the page changes. */
 export function setPageAccount(token: string | null | undefined): void {
+    if (onPage !== undefined && token !== undefined && token !== onPage) leavePage()
     onPage = token
+}
+
+/** The account on the page leaves it, or signs out of it: nothing that still waits to be sent for it goes out any more. */
+export function leavePage(): void {
+    left += 1
+}
+
+/** Tells, from now on, whether the account on the page now has been on it without a break. */
+export function sameStay(): () => boolean {
+    const before = left
+    return () => left === before
+}
+
+/** Whether a host says who is on the page: accounts then change while the page stays. */
+export function hasHostAccount(): boolean {
+    return onPage !== undefined
 }
 
 /** Whether [token] is that of a host's account that is not on the page any more. A browser's own token never is. */
@@ -14,6 +34,11 @@ export function hasLeftPage(token: string): boolean {
 }
 
 const BODY = ['json', 'text', 'blob', 'arrayBuffer'] as const
+
+/** What a call for an account that has left the page ends with: what an aborted one does. */
+export function leftThePage(): DOMException {
+    return new DOMException('Another account is on the page', 'AbortError')
+}
 
 /** The token a call is made with, empty for none. */
 export function tokenOf(init: RequestInit | undefined): string {
@@ -31,7 +56,7 @@ export async function accountFetch(input: string, init?: RequestInit): Promise<R
     const response = await fetch(input, init)
     if (!isHostToken(token) || !response.ok) return response
     const drop = () => {
-        if (hasLeftPage(token)) throw new DOMException('Another account is on the page', 'AbortError')
+        if (hasLeftPage(token)) throw leftThePage()
     }
     drop()
     for (const name of BODY) {

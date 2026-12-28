@@ -327,6 +327,7 @@
         }
     },
     "common": {
+        "changeReplaced": "A newer change took the place of this one.",
         "breadcrumbs": {
             "ariaLabel": "Breadcrumbs"
         },
@@ -372,7 +373,17 @@
             "blockConfirm": "Block {{name}}? Shares between you are removed.",
             "blocked": "Blocked {{name}}.",
             "blockFailed": "Couldn't block {{name}}. Please try again.",
+            "loadFailed": "Couldn't load who can open this.",
+            "tryAgain": "Try again",
             "rulesNote": "By sharing you agree to the <rules>content rules</rules>."
+        },
+        "shareFailure": {
+            "canStillOpen": "Can still open it: {{names}}.",
+            "mayStillOpen": "May still be able to open it: {{names}}.",
+            "notSaved": "Access not saved: {{names}}.",
+            "mayNotBeSaved": "Access may not be saved: {{names}}.",
+            "everyone": "everyone",
+            "partGone": "This part doesn't exist any more, or you can't see it."
         },
         "textContainer": {
             "askSelection": "Ask",
@@ -1037,7 +1048,8 @@
     "errors": {
         "ai": {
             "generateTextFailed": "Error generating text.",
-            "generateTextStreamFailed": "Error generating text stream."
+            "generateTextStreamFailed": "Error generating text stream.",
+            "signInRefused": "Your sign-in wasn't accepted, so there is no response. Try again, or copy your message first, then log out and log in."
         },
         "user": {
             "updateUsernameFailed": "Update Username failed: {{status}} {{statusText}}",
@@ -2968,6 +2980,7 @@
             "aiModelsTooltip": "AI Models",
             "apiKeyNotSet": "API key not set",
             "failedToSavePreferences": "Failed to save preferences: {{message}}",
+            "modelsGaveWay": "These models may not be saved, because the model of {{provider}} was changed in Settings at the same time. Check them and save again.",
             "noApiKeysSet": "No API keys set",
             "noModelsAvailable": "No models available",
             "pleaseLogInFirst": "Please log in first.",
@@ -3008,10 +3021,13 @@
         },
         "auth": {
             "loginFirst": "Please log in first.",
-            "sessionExpiredDraftSaved": "Session expired. Your draft is saved — log in to continue.",
             "takenOver": "Someone else signed in to this browser, so this tab signed out of the account it had open. Anything not sent or saved in it is gone.",
             "leftChangeNotDone": "A change you made before you switched accounts wasn't done.",
-            "leftChangeUnknown": "A change you made before you switched accounts may not have been done."
+            "leftChangeUnknown": "A change you made before you switched accounts may not have been done.",
+            "sessionExpiredMessageLost": "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.",
+            "sessionExpiredMessageSent": "Session expired before every model answered. Your message is in the chat. Log in to see it.",
+            "sessionExpiredMessageUnsure": "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there.",
+            "sessionExpiredNotRegenerated": "Session expired. The response wasn't regenerated. Log in to try again."
         },
         "conversation": {
             "noAccess": "You do not have access to this conversation"
@@ -3514,8 +3530,8 @@
         "CONVERSATION_UNPIN_FORBIDDEN": "Customer {{customerId}} cannot unpin conversation {{conversationId}}",
         "CONVERSATION_ASSIGN_PROJECT_FORBIDDEN": "Customer {{customerId}} cannot assign-project conversation {{conversationId}}",
         "CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN": "Customer {{customerId}} cannot unassign-project conversation {{conversationId}}",
-        "CONVERSATION_SHARE_FORBIDDEN": "Customer {{customerId}} cannot share conversation {{conversationId}}",
-        "CONVERSATION_UNSHARE_FORBIDDEN": "Customer {{customerId}} cannot unshare conversation {{conversationId}}",
+        "CONVERSATION_SHARE_FORBIDDEN": "Only the chat's owner can do this.",
+        "CONVERSATION_UNSHARE_FORBIDDEN": "Only the chat's owner can do this.",
         "CONVERSATION_LIST_SHARES_FORBIDDEN": "Customer {{customerId}} cannot list-shares conversation {{conversationId}}",
         "CONVERSATION_WRITE_FORBIDDEN": "You can read this chat but not add to it.",
         "CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED": "Conversation not found or access denied",
@@ -4039,6 +4055,7 @@
         "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac yet.",
         "ENGINE_STARTING": "Starting the engine…",
         "ENGINE_STOPPED": "The engine stopped before it answered. This may have been done, so check before you try again.",
+        "ANSWER_LOST": "Something went wrong. This may have been done, so check before you try again.",
         "ENGINE_FAILED": "The engine couldn't start.",
         "ACCOUNT_CHANGED": "You switched accounts, so this wasn't done.",
         "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
@@ -4095,11 +4112,14 @@
         "discardConfirm": "Discard your draft? Its changes are lost.",
         "discardButton": "Discard",
         "discarding": "Discarding…",
+        "discardedForOther": "What you typed here is discarded. This is your draft as it was saved somewhere else.",
         "restoreConfirm": "You have a draft. Replace it with v{{version}}?",
         "restoreYes": "Replace",
         "keepDraft": "Keep my draft",
         "nothingToCommit": "Nothing to commit: your draft is the same as v{{version}}.",
-        "commitFailed": "Couldn't commit your draft. Try again."
+        "commitFailed": "Couldn't commit your draft. Try again.",
+        "notSaved": "This isn't saved yet. What you typed is still here.",
+        "tryAgain": "Try again"
     },
     "versionHistory": {
         "title": "History",

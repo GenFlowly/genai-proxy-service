@@ -10,6 +10,7 @@ import { InstructionResponse } from '../../../models/instruction.models'
 import { PartResponse } from '../../../models/part.models'
 import { getInstructions, replaceInstructions, setInstructionsCustomer, subscribeInstructions } from '../../../stores/instructionsStore'
 import { createTestQueryClient } from '../../utils/queryWrapper'
+import { DraftState, getDraft, saveDraft } from '../../../services/versioningService'
 
 export const desktop = { width: 1440, height: 1000, isMobile: false, isNarrow: false }
 export const phone = { width: 390, height: 844, isMobile: true, isNarrow: true }
@@ -158,4 +159,19 @@ export function renderAt(path: string) {
         </QueryClientProvider>,
     )
     return { ...result, client }
+}
+
+/** Lets the mocked versioning calls hold each draft as it was saved last, as the server does: a read of it gives that. */
+export function keepDrafts() {
+    const saving = saveDraft as jest.Mock
+    const reading = getDraft as jest.Mock
+    const save = saving.getMockImplementation()!
+    const read = reading.getMockImplementation()!
+    const held = new Map<string, DraftState>()
+    saving.mockImplementation(async (token, type, id, request) => {
+        const state = await save(token, type, id, request)
+        held.set(id, { ...state, snapshot: request.snapshot })
+        return state
+    })
+    reading.mockImplementation(async (token, type, id) => held.get(id) ?? read(token, type, id))
 }

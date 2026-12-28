@@ -47,6 +47,7 @@ function isOwnAddress(url: string): boolean {
 export async function uploadAttachment(token: string, file: File): Promise<AttachmentRef> {
     const presignResponse = await fetchWithRetry(endpoints.attachments, {
         method: HttpMethod.POST,
+        safeToRepeat: 'file-upload',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -66,6 +67,7 @@ export async function uploadAttachment(token: string, file: File): Promise<Attac
 
     const uploadResponse = await fetchWithRetry(presign.uploadUrl, {
         method: HttpMethod.PUT,
+        safeToRepeat: 'file-upload',
         headers: {
             // The server's effective (normalized) type — it is bound into the
             // presigned signature and may differ from file.type

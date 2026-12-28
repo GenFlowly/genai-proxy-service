@@ -2,6 +2,7 @@ import React from 'react';
 import { render, act, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { ConversationProvider, useConversation, useRunHitl } from '../../context/ConversationContext';
+import { answerCalls } from '../utils/answerCalls';
 
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
@@ -73,7 +74,10 @@ const LoadTester = () => {
 };
 
 describe('ConversationContext durable-run HITL', () => {
-    beforeEach(() => jest.clearAllMocks());
+    beforeEach(() => {
+        answerCalls({ 'POST /api/v1/conversation/read': {} });
+        jest.clearAllMocks();
+    });
 
     test('sets awaitingInputs on an "ai" frame and resumes the run on reply', async () => {
         const { generateTextStream } = require('../../services/generateTextStreamService');

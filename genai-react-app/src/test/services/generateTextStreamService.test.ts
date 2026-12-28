@@ -1,5 +1,5 @@
 import { getHostRefusal } from '../../stores/hostRefusalStore';
-import { generateTextStream, readNdjsonStream, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
+import { generateTextStream, readNdjsonStream, statusesToRepeatTurn, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
@@ -605,6 +605,21 @@ describe('generateTextStreamService', () => {
 });
 // Trigger coverage run
 // Trigger coverage run
+
+describe('statusesToRepeatTurn (UA-851)', () => {
+    test('a busy server has opened the chat of a first message, so that one is not sent again; every other turn is', () => {
+        expect(statusesToRepeatTurn({ conversationId: '' })).toEqual([429]);
+        expect(statusesToRepeatTurn({ conversationId: 'c1' })).toBeUndefined();
+        expect(statusesToRepeatTurn({ conversationId: '', testRun: true })).toBeUndefined();
+    });
+
+    test('a turn is sent with them', async () => {
+        mockFetchWithRetry.mockResolvedValue({ ok: false, status: 503, headers: new Map(), text: async () => '{"code":"SERVER_BUSY"}' });
+        const request = { ...mockGenerateTextStreamRequest, conversationId: '' } as GenerateTextStreamRequest;
+        await expect(generateTextStream('token', request, jest.fn())).rejects.toMatchObject({ code: 'SERVER_BUSY' });
+        expect(mockFetchWithRetry.mock.calls.pop()[1]).toMatchObject({ retryOn: [429], notice: false });
+    });
+});
 
 describe('readNdjsonStream, when the reply is stopped (UA-479)', () => {
     /** A body whose next read rejects the way fetch does once its controller is aborted. */

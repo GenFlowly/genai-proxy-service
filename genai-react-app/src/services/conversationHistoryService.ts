@@ -17,6 +17,7 @@ import {
     Space,
 } from '../models/conversationHistory.models';
 import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { startChange } from '../utils/changeOrder'
 
 // Every listing names its space, Chat's too: nothing depends on the server's default.
 
@@ -119,6 +120,8 @@ export const pinConversation = async (
         endpoints.pinConversation(conversationId),
         {
             method: HttpMethod.POST,
+            safeToRepeat: 'pin',
+            changes: startChange(`pin:${conversationId}`),
             headers: {
                 Authorization: `Bearer ${token}`,
             },
@@ -139,6 +142,7 @@ export const markConversationRead = async (
         endpoints.markConversationRead(conversationId),
         {
             method: HttpMethod.POST,
+            safeToRepeat: 'read-mark',
             background: true,
             headers: {
                 Authorization: `Bearer ${token}`,
@@ -159,6 +163,8 @@ export const unpinConversation = async (
         endpoints.unpinConversation(conversationId),
         {
             method: HttpMethod.POST,
+            safeToRepeat: 'pin',
+            changes: startChange(`pin:${conversationId}`),
             headers: {
                 Authorization: `Bearer ${token}`,
             },
@@ -242,6 +248,8 @@ export const renameProject = async (
 ): Promise<void> => {
     const response = await fetchWithRetry(endpoints.renameProject(projectId), {
         method: HttpMethod.POST,
+        safeToRepeat: 'project-name',
+        changes: startChange(`project-name:${projectId}`),
         headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
@@ -299,6 +307,8 @@ export const assignConversationToProject = async (
         endpoints.assignConversationProject(conversationId, projectId),
         {
             method: HttpMethod.POST,
+            safeToRepeat: 'chat-project',
+            changes: startChange(`chat-project:${conversationId}`),
             headers: {
                 Authorization: `Bearer ${token}`,
             },
@@ -318,6 +328,8 @@ export const unassignConversationFromProject = async (
         endpoints.unassignConversationProject(conversationId),
         {
             method: HttpMethod.POST,
+            safeToRepeat: 'chat-project',
+            changes: startChange(`chat-project:${conversationId}`),
             headers: {
                 Authorization: `Bearer ${token}`,
             },

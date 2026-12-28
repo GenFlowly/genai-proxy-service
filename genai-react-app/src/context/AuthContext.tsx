@@ -50,7 +50,8 @@ import {
     SIGN_OUT_KEYS,
     SignOutChannel,
 } from '../utils/signOut'
-import { setPageAccount } from '../utils/accountFetch'
+import { leavePage, setPageAccount } from '../utils/accountFetch'
+import { forgetGrants } from '../services/sharingService'
 import { tokenSubject } from '../utils/parseJwt'
 
 const AuthContext = createContext<AuthContextType | null>(null)
@@ -226,6 +227,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         if (shownHostUserId === hostUserId) return
         setShownHostUserId(hostUserId)
         if (shownHostUserId === null) return
+        forgetGrants()
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
@@ -244,6 +246,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
     // What of the account only this tab holds: module caches, its sessionStorage, the react-query cache.
     const forgetTabAccount = useCallback((): void => {
+        leavePage()
+        forgetGrants()
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
