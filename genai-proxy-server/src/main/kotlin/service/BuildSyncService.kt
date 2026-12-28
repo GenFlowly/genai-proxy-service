@@ -1165,7 +1165,8 @@ class BuildSyncService(
     }
 
     /**
-     * The cursor [since] stands for; null starts the history. Refused unless it is this account's.
+     * The cursor [since] stands for; null starts the history. Refused unless it is this account's and as [encode]
+     * writes them: it comes back from a client.
      * A changes cursor without a watermark is a Build-only pull's: when this pull asks for
      * [chat] too, its Chat history comes first.
      */
@@ -1174,44 +1175,52 @@ class BuildSyncService(
         val values = try {
             Json.decodeFromString(cursorSerializer, String(Base64.getUrlDecoder().decode(since.trim())))
         } catch (e: Exception) {
-            invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
+            refuseCursor()
         }
-        val seq = values[SEQ]?.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
-        fun instant(field: String): Instant? = values[field]?.let { runCatching { Instant.parse(it) }.getOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
+        fun number(field: String, from: Long): Long? = values[field]?.let { text -> text.toLongOrNull()?.takeIf { it >= from } ?: refuseCursor() }
+        fun instant(field: String): Instant? = values[field]?.let { text -> runCatching { Instant.parse(text) }.getOrNull()?.takeIf { it.epochSecond in TIMES } ?: refuseCursor() }
+        fun position(conversation: String, message: String, version: String?): Position? {
+            if (conversation !in values && message !in values) return null
+            return Position(values[conversation]?.takeIf(::isId) ?: refuseCursor(), values[message]?.takeIf(::isId) ?: refuseCursor(), version)
+        }
+        val seq = number(SEQ, 0) ?: refuseCursor()
         val watermark = instant(CHAT_SINCE)
         val memories = Memories(
             sent = values[MEMORIES] == "1",
-            at = values[MEMORIES_AT]?.also { if (!it.startsWith(MEMORY_ITEM_PREFIX) || it.length > MAX_ID_CHARS) invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
+            at = values[MEMORIES_AT]?.also { if (!it.startsWith(MEMORY_ITEM_PREFIX) || !isId(it)) refuseCursor() },
         )
-        fun position(conversation: String, message: String, version: String?): Position? =
-            values[conversation]?.let { c -> values[message]?.let { m -> Position(c, m, version) } ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }
         val at = position(AT_CONVERSATION, AT_MESSAGE, instant(AT_VERSION)?.let { values[AT_VERSION] })
         val feed = Feed(
-            seq, values[FLOOR]?.let { it.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
-            position(FEED_AT_CONVERSATION, FEED_AT_MESSAGE, values[FEED_AT_VERSION]?.let { it.toLongOrNull()?.toString() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }),
-            values[BACK]?.let { it.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
+            seq, number(FLOOR, WHOLE_CONVERSATIONS), position(FEED_AT_CONVERSATION, FEED_AT_MESSAGE, number(FEED_AT_VERSION, 0)?.toString()), number(BACK, 0),
         )
         val key = (values - CURSOR_FIELDS).takeIf { it.isNotEmpty() }
+        if (key != null) {
+            val listing = if (values[PHASE] == HISTORY) BUILD_LISTING else CHAT_LISTING
+            if (key.keys != listing || !key.values.all(::isId) || listOf(CUSTOMER_ID_KEY, BUILD_CUSTOMER_ID_KEY).any { it in key && key[it] != customerId }) refuseCursor()
+            // DynamoDB takes no place before the listing's own start.
+            if (values[PHASE] == CHANGES && watermark != null && key.getValue("updatedAt") < indexBound(watermark)) refuseCursor()
+        }
         // A history's cursor from before items were paged has a key or a position, and its first page carried them all.
         val items = when (val value = values[ITEMS]) {
             null -> ItemsAt(ItemKind.PROJECT).takeIf { key == null && at == null }
             ITEMS_DONE -> null
             else -> ItemKind.entries.find { it.name == value.substringBefore(':') }?.let { ItemsAt(it, value.substringAfter(':', "")) }
-                ?.takeIf { it.id.length <= MAX_ID_CHARS } ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
+                ?.takeIf { it.id.isEmpty() || isId(it.id) } ?: refuseCursor()
         }
-        if (key != null && key[CUSTOMER_ID_KEY] != customerId) invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         return when (values[PHASE]) {
-            HISTORY -> {
-                if (key != null && key[BUILD_CUSTOMER_ID_KEY] != customerId) invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
-                Cursor.History(seq, key, at, items, memories)
-            }
+            HISTORY -> Cursor.History(seq, key, at, items, memories)
             // One from before [WHOLE_CONVERSATIONS] doesn't say whether the Build history missed any.
             CHAT -> Cursor.ChatHistory(feed.copy(floor = feed.floor ?: WHOLE_CONVERSATIONS), key, watermark, at, items, memories)
             CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(feed, memories = memories)
                 else Cursor.Changes(feed, watermark, key, at, items.takeIf { ITEMS in values }, instant(CHAT_PROJECTS_AT), instant(CHAT_HISTORY_TO), memories)
-            else -> invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
+            else -> refuseCursor()
         }
     }
+
+    private fun refuseCursor(): Nothing = invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
+
+    /** Something a table can be asked for, and no longer than any id made here. */
+    private fun isId(value: String): Boolean = value.isNotBlank() && value.length <= MAX_ID_CHARS
 
     /**
      * The account's [spaces] as they changed since [since] (null: from the beginning), as much of
@@ -1311,6 +1320,8 @@ class BuildSyncService(
      */
     private suspend fun buildChanges(customerId: String, feed: Feed, position: SyncPosition, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
         val upper = position.seq
+        // Past the counter there is nothing yet, and what comes there would be taken for sent.
+        if (feed.seq > upper) refuseCursor()
         // Nothing is numbered after the feed, and so neither is a conversation that an earlier way or a history missed.
         if (feed.seq == upper && feed.at == null && feed.back == null) return Feed(minOf(upper, position.sure))
         val items = feedItems(customerId, feed.seq, position, memoryOps, out)
@@ -1921,6 +1932,11 @@ class BuildSyncService(
         )
         /** A [Feed.floor] below every message: a conversation comes whole. */
         private const val WHOLE_CONVERSATIONS = -2L
+        /** The fields of a place in the Build and the Chat listing. */
+        private val BUILD_LISTING = setOf(BUILD_CUSTOMER_ID_KEY, "updatedAt", CUSTOMER_ID_KEY, CONVERSATION_ID_KEY)
+        private val CHAT_LISTING = setOf(CUSTOMER_ID_KEY, "updatedAt", CONVERSATION_ID_KEY)
+        /** The times that can be reckoned with and compared as text: up to the year 9999. */
+        private val TIMES = 0..253_402_300_799L
         /** Longer than any id made here; a cursor comes back from a client. */
         private const val MAX_ID_CHARS = 128
         /** The agents whose steps' types one read finds. */

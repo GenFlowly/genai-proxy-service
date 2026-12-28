@@ -108,6 +108,8 @@ class SyncPagesTest {
     @Volatile private var afterMessage: (() -> Unit)? = null
     /** The conversations and agents no index shows yet, as for a moment after they were written. */
     @Volatile private var unlisted = emptySet<String>()
+    /** The numbers at which an index still shows these agents. */
+    @Volatile private var outdated = emptyMap<String, Long>()
     /** The messages a read doesn't show yet, though their numbers are counted: a transaction's rows become readable one by one. */
     @Volatile private var unread = emptySet<String>()
     /** While it is set, the table takes no transaction, and so no number. */
@@ -124,6 +126,9 @@ class SyncPagesTest {
             is QueryRequest -> {
                 queries += request
                 if (request.indexName() == listing) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
+                if (request.indexName() != null && outdated.isNotEmpty()) return@newProxyInstance (answer as QueryResponse).let { whole ->
+                    whole.toBuilder().items(whole.items().map { row -> outdated[row[GRAPH_ID_KEY]?.s()]?.let { row + (SYNC_SEQ_KEY to AttributeValue.fromN("$it")) } ?: row }).build()
+                }
                 if (request.indexName() != null && unlisted.isNotEmpty()) return@newProxyInstance lagging(request, answer as QueryResponse)
                 if (request.tableName() == MESSAGE_TABLE && unread.isNotEmpty()) return@newProxyInstance (answer as QueryResponse).let { whole ->
                     whole.toBuilder().items(whole.items().filterNot { it["messageId"]?.s() in unread }).build()
@@ -664,6 +669,17 @@ class SyncPagesTest {
         assertEquals(emptyMap(), pullAll(next).first.held)
     }
 
+    @Test
+    fun `an agent the index still has at its older number comes at the newer one`() = runBlocking<Unit> {
+        agent("GRP-1", size = 10)
+        val older = sequence.current(ada)
+        val (_, cursor) = pullAll()
+        touchAgent("GRP-1")
+        outdated = mapOf("GRP-1" to older)
+
+        assertEquals(listOf("GRP-1"), pullAll(cursor).first.ids("agents"))
+    }
+
     /** So many changes that nothing numbered before them is named beside the counter any more. */
     private suspend fun manyChanges() = repeat(BuildSyncSequenceRepository.RECENT_NUMBERS + 10) { feed.mark(listOf(ada), "parts", "PRT-gone-$it") }
 
@@ -1062,11 +1078,45 @@ class SyncPagesTest {
 
     @Test
     fun `a cursor that isn't one of ours is refused`() = runBlocking<Unit> {
-        val good = page(null).field("cursor").fields()
-        for ((field, value) in listOf("memAt" to "PENDING#x", "memAt" to MEMORY_ITEM_PREFIX + "x".repeat(200), "items" to "SHARES:x", "items" to "PART:" + "x".repeat(200))) {
-            val e = assertFailsWith<InvalidInputException>("$field=$value") { page((good + (field to value)).cursor()) }
+        val huge = "9".repeat(18)
+        suspend fun refused(cursor: Map<String, String>, vararg changed: Pair<String, String?>) {
+            val e = assertFailsWith<InvalidInputException>("$cursor with ${changed.toList()}") { page((cursor + changed).filterValues { it != null }.mapValues { it.value!! }.cursor()) }
             assertEquals(SyncMessage.SYNC_CURSOR_INVALID, e.serverMessage)
         }
+        seedHistory(Space.CHAT, chats = 2); repeat(2) { conversation("build-$it") }
+        now = Instant.now()
+        val (mac, cursor) = pullAll(limit = 1)
+        val pages = mac.pages.map { it.field("cursor").fields() }
+        val build = pages.first { it["phase"] == "history" && "updatedAt" in it }
+        val chat = pages.first { it["phase"] == "chat" && "updatedAt" in it }
+        now = Instant.now().plusSeconds(600)
+        for (id in listOf("conv-0", "conv-1")) say(id, "$id-new")
+        val changes = pullAll(cursor, limit = 1).first.pages.map { it.field("cursor").fields() }.first { it["phase"] == "changes" && "updatedAt" in it }
+        for (good in listOf(build, chat, changes)) page(good.cursor())
+
+        for ((field, value) in listOf("memAt" to "PENDING#x", "memAt" to MEMORY_ITEM_PREFIX + "x".repeat(200), "items" to "SHARES:x", "items" to "PART:" + "x".repeat(200), "phase" to "other", "seq" to "-1", "seq" to null, "seq" to "x")) {
+            refused(cursor.fields(), field to value)
+        }
+        // Past the counter, and so far past it that there is no next number.
+        for (seq in listOf(huge, "${Long.MAX_VALUE}")) refused(cursor.fields(), "seq" to seq)
+        for (time in listOf("yesterday", "${Instant.MAX}", "${Instant.MIN}", "-0001-01-01T00:00:00Z")) {
+            for (field in listOf("chatSince", "chatHistoryTo", "chatProjectsAt")) refused(changes, field to time)
+            refused(changes, "atConversation" to "conv-0", "atMessage" to "m", "atVersion" to time)
+        }
+        for (field in listOf("floor", "back", "feedAtVersion")) refused(cursor.fields(), field to "-3")
+        for ((conversation, message) in listOf("" to "m", "conv-0" to "", "conv-0" to null, null to "m", "x".repeat(2_000) to "m", "conv-0" to "x".repeat(2_000))) {
+            refused(changes, "atConversation" to conversation, "atMessage" to message)
+            refused(cursor.fields(), "feedAtConversation" to conversation, "feedAtMessage" to message)
+        }
+        // A place in a listing, which goes to the database as it is.
+        for (good in listOf(build, chat, changes)) {
+            for (field in listOf("customerId", "conversationId", "updatedAt")) for (value in listOf(null, "", "x".repeat(2_000))) refused(good, field to value)
+            refused(good, "customerId" to bob)
+            refused(good, "other" to "field")
+        }
+        refused(build, "buildCustomerId" to bob); refused(build, "buildCustomerId" to null)
+        refused(chat, "buildCustomerId" to ada)
+        refused(changes, "updatedAt" to "2020-01-01T00:00:00Z")
     }
 
     @Test
