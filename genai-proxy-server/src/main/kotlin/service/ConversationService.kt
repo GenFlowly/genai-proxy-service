@@ -32,6 +32,10 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredJson
 import com.genflowly.utils.StoredTextScrub
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 
 class ConversationAccessDeniedException(
@@ -686,16 +690,20 @@ class ConversationService(
     ): String {
         val updateSequenceMessage =
             updateSequenceOfMessageInConversation(message)
-        conversationRepository.createMessage(updateSequenceMessage)
-        if (!touchConversationForMessage(message)) {
-            // The conversation was deleted while this message was being made
-            // (typically a reply still generating): nothing may store it now.
-            conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId)
-            Metrics.count("conversation_late_message_dropped_total")
-            logger.info("Dropped message ${updateSequenceMessage.messageId}: conversation ${message.conversationId} was deleted")
-            return updateSequenceMessage.messageId
+        currentCoroutineContext().ensureActive()
+        // One step, whatever becomes of the request: a stored message its conversation doesn't know of reaches no Mac.
+        withContext(NonCancellable) {
+            conversationRepository.createMessage(updateSequenceMessage)
+            if (touchConversationForMessage(message)) {
+                conversationRepository.recordBuildMessages(message.customerId, message.conversationId, listOf(updateSequenceMessage.messageId))
+            } else {
+                // The conversation was deleted while this message was being made
+                // (typically a reply still generating): nothing may store it now.
+                conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId)
+                Metrics.count("conversation_late_message_dropped_total")
+                logger.info("Dropped message ${updateSequenceMessage.messageId}: conversation ${message.conversationId} was deleted")
+            }
         }
-        conversationRepository.recordBuildMessages(message.customerId, message.conversationId, listOf(updateSequenceMessage.messageId))
         return updateSequenceMessage.messageId
     }
 

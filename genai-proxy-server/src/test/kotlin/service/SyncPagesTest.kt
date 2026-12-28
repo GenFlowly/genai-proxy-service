@@ -64,6 +64,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -87,6 +88,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -102,6 +104,8 @@ class SyncPagesTest {
     @Volatile private var afterCounter: (suspend () -> Unit)? = null
     @Volatile private var afterListing: (suspend () -> Unit)? = null
     @Volatile private var listing = CONVERSATION_SYNC_GSI_KEY
+    /** What happens the moment a message is stored. */
+    @Volatile private var afterMessage: (() -> Unit)? = null
     /** The conversations and agents no index shows yet, as for a moment after they were written. */
     @Volatile private var unlisted = emptySet<String>()
     /** While it is set, the table takes no transaction, and so no number. */
@@ -114,6 +118,7 @@ class SyncPagesTest {
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         when (val request = args?.firstOrNull()) {
             is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
+            is PutItemRequest -> if (request.tableName() == MESSAGE_TABLE) afterMessage?.let { ends -> afterMessage = null; ends() }
             is QueryRequest -> {
                 queries += request
                 if (request.indexName() == listing) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
@@ -206,12 +211,18 @@ class SyncPagesTest {
         conversations.recordBuildMessages(ada, id, listOf("$id-m"))
     }
 
+    private fun message(conversation: String, id: String, size: Int = 50) = Message(
+        messageId = id, conversationId = conversation, text = "z".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = 1,
+        systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, createdAt = Instant.now().toString(),
+    )
+
+    /** A message [conversation] doesn't know of yet, and which has no number. */
+    private suspend fun store(conversation: String, id: String, size: Int = 50, server: ConversationRepository = conversations) =
+        server.createMessage(message(conversation, id, size), preserveCreatedAt = true)
+
     /** Another message in [conversation], as a turn stores it: written, its conversation moved to the front, then numbered. */
     private suspend fun say(conversation: String, id: String, size: Int = 50, server: ConversationRepository = conversations) {
-        server.createMessage(
-            Message(messageId = id, conversationId = conversation, text = "z".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = 1,
-                systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, createdAt = Instant.now().toString()), preserveCreatedAt = true,
-        )
+        store(conversation, id, size, server)
         server.touchConversation(ada, conversation)
         server.recordBuildMessages(ada, conversation, listOf(id))
     }
@@ -678,6 +689,38 @@ class SyncPagesTest {
         repeat(2) { mac.pages.clear(); cursor = pullAll(cursor, mac = mac).second }
 
         assertEquals(emptySet(), stored - mac.ids("messages").toSet() - mac.ids("projects").toSet())
+    }
+
+    @Test
+    fun `a message is numbered though its request ends the moment it is stored`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (_, cursor) = pullAll()
+        val chat = ConversationService(conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
+
+        val request = launch(Dispatchers.IO, CoroutineStart.LAZY) { chat.addMessageInConversation(message("conv-1", "question")) }
+        afterMessage = { request.cancel() }
+        request.join()
+
+        assertTrue(request.isCancelled)
+        assertEquals(listOf("question"), pullAll(cursor).first.ids("messages"))
+    }
+
+    @Test
+    fun `a message that got no number comes with its conversation, wherever the pages end`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (mac, cursor) = pullAll()
+        store("conv-1", "question"); say("conv-1", "answer")
+        val (_, next) = pullAll(cursor, mac = mac)
+        assertTrue(mac.ids("messages").containsAll(listOf("question", "answer")), "${mac.ids("messages")}")
+
+        repeat(4) { say("conv-1", "large-$it", size = 300_000) }
+        mac.pages.clear()
+        pullAll(next, mac = mac) { pages ->
+            // Sorts before the message the page stopped at.
+            if (pages == 1) { store("conv-1", "a-question"); say("conv-1", "a-reply") }
+        }
+        assertTrue(mac.pages.size > 1, "${mac.pages.size} pages")
+        assertTrue(mac.ids("messages").containsAll(listOf("a-question", "a-reply", "large-3")), "${mac.ids("messages")}")
     }
 
     @Test

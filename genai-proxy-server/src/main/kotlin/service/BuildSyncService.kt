@@ -1052,7 +1052,10 @@ class BuildSyncService(
     /** How a feed tells that a conversation changed: what [of] its row grows with every message, and which messages are [after] one. */
     private class Versions(val of: (Map<String, AttributeValue>) -> String?, val after: (Message, String) -> Boolean)
 
-    private val numbered = Versions({ it.seq()?.toString() }) { message, version -> (message.syncSeq ?: -1) > version.toLong() }
+    /** Whether a feed read up to [seq] has yet to bring this message. One that is stored but got no number always comes: no feed knows whether it went. */
+    private fun Message.numberedAfter(seq: Long): Boolean = (syncSeq ?: Long.MAX_VALUE) > seq
+
+    private val numbered = Versions({ it.seq()?.toString() }) { message, version -> message.numberedAfter(version.toLong()) }
     private val timed = Versions({ it["updatedAt"]?.s() }) { message, version ->
         message.time()?.isAfter(Instant.parse(version).minus(CHAT_MESSAGE_GRACE)) == true
     }
@@ -1319,7 +1322,7 @@ class BuildSyncService(
             page.rows, Space.BUILD, feed.at, numbered,
             before = { row -> itemsTo(minOf(page.numberOf(row) - 1, items.end)) },
             after = { row -> sent = maxOf(sent, minOf(page.numberOf(row), items.end)) },
-        ) { (it.syncSeq ?: -1) > feed.messagesAfter }
+        ) { it.numberedAfter(feed.messagesAfter) }
         val listedTo = if (page.nextKey != null) minOf(page.lastNumber ?: feed.seq, items.end) else items.end
         out.hasMore = stop != null || !itemsTo(listedTo) || listedTo < upper || page.nextKey != null
         return if (out.hasMore) Feed(sent, feed.messagesAfter, stop?.at) else Feed(sent)
@@ -1901,7 +1904,7 @@ class BuildSyncService(
             PHASE, SEQ, FLOOR, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, CHAT_SINCE, AT_CONVERSATION, AT_MESSAGE, MEMORIES, MEMORIES_AT, ITEMS,
             FEED_AT_VERSION, AT_VERSION, CHAT_PROJECTS_AT, CHAT_HISTORY_TO,
         )
-        /** A [Feed.floor] below every message, one without a number (taken as -1) too: a conversation comes whole. */
+        /** A [Feed.floor] below every message: a conversation comes whole. */
         private const val WHOLE_CONVERSATIONS = -2L
         /** Longer than any id made here; a cursor comes back from a client. */
         private const val MAX_ID_CHARS = 128
