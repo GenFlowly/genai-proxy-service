@@ -2683,8 +2683,8 @@
 "serverMessages.CONVERSATION_UNPIN_FORBIDDEN" = "Customer {{customerId}} cannot unpin conversation {{conversationId}}";
 "serverMessages.CONVERSATION_ASSIGN_PROJECT_FORBIDDEN" = "Customer {{customerId}} cannot assign-project conversation {{conversationId}}";
 "serverMessages.CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN" = "Customer {{customerId}} cannot unassign-project conversation {{conversationId}}";
-"serverMessages.CONVERSATION_SHARE_FORBIDDEN" = "Customer {{customerId}} cannot share conversation {{conversationId}}";
-"serverMessages.CONVERSATION_UNSHARE_FORBIDDEN" = "Customer {{customerId}} cannot unshare conversation {{conversationId}}";
+"serverMessages.CONVERSATION_SHARE_FORBIDDEN" = "Only the chat's owner can do this.";
+"serverMessages.CONVERSATION_UNSHARE_FORBIDDEN" = "Only the chat's owner can do this.";
 "serverMessages.CONVERSATION_LIST_SHARES_FORBIDDEN" = "Customer {{customerId}} cannot list-shares conversation {{conversationId}}";
 "serverMessages.CONVERSATION_WRITE_FORBIDDEN" = "You can read this chat but not add to it.";
 "serverMessages.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED" = "Conversation not found or access denied";
