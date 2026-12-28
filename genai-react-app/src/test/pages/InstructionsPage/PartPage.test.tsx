@@ -6,12 +6,13 @@ import * as instructionService from '../../../services/instructionService'
 import * as moderationService from '../../../services/moderationService'
 import * as partService from '../../../services/partService'
 import * as versioningService from '../../../services/versioningService'
+import { VersioningError } from '../../../services/versioningService'
 import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
 import { ChangeReplacedError } from '../../../utils/changeOrder'
 import { ServerMessageError, serverMessageText } from '../../../utils/serverMessage'
 import { ModerationError } from '../../../services/moderationService'
 import { PartFollowersResponse } from '../../../models/part.models'
-import { editorView, typeInEditor } from '../../utils/codeMirror'
+import { clearEditor, editorView, typeInEditor } from '../../utils/codeMirror'
 import { replaceInstructions } from '../../../stores/instructionsStore'
 import {
     ALL, CITATIONS_TEXT, PITCH_NEW_RULES, PITCH_OLD_RULES, PITCH_V1, PITCH_V2, desktop, mockAuth, mockRefresh, part, phone, renderAt, seedStore,
@@ -73,6 +74,7 @@ beforeEach(() => {
     jest.spyOn(partService, 'deletePart').mockResolvedValue(undefined)
     jest.spyOn(partService, 'createPartDraft').mockResolvedValue({ id: 'PRT-NEW' })
     jest.spyOn(instructionService, 'getInstructionUsage').mockResolvedValue({ usageCount: 0, conversations: [] })
+    jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
     jest.spyOn(moderationService, 'getSharedItemOwner').mockResolvedValue({ ownerCustomerId: 'C2', ownerName: 'Alex', ownerUsername: 'alex', canBlock: true } as any)
     jest.spyOn(versioningService, 'getDraft').mockImplementation(async (_t, _k, id) => (
         id === 'PRT-NEW'
@@ -283,6 +285,27 @@ describe('the part page', () => {
         expect(window.confirm).not.toHaveBeenCalled()
     })
 
+    test('Discard after the draft was saved somewhere else opens that one and says so; it stays in the list as a draft (UA-861)', async () => {
+        const changed = () => new VersioningError('Saved somewhere else.', 409, 'VERSION_DRAFT_CHANGED')
+        const removed = jest.spyOn(versioningService, 'discardDraft').mockRejectedValue(changed())
+        renderAt('/instructions/parts/PRT-CIT')
+        await waitFor(() => expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toBe(CITATIONS_TEXT))
+        ;(versioningService.saveDraft as jest.Mock).mockRejectedValue(changed())
+        ;(versioningService.getDraft as jest.Mock).mockResolvedValue({
+            publishedVersion: 4, draft: { baseVersion: 4, rev: 9, updatedAt: 'now' }, snapshot: { name: 'Citations', text: 'Theirs.' },
+        })
+        typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), ' Mine.')
+        await waitFor(() => expect(versioningService.saveDraft).toHaveBeenCalled(), { timeout: 3000 })
+
+        await userEvent.click(screen.getByTestId('part-more'))
+        await userEvent.click(await screen.findByTestId('part-menu-discard'))
+        await userEvent.click(screen.getByTestId('part-confirm-confirm'))
+        await waitFor(() => expect(editorView(screen.getByTestId('part-sheet-editor')).state.doc.toString()).toBe('Theirs.'))
+        expect(mockShowToast).toHaveBeenCalledWith('What you typed here is discarded. This is your draft as it was saved somewhere else.')
+        expect(removed).not.toHaveBeenCalled()
+        expect(location()).toBe('/instructions/parts/PRT-CIT')
+    }, 15000)
+
     test('a part you can\'t see says so', async () => {
         renderAt('/instructions/parts/PRT-GONE')
         expect(await screen.findByTestId('part-not-found')).toHaveTextContent("This part doesn't exist, or it isn't shared with you.")
@@ -322,6 +345,28 @@ describe('a new part', () => {
         expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2')
         expect((partService.listParts as jest.Mock).mock.calls.filter(([, scope]) => scope === 'mine')).toHaveLength(1)
     })
+
+    test('emptied after its first save, the part stays, and what is typed next is saved into it; left empty, it goes (UA-861)', async () => {
+        const removed = jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 0, draft: null })
+        const saves = () => (versioningService.saveDraft as jest.Mock).mock.calls.map(([, , id, req]) => [id, req.snapshot])
+        renderAt('/instructions/parts/new')
+        await userEvent.type(await screen.findByTestId('part-sheet-title'), 'Tone')
+        await waitFor(() => expect(location()).toBe('/instructions/parts/PRT-NEW'), { timeout: 3000 })
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine2'))
+
+        await userEvent.clear(screen.getByTestId('part-sheet-title'))
+        await waitFor(() => expect(saves()).toContainEqual(['PRT-NEW', { name: '', text: '' }]), { timeout: 3000 })
+        expect(removed).not.toHaveBeenCalled()
+
+        typeInEditor(editorView(screen.getByTestId('part-sheet-editor')), 'Be brief.')
+        await waitFor(() => expect(saves()).toContainEqual(['PRT-NEW', { name: '', text: 'Be brief.' }]), { timeout: 3000 })
+        expect(removed).not.toHaveBeenCalled()
+
+        clearEditor(editorView(screen.getByTestId('part-sheet-editor')))
+        await userEvent.click(screen.getByTestId('instruction-row-INS-VC'))
+        await waitFor(() => expect(removed).toHaveBeenCalledWith('tok', 'parts', 'PRT-NEW', expect.any(Number)))
+        await waitFor(() => expect(screen.getByTestId('parts-row-mine')).toHaveTextContent('Mine1'))
+    }, 15000)
 
     test('a first save without an answer: the part is looked for, and made again only by Try again (UA-851)', async () => {
         ;(partService.createPartDraft as jest.Mock).mockRejectedValueOnce(new ServerMessageError(serverMessageText({ code: 'ANSWER_LOST' }), 502, 'ANSWER_LOST'))

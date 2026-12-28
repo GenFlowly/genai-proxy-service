@@ -135,6 +135,7 @@ export default function InstructionWorkspace({
             return made?.id ?? null
         },
         onCreated,
+        onLeftEmpty: removeInstruction,
     })
     const instructionId = draft.id
     const snapshot = canEdit ? draft.snapshot ?? published : published
@@ -227,8 +228,9 @@ export default function InstructionWorkspace({
 
     const discard = async () => {
         if (!instructionId) return
-        if (!(await draft.discard())) {
-            showToast(t('instructionsPage.sheet.discardFailed'))
+        const outcome = await draft.discard()
+        if (outcome !== 'discarded') {
+            showToast(t(outcome ? 'versionDraft.discardedForOther' : 'instructionsPage.sheet.discardFailed'))
             return
         }
         if (!committed) {
@@ -254,7 +256,7 @@ export default function InstructionWorkspace({
 
     const openHistory = instructionId && committed ? () => navigate(instructionPath(instructionId, '/history')) : undefined
     const menuActions: VersionCommitAction[] = [
-        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setConfirming('discard'), testId: 'instruction-menu-discard' }] : []),
+        ...(canEdit && draft.canDiscard ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setConfirming('discard'), testId: 'instruction-menu-discard' }] : []),
         ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.sheet.deleteInstruction'), onClick: () => setConfirming('delete'), danger: true, testId: 'instruction-menu-delete' }] : []),
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]

@@ -9,7 +9,8 @@ export type Loss = 'answer' | 'call'
 
 /**
  * One versioned item as the server keeps it, by the rules of its VersioningService: a save, a discard and a commit name
- * the revision they are for, a draft that isn't there has none, and a commit takes the draft away.
+ * the revision they are for, a draft that isn't there has none, and a commit takes the draft away. An item without a
+ * version is its draft alone, so it goes with it.
  */
 export function draftServer(start: { version: number; snapshot: Snapshot; older?: Record<number, Snapshot>; draft?: { rev: number; baseVersion: number; snapshot: Snapshot } }) {
     const url = `${endpoints.versioning}/instructions/INS-1`
@@ -19,6 +20,7 @@ export function draftServer(start: { version: number; snapshot: Snapshot; older?
     const calls: Call[] = []
     const losses: Partial<Record<Call, Loss[]>> = {}
     let down = false
+    let deleted = false
 
     const state = () => ({
         publishedVersion: version,
@@ -76,7 +78,9 @@ export function draftServer(start: { version: number; snapshot: Snapshot; older?
         calls.push(call)
         const loss = down ? 'call' : losses[call]?.shift()
         if (loss === 'call') throw new TypeError('Failed to fetch')
-        const answered = serve[call](init.body ? JSON.parse(init.body as string) : null, new URLSearchParams(query))
+        const answered = deleted || (version === 0 && !draft)
+            ? refuse(404, 'VERSION_ITEM_NOT_FOUND')
+            : serve[call](init.body ? JSON.parse(init.body as string) : null, new URLSearchParams(query))
         if (loss === 'answer') throw new TypeError('Failed to fetch')
         return answered
     }) as unknown as typeof fetch
@@ -88,6 +92,11 @@ export function draftServer(start: { version: number; snapshot: Snapshot; older?
         down: (value: boolean) => { down = value },
         /** A save from another window. */
         savedElsewhere: (snapshot: Snapshot) => { draft = { baseVersion: version, rev: (draft?.rev ?? 0) + 1, snapshot } },
+        /** The item is made, as the first save of a new one does. */
+        make: (snapshot: Snapshot) => { draft = { baseVersion: 0, rev: 1, snapshot } },
+        discardedElsewhere: () => { draft = null },
+        /** The item itself, from another window. */
+        deletedElsewhere: () => { deleted = true },
         committedElsewhere: () => serve.commit({ rev: draft?.rev }, new URLSearchParams()),
         count: (call: Call) => calls.filter(made => made === call).length,
         get draft() { return draft },

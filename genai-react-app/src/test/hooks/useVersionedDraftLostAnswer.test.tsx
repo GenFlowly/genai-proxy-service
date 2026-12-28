@@ -1,68 +1,12 @@
-import { act, renderHook } from '@testing-library/react'
-import { useVersionedDraft } from '../../hooks/useVersionedDraft'
-import { useAuth } from '../../context/AuthContext'
-import { clearHostRefusal, getHostRefusal } from '../../stores/hostRefusalStore'
-import { setConnectivity } from '../../stores/connectivityStore'
+import { act } from '@testing-library/react'
+import { getHostRefusal } from '../../stores/hostRefusalStore'
+import { ELSEWHERE, LOST, OUTAGE, PUBLISHED, endDraftTest, note, open, pass, published4, same, startDraftTest } from './draftPage'
 import { draftServer } from './draftServer'
 
 jest.mock('../../context/AuthContext', () => ({ useAuth: jest.fn() }))
 
-interface Note { [key: string]: unknown; name: string; text: string }
-
-const note = (text: string): Note => ({ name: 'VC', text })
-const same = (a: Note, b: Note) => a.name === b.name && a.text === b.text
-const PUBLISHED = note('published')
-const ELSEWHERE = 'Your draft was saved somewhere else since you opened it. Reload to see it.'
-const LOST = 'Something went wrong. This may have been done, so check before you try again.'
-
-/** Lets [ms] go by, in steps, with what is waiting for an answer in between. */
-const pass = (ms: number) => act(async () => {
-    for (let gone = 0; gone <= ms; gone += 250) {
-        for (let i = 0; i < 20; i++) await Promise.resolve()
-        jest.advanceTimersByTime(250)
-    }
-    for (let i = 0; i < 20; i++) await Promise.resolve()
-})
-/** Longer than a call with all its repeats takes. */
-const OUTAGE = 12_000
-
-const open = async (options: { published?: Note; publishedVersion?: number; restoreFrom?: number; onStale?: () => void } = {}) => {
-    const rendered = renderHook(props => useVersionedDraft<Note>(props), {
-        initialProps: { type: 'instructions' as const, id: 'INS-1', published: PUBLISHED, publishedVersion: 4, same, ...options },
-    })
-    await pass(0)
-    const { result } = rendered
-    return {
-        ...rendered,
-        type: async (text: string, ms = 1000) => {
-            act(() => result.current.update(note(text)))
-            await pass(ms)
-        },
-        /** Starts [call], lets [ms] go by and gives its result. */
-        press: async <T,>(call: () => Promise<T>, ms = OUTAGE): Promise<T | undefined> => {
-            let ended: T | undefined
-            act(() => { void call().then(value => { ended = value }) })
-            await pass(ms)
-            return ended
-        },
-    }
-}
-
-beforeEach(() => {
-    jest.useFakeTimers()
-    clearHostRefusal()
-    setConnectivity({ internet: true, cloud: true })
-    jest.spyOn(console, 'warn').mockImplementation(() => { })
-    ;(useAuth as jest.Mock).mockReturnValue({ getAccessTokenSilently: async () => 'tok' })
-})
-afterEach(() => {
-    jest.useRealTimers()
-    jest.restoreAllMocks()
-})
-
-const published4 = (rev?: number, text = 'kept') => draftServer({
-    version: 4, snapshot: PUBLISHED, ...(rev ? { draft: { rev, baseVersion: 4, snapshot: note(text) } } : {}),
-})
+beforeEach(startDraftTest)
+afterEach(endDraftTest)
 
 describe('a save whose answer never came (UA-851)', () => {
     test('its repeat is refused for the revision: the draft holds what was sent, so it counts as saved and typing goes on', async () => {
@@ -218,18 +162,18 @@ describe('a removal whose answer never came', () => {
         const server = published4(3)
         server.lose('discard', 'answer')
         const page = await open()
-        expect(await page.press(() => page.result.current.discard())).toBe(true)
+        expect(await page.press(() => page.result.current.discard())).toBe('discarded')
         expect(page.result.current.snapshot).toEqual(PUBLISHED)
         expect(getHostRefusal()).toBeNull()
 
         await page.type('one')
         server.lose('discard', 'answer')
         server.lose('read', 'call', 'call')
-        expect(await page.press(() => page.result.current.discard())).toBe(false)
+        expect(await page.press(() => page.result.current.discard())).toBeNull()
         expect(server.draft).toBeNull()
         expect(getHostRefusal()?.code).toBe('ANSWER_LOST')
         expect(page.result.current.snapshot).toEqual(note('one'))
-        expect(await page.press(() => page.result.current.discard())).toBe(true)
+        expect(await page.press(() => page.result.current.discard())).toBe('discarded')
         expect(page.result.current.snapshot).toEqual(PUBLISHED)
     })
 })

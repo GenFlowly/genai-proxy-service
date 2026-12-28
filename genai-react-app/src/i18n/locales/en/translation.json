@@ -4094,6 +4094,7 @@
         "discardConfirm": "Discard your draft? Its changes are lost.",
         "discardButton": "Discard",
         "discarding": "Discarding…",
+        "discardedForOther": "What you typed here is discarded. This is your draft as it was saved somewhere else.",
         "restoreConfirm": "You have a draft. Replace it with v{{version}}?",
         "restoreYes": "Replace",
         "keepDraft": "Keep my draft",

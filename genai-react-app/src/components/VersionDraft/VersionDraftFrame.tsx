@@ -4,6 +4,7 @@ import { VersionCommitBar, VersionCommitPanel, useVersionCommit } from '@genflow
 import type { VersionCommitAction } from '@genflowly/component-library'
 import ConfirmDialog from '../common/ConfirmDialog/ConfirmDialog'
 import { detailStyles } from '../DetailPage/DetailParts'
+import { useToast } from '../../context/ToastContext'
 import { VersionedDraft } from '../../hooks/useVersionedDraft'
 import styles from './VersionDraftFrame.module.scss'
 
@@ -32,6 +33,7 @@ export default function VersionDraftFrame<T>({
 }: VersionDraftFrameProps<T>): React.ReactElement {
     const { t } = useTranslation()
     const commit = useVersionCommit({ resetKey: draft.publishedVersion, committing: draft.committing })
+    const { showToast } = useToast()
     const [discarding, setDiscarding] = useState(false)
 
     if (!draft.snapshot) return <div className={detailStyles.state}>{t('versionDraft.loading')}</div>
@@ -42,12 +44,12 @@ export default function VersionDraftFrame<T>({
     }
     // A refused discard says why under the bar.
     const discard = async () => {
-        await draft.discard()
+        if (await draft.discard() === 'savedElsewhere') showToast(t('versionDraft.discardedForOther'))
         setDiscarding(false)
     }
     const menuActions: VersionCommitAction[] = [
         { label: t('versionDraft.close'), onClick: () => { if (!draft.committing) onClose() }, testId: `${testId}-close` },
-        ...(draft.hasDraft ? [{ label: t('versionDraft.discard'), onClick: () => { if (!draft.committing) setDiscarding(true) }, danger: true, testId: `${testId}-discard` }] : []),
+        ...(draft.canDiscard ? [{ label: t('versionDraft.discard'), onClick: () => { if (!draft.committing) setDiscarding(true) }, danger: true, testId: `${testId}-discard` }] : []),
     ]
     const barProps = {
         commit,

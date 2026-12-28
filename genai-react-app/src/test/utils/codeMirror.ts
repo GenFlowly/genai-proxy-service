@@ -46,6 +46,13 @@ export function typeInEditor(view: EditorViewLike, text: string, at: TypeAt = 'e
     }
 }
 
+/** Deletes everything in the editor. */
+export function clearEditor(view: EditorViewLike): void {
+    act(() => {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' }, selection: { anchor: 0 }, userEvent: 'delete' })
+    })
+}
+
 /** Selects [text] in the editor, as a drag would. */
 export function selectInEditor(view: EditorViewLike, text: string): void {
     const from = view.state.doc.toString().indexOf(text)

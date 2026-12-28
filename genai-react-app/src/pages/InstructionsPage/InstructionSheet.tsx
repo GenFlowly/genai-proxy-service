@@ -55,6 +55,32 @@ interface Naming {
     original: string
 }
 
+/** The part being made of a New part box: one box makes one part, whatever is typed in it meanwhile. */
+interface NewPart {
+    /** What the box held when it was last left. */
+    left: PartSnapshot
+    busy: boolean
+    /** The part as it was sent, with the parts there were before; without [made], nobody knows whether it was made. */
+    sent: { part: PartSnapshot; listed: ReadonlySet<string> } | null
+    /** The part, with the name and text it was last given from here. */
+    made: PartResponse | null
+}
+
+const heldBy = (box: NewPartBlock): PartSnapshot => ({ name: box.name.trim(), text: box.text })
+const samePart = (a: PartSnapshot, b: PartSnapshot) => a.name === b.name && a.text === b.text
+
+/** Commits [snapshot] over version [base] of a part; the new version's number. */
+async function commitPart(token: string, partId: string, base: number, snapshot: PartSnapshot): Promise<number> {
+    const saved = await saveDraft<PartSnapshot>(token, 'parts', partId, { baseVersion: base, rev: null, snapshot })
+        .catch(async error => {
+            // The draft in the way is this one when an earlier try lost its answer.
+            const held = isDraftChanged(error) ? await getDraft<PartSnapshot>(token, 'parts', partId) : null
+            if (held?.draft && held.snapshot && samePart(held.snapshot, snapshot)) return held
+            throw error
+        })
+    return (await commitDraft(token, 'parts', partId, { rev: saved.draft?.rev ?? 0 })).version
+}
+
 /** A part that should land on the sheet once it opens (Add to this instruction, in the Library). */
 export interface AddPartRequest {
     partId: string
@@ -226,9 +252,7 @@ export default function InstructionSheet({
     const [starterQuery, setStarterQuery] = useState('')
     const [selection, setSelection] = useState<SelectionPillSelection<TextEditorSelectionRange> | null>(null)
     const caretKnown = useRef(false)
-    const creatingNew = useRef(new Set<NewPartBlock>())
-    // New parts sent without an answer, by what they hold, each with the parts there were before.
-    const unanswered = useRef(new Map<string, ReadonlySet<string>>())
+    const newParts = useRef(new WeakMap<BlockEditorPartApi, NewPart>())
 
     useEffect(() => {
         setWords(editor.current?.wordCount() ?? 0)
@@ -322,29 +346,46 @@ export default function InstructionSheet({
     }, [place])
 
     const createNewPart = useCallback(async (block: NewPartBlock, api: BlockEditorPartApi) => {
-        if (creatingNew.current.has(block)) return
-        creatingNew.current.add(block)
-        const sent = { name: block.name.trim(), text: block.text }
-        const holds = JSON.stringify(sent)
+        const box: NewPart = newParts.current.get(api) ?? { left: heldBy(block), busy: false, sent: null, made: null }
+        newParts.current.set(api, box)
+        box.left = heldBy(block)
+        if (box.busy) return
+        box.busy = true
         try {
             const token = await getAccessTokenSilently()
-            const before = unanswered.current.get(holds)
-            const listed = listedPartIds(queryClient)
-            // Leaving the box again doesn't make a second part: without the first, the commit makes it.
-            const created = before ? await findCreatedPart(token, sent, before, false) : await createPart(token, sent).catch(error => {
-                if (noticeSaid(error)) unanswered.current.set(holds, listed)
-                throw error
-            })
-            if (!created) return
-            unanswered.current.delete(holds)
-            learn(created)
-            showPartInLists(queryClient, created)
-            api.update({ type: 'part', partId: created.id, version: null })
+            if (box.sent && !box.made) {
+                box.made = await findCreatedPart(token, box.sent.part, box.sent.listed, false)
+                // Leaving the box again doesn't make a second part: without the first, the commit makes it.
+                if (!box.made) return
+            }
+            if (!box.made) {
+                const sent = { part: box.left, listed: listedPartIds(queryClient) }
+                box.sent = sent
+                const created = await createPart(token, sent.part).catch(error => {
+                    if (!noticeSaid(error)) box.sent = null
+                    throw error
+                })
+                box.made = { ...created, ...sent.part }
+            }
+            showPartInLists(queryClient, box.made)
+            const holds = () => {
+                const now = blocksRef.current.find((other, index) => other.type === 'newpart' && editor.current?.partApi(index) === api)
+                return now?.type === 'newpart' ? heldBy(now) : null
+            }
+            for (let now = holds(); now && !samePart(now, box.made); now = holds()) {
+                // Still being typed in: leaving it goes on from here.
+                if (!samePart(now, box.left)) return
+                box.made = { ...box.made, ...now, version: await commitPart(token, box.made.id, box.made.version, now) }
+                showPartInLists(queryClient, box.made)
+            }
+            learn(box.made)
+            newParts.current.delete(api)
+            api.update({ type: 'part', partId: box.made.id, version: null })
         } catch (error) {
             console.error('Failed to create the part', error)
             showToast(error instanceof ServerMessageError ? error.message : t('instructionsPage.sheet.partFailed'))
         } finally {
-            creatingNew.current.delete(block)
+            box.busy = false
         }
     }, [getAccessTokenSilently, learn, queryClient, showToast, t])
 
@@ -355,14 +396,7 @@ export default function InstructionSheet({
         try {
             const token = await getAccessTokenSilently()
             const current = knownRef.current[partId]?.summary.latestVersion ?? 1
-            const saved = await saveDraft<PartSnapshot>(token, 'parts', partId, { baseVersion: current, rev: null, snapshot: { name, text } })
-                .catch(async error => {
-                    // The draft in the way is this rename when an earlier try lost its answer.
-                    const held = isDraftChanged(error) ? await getDraft<PartSnapshot>(token, 'parts', partId) : null
-                    if (held?.draft && held.snapshot?.name === name && held.snapshot.text === text) return held
-                    throw error
-                })
-            const { version } = await commitDraft(token, 'parts', partId, { rev: saved.draft?.rev ?? 0 })
+            const version = await commitPart(token, partId, current, { name, text })
             rename(partId, name, version)
             const listed = cachedPart(queryClient, partId)
             if (listed) showPartInLists(queryClient, { ...listed, name, version, draft: null })

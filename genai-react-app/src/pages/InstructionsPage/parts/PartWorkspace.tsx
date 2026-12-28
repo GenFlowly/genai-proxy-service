@@ -233,6 +233,8 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             return (await findCreatedPart(await getAccessTokenSilently(), sentAs, listedBefore.current, true))?.id ?? null
         },
         onCreated: created,
+        onLeftEmpty: left => dropPartFromLists(queryClient, left),
+        onStale: () => { void queryClient.invalidateQueries({ queryKey: [PART_QUERY_KEY, routeId] }) },
     })
     const partId = draft.id
     const snapshot = canEdit ? draft.snapshot ?? published : published
@@ -323,8 +325,9 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     const discard = async () => {
         if (!partId) return
-        if (!(await draft.discard())) {
-            showToast(t('instructionsPage.sheet.discardFailed'))
+        const outcome = await draft.discard()
+        if (outcome !== 'discarded') {
+            showToast(t(outcome ? 'versionDraft.discardedForOther' : 'instructionsPage.sheet.discardFailed'))
             return
         }
         if (!committed) {
@@ -337,7 +340,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
 
     const openHistory = partId && committed ? () => navigate(partPath(partId, '/history')) : undefined
     const menuActions: VersionCommitAction[] = [
-        ...(canEdit && draft.hasDraft ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setDiscarding(true), testId: 'part-menu-discard' }] : []),
+        ...(canEdit && draft.canDiscard ? [{ label: t('instructionsPage.sheet.discardDraft'), onClick: () => setDiscarding(true), testId: 'part-menu-discard' }] : []),
         ...(role === 'OWNER' && committed ? [{ label: t('instructionsPage.part.deletePart'), onClick: () => setDeleting(true), danger: true, testId: 'part-menu-delete' }] : []),
         ...moderation.actions.map(action => ({ label: action.label, onClick: action.onSelect, danger: action.danger, testId: action.testId })),
     ]

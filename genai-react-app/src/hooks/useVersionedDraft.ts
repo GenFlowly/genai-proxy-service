@@ -33,6 +33,8 @@ interface Options<T> {
     findCreated?: (snapshot: T) => Promise<string | null>
     /** `create` made the item: its id, for the page's address. */
     onCreated?: (id: string) => void
+    /** The item had no version, was left with nothing in it, and is gone. */
+    onLeftEmpty?: (id: string) => void
     /** @default DRAFT_SAVE_DELAY_MS */
     delayMs?: number
 }
@@ -48,10 +50,12 @@ function errorText(error: unknown): string | null {
  * were the server's own (`rebaseable`); an older version restored into it
  * asks first when you already have one. A new item is made on its first
  * save; when nobody knows whether that made it, it is looked for once, and
- * made again only when the person asks (`tryAgain`).
+ * made again only when the person asks (`tryAgain`). Emptied, it stays as
+ * long as the page is open, and goes when it is left that way.
  */
 export function useVersionedDraft<T>({
-    type, id: idProp, published, publishedVersion, enabled = true, restoreFrom, same, onStale, create, findCreated, onCreated, delayMs = DRAFT_SAVE_DELAY_MS,
+    type, id: idProp, published, publishedVersion, enabled = true, restoreFrom, same, onStale, create, findCreated, onCreated, onLeftEmpty,
+    delayMs = DRAFT_SAVE_DELAY_MS,
 }: Options<T>) {
     const { t } = useTranslation()
     const { getAccessTokenSilently } = useAuth()
@@ -84,7 +88,8 @@ export function useVersionedDraft<T>({
         type,
         id: enabled ? id : null,
         getToken: getAccessTokenSilently,
-        matchesPublished: (draft, baseVersion) => baseVersion <= publishedVersionRef.current && same(draft, publishedRef.current),
+        matchesPublished: (draft, baseVersion) => publishedVersionRef.current > 0
+            && baseVersion <= publishedVersionRef.current && same(draft, publishedRef.current),
         same,
         onCommitted: () => {
             setDraftBase(null)
@@ -101,7 +106,8 @@ export function useVersionedDraft<T>({
         following.current = saved ? null : publishedVersionRef.current
         setDraftBase(saved && state.draft ? state.draft.baseVersion : null)
         setRebaseable(state.rebaseable === true)
-        reset({ baseVersion: state.draft?.baseVersion ?? state.publishedVersion, rev: state.draft?.rev ?? null, snapshot: saved ?? undefined })
+        // The base is the version on screen, which can be older than the newest one.
+        reset({ baseVersion: state.draft?.baseVersion ?? publishedVersionRef.current, rev: state.draft?.rev ?? null, snapshot: saved ?? undefined })
     }, [reset])
 
     const restore = useCallback(async (version: number, rev: number | null) => {
@@ -167,7 +173,7 @@ export function useVersionedDraft<T>({
     const runCreate = useCallback(async (asked = false) => {
         createTimer.current = null
         const first = snapshotRef.current
-        const { create: make, findCreated: find } = latest.current
+        const { create: make, findCreated: find, same: equal } = latest.current
         if (!first || !make || creating.current || createdRef.current) return
         if (begun.current?.looked && !begun.current.id && !asked) return
         creating.current = true
@@ -180,6 +186,13 @@ export function useVersionedDraft<T>({
                     setCreateStatus('failed')
                     return
                 }
+            }
+            if (!begun.current?.id && equal(snapshotRef.current ?? first, publishedRef.current)) {
+                // Emptied before it was made: there is nothing to make.
+                begun.current = null
+                setCreateStatus(null)
+                setError(null)
+                return
             }
             if (!begun.current?.id) {
                 const attempt = { sent: first, id: null as string | null, looked: false }
@@ -216,6 +229,13 @@ export function useVersionedDraft<T>({
             creating.current = false
         }
     }, [autosave, getAccessTokenSilently, reset, t, type])
+
+    const leaving = useRef<() => void>(() => { })
+    leaving.current = () => {
+        if (!id || !snapshot || publishedVersion > 0 || !same(snapshot, published)) return
+        autosave.discardSaved().then(gone => { if (gone) onLeftEmpty?.(id) }).catch(() => undefined)
+    }
+    useEffect(() => () => leaving.current(), [])
 
     const update = (next: T) => {
         if (!enabled) return
@@ -261,16 +281,21 @@ export function useVersionedDraft<T>({
         }
     }
 
-    const discard = async () => {
-        if (!id) return false
+    /**
+     * Discards the draft; null when that failed (the error says why). `savedElsewhere`: what was typed here is gone, and
+     * the draft that was saved somewhere else since is open now, not discarded.
+     */
+    const discard = async (): Promise<'discarded' | 'savedElsewhere' | null> => {
+        if (!id) return null
         setError(null)
         try {
             const state = await autosave.discard()
-            open({ publishedVersion: state.publishedVersion, draft: null })
-            return true
+            open(state)
+            if (state.publishedVersion > publishedVersionRef.current) onStale?.()
+            return state.draft ? 'savedElsewhere' : 'discarded'
         } catch (e) {
-            setError(errorText(e) ?? t('versionDraft.commitFailed'))
-            return false
+            setError(errorText(e) ?? t('instructionsPage.sheet.discardFailed'))
+            return null
         }
     }
 
@@ -304,6 +329,8 @@ export function useVersionedDraft<T>({
         error: shownError,
         status: autosave.status ?? createStatus,
         hasDraft: autosave.hasDraft,
+        /** There is a draft, or an edit that couldn't be saved. */
+        canDiscard: autosave.hasDraft || autosave.status === 'failed',
         /** The item isn't made: makes it when the person asks. */
         tryAgain: !id && createStatus === 'failed' ? tryAgain : null,
         replacing,

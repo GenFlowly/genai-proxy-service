@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { commitDraft, discardDraft, DraftState, getDraft, isDraftChanged, saveDraft, VersionedType } from '../services/versioningService'
+import {
+    commitDraft, discardDraft, DraftState, getDraft, isDraftChanged, saveDraft, VersionedType, VersioningError,
+} from '../services/versioningService'
 import { noticeSaid } from '../stores/hostRefusalStore'
 
 export type DraftStatus = 'saving' | 'saved' | 'failed' | null
@@ -12,7 +14,10 @@ interface Options<T> {
     /** Null for an item that doesn't exist yet: nothing is saved. */
     id: string | null
     getToken: () => Promise<string>
-    /** True when [snapshot] is the published item, and the draft started from it or an older one: no draft is kept. */
+    /**
+     * True when [snapshot] is the published item, and the draft started from it or an older one: no draft is kept.
+     * Never for an item without a version, which is its draft alone: it would go too.
+     */
     matchesPublished: (snapshot: T, baseVersion: number) => boolean
     /** Whether two snapshots are the same item; the server's copy can differ in its form. */
     same: (a: T, b: T) => boolean
@@ -217,13 +222,50 @@ export function useDraftAutosave<T>({
         return version
     }, [flush, removing, reset, takeOwn])
 
-    /** Removes the draft, after saving what's waiting; `reset` opens what is there without it. */
-    const discard = useCallback(async (): Promise<DraftState> => {
-        const at = await flush()
+    /**
+     * Removes the draft, and with it what's waiting to be saved; `reset` opens what is there then. A draft saved
+     * somewhere else since isn't removed, as nobody here has seen it: it is in the answer.
+     */
+    const discard = useCallback(async (): Promise<DraftState<T>> => {
         const { type: kind, id: itemId, getToken: token } = latest.current
         if (!itemId) throw new Error('No item to discard the draft of')
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = null
+        const waiting = pending.current
+        pending.current = null
+        await running.current
+        const remove = async (at: number) => {
+            const auth = await token()
+            return await removing('discard', () => discardDraft(auth, kind, itemId, at)) as DraftState<T>
+        }
+        try {
+            if (rev.current != null) {
+                try {
+                    return await remove(rev.current)
+                } catch (e) {
+                    if (!isDraftChanged(e)) throw e
+                }
+            }
+            const state = await getDraft<T>(await token(), kind, itemId)
+            const held = state.draft && state.snapshot ? state.snapshot : null
+            const own = held && unanswered.current.some(sent => latest.current.same(sent, held))
+            return state.draft && own ? await remove(state.draft.rev) : state
+        } catch (e) {
+            // An item without a version is gone with its draft.
+            if (baseVersion.current === 0 && e instanceof VersioningError && e.status === 404) return { publishedVersion: 0, draft: null }
+            if (waiting) schedule(waiting.snapshot)
+            throw e
+        }
+    }, [removing, schedule])
+
+    /** Removes the draft as this page saved it last, and no other; whether there was one. */
+    const discardSaved = useCallback(async (): Promise<boolean> => {
+        const at = await flush()
+        const { type: kind, id: itemId, getToken: token } = latest.current
+        if (!itemId || at == null) return false
         const auth = await token()
-        return removing('discard', () => discardDraft(auth, kind, itemId, at))
+        await removing('discard', () => discardDraft(auth, kind, itemId, at))
+        return true
     }, [flush, removing])
 
     /** The item has a newer version: whether a commit whose answer never came made it. */
@@ -245,5 +287,5 @@ export function useDraftAutosave<T>({
         start()
     }, [start])
 
-    return { status, error, hasDraft, schedule, flush, reset, commit, discard, settleCommit, unsaved, rev }
+    return { status, error, hasDraft, schedule, flush, reset, commit, discard, discardSaved, settleCommit, unsaved, rev }
 }
