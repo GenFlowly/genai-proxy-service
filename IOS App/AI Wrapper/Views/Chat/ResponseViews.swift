@@ -1010,6 +1010,14 @@ struct ResolvedAttachmentThumbnails: View {
     @State private var urls: [String: URL] = [:]
     /// The downloaded image while the preview shows it.
     @State private var preview: URL?
+    /// The images are within `lead` screens of the page. Every loaded turn is laid out, and a long
+    /// chat can hold hundreds of them.
+    @State private var isNear = false
+
+    /// How many screens before they come into view the images are asked for.
+    static let lead: CGFloat = 1
+    /// Turns that come in above the page are on it until it has moved, and a flick passes many.
+    static let settleTime: Duration = .milliseconds(150)
 
     private var images: [AttachmentRef] { attachments.filter { !$0.isPDF } }
     private var pdfs: [AttachmentRef] { attachments.filter(\.isPDF) }
@@ -1043,7 +1051,11 @@ struct ResolvedAttachmentThumbnails: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
-        .task(id: images.map(\.attachmentId).joined(separator: ",")) { await loadURLs() }
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let page = proxy.bounds(of: .scrollView(axis: .vertical))?.height else { return true }
+            return Self.isNear(proxy.frame(in: .scrollView(axis: .vertical)), pageHeight: page)
+        } action: { isNear = $0 }
+        .task(id: isNear ? images.map(\.attachmentId).joined(separator: ",") : "") { await loadURLs() }
         .quickLookPreview($preview)
         .onChange(of: preview) { closed, _ in
             if let closed { AttachmentFiles.remove(closed) }
@@ -1055,9 +1067,16 @@ struct ResolvedAttachmentThumbnails: View {
         preview = try? await AttachmentFiles.download(url, named: name)
     }
 
+    /// `frame` is where the images are, from the top of the page.
+    static func isNear(_ frame: CGRect, pageHeight: CGFloat) -> Bool {
+        frame.maxY > -pageHeight * lead && frame.minY < pageHeight * (1 + lead)
+    }
+
     private func loadURLs() async {
-        guard auth.isAuthenticated, !images.isEmpty, let token = try? await auth.getAccessTokenSilently() else { return }
-        for attachment in images {
+        guard isNear, auth.isAuthenticated, images.contains(where: { urls[$0.attachmentId] == nil }) else { return }
+        try? await Task.sleep(for: Self.settleTime)
+        guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+        for attachment in images where urls[attachment.attachmentId] == nil {
             if let url = try? await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId) {
                 urls[attachment.attachmentId] = url
             }

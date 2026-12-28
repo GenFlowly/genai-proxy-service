@@ -401,4 +401,16 @@ struct ReadingPlaceTests {
         #expect(ReadingPlace.offset(9000, before: 13500, movedBy: -4000, range: -60...9000, isMoving: false) == 9500)
         #expect(ReadingPlace.offset(8000, before: 8000, movedBy: -4000, range: -60...9000, isMoving: false) == 4000)
     }
+
+    @Test func onlyImagesNearThePageAreAskedFor() {
+        func isNear(_ top: CGFloat) -> Bool {
+            ResolvedAttachmentThumbnails.isNear(CGRect(x: 0, y: top, width: 300, height: 64), pageHeight: 800)
+        }
+        #expect(isNear(300))
+        #expect(isNear(-700))
+        #expect(isNear(1500))
+        #expect(!isNear(-900))
+        #expect(!isNear(1700))
+        #expect(!isNear(-15_000))
+    }
 }
