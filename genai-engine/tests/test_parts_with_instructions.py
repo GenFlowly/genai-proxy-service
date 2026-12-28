@@ -3,12 +3,17 @@ deletes, the vectors a Mac pushes and the re-embed each keep to their own rows,
 for one customer and for two. The rows are made as the engine makes them, over a
 fake Milvus that evaluates the filters. No vendor or cluster is reached."""
 import asyncio
+import importlib.util
 import json
+import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from encoding_library.utils import vector_db
 from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 from encoding_library.utils.vector_db import TenantGuardedClient
+from fastapi import HTTPException
 from graph import chunker
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
@@ -76,6 +81,16 @@ def both(customer, item=SAME_ID):
 
 
 ALL_FOUR = [(ME, "instructions", SAME_ID), (ME, "parts", SAME_ID), (THEM, "instructions", SAME_ID), (THEM, "parts", SAME_ID)]
+
+
+def repository_library():
+    """encoding_library.utils.vector_db as this repository has it: the engine's lock names a published
+    version, which can be behind."""
+    path = Path(__file__).resolve().parents[2] / "encoding-library/src/encoding_library/utils/vector_db.py"
+    spec = importlib.util.spec_from_file_location("repository_vector_db", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class RowsTest(unittest.TestCase):
@@ -179,6 +194,29 @@ class SearchTest(unittest.TestCase):
 
     def test_on_a_platform_cluster_both_legs_pass_the_tenant_guard(self):
         self.check([self.MY_INSTRUCTION, self.MY_PART], client=TenantGuardedClient(self.client, ME, "SAKcluster000001"))
+
+    LISTED = {"parts": [SAME_ID, "PRT-2", "PRT-3"]}
+
+    def with_an_earlier_collection(self):
+        self.client.collections.update(database(**{EARLIER: (PIPELINE_MADE, [earlier("PRT-3", THEM), earlier("PRT-4", THEM)])}).collections)
+        return self.client
+
+    def test_on_a_platform_cluster_the_repositorys_guard_takes_a_list_of_parts_in_both_collections(self):
+        guarded = repository_library().TenantGuardedClient(self.with_an_earlier_collection(), ME, "SAKcluster000001")
+        found = self.find(client=guarded, types=["parts"], allowed_keys=self.LISTED)
+        self.assertEqual({key for _, key, _ in found}, {SAME_ID, "PRT-2", "PRT-3"})
+
+    def test_a_guard_that_takes_no_list_of_parts_among_the_instructions_costs_only_those(self):
+        guarded = TenantGuardedClient(self.with_an_earlier_collection(), ME, "SAKcluster000001")
+        with patch.dict(vector_db._KEYED_FILTERS, {"instructions": re.compile(r'instruction_key in \["INS-2"\]')}):
+            self.assertEqual(self.find(client=guarded, types=["parts"], allowed_keys=self.LISTED), [("parts", "PRT-3", "earlier")])
+            self.assertEqual(self.find(client=guarded, allowed_keys={**self.LISTED, "instructions": ["INS-2"]}),
+                             [("instructions", "INS-2", "instructions of CU2"), ("parts", "PRT-3", "earlier")])
+
+    def test_a_guard_that_refuses_the_customers_own_scope_is_a_failed_search_not_an_empty_one(self):
+        with self.assertRaises(HTTPException) as failed:
+            self.find(client=TenantGuardedClient(self.client, THEM, "SAKcluster000001"), allowed_keys={"parts": [SAME_ID]})
+        self.assertEqual(failed.exception.status_code, 500)
 
 
 class DeleteTest(unittest.TestCase):

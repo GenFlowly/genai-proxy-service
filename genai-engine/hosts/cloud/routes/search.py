@@ -260,15 +260,22 @@ async def search(req: SearchRequest, request: Request):
             query_vector = query_embeddings[0].get("vector")
 
             for collection_name, collection_type, data_type in collections:
-                search_res = client.search(
-                    collection_name=collection_name,
-                    data=[query_vector],
-                    # Customer partition by default; allow-listed types match
-                    # by group key across partitions (see _row_filter).
-                    filter=_row_filter(req, collection_type, data_type),
-                    limit=_CHUNK_SEARCH_LIMIT,
-                    output_fields=_OUTPUT_FIELDS,
-                )
+                try:
+                    search_res = client.search(
+                        collection_name=collection_name,
+                        data=[query_vector],
+                        # Customer partition by default; allow-listed types match
+                        # by group key across partitions (see _row_filter).
+                        filter=_row_filter(req, collection_type, data_type),
+                        limit=_CHUNK_SEARCH_LIMIT,
+                        output_fields=_OUTPUT_FIELDS,
+                    )
+                except TenantIsolationError:
+                    # The guard of an earlier library takes no list of parts on an instructions
+                    # collection. A refusal of the customer's own scope is a fault, never an empty answer.
+                    if data_type not in (req.allowed_keys or {}):
+                        raise
+                    continue
                 for hits in search_res:
                     for hit in hits:
                         distance = hit.get("distance", 0.0)

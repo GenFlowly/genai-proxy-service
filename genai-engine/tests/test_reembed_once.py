@@ -7,6 +7,7 @@ import functools
 import json
 from unittest.mock import patch
 
+from encoding_library.utils.vector_db import TenantGuardedClient
 from graph import chunker
 from ports.cloud import reembed
 from tests.test_vectors_routes import MODEL, _Routes, row
@@ -88,6 +89,14 @@ class AnotherModelTest(_Counted):
         for _ in range(3):
             self.assertEqual(self.reembed()["state"], "done")
         self.assertEqual(self.paid, [])
+
+    def test_a_run_on_a_platform_cluster_passes_its_tenant_guard(self):
+        self.vectors._client_for = lambda customer: TenantGuardedClient(self.milvus, customer, "SAKcluster000001")
+        with patch.object(reembed, "READ_BATCH", 2):
+            self.assertEqual(self.reembed()["state"], "done")
+        self.assertEqual(sorted(self.paid), sorted([*self.mine, "answer in haiku"]))
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
+        self.assertEqual(self.texts(f"memory_{OLD}", THEM), [f"{THEM} memory {n}" for n in (1, 2, 3)])
 
     def test_one_customers_finished_run_says_nothing_of_anothers(self):
         self.reembed(ME)

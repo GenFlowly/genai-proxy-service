@@ -264,7 +264,10 @@ class Reembed:
 
     @staticmethod
     def _rows(client, name: str, expression: str, fields: list[str]):
-        iterator = getattr(client, "query_iterator", None)
+        from encoding_library.utils.vector_db import is_platform_client
+
+        # The tenant guard of a platform cluster has no iterator: it refuses what it can't scope.
+        iterator = None if is_platform_client(client) else getattr(client, "query_iterator", None)
         if iterator is not None:
             it = iterator(collection_name=name, filter=expression, output_fields=fields, batch_size=READ_BATCH)
             while True:
