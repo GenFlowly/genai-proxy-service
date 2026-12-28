@@ -3,7 +3,7 @@ import { AddressInfo } from 'net';
 import { createFacade } from '../../src/facade/facade';
 import { HandlerRegistry } from '../../src/facade/registry';
 import { buildRoutes } from '../../src/facade/routes';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { knownIdsFrom, wireBuildHandlers } from '../../src/facade/wiring';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
@@ -109,7 +109,7 @@ describe('what the sync pushes and logs (probe 6)', () => {
     const facadeLog = jest.fn();
     const fetch = jest.fn(async () => new Response('{}'));
     const facade = createFacade({ routes: buildRoutes(knownIdsFrom(h.store)), registry, identity: () => SIGNED_IN, token: async () => 'tok', apiOrigin: 'https://api.example.test', fetch, log: facadeLog });
-    const read = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1/chat?conversationId=${encodeURIComponent(conversation.id)}`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+    const read = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1/chat?conversationId=${encodeURIComponent(conversation.id)}`, { headers: { authorization: `Bearer ${hostToken(P)}` } }));
     expect(read.status).toBe(200);
     expect(await read.text()).toContain(typed.token);
     expect(fetch).not.toHaveBeenCalled();

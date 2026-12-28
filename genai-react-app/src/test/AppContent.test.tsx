@@ -156,6 +156,27 @@ describe('AppContent', () => {
         })
     })
 
+    describe('an account switch in the Mac app (UA-846)', () => {
+        const ACCOUNT = { isLoading: false, isAuthenticated: true, isSessionAuthenticated: true, onboardingCompleted: true, loginWithRedirect: mockLoginWithRedirect, isSwitchingAccount: false, hostIdentity: { mode: 'signedIn', user: { id: 'cust-2', name: 'Ben' } } }
+        const app = (at: string) => withQueryClient(
+            <MemoryRouter initialEntries={[at]}>
+                <AppContent />
+                <LocationProbe />
+            </MemoryRouter>
+        )
+
+        test.each([['/chat/c-1', '/chat', 'chat-page'], ['/build/c-1', '/build', 'chat-page'], ['/memory/m-1', '/memory', 'memory-page'], ['/chat', '/chat', 'chat-page'], ['/settings/mac', '/settings/mac', 'settings-page']])(
+            'takes everything of the account before off the page, then %s starts afresh at %s', async (at, then, page) => {
+                mockUseAuth.mockReturnValue({ ...ACCOUNT, isAuthenticated: false, isSwitchingAccount: true })
+                const { rerender } = render(app(at))
+                for (const shown of ['chat-page', 'memory-page', 'settings-page']) expect(screen.queryByTestId(shown)).not.toBeInTheDocument()
+                await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(new RegExp(`^${then} `)))
+                mockUseAuth.mockReturnValue(ACCOUNT)
+                rerender(app(at))
+                expect(screen.getByTestId(page)).toBeInTheDocument()
+            })
+    })
+
     test('/chat renders ChatPage', () => {
         renderAt('/chat')
         expect(screen.getByTestId('chat-page')).toBeInTheDocument()

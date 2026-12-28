@@ -303,6 +303,37 @@ describe('a tab that slept through a sign-out in another tab', () => {
         return { a, b, channelB }
     }
 
+    test('asks for no token, and hands out none that was on its way, once somebody else may be signed in (UA-846)', async () => {
+        const { b } = await signOutWhileTabBSleeps()
+        localStorage.setItem(SIGNED_IN_AT_KEY, String(Date.now() + 1000))
+        b.getAccessTokenSilently.mockClear().mockResolvedValue('token-of-the-next-account')
+
+        fireEvent.click(screen.getByTestId('b-get-token'))
+
+        await waitFor(() => expect(screen.getByTestId('b-token')).toHaveTextContent('login_required'))
+        expect(b.getAccessTokenSilently).not.toHaveBeenCalled()
+        expect(mockOpenPage).toHaveBeenCalledWith(window.location.origin)
+    })
+
+    test('a token asked for before the sign-out and answered after it is not handed out (UA-846)', async () => {
+        const a = tabAuth0('token-a')
+        const b = tabAuth0('token-b')
+        renderTab('a', a)
+        renderTab('b', b)
+        await waitFor(() => expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_IN'))
+        await waitFor(() => expect(screen.getByTestId('a-auth')).toHaveTextContent('SIGNED_IN'))
+        SleepyBroadcastChannel.open[1].asleep = true
+        let answer: (token: string) => void = () => {}
+        b.getAccessTokenSilently.mockImplementation(() => new Promise(resolve => { answer = resolve }))
+        fireEvent.click(screen.getByTestId('b-get-token'))
+
+        fireEvent.click(screen.getByTestId('a-logout'))
+        await waitFor(() => expect(a.logout).toHaveBeenCalled())
+        await act(async () => answer('token-of-the-next-account'))
+
+        await waitFor(() => expect(screen.getByTestId('b-token')).toHaveTextContent('login_required'))
+    })
+
     test('signs out when it comes back from the back-forward cache', async () => {
         const { b } = await signOutWhileTabBSleeps()
 

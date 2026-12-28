@@ -1,27 +1,27 @@
 import type { LogFields } from '../runner/log';
 import { saysAccountGone } from './accountGone';
-import { carriesMarker, FetchLike, forward } from './forward';
+import { FetchLike, forward, madeFor } from './forward';
 import { EngineLink, relay } from './relay';
 import type { VaultHalf } from './vaultHalf';
 import { isForward } from './handlers/agentNeeds';
 import type { HandlerRegistry } from './registry';
 import { loginRequired, message, notImplementedLocally, offline } from './respond';
 import { featureOf, leftToApp, matchRoute } from './routes';
-import { FacadeRequest, HostIdentity, LOCAL_PARTITION, OnboardClaims, partitionOf, Route, RouteClass } from './types';
+import { FACADE_CODES, FacadeRequest, HostIdentity, LOCAL_PARTITION, OnboardClaims, PartitionId, partitionOf, Route, RouteClass } from './types';
 
 export interface FacadeOptions {
   routes: readonly Route[];
   registry: HandlerRegistry;
   identity: () => HostIdentity;
-  /** The account's access token for a forward, refreshed when needed; null when there is none now. */
-  token: () => Promise<string | null>;
+  /** This account's own access token for a forward, refreshed when needed; null when the app isn't signed in to it or has none now. */
+  token: (account: PartitionId) => Promise<string | null>;
   /** The signed-in account's ID-token claims, for the page's onboard (see onboardBody); null without an ID token. main.ts fills it from the identity service. */
   onboardClaims?: () => OnboardClaims | null;
   apiOrigin: string;
   fetch: FetchLike;
   userAgent?: string;
-  /** Hears a forwarded call about the account that the server answered 404 or 410: the account is gone. */
-  accountGone?: () => void;
+  /** Hears the account whose forwarded call about itself the server answered 404 or 410: it is gone. */
+  accountGone?: (account: PartitionId) => void;
   /** One line per call: method, path, class, status, duration. Never a header, never a body. */
   log: (event: string, fields: LogFields) => void;
   /**
@@ -63,6 +63,22 @@ export function engineNotReady(gate: EngineGate): Response {
   const response = message(503, gate.code, gate.retryAfterMs !== null ? { retryAfterMs: String(gate.retryAfterMs) } : {});
   if (gate.retryAfterMs !== null) response.headers.set('retry-after', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
   return response;
+}
+
+/** An attachment's bytes: the one read the page can't say an account for, as its images ask for it; the engine looks it up under the account in use. */
+const NAMELESS_READ = /^\/v1\/attachments\/[^/]+\/content$/;
+
+/**
+ * The refusal of a call that isn't for the account in use now, or null when it is (UA-846). The page names the account
+ * a call was made for, and repeats it as it was: after a switch or a sign-out it is refused at every try, for the
+ * engine and for the cloud, before anything reads or keeps it.
+ */
+export function refusedCaller(request: Pick<FacadeRequest, 'method' | 'path' | 'headers' | 'partition'>): Response | null {
+  const caller = madeFor(request.headers, request.partition);
+  if (caller === 'this') return null;
+  if (caller === 'another') return message(409, FACADE_CODES.ACCOUNT_CHANGED);
+  if (!request.headers.has('authorization') && (request.method === 'GET' || request.method === 'HEAD') && NAMELESS_READ.test(request.path)) return null;
+  return message(400, 'INVALID_AUTHORIZATION', {}, "The call doesn't say which account it is for.");
 }
 
 /** The routes about the account itself: one of them says when it is gone from the server (saysAccountGone). */
@@ -146,7 +162,11 @@ export function relayed(route: Route | null, request: FacadeRequest): boolean {
 export function createFacade(options: FacadeOptions): (raw: Request) => Promise<Response> {
   const forwardOptions = { apiOrigin: options.apiOrigin, fetch: options.fetch, userAgent: options.userAgent };
   const answer = async (raw: Request, request: ReturnType<typeof toFacadeRequest>): Promise<{ response: Response; routeClass: RouteClass | 'engine' | 'none' }> => {
+    const refused = refusedCaller(request);
+    /** The refusal of a call that waited while somebody else came into use. */
+    const changed = () => ((partitionOf(options.identity()) ?? LOCAL_PARTITION) === request.partition ? null : message(409, FACADE_CODES.ACCOUNT_CHANGED));
     const matched = await matchRoute(options.routes, request);
+    if (refused && matched?.route.class !== 'public') return { response: refused, routeClass: 'none' };
     if (options.relay && relayed(matched?.route ?? null, request)) {
       const route = matched?.route.pattern ?? '/v1/*';
       if (leftToApp(request)) {
@@ -154,7 +174,7 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
       } else {
         const prepared = options.vault ? await options.vault.before(request, await request.bytes()) : { body: await request.bytes(), headers: request.headers };
         if (prepared instanceof Response) return { response: prepared, routeClass: 'engine' };
-        const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body }, options.relayWaitMs);
+        const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body, refused: changed }, options.relayWaitMs);
         options.relayed?.(request.method, route, relayedAnswer === 'unknown' ? 'table' : 'engine');
         if (relayedAnswer !== 'unknown') return { response: options.vault ? await options.vault.after(request, relayedAnswer) : relayedAnswer, routeClass: 'engine' };
         // The sidecar answers every call but LEFT_TO_APP's: one it doesn't is a gap in it, answered by the table meanwhile.
@@ -177,13 +197,13 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
       if (request.identity.mode === 'cached') return { response: offline(feature), routeClass };
       if (request.identity.mode !== 'signedIn') return { response: loginRequired(feature), routeClass };
     }
-    const token = routeClass === 'public' ? null : await options.token();
-    if (routeClass === 'forward' && !token) return { response: offline(feature), routeClass };
-    if (routeClass === 'forward' && !carriesMarker(request.headers) && request.headers.has('authorization')) {
-      // A page under a host identity never holds a token; one that sends something else is not our page.
-      return { response: message(400, 'INVALID_AUTHORIZATION', {}, 'The page sent an Authorization header that is not the host marker.'), routeClass };
-    }
     const body = await request.body();
+    const token = routeClass === 'public' ? null : await options.token(request.partition);
+    if (routeClass === 'forward') {
+      // The token and the claims are of the account the call was let in for, or it doesn't go out.
+      const response = changed() ?? (token ? null : offline(feature));
+      if (response) return { response, routeClass };
+    }
     const sent = routeClass === 'forward' && request.method === 'POST' && request.path === '/v1/onboard' ? onboardBody(body, options.onboardClaims?.() ?? null) : body;
     let response: Response;
     try {
@@ -192,7 +212,7 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
       return { response: offline(feature), routeClass };
     }
     if (routeClass === 'forward' && (response.status === 404 || response.status === 410) && ACCOUNT_ROUTES.includes(request.path)
-      && saysAccountGone(response.status, await response.clone().json().catch(() => null))) options.accountGone?.();
+      && saysAccountGone(response.status, await response.clone().json().catch(() => null))) options.accountGone?.(request.partition);
     return { response, routeClass };
   };
   return async (raw: Request): Promise<Response> => {

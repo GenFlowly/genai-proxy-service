@@ -11,7 +11,7 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
-import { FACADE_CODES, HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
+import { FACADE_CODES, hostToken, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
 import { thisDevice } from '../connectors/device';
 import { HeldConnectors } from '../connectors/held';
 import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
@@ -197,13 +197,16 @@ const relayRoutes = { engine: new Set<string>(), app: new Set<string>(), table: 
 // The attachments the page opened this run, as files handed to the Mac (UA-622).
 const openedAttachments: string[] = [];
 
+/** The headers of an API call the app makes itself, as the page's own are: for the account in use, This Mac without one. */
+const callHeaders = () => ({ authorization: `Bearer ${hostToken((identity && partitionOf(identity.state)) ?? LOCAL_PARTITION)}`, 'content-type': 'application/json' });
+
 /** One of the page's API calls, answered in-process by the facade. */
 const localCall: LocalCall = async (method, apiPath, body) => {
   const api = pageApi;
   if (!api) return { status: 503, body: null };
   const response = await api(new Request(`${APP_SCHEME}://app${apiPath}`, {
     method,
-    headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+    headers: callHeaders(),
     ...(body !== undefined && { body: JSON.stringify(body) }),
   }));
   const text = await response.text().catch(() => '');
@@ -985,7 +988,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     jobs: localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     pullBeforeTurn: (conversationId) => sync.pullBeforeTurn(conversationId),
-    server: serverGet({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    server: serverGet({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account) }),
     connectors: heldConnectors,
     log: (event, fields) => log.write(event, fields ?? {}),
   });
@@ -1287,7 +1290,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         if (!pageApi) throw new Error('The facade is not made yet.');
         const response = await pageApi(new Request(`${APP_SCHEME}://app${apiPath}`, {
           method,
-          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          headers: callHeaders(),
           ...(body !== undefined && method !== 'GET' && method !== 'HEAD' && { body: JSON.stringify(body) }),
         }));
         const headers: Record<string, string> = {};
@@ -1335,7 +1338,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localSecrets: secrets,
     forgetApproval: (serverId) => void localServerGate.forget(serverId),
     addressGate,
-    server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account) }),
     remote,
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
@@ -1493,12 +1496,12 @@ async function start(): Promise<void> {
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),
       registry,
       identity: () => who.state,
-      token: () => who.accessToken(),
+      token: (account) => who.accountToken(account),
       onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
       fetch: appFetch,
       userAgent: desktopMarker(app.getVersion(), runnerId),
-      accountGone: () => who.accountGone(),
+      accountGone: (account) => who.accountGone(account),
       log: facadeLog,
       ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, items, keysReady: connectors.keysReady, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),

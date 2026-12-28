@@ -1,6 +1,6 @@
 
 import { isPaygoRefusal } from '../stores/paygoStore'
-import { isHostRefusal, recordHostRefusal } from '../stores/hostRefusalStore'
+import { isHostRefusal, recordHostRefusal, saysOutcome } from '../stores/hostRefusalStore'
 import { noteNetworkFailure } from '../stores/connectivityStore'
 import { ServerMessage, serverMessageOf } from './serverMessage'
 
@@ -10,6 +10,8 @@ export interface FetchRetryOptions extends RequestInit {
     retryOn?: number[]; // status codes to retry on
     /** False when the caller shows a host's refusal where it happened (a reply card): no notice then. */
     notice?: boolean;
+    /** True for a change the page makes by itself (a read mark, a title): the person isn't told that it wasn't done. */
+    background?: boolean;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -25,6 +27,16 @@ const MAX_ENGINE_WAIT_MS = 10_000;
 function isPaygoRefusalResponse(response: Response, message: ServerMessage | null): boolean {
     if (response.status !== 429 && response.status !== 503) return false
     return isPaygoRefusal(message)
+}
+
+/**
+ * Whether the person gets a notice of a host's refusal. What became of a change is told for each one the person asked
+ * for; also where the caller would show it (notice: false) when its account, and with it that place, is off the page.
+ */
+function tellsPerson(code: string | null | undefined, method: string | undefined, notice: boolean, background: boolean): boolean {
+    if (!saysOutcome(code)) return notice
+    const reads = !method || method === 'GET' || method === 'HEAD'
+    return !reads && !background && (notice || code === 'ACCOUNT_CHANGED')
 }
 
 /** How long an ENGINE_STARTING answer asks to wait: its Retry-After (seconds or a date), else its `retryAfterMs`. */
@@ -48,6 +60,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         backoff = DEFAULT_BACKOFF,
         retryOn = DEFAULT_RETRY_ON,
         notice = true,
+        background = false,
         ...fetchOptions
     } = options;
 
@@ -71,7 +84,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                     await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
                     continue;
                 }
-                if (notice) recordHostRefusal(message);
+                if (tellsPerson(message?.code, fetchOptions.method, notice, background)) recordHostRefusal(message);
                 return response;
             }
 

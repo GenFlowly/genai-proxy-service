@@ -220,10 +220,10 @@ export class IdentityService {
     await this.refreshNow();
   }
 
-  /** The server said of a good token that its account is gone (saysAccountGone): it was deleted there. */
-  accountGone(): void {
+  /** The server said of this account's good token that the account is gone (saysAccountGone): it was deleted there. Nothing when another one is in use by now. */
+  accountGone(account: string): void {
     const user = this.record.user;
-    if (this.record.detached || !user) return;
+    if (this.record.detached || !user || user.id !== account) return;
     this.record = { ...this.record, detached: true };
     this.deps.record.write(this.record);
     this.detach(user);

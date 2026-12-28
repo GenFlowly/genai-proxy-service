@@ -20,6 +20,7 @@ export async function cancelGeneration(token: string, generationId: string): Pro
         headers: {
             Authorization: `Bearer ${token}`,
         },
+        background: true,
         retries: 2,
         backoff: 500,
     })

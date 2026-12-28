@@ -1,4 +1,4 @@
-import { HOST_TOKEN_MARKER } from './types';
+import { hostToken, HOST_TOKEN_MARKER, type PartitionId } from './types';
 
 /** Headers that are the connection's, not the request's: never passed on. */
 const HOP_HEADERS = ['host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'origin', 'referer', 'upgrade', 'te', 'trailer', 'proxy-authorization', 'proxy-connection'];
@@ -18,7 +18,7 @@ export interface ForwardOptions {
 /**
  * The page's request, as our API gets it: same method, path and query, the page's headers but
  * the connection's own, and the Authorization header replaced: the real token when one is given
- * (the page's carries the marker `host-identity`), none for a public route.
+ * (the page's carries hostToken), none for a public route.
  */
 export function upstreamRequest(request: { method: string; url: URL; headers: Headers }, body: string | null, token: string | null, options: ForwardOptions): { url: string; init: RequestInit } {
   const headers = new Headers();
@@ -43,10 +43,14 @@ export function downstreamResponse(upstream: Response): Response {
   return new Response(upstream.status === 204 || upstream.status === 304 ? null : upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
 }
 
-/** Whether the page sent the host identity's marker instead of a token (it never holds one). */
-export function carriesMarker(headers: Headers): boolean {
-  const value = headers.get('authorization') ?? '';
-  return value === `Bearer ${HOST_TOKEN_MARKER}` || value === HOST_TOKEN_MARKER;
+/**
+ * Whom a call was made for, against the account in use now: `this` one, `another` one (someone signed in or out since the
+ * page made it), or `nobody`, when it carries anything else or nothing (a page under a host identity never holds a token).
+ */
+export function madeFor(headers: Headers, account: PartitionId): 'this' | 'another' | 'nobody' {
+  const sent = headers.get('authorization') ?? '';
+  if (sent === `Bearer ${hostToken(account)}`) return 'this';
+  return sent.startsWith(`Bearer ${HOST_TOKEN_MARKER}.`) ? 'another' : 'nobody';
 }
 
 /** Forwards the request to our API and streams the answer back. Throws when the server can't be reached. */
@@ -56,16 +60,16 @@ export async function forward(request: { method: string; url: URL; headers: Head
   return downstreamResponse(upstream);
 }
 
-/** A GET the Mac makes to our API itself, by the path below /api, with the account's token; null when there is no token or the server can't be reached. */
-export type ServerGet = (pathAndQuery: string) => Promise<Response | null>;
+/** A GET the Mac makes to our API itself for this account, by the path below /api; null when the app isn't signed in to it or the server can't be reached. */
+export type ServerGet = (account: PartitionId, pathAndQuery: string) => Promise<Response | null>;
 
-/** A call the Mac makes to our API itself, by the path below /api, with a JSON body when given; null when there is no token or the server can't be reached. */
-export type ServerCall = (method: string, pathAndQuery: string, body?: unknown) => Promise<Response | null>;
+/** A call the Mac makes to our API itself for this account, by the path below /api, with a JSON body when given; null when the app isn't signed in to it or the server can't be reached. */
+export type ServerCall = (account: PartitionId, method: string, pathAndQuery: string, body?: unknown) => Promise<Response | null>;
 
-/** The Mac's own calls to our API, sent as a forward is (upstreamRequest): the account's token, the app's User-Agent. */
-export function serverCall(options: ForwardOptions & { token: () => Promise<string | null> }): ServerCall {
-  return async (method, pathAndQuery, body) => {
-    const token = await options.token();
+/** The Mac's own calls to our API, sent as a forward is (upstreamRequest): that account's own token, the app's User-Agent. */
+export function serverCall(options: ForwardOptions & { token: (account: PartitionId) => Promise<string | null> }): ServerCall {
+  return async (account, method, pathAndQuery, body) => {
+    const token = await options.token(account);
     if (!token) return null;
     const url = new URL(`unbiase-app://app/api${pathAndQuery}`);
     const headers = new Headers(body === undefined ? {} : { 'content-type': 'application/json' });
@@ -78,7 +82,7 @@ export function serverCall(options: ForwardOptions & { token: () => Promise<stri
 }
 
 /** The Mac's own GETs to our API (serverCall). */
-export function serverGet(options: ForwardOptions & { token: () => Promise<string | null> }): ServerGet {
+export function serverGet(options: ForwardOptions & { token: (account: PartitionId) => Promise<string | null> }): ServerGet {
   const call = serverCall(options);
-  return (pathAndQuery) => call('GET', pathAndQuery);
+  return (account, pathAndQuery) => call(account, 'GET', pathAndQuery);
 }

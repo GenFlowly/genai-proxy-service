@@ -72,7 +72,7 @@ describe('conversationHistoryService', () => {
 
             expect(fetchWithRetry).toHaveBeenCalledWith(
                 endpoints.markConversationRead(mockConversationId),
-                { method: HttpMethod.POST, headers: { Authorization: `Bearer ${mockToken}` } }
+                { method: HttpMethod.POST, background: true, headers: { Authorization: `Bearer ${mockToken}` } }
             );
         });
 

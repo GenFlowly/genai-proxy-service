@@ -2,7 +2,7 @@ import { ElectronApplication, expect, Page } from '@playwright/test';
 import fs from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
-import type { HostIdentity, HostUser } from '../../src/facade/types';
+import { hostToken, type HostIdentity, type HostUser } from '../../src/facade/types';
 import type { SyncStatus } from '../../src/sync/syncEngine';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, fixturePath } from '../fake-cli/fakeCli';
@@ -126,6 +126,14 @@ interface WebBuildProbe {
 
 export function identityOf(app: ElectronApplication): Promise<HostIdentity> {
   return app.evaluate(() => (globalThis as unknown as WebBuildProbe).__unbiaseRunner.identity());
+}
+
+/** What the page sends in place of a token, for the account in use when it is asked for. */
+export function pageToken(window: Page): Promise<string> {
+  return window.evaluate(async () => {
+    const identity = await (window as unknown as { unbiaseCode: { identity(): Promise<{ user?: { id: string } }> } }).unbiaseCode.identity();
+    return identity.user?.id ?? 'local';
+  }).then((account) => `Bearer ${hostToken(account)}`);
 }
 
 export function syncStatus(app: ElectronApplication): Promise<SyncStatus> {

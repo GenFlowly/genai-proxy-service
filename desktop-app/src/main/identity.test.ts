@@ -170,7 +170,7 @@ describe('IdentityService', () => {
       expect((JSON.parse(t.recordText()) as IdentityRecord).detached).toBe(true);
       // Gone at sign-in counts once too: a later 404 from a route adds nothing.
       expect(t.accountGone).toHaveBeenCalledTimes(1);
-      t.service.accountGone();
+      t.service.accountGone('auth0|u1');
       expect(t.accountGone).toHaveBeenCalledTimes(1);
     } finally {
       t.cleanup();
@@ -459,12 +459,15 @@ describe('IdentityService', () => {
     const t = setup();
     try {
       await t.service.start();
-      t.service.accountGone();
+      t.service.accountGone('cus_1');
       expect(t.service.detached).toBe(false);
       expect(t.accountGone).not.toHaveBeenCalled();
       await t.service.signIn();
-      t.service.accountGone();
-      t.service.accountGone();
+      // The answer to a call of the account before says nothing about this one (UA-846).
+      t.service.accountGone('cus_0');
+      expect(t.service.detached).toBe(false);
+      t.service.accountGone('cus_1');
+      t.service.accountGone('cus_1');
       expect(t.service.detached).toBe(true);
       expect(t.log.mock.calls.filter(([event]) => event === 'account gone from the server')).toHaveLength(1);
       // The account's keys leave once (UA-636); who was signed in stays on disk, so its data is a detached partition, not gone.

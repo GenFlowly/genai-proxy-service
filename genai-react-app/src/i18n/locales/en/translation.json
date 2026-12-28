@@ -4036,6 +4036,7 @@
         "NOT_IMPLEMENTED_LOCALLY": "This isn't available on this Mac yet.",
         "ENGINE_STARTING": "Starting the engine…",
         "ENGINE_FAILED": "The engine couldn't start.",
+        "ACCOUNT_CHANGED": "You switched accounts, so this wasn't done.",
         "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
         "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
         "SIGN_OUT_AFTER_SYNC": "This Mac is still syncing. Signing out goes on as soon as that is done.",

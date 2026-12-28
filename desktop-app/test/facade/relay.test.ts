@@ -11,7 +11,7 @@ import { EngineLink, ROUTE_UNKNOWN } from '../../src/facade/relay';
 import { json } from '../../src/facade/respond';
 import { buildRoutes } from '../../src/facade/routes';
 import { vaultHalf } from '../../src/facade/vaultHalf';
-import { HOST_TOKEN_MARKER, HostIdentity } from '../../src/facade/types';
+import { hostToken, HostIdentity, partitionOf } from '../../src/facade/types';
 import { MemoryVault } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
 import { connectorKeys } from '../helpers/connectorKeys';
@@ -176,10 +176,12 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     relayed: (method, route, by) => { if (by === 'table') fellBack.push(`${method} ${route}`); },
   });
 
+  /** What the page sends for the account in use. */
+  const auth = () => `Bearer ${hostToken(partitionOf(identity) ?? 'local')}`;
   const call = (method: string, pathAndQuery: string, init: { body?: BodyInit; headers?: Record<string, string> } = {}) =>
     createFacade(options())(new Request(`${ORIGIN}/api${pathAndQuery}`, {
       method,
-      headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
+      headers: { authorization: auth(), 'content-type': 'application/json', 'x-trace': 'kept', ...init.headers },
       ...(init.body !== undefined && { body: init.body }),
     }));
 
@@ -268,7 +270,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       device: { id: 'mac-1', name: 'Mine' },
     });
     const send = (method: string, target: string, body?: unknown) => createFacade({ ...options(), vault: vault() })(new Request(`${ORIGIN}/api${target}`, {
-      method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
+      method, headers: { authorization: auth(), 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
     }));
     beforeEach(() => { keys = connectorKeys(new MemoryVault()); kept = {}; secretsHeld.clear(); });
 
@@ -385,7 +387,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
   it('answers what the sidecar leaves to the app from the route table without asking it (LEFT_TO_APP)', async () => {
     const left: string[] = [];
     const facade = createFacade({ ...options(), relayed: (method, route, by) => { if (by === 'app') left.push(`${method} ${route}`); } });
-    const ask = (method: string, target: string) => facade(new Request(`${ORIGIN}/api${target}`, { method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` }, ...(method !== 'GET' && method !== 'DELETE' && { body: '{}' }) }));
+    const ask = (method: string, target: string) => facade(new Request(`${ORIGIN}/api${target}`, { method, headers: { authorization: auth() }, ...(method !== 'GET' && method !== 'DELETE' && { body: '{}' }) }));
     expect((await ask('GET', '/v1/usage/llm?from=a&to=b')).status).toBe(200);
     expect((await ask('GET', '/v1/blocks')).status).toBe(200);
     expect((await ask('GET', '/v1/parts?scope=library')).status).toBe(401);
@@ -480,13 +482,32 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(sidecar.seen).toHaveLength(1);
   });
 
+  it('a call whose account is gone from use while it waited for the sidecar is refused with ACCOUNT_CHANGED and leaves nothing in the other one (UA-846)', async () => {
+    const OTHER: HostIdentity = { mode: 'signedIn', user: { id: 'cus_2', name: 'Ben' } };
+    for (const now of [OTHER, LOCAL]) {
+      identity = SIGNED_IN;
+      gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
+      const keys = connectorKeys(new MemoryVault());
+      const half = vaultHalf({
+        keys, items: { load: async () => undefined, connectors: () => [], connector: () => null }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' },
+      });
+      const waiting = { gate: () => gate, ready: async () => { identity = now; gate = null; return true; }, open: link().open };
+      const refused = await createFacade({ ...options(), relay: waiting, vault: half })(new Request(`${ORIGIN}/api/v1/tool-credentials`, {
+        method: 'POST', headers: { authorization: auth(), 'content-type': 'application/json' }, body: JSON.stringify({ toolType: 'pets_key', credentials: { api_key: 'v' } }),
+      }));
+      expect([refused.status, (await refused.json()).code]).toEqual([409, 'ACCOUNT_CHANGED']);
+      expect(keys.has(partitionOf(now)!, 'pets_key')).toBe(false);
+    }
+    expect(sidecar.seen).toEqual([]);
+  });
+
   it('a sidecar socket that is gone answers ENGINE_STARTING, never a crash of the facade', async () => {
     const facade = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse) } });
-    const response = await facade(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}` } }));
+    const response = await facade(new Request(`${ORIGIN}/api/v1/conversations?space=build`, { headers: { authorization: auth() } }));
     expect(response.status).toBe(503);
     expect((await response.json()).code).toBe('ENGINE_STARTING');
     const throwing = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: () => { throw new Error('The engine is not running.'); } } });
-    expect((await throwing(new Request(`${ORIGIN}/api/v1/conversations`))).status).toBe(503);
+    expect((await throwing(new Request(`${ORIGIN}/api/v1/conversations`, { headers: { authorization: auth() } }))).status).toBe(503);
   });
 
   it('keeps the release feed, the cloud-only routes and the signed-in account\'s onboard and profile in Electron', async () => {

@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { AuthProvider, useAuth } from '../../context/AuthContext'
 import { installIdentityBridge, removeMacBridge } from '../../pages/SettingsPage/settingsTestUtils'
-import { HOST_TOKEN_MARKER, HostIdentity, LOCAL_IDENTITY, type MacEngineState } from '../../utils/macBridge'
+import { HostIdentity, hostToken, LOCAL_IDENTITY, type MacEngineState } from '../../utils/macBridge'
 import { mockOnboardResponse } from '../fixtures/customerProfile'
 
 const mockAuth0 = {
@@ -94,7 +94,7 @@ describe('AuthContext under a host identity', () => {
         ['local', LOCAL_IDENTITY, 'local|This Mac||'],
         ['cached', CACHED, 'cust-9|Ada|ada@example.com|https://example.com/ada.png'],
         ['signedIn', SIGNED_IN, 'cust-9|Ada|ada@example.com|https://example.com/ada.png'],
-    ])('%s: the page is that identity, syncs /onboard with the marker token, and never asks Auth0', async (_mode, identity, user) => {
+    ])('%s: the page is that identity, syncs /onboard with the marker and its account in place of a token, and never asks Auth0', async (_mode, identity, user) => {
         installIdentityBridge(identity)
         renderProbe()
         await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('SESSION'))
@@ -102,12 +102,13 @@ describe('AuthContext under a host identity', () => {
         expect(screen.getByTestId('signed-out')).toHaveTextContent('IN')
         await waitFor(() => expect(mockOnboardCustomer).toHaveBeenCalledTimes(1))
         const [sent, token] = mockOnboardCustomer.mock.calls[0]
-        expect(token).toBe(HOST_TOKEN_MARKER)
+        const named = identity.mode === 'local' ? 'host-identity.local' : 'host-identity.cust-9'
+        expect(token).toBe(named)
         expect(sent.sub).toBe(identity.mode === 'local' ? 'local' : 'cust-9')
         await waitFor(() => expect(screen.getByTestId('strict')).toHaveTextContent('AUTHED'))
         expect(screen.getByTestId('customer')).toHaveTextContent(mockOnboardResponse.customerId)
         fireEvent.click(screen.getByTestId('get-token'))
-        await waitFor(() => expect(screen.getByTestId('token')).toHaveTextContent(HOST_TOKEN_MARKER))
+        await waitFor(() => expect(screen.getByTestId('token')).toHaveTextContent(named))
         expectNoAuth0Calls()
         expect(screen.getByTestId('user').textContent).toContain(user.split('|')[0])
     })
@@ -176,6 +177,82 @@ describe('AuthContext under a host identity', () => {
         expect(screen.getByTestId('signed-out')).toHaveTextContent('OUT')
         expect(screen.getByTestId('customer')).toHaveTextContent('no-customer')
         expectNoAuth0Calls()
+    })
+
+    describe('a switch of the account (UA-846)', () => {
+        const ben: HostIdentity = { mode: 'signedIn', user: { id: 'cust-2', name: 'Ben', email: 'ben@example.com' } }
+        const answerFor = (customerId: string, customerName: string) => ({ ...mockOnboardResponse, customerId, customerName })
+
+        test('a token asked for by what was on the page before still names that account; the page names the new one', async () => {
+            const bridge = installIdentityBridge(SIGNED_IN)
+            const getters: (() => Promise<string>)[] = []
+            const Getter = () => { getters.push(useAuth().getAccessTokenSilently); return null }
+            render(<AuthProvider><Getter /></AuthProvider>)
+            await waitFor(() => expect(mockOnboardCustomer).toHaveBeenCalledTimes(1))
+            const before = getters[getters.length - 1]
+            expect(await before()).toBe('host-identity.cust-9')
+            for (const [next, name] of [[ben, 'cust-2'], [LOCAL_IDENTITY, 'local']] as [HostIdentity, string][]) {
+                act(() => bridge.announce(next))
+                await waitFor(() => expect(mockOnboardCustomer).toHaveBeenLastCalledWith(expect.objectContaining({ sub: name }), hostToken(name)))
+                expect(await getters[getters.length - 1]()).toBe(`host-identity.${name}`)
+                expect(await before()).toBe('host-identity.cust-9')
+            }
+            expectNoAuth0Calls()
+        })
+
+        test('the same account remembered and signed in again stays on the page, under one name', async () => {
+            const bridge = installIdentityBridge(CACHED)
+            const seen: boolean[] = []
+            const Watch = () => { seen.push(useAuth().isSwitchingAccount); return null }
+            render(<AuthProvider><Watch /></AuthProvider>)
+            await waitFor(() => expect(mockOnboardCustomer).toHaveBeenCalledTimes(1))
+            act(() => bridge.announce({ mode: 'signedIn', user: { ...ACCOUNT } }))
+            await waitFor(() => expect(mockOnboardCustomer).toHaveBeenCalledTimes(2))
+            expect(mockOnboardCustomer.mock.calls.map(([, token]) => token)).toEqual(['host-identity.cust-9', 'host-identity.cust-9'])
+            expect(seen).not.toContain(true)
+        })
+
+        test("nothing is shown as the new account while the page still holds the one before's", async () => {
+            mockOnboardCustomer.mockResolvedValue(answerFor('cust-9', 'Ada'))
+            const bridge = installIdentityBridge(SIGNED_IN)
+            const seen: string[] = []
+            const Watch = () => {
+                const { hostIdentity, customerId, isAuthenticated, isSwitchingAccount } = useAuth()
+                const user = hostIdentity && hostIdentity.mode !== 'none' ? hostIdentity.user.id : 'nobody'
+                seen.push(`${user} ${customerId} ${isAuthenticated} ${isSwitchingAccount}`)
+                return null
+            }
+            render(<AuthProvider><Watch /></AuthProvider>)
+            await waitFor(() => expect(seen[seen.length - 1]).toBe('cust-9 cust-9 true false'))
+            mockOnboardCustomer.mockResolvedValue(answerFor('cust-2', 'Ben'))
+            seen.length = 0
+            act(() => bridge.announce(ben))
+            await waitFor(() => expect(seen[seen.length - 1]).toBe('cust-2 cust-2 true false'))
+            expect(seen[0]).toBe('cust-2 cust-9 false true')
+            expect(seen.filter(line => line.startsWith('cust-2 cust-9') && line !== 'cust-2 cust-9 false true')).toEqual([])
+        })
+
+        test("the account answer of the one before that comes after the switch changes nothing, whether it went well or not", async () => {
+            jest.spyOn(console, 'error').mockImplementation(() => {})
+            for (const goesWell of [true, false]) {
+                localStorage.clear()
+                mockOnboardCustomer.mockReset()
+                let late: { resolve(value: unknown): void; reject(error: Error): void } | undefined
+                mockOnboardCustomer.mockImplementationOnce(() => new Promise((resolve, reject) => { late = { resolve, reject } }))
+                mockOnboardCustomer.mockResolvedValue(answerFor('cust-2', 'Ben'))
+                const bridge = installIdentityBridge(SIGNED_IN)
+                const { unmount } = renderProbe()
+                await waitFor(() => expect(mockOnboardCustomer).toHaveBeenCalledTimes(1))
+                act(() => bridge.announce(ben))
+                await waitFor(() => expect(screen.getByTestId('customer')).toHaveTextContent('cust-2'))
+                await act(async () => { goesWell ? late!.resolve(answerFor('cust-9', 'Ada')) : late!.reject(new Error('ACCOUNT_CHANGED')) })
+                expect(screen.getByTestId('customer')).toHaveTextContent('cust-2')
+                expect(screen.getByTestId('user')).toHaveTextContent('cust-2|Ben|ben@example.com')
+                expect(localStorage.getItem('customerId')).toBe('cust-2')
+                expect(mockOnboardCustomer).toHaveBeenCalledTimes(2)
+                unmount()
+            }
+        })
     })
 
     test("Log in is the host's sign-in and Log out the host's sign-out; a session refusal signs nothing out", async () => {

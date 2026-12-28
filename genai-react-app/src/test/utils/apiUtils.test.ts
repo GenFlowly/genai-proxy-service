@@ -152,6 +152,53 @@ describe('fetchWithRetry', () => {
     });
 });
 
+describe('the account a call is made for stays the same at every try (UA-846)', () => {
+    beforeEach(() => {
+        clearHostRefusal();
+        jest.spyOn(console, 'warn').mockImplementation(() => { });
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    const answer = (status: number, body: object = {}, headers: Record<string, string> = {}) =>
+        ({ ok: status < 400, status, json: async () => body, clone() { return this; }, headers: { get: (name: string) => headers[name] ?? null } });
+
+    it('sends the token it was given with every try, in the browser as in the Mac app, also when another one is to be had by then', async () => {
+        let current = 'token-of-ana';
+        const seen: (string | null)[] = [];
+        global.fetch = jest.fn(async (_url: string, init: RequestInit) => {
+            seen.push(new Headers(init.headers).get('Authorization'));
+            current = 'token-of-ben';
+            if (seen.length === 1) return answer(502);
+            if (seen.length === 2) return answer(503, { code: 'ENGINE_STARTING' }, { 'Retry-After': '0' });
+            if (seen.length === 3) throw new TypeError('Failed to fetch');
+            return answer(200);
+        }) as unknown as typeof fetch;
+
+        await fetchWithRetry('/api/v1/project', { method: 'POST', headers: { Authorization: `Bearer ${current}` }, body: '{}', backoff: 1 });
+
+        expect(seen).toEqual(Array(4).fill('Bearer token-of-ana'));
+        expect(current).toBe('token-of-ben');
+    });
+
+    const refused = () => { global.fetch = jest.fn().mockResolvedValue(answer(409, { error: 'x', code: 'ACCOUNT_CHANGED' })) as unknown as typeof fetch; };
+
+    it.each<[string, object, boolean]>([
+        ['a change the person asked for', { method: 'POST' }, true],
+        ['a deletion', { method: 'DELETE' }, true],
+        ['a message, whose reply card left the page with its account', { method: 'POST', notice: false }, true],
+        ['a change the page makes by itself', { method: 'POST', background: true }, false],
+        ['a read', {}, false],
+        ['a read that says so', { method: 'GET' }, false],
+    ])('a call the host refuses for its account is not repeated; the person hears of it: %s', async (_what, init, told) => {
+        refused();
+        const response = await fetchWithRetry('/api/v1/x', { retries: 3, backoff: 1, ...init });
+        expect(response.status).toBe(409);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(getHostRefusal()?.code ?? null).toBe(told ? 'ACCOUNT_CHANGED' : null);
+        expect((global.fetch as jest.Mock).mock.calls[0][1]).not.toHaveProperty('background');
+    });
+});
+
 describe('fetchWithRetry and a host refusal (I-9 rule 39)', () => {
     const refusal = (status: number, body: object, headers: Record<string, string> = {}) => {
         const response = {

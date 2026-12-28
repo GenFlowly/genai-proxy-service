@@ -105,6 +105,27 @@ describe('ConversationContext when the user leaves a new chat mid-reply', () => 
         expect(mockMarkRead).not.toHaveBeenCalled();
     });
 
+    test('a chat that left the page with its account opens nothing and marks nothing read when its reply ends (UA-846)', async () => {
+        let finish: () => void = () => {};
+        mockGenerate.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c-old', responseMessageId: 'rm1' });
+            args[2]?.('partial');
+            return new Promise<void>(resolve => { finish = resolve; });
+        });
+        mockCreateTitle.mockResolvedValue({ title: 'Old title' });
+        const Path = () => <div data-testid="page">{useLocation().pathname}</div>;
+        const page = (shown: boolean) => (
+            <MemoryRouter initialEntries={['/chat']}><Path />{shown && <ConversationProvider><Tester /></ConversationProvider>}</MemoryRouter>
+        );
+        const { getByTestId, rerender } = render(page(true));
+        await act(async () => { getByTestId('stream').click(); });
+        rerender(page(false));
+        await act(async () => { finish(); });
+
+        expect(getByTestId('page')).toHaveTextContent(/^\/chat$/);
+        expect(mockMarkRead).not.toHaveBeenCalled();
+    });
+
     test('staying on the chat still opens it when the reply ends', async () => {
         mockGenerate.mockImplementation((...args: any[]) => {
             args[3]?.({ conversationId: 'c-new', responseMessageId: 'rm1' });

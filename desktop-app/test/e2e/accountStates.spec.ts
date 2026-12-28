@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir } from './app';
 import { facadeCalls, hasWebBuild, identityOf, pageReady, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
@@ -15,7 +15,7 @@ import { facadeCalls, hasWebBuild, identityOf, pageReady, UNREACHABLE_API, WEB_B
  * deleting the account. Hidden throughout.
  */
 
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}` };
 const SIGN_IN_HINT = /Sign in to use/;
 
 test.describe('Account states as This Mac (UA-623), CI mode', () => {

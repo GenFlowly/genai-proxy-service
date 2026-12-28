@@ -16,6 +16,7 @@ export async function onboardCustomer(
         // Background sync — fail fast instead of a long backoff ladder;
         // AuthContext schedules deferred re-attempts (timer/tab-visibility)
         retries: 1,
+        background: true,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

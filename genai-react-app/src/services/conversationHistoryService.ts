@@ -139,6 +139,7 @@ export const markConversationRead = async (
         endpoints.markConversationRead(conversationId),
         {
             method: HttpMethod.POST,
+            background: true,
             headers: {
                 Authorization: `Bearer ${token}`,
             },

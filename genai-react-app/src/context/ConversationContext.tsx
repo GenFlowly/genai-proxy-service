@@ -1,6 +1,6 @@
 // src/context/ConversationContext.tsx
 import React, { createContext, useContext, useState, ReactNode, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useLocation, NavigateOptions, useNavigate } from 'react-router'
 import { AIVendor } from '../constants/vendors'
 import { useAuth } from './AuthContext'
 import { AIConfig, useAI } from './AIContext'
@@ -197,7 +197,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         selectedAgentId,
         selectedCodeAgentId,
     } = useAI()
-    const navigate = useNavigate()
+    // False once this account's conversations have left the page, as at an account switch: an answer
+    // still on its way then opens and says nothing.
+    const onPageRef = useRef(true)
+    const goTo = useNavigate()
+    const navigate = useCallback((...args: [to: string, options?: NavigateOptions]) => {
+        if (onPageRef.current) goTo(...args)
+    }, [goTo])
     // The page's space. A turn's whole run reads the one of the render it
     // started from, so its navigations stay on that page.
     const { pathname, state: locationState } = useLocation()
@@ -315,6 +321,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     // session belongs to a conversation no longer on screen: it must not write
     // into this one, and a new chat's first block reuses its block id.
     const streamSessionRef = useRef(0)
+
+    useEffect(() => {
+        onPageRef.current = true
+        return () => {
+            onPageRef.current = false
+            streamSessionRef.current += 1
+            conversationIdRef.current = ''
+        }
+    }, [])
 
     const [conversationBlockList, setConversationBlockList] = useState<ConversationBlock[]>([
         {
@@ -699,7 +714,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             if (err?.status === 403) {
                 if (!isSessionAuthenticated) {
                     loginWithRedirect({ appState: { returnTo: window.location.pathname } })
-                } else {
+                } else if (pathnameRef.current === spacePath(spaceRef.current, id)) {
                     // 403 with a live Auth0 session is "no access", not
                     // "logged out" — redirecting to login here would loop.
                     showToast(i18n.t('toasts.conversation.noAccess'))
@@ -776,6 +791,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         try {
             const token = await getAccessTokenSilently()
             const fork = await forkConversationApi(token, sourceConversationId, messageId)
+            if (!onPageRef.current) return
             window.dispatchEvent(new CustomEvent(CONVERSATION_FORKED_EVENT, { detail: fork }))
             showToast(i18n.t('conversation.conversationHistory.forkedToast'))
             // A fork stays in its parent's space, the page it was made on

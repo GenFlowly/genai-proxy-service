@@ -33,6 +33,15 @@ describe('HostRefusalNotice', () => {
         expect(screen.getAllByText('Sign in to use sharing.')).toHaveLength(1)
     })
 
+    test('says of each change that it was not done, in plain words, and leaves it to the call that made it (UA-846)', () => {
+        renderNotice()
+        act(() => { recordHostRefusal({ code: 'ACCOUNT_CHANGED' }) })
+        act(() => { recordHostRefusal({ code: 'ACCOUNT_CHANGED' }) })
+        expect(screen.getAllByText("You switched accounts, so this wasn't done.")).toHaveLength(2)
+        act(() => noteHostRefusal(new ServerMessageError('x', 409, 'ACCOUNT_CHANGED')))
+        expect(screen.getAllByText("You switched accounts, so this wasn't done.")).toHaveLength(2)
+    })
+
     test('ignores a code that is not a host refusal', () => {
         renderNotice()
         act(() => { recordHostRefusal({ code: 'NOT_FOUND' }) })

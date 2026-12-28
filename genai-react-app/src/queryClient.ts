@@ -1,10 +1,10 @@
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
-import { recordHostRefusal } from './stores/hostRefusalStore'
+import { recordHostRefusal, saysOutcome } from './stores/hostRefusalStore'
 import { ServerMessageError } from './utils/serverMessage'
 
-/** A query's or mutation's failure that is a host's refusal goes to the refusal notice, whichever fetch made it. */
+/** A query's or mutation's failure that is a host's refusal goes to the refusal notice, whichever fetch made it; what became of a change, fetchWithRetry has told. */
 export function noteHostRefusal(error: unknown): void {
-    if (error instanceof ServerMessageError && error.code) recordHostRefusal({ code: error.code, params: error.params ?? null })
+    if (error instanceof ServerMessageError && error.code && !saysOutcome(error.code)) recordHostRefusal({ code: error.code, params: error.params ?? null })
 }
 
 /**

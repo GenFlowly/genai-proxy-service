@@ -2,10 +2,18 @@ import type { ServerMessage } from '../utils/serverMessage'
 
 /**
  * The codes a host (the Mac app's facade) refuses a call with: the account is needed, the cloud
- * can't be reached, the route has no handler on this Mac, or the engine is still starting. None of
- * them changes within the seconds a retry waits, so they go back to the caller at once.
+ * can't be reached, the route has no handler on this Mac, the engine is still starting, or the call
+ * was made for an account that isn't in use any more. None of them changes within the seconds a
+ * retry waits, so they go back to the caller at once.
  */
-export const HOST_REFUSAL_CODES: readonly string[] = ['OFFLINE', 'LOGIN_REQUIRED', 'NOT_IMPLEMENTED_LOCALLY', 'ENGINE_STARTING']
+export const HOST_REFUSAL_CODES: readonly string[] = ['OFFLINE', 'LOGIN_REQUIRED', 'NOT_IMPLEMENTED_LOCALLY', 'ENGINE_STARTING', 'ACCOUNT_CHANGED']
+
+/** The refusals that say what became of a change. A read has nothing to tell, and is asked again by what is on the page. */
+const OUTCOME_CODES: readonly string[] = ['ACCOUNT_CHANGED']
+
+export function saysOutcome(code: string | null | undefined): boolean {
+    return !!code && OUTCOME_CODES.includes(code)
+}
 
 export function isHostRefusal(message: ServerMessage | null | undefined): boolean {
     return !!message?.code && HOST_REFUSAL_CODES.includes(message.code)

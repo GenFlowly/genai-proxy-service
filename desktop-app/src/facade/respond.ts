@@ -34,6 +34,7 @@ const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = 
   NOT_IMPLEMENTED_LOCALLY: () => "This isn't available on this Mac yet.",
   ENGINE_STARTING: () => 'Starting the engine…',
   ENGINE_FAILED: () => "The engine couldn't start.",
+  ACCOUNT_CHANGED: () => "You switched accounts, so this wasn't done.",
   NO_INTERNET: () => 'No internet. Replies need your model provider; search, memory and notes still work here.',
   VENDOR_UNREACHABLE: () => "Your model provider couldn't be reached. Check the connection and try again.",
   KEY_REPLACED_ELSEWHERE: (params) => `Your ${params.vendor ?? ''} key was replaced on ${params.setOn ?? 'another device'} (${params.replacedAt ?? 'another day'}). The newer key is the one in use.`,

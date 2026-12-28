@@ -69,6 +69,25 @@ describe('attachmentService', () => {
             return { ref, presignBody: JSON.parse(presignInit.body), putInit }
         }
 
+        test.each([
+            ['/api/v1/attachments/att-1/content', true],
+            [`${window.location.origin}/api/v1/attachments/att-1/content`, true],
+            ['https://bucket.s3.amazonaws.com/api/v1/attachments/att-1/content', false],
+            ['//bucket.s3.amazonaws.com/signed', false],
+            [`https://user@${window.location.hostname}.example.com/signed`, false],
+            ['http://[', false],
+        ])('says whom the bytes are for to the page\'s own host alone, never to a storage host: %s (UA-846)', async (uploadUrl, says) => {
+            mockFetchWithRetry
+                .mockResolvedValueOnce({ ok: true, json: async () => ({ attachmentId: 'att-1', s3Key: 'k', mediaType: 'image/png', uploadUrl }) })
+                .mockResolvedValueOnce({ ok: true })
+
+            await uploadAttachment('host-identity.cust-9', makeFile())
+
+            const [url, init] = mockFetchWithRetry.mock.calls[1]
+            expect(url).toBe(uploadUrl)
+            expect(init.headers).toEqual({ 'Content-Type': 'image/png', ...(says && { Authorization: 'Bearer host-identity.cust-9' }) })
+        })
+
         test('declares application/octet-stream when the browser reports no file type', async () => {
             const presign = {
                 attachmentId: 'att-2',

@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer } from '../fake-server/fakeServer';
@@ -24,7 +24,7 @@ import {
 
 const TURN_MS = 90_000;
 const LLM_AGENT_ID = 'cached-llm-agent';
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}` };
 const RENDERED = 'You are an analyst. MARKER-UA-547\n\nCite every source.';
 
 function gitRepo(): string {
@@ -110,7 +110,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     const { app, window } = await launch('codex', 'edit-files');
     // Chromium's network is cut as well, so nothing but the app scheme can be reached; the scheme still answers.
     await app.evaluate(({ session }) => session.defaultSession.enableNetworkEmulation({ offline: true }));
-    expect(await window.evaluate(async () => (await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity' } })).status)).toBe(200);
+    expect(await window.evaluate(async () => (await fetch('/api/v1/profile', { headers: { Authorization: 'Bearer host-identity.local' } })).status)).toBe(200);
     expect(await identityOf(app)).toEqual({ mode: 'local', user: { id: 'local', name: 'This Mac' } });
     expect(landedOn).toBe('/chat');
     expect(new URL(window.url()).pathname).toBe('/build');
@@ -235,7 +235,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     expect(await rows(app, 'select count(*) as n from build_job_questions where job_id = ? and status = ?', jobId, 'open')).toEqual([{ n: 0 }]);
     expect((await logLines(app)).some((line) => line.event === 'cut-off jobs closed' && String(line.jobs).includes(jobId!))).toBe(true);
     // The record the page reads for the run says so too.
-    const record = await window.evaluate(async (id) => (await fetch(`/api/v1/coding-jobs/${id}`, { headers: { Authorization: 'Bearer host-identity' } })).json(), jobId);
+    const record = await window.evaluate(async (id) => (await fetch(`/api/v1/coding-jobs/${id}`, { headers: { Authorization: 'Bearer host-identity.local' } })).json(), jobId);
     expect(record).toMatchObject({ job: { jobId, status: 'failed', errorCode: 'CODING_AGENT_DISCONNECTED', conversationId: cutId } });
     // The conversation keeps the prompt; the reply the crash cut off was never written, so the page says no response was generated.
     await window.goto(`${APP_SCHEME_ORIGIN}/build/${cutId}`);
@@ -271,7 +271,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     const { app, window } = await launch('codex', 'happy-path');
     const created = await window.evaluate(async () => {
       const r = await fetch('/api/v1/agents/graph', {
-        method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer host-identity' },
+        method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer host-identity.local' },
         body: JSON.stringify({ name: 'Chat helper', category: 'CODE', entryPoint: 'a', edges: JSON.stringify({ edges: [{ from: 'a', to: '__end__' }] }), maxIterations: 1, nodes: [{ tempId: 'a', nodeType: 'RESPONSE_GENERATOR', name: 'Answer', config: '{}' }] }),
       });
       return { status: r.status, body: await r.json() as { code?: string; params?: Record<string, string> } };

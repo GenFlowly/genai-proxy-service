@@ -99,6 +99,8 @@ export const FACADE_CODES = {
   ENGINE_STARTING: 'ENGINE_STARTING',
   /** A turn or a search once the engine sidecar can't run; the page offers Export diagnostics. */
   ENGINE_FAILED: 'ENGINE_FAILED',
+  /** The call was made for an account that isn't the one in use any more (UA-846): nothing was done. The page never repeats it. */
+  ACCOUNT_CHANGED: 'ACCOUNT_CHANGED',
   /** This Mac reaches no internet (the connectivity probe, I-9 rule 38): replies wait; search, memory and notes work. */
   NO_INTERNET: 'NO_INTERNET',
   /** The vendor gateway couldn't reach the model provider with the internet up; shown on the reply card, never as a toast. */
@@ -117,5 +119,13 @@ export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];
 /** What a refusal names, so the message can say what needs the account. */
 export type Feature = 'steps' | 'connectors' | 'attachments' | 'chat' | 'account' | 'search' | 'sync' | string;
 
-/** The marker the page's token getter yields under a host identity. The facade never forwards it. */
+/** What the page sends in place of a token under a host identity starts with this. The facade never forwards it. */
 export const HOST_TOKEN_MARKER = 'host-identity';
+
+/**
+ * What a call made for this account carries as its token (macBridge.ts hostToken makes the same one): the marker and
+ * the account's id. The facade compares it with the account in use, and never reads an account out of it.
+ */
+export function hostToken(account: PartitionId): string {
+  return `${HOST_TOKEN_MARKER}.${encodeURIComponent(account)}`;
+}

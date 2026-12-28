@@ -29,6 +29,8 @@ export interface RelayCall {
   headers: Headers;
   identity: HostIdentity;
   body: Buffer | null;
+  /** Asked once the sidecar can take the call: the refusal of one whose account isn't in use any more by then. */
+  refused?: () => Response | null;
 }
 
 /** Page headers that never reach the sidecar: the connection's own, the page's marker token, and what only Electron may say. */
@@ -122,6 +124,8 @@ export function notReady(gate: EngineGate): Response {
  */
 export async function relay(link: EngineLink, call: RelayCall, waitMs = READY_WAIT_MS): Promise<Response | 'unknown'> {
   if (link.gate() && !(await link.ready(waitMs))) return notReady(link.gate() ?? { code: 'ENGINE_STARTING', retryAfterMs: 1_000 });
+  const refused = call.refused?.();
+  if (refused) return refused;
   const who = identityHeader(call.identity);
   const request: EngineRequest = {
     method: call.method,

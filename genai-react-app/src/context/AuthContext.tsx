@@ -10,7 +10,7 @@ import React, {
 } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { AuthContextType, User } from '../types/auth.types'
-import { engineBridge, HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
+import { engineBridge, HostIdentity, hostToken, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
 import { config } from '../config/env'
 import { onboardCustomer } from '../services/onboardUserService'
 import { acceptAiDataConsent as acceptAiDataConsentRequest, completeOnboarding as completeOnboardingRequest } from '../services/userService'
@@ -208,11 +208,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     // The /onboard sync that follows fills the account in again. The first identity at boot
     // changes nothing, so the lists cached for it paint at once as they do on the website.
     const hostUserId = hostUser?.id ?? null
-    const previousHostUserId = useRef(hostUserId)
+    const [shownHostUserId, setShownHostUserId] = useState(hostUserId)
+    const isSwitchingAccount = shownHostUserId !== null && shownHostUserId !== hostUserId
     useEffect(() => {
-        const previous = previousHostUserId.current
-        previousHostUserId.current = hostUserId
-        if (previous === null || previous === hostUserId) return
+        if (shownHostUserId === hostUserId) return
+        setShownHostUserId(hostUserId)
+        if (shownHostUserId === null) return
         clearHistoryCache()
         memoriesCache.clear()
         clearRecentInstructionsCache()
@@ -227,7 +228,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         setAiDataConsentAt(null)
         setCustomerName(undefined)
         setCustomerPicture(undefined)
-    }, [hostUserId])
+    }, [hostUserId, shownHostUserId])
 
     // What of the account only this tab holds: module caches, its sessionStorage, the react-query cache.
     const forgetTabAccount = useCallback((): void => {
@@ -338,10 +339,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     }, [hostBridge, auth0])
 
     const getAccessTokenSilently = useCallback(async (): Promise<string> => {
-        if (hostBridge) return HOST_TOKEN_MARKER
-        if (signingOutRef.current) throw signedOutError()
+        // For the account on the page: a call that is still tried after a switch is refused, never the next account's
+        if (hostUserId !== null) return hostToken(hostUserId)
+        // Another tab may have signed out, and somebody else in, before this one heard of it: Auth0 would answer with their token
+        const stillSignedIn = () => {
+            onMaybeSignedOutRef.current()
+            if (signingOutRef.current) throw signedOutError()
+        }
+        stillSignedIn()
+        let token: string
         try {
-            return await originalGetAccessTokenSilently()
+            token = await originalGetAccessTokenSilently()
         } catch (error: any) {
             if (
                 error?.error === 'login_required' ||
@@ -352,11 +360,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             }
             throw error
         }
-    }, [hostBridge, originalGetAccessTokenSilently, logout])
+        stillSignedIn()
+        return token
+    }, [hostUserId, originalGetAccessTokenSilently, logout])
 
     // Onboard/Sync user when authenticated
     useEffect(() => {
         let retryTimer: ReturnType<typeof setTimeout> | null = null
+        // An answer that comes after another account, or a newer sync, took this one's place is nobody's
+        let superseded = false
 
         const onboard = async () => {
             if (isAuthenticated && auth0User) {
@@ -373,7 +385,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                     }
 
                     const onboardData = await onboardCustomer(userInfo, token)
-                    if (signingOutRef.current) return
+                    if (signingOutRef.current || superseded) return
                     if (onboardData) {
                         if (onboardData.customerId) {
                             setCustomerId(onboardData.customerId)
@@ -414,6 +426,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                     onboardFailedRef.current = false
                     console.log('User onboarded successfully');
                 } catch (error: any) {
+                    if (superseded) return
                     console.error('Failed to onboard user:', error)
                     // If we fail to get a token, it likely means the session is invalid
                     // despite isAuthenticated being true (stale cache).
@@ -433,7 +446,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                         }, ONBOARD_RETRY_DELAY_MS)
                     }
                 } finally {
-                    setIsInternalLoading(false)
+                    if (!superseded) setIsInternalLoading(false)
                 }
             }
         }
@@ -444,6 +457,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         }
 
         return () => {
+            superseded = true
             if (retryTimer) clearTimeout(retryTimer)
         }
     }, [isAuthenticated, auth0User, getAccessTokenSilently, logout, onboardAttempt])
@@ -582,7 +596,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     }
 
     // Strict Authentication: Considered authenticated ONLY if Auth0 says so AND we have a customerId (onboard success).
-    const isStrictlyAuthenticated = isAuthenticated && !!customerId
+    const isStrictlyAuthenticated = isAuthenticated && !!customerId && !isSwitchingAccount
 
     // Central entitlements: single source of truth for what the customer may do.
     // Sharing requires a logged-in (onboarded) customer with an account the cloud can reach:
@@ -605,6 +619,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         // isOnboarding — so a slow backend never blocks first paint.
         isLoading: auth0Loading,
         isSignedOut: !auth0Loading && !isAuthenticated,
+        isSwitchingAccount,
         isOnboarding: isAuthenticated && isInternalLoading,
         isInstructionsLoaded,
         onboardingCompleted,

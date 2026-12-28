@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import { Route, Navigate, useLocation, useNavigate } from 'react-router'
 import { useAuth } from './context/AuthContext'
 import { useDefaultsPrefetch } from './hooks/useDefaultsPrefetch'
@@ -85,10 +85,13 @@ function NewChatRoute(): React.ReactElement {
     return toLanding ? <Navigate to="/" replace /> : <ChatPage />
 }
 
+/** The pages whose addresses name something of an account. */
+const ACCOUNT_PAGES = ['chat', 'build', 'memory', 'agents', 'instructions']
+
 export default function AppContent(): React.ReactElement | null {
     const {
         isLoading, isOnboarding, isAuthenticated, onboardingCompleted, completeOnboarding,
-        aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity,
+        aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity, isSwitchingAccount,
     } = useAuth()
     const onThisMac = isHostIdentity(hostIdentity)
     const { isNarrow } = useResponsiveBreakpoints()
@@ -96,6 +99,12 @@ export default function AppContent(): React.ReactElement | null {
     const { pathname } = useLocation()
     useDefaultsPrefetch()
     useTapOutsideEndsEditing()
+
+    // What was open is the account's before: its page starts afresh. Settings, where a person signs in and out, stays.
+    useEffect(() => {
+        const [, page, item] = pathname.split('/')
+        if (isSwitchingAccount && item && ACCOUNT_PAGES.includes(page)) navigate(`/${page}`, { replace: true })
+    }, [isSwitchingAccount, pathname, navigate])
 
     // The boot splash (public/index.html) covers this until SplashScreenDismisser lifts it.
     if (isLoading) return null
@@ -133,7 +142,7 @@ export default function AppContent(): React.ReactElement | null {
                 <MacAppUpdates />
                 <HostRefusalNotice />
                 <ConnectivityNotice />
-                <AIProvider>
+                {!isSwitchingAccount && <AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>
                         <EdgeSwipeProvider>
@@ -180,7 +189,7 @@ export default function AppContent(): React.ReactElement | null {
                         </EdgeSwipeProvider>
                         {!isNarrow && pathname !== '/' && <AppFooter />}
                     </ConversationProvider>
-                </AIProvider>
+                </AIProvider>}
             </ToastProvider>
         </LayoutProvider>
     )

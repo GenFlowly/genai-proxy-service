@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { connectorAddressTitle } from '../../src/main/jobDialogs';
 import { FakeOpenAi, toolResultIn } from '../fake-vendor/openai';
@@ -22,7 +22,7 @@ import { engineRows, hasWebBuild, pageReady, pastFirstRun, UNREACHABLE_API, WEB_
 const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string; arguments: unknown }[]; headers: Record<string, string>[]; close(): Promise<void> }> };
 
 const KEY = `sk-e2e-${'t'.repeat(24)}`;
-const HEADERS = { Authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'Content-Type': 'application/json' };
+const HEADERS = { Authorization: `Bearer ${hostToken('local')}`, 'Content-Type': 'application/json' };
 const REMOTE_KEY = `remote-${'r'.repeat(24)}`;
 const SAID = 'hello from this Mac';
 
