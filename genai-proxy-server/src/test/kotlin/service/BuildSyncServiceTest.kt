@@ -191,6 +191,17 @@ class BuildSyncServiceTest {
             "agentId":${agentId?.let { "\"$it\"" } ?: "null"},"lastReadAt":${lastReadAt?.let { "\"$it\"" } ?: "null"},${spaceField(space)}
             "createdAt":"${at(0)}","updatedAt":"$updatedAt"}"""
 
+    /** What another device's rename of [id] stores. */
+    private suspend fun renamed(id: String, title: String, space: Space, projectId: String? = null) = assertTrue(
+        conversations.upsertSyncedConversation(
+            cid,
+            ConversationRepository.SyncedConversation(
+                id, title, projectId, lastReadAt = null, agentId = null, client = "REACT_APP",
+                createdAt = at(0), updatedAt = Instant.now().toString(), space = space,
+            ),
+        )
+    )
+
     private fun spaceField(space: String?) = space?.let { "\"space\":\"$it\"," } ?: ""
 
     private fun message(id: String, conversationId: String, parent: String?, role: String = "user", text: String = "Hello $id", createdAt: String = at(10)) =
@@ -570,8 +581,8 @@ class BuildSyncServiceTest {
         assertEquals("C", row(c1)!!["title"]?.s())
         assertEquals(p1, row(c1)!![PROJECT_ID_KEY]?.s())
 
-        // The server's own edit moves the clock to now: an older Mac edit loses, a newer one wins.
-        conversations.updateConversationTitle(c1, cid, "Server")
+        // Another device's edit moves the clock to now: an older Mac edit loses, a newer one wins.
+        renamed(c1, "Server", Space.BUILD, projectId = p1)
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, older", at(30)))))
         assertEquals("Server", row(c1)!!["title"]?.s())
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, newer", Instant.now().plusSeconds(60).toString()))))
@@ -1019,7 +1030,7 @@ class BuildSyncServiceTest {
     @Test
     fun `a chat row's title, pin and project are last-writer-wins against the web's own edits`() = runBlocking {
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac", at(10), space = "chat")), "pins" to listOf(pin(c1, at(10), at(10), space = "chat"))))
-        conversations.updateConversationTitle(c1, cid, "Web")
+        renamed(c1, "Web", Space.CHAT)
         conversations.unpinConversation(c1, cid)
         service.push(cid, body("conversations" to listOf(conversation(c1, "Mac, older", at(30), space = "chat")), "pins" to listOf(pin(c1, at(30), at(30), space = "chat"))))
         assertEquals("Web", row(c1)!!["title"]?.s())
@@ -1056,8 +1067,8 @@ class BuildSyncServiceTest {
         val prompt = engineMessage(c1, "user", m2)
         val reply = engineMessage(c1, "assistant", prompt.messageId)
         engineTurn(c1, prompt, reply)
-        // The web renames c2 and starts c3; c2 and c3 end up changed in the same instant.
-        conversations.updateConversationTitle(c2, cid, "Two, renamed")
+        // Another device renames c2 and the web starts c3; c2 and c3 end up changed in the same instant.
+        renamed(c2, "Two, renamed", Space.CHAT)
         val c3 = Conversation(customerId = cid, client = "REACT_APP")
         conversations.createConversation(c3)
         engineTurn(c3.conversationId, engineMessage(c3.conversationId, "user", null, "Hello"))

@@ -804,7 +804,7 @@ class MemoryExtractionService(
                 try {
                     memoryService.deleteMemory(
                         customerId, target.memoryId, inThisProject,
-                        cause = cause(MemoryChangeType.REMOVED_FROM_PROJECT, op, source, runId),
+                        cause = cause(MemoryChangeType.REMOVED_FROM_PROJECT, op, source, runId), seen = target,
                     )
                     true
                 } catch (e: MemoryNotFoundException) {

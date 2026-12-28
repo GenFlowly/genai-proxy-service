@@ -131,9 +131,9 @@ class NotesService(
             try {
                 val title = createNoteTitle(customerId, request.data.note_value)
                 if (!title.isNullOrBlank()) {
-                    notesRepository.updateNoteTitle(customerId, request.data.note_key, title)
-                    logger.info("Generated title for note ${request.data.note_key} (${title.length} chars)")
-                    effectiveTitle = title
+                    // Null once the note is deleted: nothing of it may be embedded then.
+                    effectiveTitle = notesRepository.updateNoteTitle(customerId, request.data.note_key, title) ?: return null
+                    logger.info("Note ${request.data.note_key} is titled (${effectiveTitle.length} chars)")
                 }
             } catch (e: Exception) {
                 logger.error("Error generating note title for ${request.data.note_key}", e)
