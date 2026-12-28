@@ -360,6 +360,25 @@ class DeletedConversationContractTest {
     }
 
     @Test
+    fun `vectors an admin waived stay waived when the deletion starts again`() = runBlocking<Unit> {
+        val at = Instant.parse("2026-12-28T10:00:00Z")
+        for ((item, waives) in listOf("gone" to true, "there" to false)) {
+            val job = PurgeJob(PurgeJobType.CONVERSATION, ada, item, at)
+            assertTrue(jobs.createOrRestart(job, at))
+            jobs.addWarning(job, "unreachable")
+            jobs.recordStep(job, "files")
+            if (waives) assertTrue(jobs.waiveVectors(job.jobKey, "unreachable", "CU-admin", "The vector DB is gone", at))
+            jobs.complete(job, at)
+            assertTrue(jobs.createOrRestart(job, at.plusSeconds(60)))
+            val again = jobs.get(PurgeJobType.CONVERSATION, ada, item)!!
+            assertEquals(waives, again.vectorsWaived, item)
+            assertEquals(emptySet(), again.steps, "what the finished deletion did is done again")
+            val row = ddb.getItem { it.tableName(PURGE_JOBS_TABLE).key(mapOf("jobKey" to s(job.jobKey))) }.item()
+            assertEquals(if (waives) "CU-admin" to "The vector DB is gone" else null to null, row["vectorsWaivedBy"]?.s() to row["vectorsWaivedReason"]?.s())
+        }
+    }
+
+    @Test
     fun `a deleted conversation keeps no coding record`() = runBlocking<Unit> {
         conversation("build", Space.BUILD)
         fun job(id: String, conversationId: String) = JsonObject(
