@@ -60,7 +60,13 @@ extension Error {
     /// The same of any change, also one on the list, whose last try fails in the words of its error.
     var mayBeDone: Bool {
         guard let error = self as? APIError else { return true }
-        return isAnswerLost || RepeatRule.outcome(status: error.status, code: error.code) == .unknown
+        return isAnswerLost || error.followsUnknown || RepeatRule.outcome(status: error.status, code: error.code) == .unknown
+    }
+
+    /// The server's own word that it didn't make the change, and won't. That there were too many calls is none.
+    var isRefusal: Bool {
+        guard !mayBeDone, let error = self as? APIError else { return false }
+        return error.status != 429 && RepeatRule.outcome(status: error.status, code: error.code) == .said
     }
 
     /// The draft isn't at the revision the change named.

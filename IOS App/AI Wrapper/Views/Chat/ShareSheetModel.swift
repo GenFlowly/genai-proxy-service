@@ -9,6 +9,7 @@ final class ShareSheetModel: ObservableObject {
     enum Phase { case loading, failed, loaded }
 
     let item: SharedItem
+    private let isOwner: Bool
     @Published var mode: VisibilityMode = .privateMode
     @Published var selectedUsers: [SearchUserResponse] = []
     @Published private(set) var phase = Phase.loading
@@ -18,7 +19,10 @@ final class ShareSheetModel: ObservableObject {
     var isOpen = false
     private var initialUsers: [SearchUserResponse] = []
 
-    init(item: SharedItem) { self.item = item }
+    init(item: SharedItem, isOwner: Bool) {
+        self.item = item
+        self.isOwner = isOwner
+    }
 
     func load(auth: AuthStore) async {
         guard phase != .loaded else { return }
@@ -39,20 +43,19 @@ final class ShareSheetModel: ObservableObject {
 
     /// The people of the sheet are the item's from now on: an older change of anyone's access, also one that still waits to
     /// be sent, gives way. A person whose access is changed again meanwhile is left to that change. Access is taken away
-    /// before any is given, and what fails doesn't keep the rest from being done. `onSaved` hears that all of it was, and
-    /// whether somebody has access now.
+    /// before any is given, and what fails doesn't keep the rest from being done; only everyone's comes before that, and
+    /// when it isn't given, nobody loses theirs. `onSaved` hears that all of it was, and whether somebody has access now.
+    ///
+    /// The list doesn't show a grant that is on its way. So whom this app gave access loses it too, and so does everyone by
+    /// the owner's save that isn't for everyone. Nobody else's save asks for that.
     func save(auth: AuthStore, toasts: ToastCenter, onClose: () -> Void, onSaved: (Bool) -> Void) async {
         guard phase == .loaded else { return }
         let given: [SearchUserResponse]
         switch mode {
         case .privateMode: given = []
-        case .publicMode: given = [SearchUserResponse(customerId: PublicShare.customerId, name: nil, username: "Public", picture: nil, role: "VIEW")]
+        case .publicMode: given = [PublicShare.user]
         case .specific: given = selectedUsers
         }
-        let removed = initialUsers.filter { initial in !given.contains { $0.customerId == initial.customerId } }
-        let steps = removed.map { Step(user: $0, isRemoval: true) } + given.filter { user in
-            !initialUsers.contains { $0.customerId == user.customerId && $0.roleOrView == user.roleOrView }
-        }.map { Step(user: $0, isRemoval: false) }
         let session = auth.session
         isSaving = true
         defer { isSaving = false }
@@ -67,25 +70,33 @@ final class ShareSheetModel: ObservableObject {
             toasts.showToast(L("conversation.openFailure.noToken"))
             return
         }
-        let access = { [item] (user: SearchUserResponse) in ChangeOrder.Thing.access(item, customerId: user.customerId) }
-        let change = APIClient.transport.changes.begin([.sharing(item)] + (given + removed).map(access))
-        var failures: [Failure] = []
-        for step in steps where change.isNewest(of: access(step.user)) {
-            let wasOnline = APIClient.transport.isOnline()
-            do {
-                if step.isRemoval {
-                    try await SharingService.unshare(token: token, item: item, customerId: step.user.customerId)
-                } else {
-                    try await SharingService.share(token: token, item: item, customerId: step.user.customerId, role: step.user.roleOrView)
-                }
-            } catch where error.isReplaced {
-            } catch {
-                failures.append(Failure(step: step, error: error, mayBeDone: error.mayBeDone && !APIClient.neverLeft(wasOnline: wasOnline)))
+        let changes = APIClient.transport.changes
+        let author = changes.author
+        let steps = steps(to: given, changes)
+        let change = changes.begin([.sharing(item)] + steps.map { access($0).thing })
+        var failures: [SharingFailure] = []
+        for step in steps {
+            let access = access(step)
+            guard change.isNewest(of: access.thing), step.isRemoval || session == auth.session else { continue }
+            if step.isRemoval, let everyone = failures.first(where: { !$0.isRemoval && $0.user.customerId == PublicShare.customerId }) {
+                failures.append(SharingFailure(user: step.user, isRemoval: true, error: everyone.error, mayBeDone: !step.isListed))
+                continue
             }
+            if step.isRemoval, !isOwner, step.user.customerId == PublicShare.customerId {
+                failures.append(SharingFailure(user: step.user, isRemoval: true, error: OwnersOnly(), mayBeDone: false))
+                continue
+            }
+            do {
+                guard var failure = try await SharingService.setAccess(access, of: step.user, by: author, token: token) else { continue }
+                // An editor may take away only the access they gave: this grant of theirs gave none, and never will.
+                if !isOwner, !step.isListed, failure.error.isRefusal, !changes.mayUndo(access) { continue }
+                if !step.isListed { failure.mayBeDone = true }
+                failures.append(failure)
+            } catch {}
         }
         guard session == auth.session else { return }
         if !failures.isEmpty {
-            toasts.showToast(Self.text(failures), duration: 8)
+            toasts.showToast(SharingFailure.text(failures), duration: 8)
         } else if change.isNewest(of: .sharing(item)) {
             onSaved(!given.isEmpty)
         }
@@ -95,38 +106,27 @@ final class ShareSheetModel: ObservableObject {
     private struct Step {
         let user: SearchUserResponse
         let isRemoval: Bool
+        /// Whether the list of people shows them. Nobody knows whether the others have access.
+        var isListed = true
     }
 
-    private struct Failure {
-        let step: Step
-        let error: Error
-        let mayBeDone: Bool
-
-        var name: String {
-            step.user.customerId == PublicShare.customerId ? L("common.shareFailure.everyone") : "@\(step.user.username)"
-        }
-
-        /// The server's, when it has one for a person to read.
-        var reason: String {
-            if mayBeDone { return "" }
-            if let refusal = ModerationRefusal(error: error) { return refusal.shareMessage }
-            guard let body = (error as? APIError)?.body, let message = ServerMessage(body: body), message.code != nil else { return "" }
-            return serverMessageText(message)
-        }
+    private func access(_ step: Step) -> Access {
+        Access(item: item, customerId: step.user.customerId, role: step.isRemoval ? nil : step.user.roleOrView)
     }
 
-    /// Whose access the save didn't change, those who can still open the item first, and each reason after those it is for. A
-    /// change whose answer was lost may have been made.
-    private static func text(_ failures: [Failure]) -> String {
-        let sentences = [(true, false, "canStillOpen"), (true, true, "mayStillOpen"), (false, false, "notSaved"), (false, true, "mayNotBeSaved")]
-        var reasons: [String] = []
-        for failure in failures where !reasons.contains(failure.reason) { reasons.append(failure.reason) }
-        return reasons.flatMap { reason in
-            sentences.map { isRemoval, mayBeDone, key in
-                let names = failures.filter { $0.reason == reason && $0.step.isRemoval == isRemoval && $0.mayBeDone == mayBeDone }.map(\.name)
-                return names.isEmpty ? "" : L("common.shareFailure.\(key)", ["names": names.joined(separator: ", ")])
-            } + [reason]
-        }.filter { !$0.isEmpty }.joined(separator: " ")
+    private func steps(to given: [SearchUserResponse], _ changes: ChangeOrder) -> [Step] {
+        let isGiven = { (user: SearchUserResponse) in given.contains { $0.customerId == user.customerId } }
+        var unlisted = changes.granted[item] ?? [:]
+        unlisted[PublicShare.customerId] = isOwner ? PublicShare.user : nil
+        initialUsers.forEach { unlisted[$0.customerId] = nil }
+        let removals = initialUsers.filter { !isGiven($0) }.map { Step(user: $0, isRemoval: true) }
+            + unlisted.values.filter { !isGiven($0) }.sorted { $0.username < $1.username }.map { Step(user: $0, isRemoval: true, isListed: false) }
+        // A person who has the role already may be about to lose it to an older change that is on its way. What somebody else
+        // took away, who used this app before, stays taken.
+        let grants = given.map { Step(user: $0, isRemoval: false) }.filter { step in
+            !initialUsers.contains { $0.customerId == step.user.customerId && $0.roleOrView == step.user.roleOrView } || changes.mayUndo(access(step))
+        }
+        return isGiven(PublicShare.user) ? grants + removals : removals + grants
     }
 
     func block(_ user: SearchUserResponse, auth: AuthStore, toasts: ToastCenter) async {

@@ -278,7 +278,7 @@ struct InstructionDetailView: View {
         }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
-                ShareModal(target: .instruction(currentId), onClose: {
+                ShareModal(target: .instruction(currentId), isOwner: role == "OWNER", onClose: {
                     showShare = false
                     Task { await loadPeople() }
                 })

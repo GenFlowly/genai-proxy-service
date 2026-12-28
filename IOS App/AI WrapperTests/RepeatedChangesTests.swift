@@ -10,7 +10,9 @@ final class StubServer: URLProtocol {
     }
 
     nonisolated(unsafe) static var answer: (URLRequest) -> Answer = { _ in .status(404) }
+    /// While set, calls wait for `release`: those of `heldMethod`, or all of them.
     nonisolated(unsafe) static var isHolding = false
+    nonisolated(unsafe) static var heldMethod: String?
     nonisolated(unsafe) private static var requests: [String] = []
     nonisolated(unsafe) private static var held: [StubServer] = []
     private static let lock = NSLock()
@@ -22,6 +24,7 @@ final class StubServer: URLProtocol {
     static func start(_ answer: @escaping (URLRequest) -> Answer) {
         lock.withLock { requests = []; held = [] }
         isHolding = false
+        heldMethod = nil
         Self.answer = answer
     }
 
@@ -37,7 +40,7 @@ final class StubServer: URLProtocol {
 
     override func startLoading() {
         Self.lock.withLock { Self.requests.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
-        if Self.isHolding { Self.lock.withLock { Self.held.append(self) } } else { respond() }
+        if Self.isHolding, Self.heldMethod.map({ $0 == request.httpMethod }) ?? true { Self.lock.withLock { Self.held.append(self) } } else { respond() }
     }
 
     private func respond() {
@@ -60,16 +63,16 @@ private let tries = APIClient.defaultRetries + 1
 /// Runs `body` with every request answered by `answer`, and the network there or not, one entry for each time it is asked.
 @MainActor
 func onServer<T>(
-    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true],
+    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true], calls: AccessCalls? = nil,
     wait: @escaping @MainActor (TimeInterval) async -> Void = { _ in }, _ body: () async throws -> T
 ) async rethrows -> T {
     StubServer.start(answer)
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [StubServer.self]
     var online = online
-    let transport = APIClient.Transport(session: URLSession(configuration: configuration), wait: wait) {
+    let transport = APIClient.Transport(session: URLSession(configuration: configuration), wait: wait, isOnline: {
         online.count > 1 ? online.removeFirst() : online[0]
-    }
+    }, changes: ChangeOrder(calls: calls, author: APIClient.transport.changes.author))
     return try await APIClient.$transport.withValue(transport) { try await body() }
 }
 
@@ -239,6 +242,19 @@ struct RepeatedChangesTests {
         #expect(found == Self.named)
         #expect(naming == Self.namingWhatTheyChange)
         #expect(Set(found.filter { ["share", "block"].contains($0.value) }.keys).isSubset(of: naming), "an older one would undo a newer one")
+    }
+
+    /// Only the last try's answer is a refusal, and an earlier one may have been done.
+    @Test func aRefusalAfterATryWithoutAnAnswerIsNoWordOnTheChange() async {
+        let refused = StubServer.Answer.status(403, #"{"code":"BLOCKED","error":"No"}"#)
+        for (first, isUnknown) in [(StubServer.Answer.status(502), true), (.lost(.networkConnectionLost), true), (.status(503, busyBody), false)] {
+            await onServer({ _ in StubServer.asked.count == 1 ? first : refused }) {
+                let error = await failure { try await ConversationHistoryService.pinConversation(token: "t", conversationId: "c") }
+                #expect(StubServer.asked.count == 2)
+                #expect(error?.mayBeDone == isUnknown)
+                #expect(error?.isRefusal == !isUnknown)
+            }
+        }
     }
 
     @Test func aChangeOnTheListIsSentAgainAndFailsInPlainWords() async {

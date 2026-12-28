@@ -308,7 +308,7 @@ struct PartDetailView: View {
         .task(id: auth.isAuthenticated) { await open() }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
-                ShareModal(target: .part(currentId), onClose: {
+                ShareModal(target: .part(currentId), isOwner: isOwner, onClose: {
                     showShare = false
                     Task { await reload() }
                 })
@@ -530,20 +530,20 @@ struct PartDetailView: View {
         defer { publishing = false }
         do {
             let session = auth.session
-            guard let answer = await auth.ask({ token in
-                if publish {
-                    try await PartService.share(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
-                } else {
-                    try await PartService.unshare(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
-                }
-            }) else { return }
-            try answer.get()
+            let access = Access(item: .part(currentId), customerId: PublicShare.customerId, role: publish ? "VIEW" : nil)
+            guard let answer = await auth.ask({ try await SharingService.setAccess(access, of: PublicShare.user, token: $0) }) else { return }
+            if let failure = try answer.get() {
+                guard failure.mayBeDone else { throw failure.error }
+                toasts.showToast(SharingFailure.text([failure]))
+                await reload()
+                return
+            }
             toasts.showToast(L(publish ? "instructionsPage.part.published" : "instructionsPage.part.unpublished", ["name": name]))
             await reload()
             if let part, session == auth.session { auth.updatePart(part) }
         } catch where error.isReplaced {
         } catch {
-            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? error.changeFailure(L("instructionsPage.partPage.publishFailed")))
+            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? L("instructionsPage.partPage.publishFailed"))
         }
     }
 

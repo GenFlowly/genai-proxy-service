@@ -10,7 +10,9 @@ final class AuthStore: ObservableObject {
 
     let auth0: Auth0Service
 
-    @Published var customerId: String? = CacheStore.shared.readString(StorageSuffix.customerIdGlobal)
+    @Published var customerId: String? = CacheStore.shared.readString(StorageSuffix.customerIdGlobal) {
+        didSet { APIClient.transport.changes.signedIn(as: customerId) }
+    }
     @Published var aiVendorAPIKeyStatusList: [AIVendorAPIKeyStatus] = []
     @Published var vectorDBConfigStatusList: [VectorDBConfigStatus] = []
     @Published var aiConfigPreferences: AIConfigPreferences?
@@ -94,6 +96,7 @@ final class AuthStore: ObservableObject {
         if CommandLine.arguments.contains("--debug-break-refresh-token") { auth0.debugBreakRefreshToken() }
         #endif
         isAuth0Authenticated = debugAuthed || auth0.hasSession
+        APIClient.transport.changes.signedIn(as: customerId)
         if let customerId {
             loadCaches(customerId: customerId)
         }
@@ -176,7 +179,7 @@ final class AuthStore: ObservableObject {
         aiDataConsentRequired = false
         aiDataConsentAt = nil
         PaygoStore.shared.setCustomer(nil)
-        APIClient.transport.changes.forgetOwners()
+        APIClient.transport.changes.leave()
         // Tokens (Keychain)
         auth0.clearSession()
         isAuth0Authenticated = false

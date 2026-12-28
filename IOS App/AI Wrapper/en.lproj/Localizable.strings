@@ -2010,6 +2010,8 @@
 "common.shareFailure.notSaved" = "Access not saved: {{names}}.";
 "common.shareFailure.mayNotBeSaved" = "Access may not be saved: {{names}}.";
 "common.shareFailure.everyone" = "everyone";
+"common.shareFailure.ownersOnly" = "Only the owner can change that.";
+"common.shareFailure.partGone" = "This part doesn't exist any more, or you can't see it.";
 "common.shareModal.rulesNote" = "By sharing you agree to the <rules>content rules</rules>.";
 "moderation.postRefusedByFilter" = "This can't be posted because it contains language that breaks our content rules.";
 

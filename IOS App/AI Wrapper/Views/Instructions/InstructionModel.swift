@@ -75,6 +75,7 @@ enum InstructionLabels {
 /// The customer id a share with everyone goes to: the public instructions, the Library.
 enum PublicShare {
     static let customerId = "PUBLIC"
+    static let user = SearchUserResponse(customerId: customerId, name: nil, username: "Public", picture: nil, role: "VIEW")
 }
 
 // MARK: - Parts (partInfo.ts)

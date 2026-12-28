@@ -14,16 +14,37 @@ final class ChangeOrder {
         case block(String)
     }
 
-    private var newest: [Thing: Int] = [:]
+    /// Who makes a change: an account, until it signs out.
+    struct Author {
+        fileprivate var account: String?
+        fileprivate var stay = 0
+    }
+
+    private let calls: AccessCalls
+    /// Who is signed in.
+    private(set) var author: Author
+    /// Whom this app gave access to an item, by their customer id, until it is taken away again. The list of an item's
+    /// people doesn't show them while their grant is on its way.
+    var granted: [SharedItem: [String: SearchUserResponse]] = [:]
+    private var newest: [Thing: (number: Int, stay: Int)] = [:]
     private var last = 0
     /// The customer ids that the server told of the owners of items, by the item's stand-in.
     private var owners: [String: String] = [:]
 
-    func begin(_ things: [Thing]) -> Change {
-        last += 1
-        things.forEach { newest[$0] = last }
-        return Change(things: things, number: last, order: self)
+    init(calls: AccessCalls? = nil, author: Author = Author()) {
+        self.calls = calls ?? AccessCalls()
+        self.author = author
     }
+
+    func begin(_ things: [Thing], access: Access? = nil) -> Change {
+        let author = Self.goesOnFor ?? author
+        last += 1
+        things.forEach { newest[$0] = (last, author.stay) }
+        return Change(things: things, access: access, number: last, author: author, order: self)
+    }
+
+    /// Whose save it is that begins these changes. It goes on after they have signed out.
+    @TaskLocal static var goesOnFor: Author?
 
     /// Blocks or unblocks the person that `id` names: a customer id, or the stand-in of an item of theirs, who is then also
     /// known by their customer id once the server has told it.
@@ -31,32 +52,76 @@ final class ChangeOrder {
         begin([.block(id)] + (owners[id].map { [.block($0)] } ?? []))
     }
 
-    func learnOwner(_ customerId: String, of item: SharedItem) { owners[item.standInId] = customerId }
-    func forgetOwners() { owners = [:] }
+    /// Whether an older change of the account that is signed in may still undo what `access` sets.
+    func mayUndo(_ access: Access) -> Bool { calls.mayUndo(access, by: author.account) }
 
-    /// A save of who has access decides over every older change of one person's.
-    fileprivate func isNewest(_ number: Int, of thing: Thing) -> Bool {
-        if case .access(let item, _) = thing, newest[.sharing(item), default: 0] > number { return false }
-        return newest[thing] == number
+    func signedIn(as account: String?) { author.account = account }
+
+    func learnOwner(_ customerId: String, of item: SharedItem) { owners[item.standInId] = customerId }
+
+    /// The person signs out. Nothing is given for them any more. What they take away still is, without a wait.
+    func leave() {
+        author.stay += 1
+        owners = [:]
+        granted = [:]
+        calls.wake()
     }
+
+    /// A save of who has access decides over every older change of one person's, but not over what somebody else began
+    /// who used this app before.
+    fileprivate func isNewest(_ change: Change, of thing: Thing) -> Bool {
+        if change.access?.role != nil, change.author.stay != author.stay { return false }
+        if case .access(let item, _) = thing, let save = newest[.sharing(item)], save.stay == change.author.stay, save.number > change.number { return false }
+        return newest[thing]?.number == change.number
+    }
+
+    fileprivate func olderEnd(than access: Access, by author: Author) async {
+        await calls.olderEnd(than: access, by: author.account) { author.stay == self.author.stay }
+    }
+
+    fileprivate func note(_ access: Access, by author: Author) -> AccessCalls.Call { calls.goesOut(access, by: author.account) }
+    fileprivate func end(_ call: AccessCalls.Call, isDone: Bool) { calls.end(call, isDone: isDone) }
+    fileprivate func mayUndo(_ access: Access, of author: Author) -> Bool { calls.mayUndo(access, by: author.account) }
 }
 
 struct Change {
     fileprivate let things: [ChangeOrder.Thing]
+    fileprivate let access: Access?
     fileprivate let number: Int
+    fileprivate let author: ChangeOrder.Author
     fileprivate let order: ChangeOrder
 
     /// False from the moment a newer change of any of its things begins.
     var isNewest: Bool { things.allSatisfy(isNewest(of:)) }
-    func isNewest(of thing: ChangeOrder.Thing) -> Bool { order.isNewest(number, of: thing) }
+    func isNewest(of thing: ChangeOrder.Thing) -> Bool { order.isNewest(self, of: thing) }
 
-    /// Begins a change of `thing`, for a call of the API that makes it.
-    @MainActor static func of(_ thing: ChangeOrder.Thing) -> Change { APIClient.transport.changes.begin([thing]) }
+    /// Waits for the older calls for the same access, and notes the one that goes out now.
+    @MainActor func goesOut() async throws -> AccessCalls.Call? {
+        if isNewest, let access { await order.olderEnd(than: access, by: author) }
+        guard isNewest else { throw ChangeReplaced() }
+        return access.map { order.note($0, by: author) }
+    }
+
+    @MainActor func end(_ call: AccessCalls.Call?, isDone: Bool) {
+        if let call { order.end(call, isDone: isDone) }
+    }
+
+    /// The server has made it. Whether that is the last word on the thing is another question.
+    @MainActor func isMade() throws {
+        guard isNewest else { throw ChangeReplaced() }
+        if let access, order.mayUndo(access, of: author) { throw MayBeUndone() }
+    }
+
+    /// Begins a change of a person's access, for the call of the API that makes it.
+    @MainActor static func ofAccess(_ item: SharedItem, _ customerId: String, role: String?) -> Change {
+        let access = Access(item: item, customerId: customerId, role: role)
+        return APIClient.transport.changes.begin([access.thing], access: access)
+    }
     @MainActor static func ofBlock(_ id: String) -> Change { APIClient.transport.changes.beginBlock(id) }
 }
 
-/// A change that wasn't sent, or sent again, because a newer one of the same thing has begun: that one decides, and says
-/// how it went.
+/// A change that isn't the last word on its thing, whether it was sent or not, because a newer one has begun: that one
+/// decides, and says how it went.
 struct ChangeReplaced: LocalizedError {
     var errorDescription: String? { L("common.changeReplaced") }
 }

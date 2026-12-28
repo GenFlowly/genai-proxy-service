@@ -21,8 +21,8 @@ struct ShareModal: View {
     private static let contentRulesURL = AppConfig.webAppURL.appendingPathComponent("content-rules")
     private static var searchFont: UIFont { DSFont.uiArial(15.2) }
 
-    init(target: SharedItem, onClose: @escaping () -> Void) {
-        self.init(model: ShareSheetModel(item: target), onClose: onClose)
+    init(target: SharedItem, isOwner: Bool, onClose: @escaping () -> Void) {
+        self.init(model: ShareSheetModel(item: target, isOwner: isOwner), onClose: onClose)
     }
 
     init(model: @autoclosure @escaping () -> ShareSheetModel, onClose: @escaping () -> Void) {

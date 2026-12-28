@@ -123,11 +123,14 @@ extension RepeatedChangesTests {
         @MainActor private final class Sheet {
             let model: ShareSheetModel
             var closed = 0, saved = 0
-            init(_ item: SharedItem) { model = ShareSheetModel(item: item); model.isOpen = true }
+            init(_ item: SharedItem, isOwner: Bool = true) {
+                model = ShareSheetModel(item: item, isOwner: isOwner)
+                model.isOpen = true
+            }
         }
 
-        private func opened(_ item: SharedItem = item) async -> Sheet {
-            let sheet = Sheet(item)
+        private func opened(_ item: SharedItem = item, isOwner: Bool = true) async -> Sheet {
+            let sheet = Sheet(item, isOwner: isOwner)
             await sheet.model.load(auth: chat.auth)
             return sheet
         }
@@ -156,7 +159,7 @@ extension RepeatedChangesTests {
 
         @Test(arguments: [SharedItem.conversation("c"), .instruction("i"), .part("p")])
         func aGrantThatWaitsDoesNotBringBackAPersonWhoWasRemovedSince(item: SharedItem) async {
-            let server = AccessServer(failures: ["share ada EDIT": [.done]])
+            let server = AccessServer(failures: ["share ada EDIT": [.notDone(.status(500))]])
             let first = Sheet(item)
             var second: Sheet?
             await overtaken(on: server) {
@@ -168,34 +171,397 @@ extension RepeatedChangesTests {
                 #expect(first.model.isSaving)
                 first.model.isOpen = false
                 let sheet = await opened(item)
-                #expect(sheet.model.selectedUsers.map(\.customerId) == ["ada"])
-                sheet.model.selectedUsers = []
-                sheet.model.mode = .privateMode
+                #expect(sheet.model.mode == .privateMode)
                 await save(sheet)
                 second = sheet
             }
             #expect(server.access.isEmpty)
-            #expect(server.calls == ["share ada EDIT", "unshare ada"])
+            #expect(server.calls == ["unshare PUBLIC", "share ada EDIT", "unshare PUBLIC", "unshare ada"])
             #expect(told == [Self.updated], "the older one ends without a word")
             #expect(first.closed == 0, "its sheet is gone, and the one that is open isn't its own")
             #expect(second?.closed == 1)
         }
 
-        /// The sheet that was opened since showed nobody, so that nobody is what was saved.
-        @Test func theLastSaveDecidesAlsoOverPeopleItDidNotShow() async {
-            let server = AccessServer(failures: ["share ada EDIT": [.notDone(.status(502))]])
-            await overtaken(on: server) {
-                let sheet = await opened()
-                sheet.model.mode = .specific
-                sheet.model.selectedUsers = [person("ada", "EDIT")]
-                await save(sheet)
-            } by: {
-                let sheet = await opened()
-                #expect(sheet.model.mode == .privateMode)
-                await save(sheet)
+        private static let everyone = PublicShare.customerId
+        private static let items = [SharedItem.conversation("c"), .instruction("i"), .part("p")]
+
+        /// Gives `person` access from a sheet that is closed while the call is on its way, runs `then` with the sheet that
+        /// opened after it, and lets the first call arrive.
+        private func closedWhileSaving(
+            _ item: SharedItem = item, to whom: String, isOwner: Bool = true, then: (_ second: Sheet, _ saving: () -> Task<Void, Never>) async -> Void
+        ) async -> (first: Sheet, second: Sheet) {
+            let first = await opened(item, isOwner: isOwner)
+            first.model.mode = whom == Self.everyone ? .publicMode : .specific
+            if whom != Self.everyone { first.model.add(person(whom)) }
+            StubServer.heldMethod = "POST"
+            StubServer.isHolding = true
+            let older = Task { await save(first) }
+            await settle { StubServer.asked.last?.hasPrefix("POST") == true }
+            StubServer.isHolding = false
+            first.model.isOpen = false
+            let second = await opened(item, isOwner: isOwner)
+            #expect(second.model.mode == .privateMode, "the list doesn't show what is on its way")
+            await then(second) { Task { await save(second) } }
+            StubServer.release()
+            await older.value
+            return (first, second)
+        }
+
+        /// Time enough for a call that doesn't wait.
+        private func pass() async { try? await Task.sleep(for: .milliseconds(60)) }
+
+        /// The server reads the whole chat before it gives the access: a removal that overtakes that takes nothing away.
+        @Test(arguments: items, [everyone, "ada"])
+        func whatIsSavedAsPrivateIsPrivateAlsoWhenAGrantWasOnItsWay(item: SharedItem, whom: String) async {
+            let server = AccessServer()
+            await onServer(server.answer) {
+                var newer: Task<Void, Never>?
+                let (first, second) = await closedWhileSaving(item, to: whom) { _, saving in
+                    newer = saving()
+                    await pass()
+                    #expect(!server.calls.contains("unshare \(whom)"))
+                }
+                await newer?.value
+                #expect(first.saved == 0 && first.closed == 0)
+                #expect(second.saved == 1 && second.closed == 1)
             }
             #expect(server.access.isEmpty)
+            #expect(server.calls.contains("share \(whom) VIEW"))
             #expect(told == [Self.updated])
+        }
+
+        /// An editor gave a person access, and may take that away. Everyone's isn't theirs to take.
+        @Test(arguments: items) func anEditorsGrantOnItsWayIsTakenAwayToo(item: SharedItem) async {
+            let server = AccessServer()
+            await onServer(server.answer) {
+                var newer: Task<Void, Never>?
+                _ = await closedWhileSaving(item, to: "ada", isOwner: false) { _, saving in
+                    newer = saving()
+                    await pass()
+                }
+                await newer?.value
+            }
+            #expect(server.access.isEmpty)
+            #expect(server.calls == ["share ada VIEW", "unshare ada"])
+            #expect(told == [Self.updated])
+        }
+
+        /// The server refuses to take away an access that it never gave.
+        @Test func anEditorHearsNothingOfAGrantThatGaveNone() async {
+            let forbidden = StubServer.Answer.status(403, #"{"code":"CONVERSATION_UNSHARE_FORBIDDEN","error":"No"}"#)
+            let failures: [String: [AccessServer.Failure]] = ["share ada VIEW": [.notDone(Self.blocked)], "unshare ada": [.notDone(forbidden)]]
+            for (calls, busy, says) in [(AccessCalls(), nil, Self.updated), (AccessCalls(), StubServer.Answer.status(502), "May still be able to open it: @ada.")] {
+                var failures = failures
+                if let busy { failures["share ada VIEW"]?.insert(.notDone(busy), at: 0) }
+                let server = AccessServer(failures: failures)
+                await onServer(server.answer, calls: calls) {
+                    let sheet = await opened(isOwner: false)
+                    sheet.model.mode = .specific
+                    sheet.model.add(person("ada"))
+                    await save(sheet)
+                    await save(await opened(isOwner: false))
+                }
+                #expect(chat.toasts.toasts.last?.message == says)
+                #expect(server.calls.last == "unshare ada")
+            }
+        }
+
+        @Test func aRemovalDoesNotWaitForeverAndSaysWhoMayStillGetIn() async {
+            let server = AccessServer()
+            await onServer(server.answer, calls: AccessCalls(longestWait: .milliseconds(150))) {
+                _ = await closedWhileSaving(to: Self.everyone) { second, saving in
+                    await saving().value
+                    #expect(server.calls == ["unshare PUBLIC"])
+                    #expect(told == ["May still be able to open it: everyone."])
+                    #expect(second.saved == 0 && second.closed == 1)
+                }
+            }
+        }
+
+        /// A gateway gave up on the grant. Its server may still be at work.
+        @Test func aGrantWithoutAnAnswerMayStillCome() async {
+            for (calls, says) in [(AccessCalls(), "May still be able to open it: @ada."), (AccessCalls(timeAtWork: .zero), Self.updated)] {
+                let server = AccessServer(failures: ["share ada VIEW": [.done]])
+                let pause = Pause()
+                await onServer(server.answer, calls: calls, wait: { _ in await pause.wait() }) {
+                    let first = await opened()
+                    first.model.mode = .specific
+                    first.model.add(person("ada"))
+                    let older = Task { await save(first) }
+                    await settle { pause.isOn }
+                    let second = await opened()
+                    second.model.mode = .privateMode
+                    await save(second)
+                    pause.end()
+                    await older.value
+                }
+                #expect(server.access.isEmpty)
+                #expect(chat.toasts.toasts.last?.message == says)
+            }
+        }
+
+        /// The owner's word, whatever the list says; an editor's would be refused.
+        @Test(arguments: [true, false]) func onlyTheOwnersSaveTakesEveryonesAccessAwayUnasked(isOwner: Bool) async {
+            let server = AccessServer(access: ["ben": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened(isOwner: isOwner)
+                sheet.model.add(person("ada"))
+                await save(sheet)
+                #expect(server.calls == (isOwner ? ["unshare PUBLIC"] : []) + ["share ada VIEW"])
+                sheet.model.mode = .publicMode
+            }
+            #expect(told == [Self.updated])
+        }
+
+        private func set(_ whom: String, role: String?, on item: SharedItem = .part("p")) async -> Result<SharingFailure?, Error> {
+            let access = Access(item: item, customerId: whom, role: role)
+            do { return .success(try await SharingService.setAccess(access, of: person(whom), token: "t")) } catch { return .failure(error) }
+        }
+
+        private func isReplaced(_ result: Result<SharingFailure?, Error>?) -> Bool {
+            if case .failure(let error) = result { return error.isReplaced }
+            return false
+        }
+
+        /// Publish and Unpublish, each on its way when the sheet of the same part is saved, or when the other one is pressed.
+        @Test(arguments: [true, false], [true, false]) func aPublishOnItsWayIsWaitedFor(publishes: Bool, bySheet: Bool) async {
+            let server = AccessServer(access: publishes ? [:] : ["PUBLIC": "VIEW"])
+            await onServer(server.answer) {
+                StubServer.isHolding = true
+                let older = Task { await set(Self.everyone, role: publishes ? "VIEW" : nil) }
+                await settle { StubServer.asked("/share") == 1 }
+                StubServer.isHolding = false
+                let newer = Task {
+                    if bySheet { await save(await opened(.part("p"))) } else { _ = await set(Self.everyone, role: publishes ? nil : "VIEW") }
+                }
+                await pass()
+                #expect(server.calls.isEmpty)
+                StubServer.release()
+                #expect(isReplaced(await older.value), "the newer one says how it went")
+                await newer.value
+            }
+            #expect(server.access == (publishes ? [:] : ["PUBLIC": "VIEW"]))
+        }
+
+        /// The list still shows who is just being removed.
+        @Test func whoeverIsKeptIsKeptAlsoWhenTheirRemovalWasOnItsWay() async {
+            let server = AccessServer(access: ["ada": "VIEW"])
+            await onServer(server.answer) {
+                let first = await opened()
+                first.model.mode = .privateMode
+                StubServer.isHolding = true
+                let older = Task { await save(first) }
+                await settle { StubServer.asked("/share") == 1 }
+                StubServer.isHolding = false
+                let newer = Task { await save(await opened()) }
+                await pass()
+                StubServer.release()
+                await older.value
+                await newer.value
+            }
+            #expect(server.access == ["ada": "VIEW"])
+            #expect(told == [Self.updated])
+        }
+
+        /// Everyone's access takes the place of the people's own.
+        @Test func nobodyLosesTheirAccessToOneForEveryoneThatIsNotGiven() async {
+            for (failures, access, says) in [
+                (["share PUBLIC VIEW": [AccessServer.Failure.notDone(Self.filtered)]], ["ben": "EDIT"],
+                 "Can still open it: @ben. Access not saved: everyone. Can't share this. It contains language that breaks our content rules, so it stays private."),
+                ([:], ["PUBLIC": "VIEW"], Self.updated),
+            ] {
+                let server = AccessServer(access: ["ben": "EDIT"], failures: failures)
+                await onServer(server.answer) {
+                    let sheet = await opened()
+                    sheet.model.mode = .publicMode
+                    await save(sheet)
+                }
+                #expect(server.access == access)
+                #expect(server.calls.first == "share PUBLIC VIEW")
+                #expect(chat.toasts.toasts.last?.message == says)
+            }
+        }
+
+        /// Nobody can take back what is given for somebody who has signed out. What they took away stays taken, also when
+        /// the next person of this phone saves the same item.
+        @Test func afterASignOutNothingIsGivenAndTheRestIsStillTakenAway() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ben": "VIEW", "cleo": "VIEW"], failures: ["share ada VIEW": [.notDone(.status(500))]])
+            await onServer(server.answer) {
+                let sheet = await opened()
+                sheet.model.selectedUsers = [person("ada")]
+                StubServer.isHolding = true
+                let saving = Task { await save(sheet) }
+                await settle { StubServer.asked("/share") == 1 }
+                chat.auth.logout()
+                chat.signIn(as: "second")
+                StubServer.isHolding = false
+                let next = await opened(isOwner: false)
+                #expect(next.model.selectedUsers.map(\.customerId).contains("ben"), "the list still shows them")
+                next.model.add(person("dan"))
+                await save(next)
+                StubServer.release()
+                await saving.value
+            }
+            #expect(server.access == ["dan": "VIEW"])
+            #expect(told == [Self.updated])
+        }
+
+        /// Everyone's access is the owner's to take away: for anybody else it isn't asked, and the sheet says who can.
+        @Test(arguments: items) func anEditorIsToldThatEveryonesAccessIsTheOwnersToTakeAway(item: SharedItem) async {
+            let server = AccessServer(access: ["PUBLIC": "VIEW", "ben": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened(item, isOwner: false)
+                sheet.model.mode = .specific
+                sheet.model.add(person("ada"))
+                await save(sheet)
+                #expect(sheet.saved == 0 && sheet.closed == 1)
+            }
+            #expect(server.calls == ["share ada VIEW"])
+            #expect(told == ["Can still open it: everyone. Only the owner can change that."])
+        }
+
+        /// They tried it, and were refused.
+        @Test func anEditorsOwnTryForEveryoneIsNotSaidToHaveWorked() async {
+            let forbidden = StubServer.Answer.status(403, #"{"code":"CONVERSATION_SHARE_FORBIDDEN","error":"No"}"#)
+            let server = AccessServer(failures: ["share PUBLIC VIEW": [.notDone(forbidden)]])
+            await onServer(server.answer) {
+                let sheet = await opened(isOwner: false)
+                sheet.model.mode = .publicMode
+                await save(sheet)
+                await save(await opened(isOwner: false))
+            }
+            #expect(server.calls == ["share PUBLIC VIEW"])
+            #expect(chat.toasts.toasts.last?.message == Self.updated)
+        }
+
+        /// The server names the part by its id.
+        @Test func aPartThatIsGoneIsSaidToBeGone() async {
+            let gone = StubServer.Answer.status(404, #"{"code":"PART_NOT_FOUND","params":{"name":"p"},"error":"No"}"#)
+            let server = AccessServer(access: ["ada": "VIEW"], failures: ["unshare PUBLIC": [.notDone(gone)], "unshare ada": [.notDone(gone)]])
+            await onServer(server.answer) {
+                let sheet = await opened(.part("p"))
+                sheet.model.mode = .privateMode
+                await save(sheet)
+            }
+            #expect(told == ["This part doesn't exist any more, or you can't see it."])
+        }
+
+        /// A grant that is held up on its way, and what `then` does after its person has signed out.
+        private func signedOutWhileGranting(_ then: (AccessServer) async -> Void) async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer()
+            await onServer(server.answer) {
+                StubServer.heldMethod = "POST"
+                StubServer.isHolding = true
+                let older = Task { await set("ada", role: "VIEW", on: Self.item) }
+                await settle { StubServer.asked("/share") == 1 }
+                chat.auth.logout()
+                await then(server)
+                StubServer.release()
+                #expect(isReplaced(await older.value))
+            }
+        }
+
+        /// The next person doesn't wait for the last one's calls, and hears nothing of them. The same one does, back again.
+        @Test func onlyTheAccountThatMadeAnOlderCallWaitsForIt() async {
+            await signedOutWhileGranting { server in
+                chat.signIn(as: "second")
+                let next = await set("ada", role: nil, on: Self.item)
+                #expect(server.calls == ["unshare ada"])
+                if case .success(nil) = next {} else { Issue.record("\(next)") }
+
+                chat.auth.logout()
+                chat.signIn()
+                let back = Task { await set("ada", role: nil, on: Self.item) }
+                await pass()
+                #expect(server.calls.count == 1)
+                StubServer.release()
+                _ = await back.value
+                #expect(server.calls == ["unshare ada", "share ada VIEW", "unshare ada"])
+                #expect(server.access.isEmpty)
+            }
+        }
+
+        /// What was being taken away goes out right then.
+        @Test func aWaitEndsWhenItsPersonSignsOut() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer()
+            await onServer(server.answer) {
+                var newer: Task<Void, Never>?
+                _ = await closedWhileSaving(to: Self.everyone) { _, saving in
+                    newer = saving()
+                    await pass()
+                    #expect(server.calls.isEmpty)
+                    chat.auth.logout()
+                    await newer?.value
+                    #expect(server.calls == ["unshare PUBLIC"])
+                }
+            }
+            #expect(told.isEmpty)
+        }
+
+        /// A removal that goes on after its person has signed out is still theirs, not the next one's.
+        @Test func theNextPersonsSaveGivesNothingBackThatTheLastOneIsTakingAway() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ben": "VIEW", "cleo": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened(isOwner: false)
+                sheet.model.mode = .privateMode
+                StubServer.heldMethod = "DELETE"
+                StubServer.isHolding = true
+                let saving = Task { await save(sheet) }
+                await settle { StubServer.asked("/share") == 1 }
+                chat.auth.logout()
+                chat.signIn(as: "second")
+                let next = await opened(isOwner: false)
+                StubServer.release()
+                StubServer.isHolding = true
+                await settle { StubServer.asked("/share") == 2 }
+                next.model.add(person("dan"))
+                await save(next)
+                #expect(server.calls == ["unshare ben", "share dan VIEW"])
+                StubServer.release()
+                await saving.value
+            }
+            #expect(server.access == ["dan": "VIEW"])
+            #expect(told == [Self.updated])
+        }
+
+        @Test func aGrantThatWaitsIsNotSentAgainAfterASignOut() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(failures: ["share ada VIEW": [.notDone(.status(502))]])
+            var older: Result<SharingFailure?, Error>?
+            await overtaken(on: server) {
+                older = await set("ada", role: "VIEW")
+            } by: {
+                chat.auth.logout()
+            }
+            #expect(server.calls == ["share ada VIEW"])
+            #expect(isReplaced(older))
+        }
+
+        /// Whom the last person gave access is no business of the next one's.
+        @Test func theNextPersonsSaveTakesNothingAwayThatItDoesNotKnowOf() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer()
+            await onServer(server.answer) {
+                _ = await set("ada", role: "VIEW", on: Self.item)
+                chat.auth.logout()
+                chat.signIn(as: "second")
+                let sheet = Sheet(Self.item, isOwner: false)
+                await onlyList([]) { await sheet.model.load(auth: chat.auth) }
+                await save(sheet)
+            }
+            #expect(server.access == ["ada": "VIEW"])
+        }
+
+        /// Runs `body` with a server whose list of people is `people`.
+        private func onlyList(_ people: [String], _ body: () async -> Void) async {
+            let answer = StubServer.answer
+            StubServer.answer = AccessServer(access: Dictionary(uniqueKeysWithValues: people.map { ($0, "VIEW") })).answer
+            await body()
+            StubServer.answer = answer
         }
 
         @Test func aPublishThatWaitsGivesWayToASaveOfTheSheet() async {
@@ -208,6 +574,7 @@ extension RepeatedChangesTests {
             }
             #expect(older?.isReplaced == true)
             #expect(server.access.isEmpty)
+            #expect(told == ["May still be able to open it: everyone."])
         }
 
         /// Also before its turn has come.
@@ -386,7 +753,7 @@ extension RepeatedChangesTests {
                 sheet.model.mode = .privateMode
                 await save(sheet)
             }
-            #expect(told == ["Can still open it: @ben."])
+            #expect(told == ["Can still open it: @ben. May still be able to open it: everyone."], "whatever the list said of everyone")
         }
 
         @Test func publicAccessThatStaysIsNamedToo() async {
@@ -422,7 +789,7 @@ extension RepeatedChangesTests {
         }
 
         @Test func theSheetKnowsWhetherItIsOnTheScreen() async throws {
-            let model = ShareSheetModel(item: Self.item)
+            let model = ShareSheetModel(item: Self.item, isOwner: true)
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)
             defer { window.isHidden = true }

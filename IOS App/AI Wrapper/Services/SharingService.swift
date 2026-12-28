@@ -10,7 +10,31 @@ enum SharingService {
         }
     }
 
-    static func share(token: String, item: SharedItem, customerId: String, role: String) async throws {
+    /// Gives `user` access to an item with a role, or takes it away, for `author`. The failure when it wasn't done, or when an
+    /// older change may still undo it. Throws only when a newer change decides.
+    static func setAccess(_ access: Access, of user: SearchUserResponse, by author: ChangeOrder.Author? = nil, token: String) async throws -> SharingFailure? {
+        let changes = APIClient.transport.changes
+        let wasOnline = APIClient.transport.isOnline()
+        do {
+            try await ChangeOrder.$goesOnFor.withValue(author ?? changes.author) {
+                if let role = access.role {
+                    changes.granted[access.item, default: [:]][user.customerId] = user
+                    try await share(token: token, item: access.item, customerId: user.customerId, role: role)
+                } else {
+                    try await unshare(token: token, item: access.item, customerId: user.customerId)
+                    changes.granted[access.item]?[user.customerId] = nil
+                }
+            }
+            return nil
+        } catch where error.isReplaced {
+            throw error
+        } catch {
+            let mayBeDone = error.mayBeDone && !(error is URLError && APIClient.neverLeft(wasOnline: wasOnline))
+            return SharingFailure(user: user, isRemoval: access.role == nil, error: error, mayBeDone: mayBeDone)
+        }
+    }
+
+    private static func share(token: String, item: SharedItem, customerId: String, role: String) async throws {
         switch item {
         case .conversation(let id): try await ConversationService.shareConversation(token: token, conversationId: id, targetCustomerId: customerId, role: role)
         case .instruction(let id): try await InstructionService.shareInstruction(token: token, instructionId: id, targetCustomerId: customerId, role: role)
@@ -18,7 +42,7 @@ enum SharingService {
         }
     }
 
-    static func unshare(token: String, item: SharedItem, customerId: String) async throws {
+    private static func unshare(token: String, item: SharedItem, customerId: String) async throws {
         switch item {
         case .conversation(let id): try await ConversationService.unshareConversation(token: token, conversationId: id, targetCustomerId: customerId)
         case .instruction(let id): try await InstructionService.unshareInstruction(token: token, instructionId: id, targetCustomerId: customerId)

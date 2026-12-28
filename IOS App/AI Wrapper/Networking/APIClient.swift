@@ -17,6 +17,8 @@ struct APIError: Error, LocalizedError {
     let message: String
     /// The error response's body, for callers that read a machine-readable code from it.
     var body: Data? = nil
+    /// An earlier try of the same change ended without a word on it: this answer is about the last one only.
+    var followsUnknown = false
 
     var errorDescription: String? { message }
     /// The server message code that the body names.
@@ -68,7 +70,7 @@ enum APIClient {
     }()
 
     /// `safeToRepeat` names a change's entry on the list of those that may be sent again after any failure. Nothing is sent
-    /// over a newer change of what `change` names: a `ChangeReplaced`.
+    /// over a newer change of what `change` names: a `ChangeReplaced`. One of somebody's access waits for the older ones.
     static func request(
         _ url: URL,
         method: HttpMethod = .get,
@@ -93,8 +95,9 @@ enum APIClient {
 
         let mayRepeat = method == .get || safeToRepeat != nil
         var attempt = 0
+        var followsUnknown = false
         while true {
-            if let change, !change.isNewest { throw ChangeReplaced() }
+            let call = try await change?.goesOut()
             let wasOnline = transport.isOnline()
             do {
                 let (data, response) = try await session.data(for: request)
@@ -102,26 +105,37 @@ enum APIClient {
                     throw APIError(status: -1, message: "Invalid response")
                 }
                 if (200..<300).contains(http.statusCode) {
+                    change?.end(call, isDone: true)
+                    try change?.isMade()
                     return (data, http)
                 }
                 let refusal = ServerMessage(body: data)
                 let outcome = RepeatRule.outcome(status: http.statusCode, code: refusal?.code)
+                // A gateway's answer says nothing of the server behind it, which is done once it answers a 500 itself.
+                change?.end(call, isDone: outcome != .unknown || http.statusCode == 500)
                 if !mayRepeat, outcome == .unknown { throw answerLost(status: http.statusCode) }
                 // A FREE cap or no provider for the plan: a retry within seconds can't change it.
                 if mayRepeat || outcome == .nothingDone, retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(refusal) {
                     try await transport.wait(pow(2, Double(attempt)))
                     attempt += 1
+                    followsUnknown = followsUnknown || outcome == .unknown
                     continue
                 }
-                throw failure(status: http.statusCode, body: data)
-            } catch let error as APIError {
+                var failed = failure(status: http.statusCode, body: data)
+                failed.followsUnknown = followsUnknown
+                throw failed
+            } catch let error where error is APIError || error.isReplaced || error is MayBeUndone {
                 throw error
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
+                change?.end(call, isDone: false)
                 throw CancellationError()
             } catch {
-                guard mayRepeat || neverLeft(wasOnline: wasOnline) else { throw answerLost() }
+                let left = !neverLeft(wasOnline: wasOnline)
+                change?.end(call, isDone: !left)
+                followsUnknown = followsUnknown || left
+                guard mayRepeat || !left else { throw answerLost() }
                 if attempt < retries {
                     try await transport.wait(pow(2, Double(attempt)))
                     attempt += 1
