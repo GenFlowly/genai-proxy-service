@@ -1167,10 +1167,11 @@ final class ConversationStore: ObservableObject {
                 block.isLoading = false
                 block.status = .draft
             }
-            // The end of a session wipes the device, what the person wrote included.
+            // The end of a session wipes the device, what the person wrote included. A question that is asked again is in the
+            // chat, and somebody who signed out knows it.
             auth.endSession(signIn)
-            if !auth.isAuth0Authenticated {
-                toasts?.showToast(L("toasts.auth.sessionExpiredMessageLost"), duration: 8)
+            if auth.expiredSession == signIn, !auth.isAuth0Authenticated {
+                toasts?.showToast(L(regenerateMessageId == nil ? "toasts.auth.sessionExpiredMessageLost" : "toasts.auth.sessionExpiredNotRegenerated"), duration: 8)
             }
         } catch {
             // Per-vendor failures are handled inside runStream; this only fires for errors

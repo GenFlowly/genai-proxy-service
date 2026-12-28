@@ -81,6 +81,46 @@ struct SessionEndTests {
         #expect(chat.store.blocks.allSatisfy { $0.prompt.isEmpty })
     }
 
+    /// The question is in the chat, on the server.
+    @Test(arguments: [true, false]) func aResponseThatIsRegeneratedAsTheSessionEndsLosesNoMessage(byToken: Bool) async throws {
+        let (chat, _) = signedIn()
+        await chat.store.loadConversation("a")
+        if byToken { chat.session.failures = [Self.revoked] }
+        chat.store.streamTurn = { _, _, _, _ in throw Auth0Service.AuthError.loginRequired }
+        await chat.store.generateResponsesStream(blockId: try #require(chat.store.lastResponseBlockId), vendorToRegenerate: .openai)
+        #expect(chat.toasts.toasts.map(\.message) == ["Session expired. The response wasn't regenerated. Log in to try again."])
+        #expect(!chat.auth.isAuth0Authenticated)
+    }
+
+    /// The first message of a chat that never got there is only on this device.
+    @Test func aQuestionTheServerNeverGotIsLostAlsoWhenItIsSentAgain() async throws {
+        let (chat, _) = signedIn()
+        chat.store.resetConversation()
+        chat.store.streamTurn = { _, _, _, _ in throw TestSession.offline }
+        await send(in: chat).value
+        let block = try #require(chat.store.lastResponseBlockId)
+        chat.store.streamTurn = { _, _, _, _ in throw Auth0Service.AuthError.loginRequired }
+        await chat.store.generateResponsesStream(blockId: block, vendorToRegenerate: .openai)
+        #expect(chat.toasts.toasts.map(\.message) == [Self.endedText])
+    }
+
+    /// Asking for its token still, or sent already.
+    @Test(arguments: [true, false]) func somebodyWhoSignsOutIsNotToldThatTheSessionExpired(byToken: Bool) async {
+        let (chat, wipes) = signedIn()
+        await chat.store.loadConversation("a")
+        var refuse: CheckedContinuation<Void, Error>?
+        chat.store.streamTurn = { _, _, _, _ in try await withCheckedThrowingContinuation { refuse = $0 } }
+        chat.session.isHolding = byToken
+        let sending = send(in: chat)
+        await settle { byToken ? chat.session.refreshes == 1 : refuse != nil }
+        chat.auth.logout()
+        chat.session.release()
+        refuse?.resume(throwing: Auth0Service.AuthError.loginRequired)
+        await sending.value
+        #expect(chat.toasts.toasts.isEmpty)
+        #expect(wipes.count == 1)
+    }
+
     @Test func aMessageOfTheLastSessionRefusedLateLeavesTheNextOne() async {
         let (chat, wipes) = signedIn()
         await chat.store.loadConversation("a")

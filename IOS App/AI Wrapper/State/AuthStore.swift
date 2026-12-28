@@ -141,9 +141,14 @@ final class AuthStore: ObservableObject {
         }
     }
 
+    /// The last session that the server ended. Not one that the person signed out of.
+    private(set) var expiredSession: Int?
+
     /// Signs out when `session`, which the server refused, is still the one that is there.
     func endSession(_ session: Int) {
-        if session == self.session { logout() }
+        guard session == self.session else { return }
+        logout()
+        expiredSession = session
     }
 
     func logout() {
@@ -182,10 +187,14 @@ final class AuthStore: ObservableObject {
     /// Mirrors getAccessTokenSilently with logout-on-login_required. A refresh that ends after its session is no word on
     /// the one that is there now, and a guest has none to end.
     func getAccessTokenSilently() async throws -> String {
+        let session = session
         do {
             return try await auth0.getAccessTokenSilently()
         } catch Auth0Service.AuthError.loginRequired {
-            if !auth0.hasSession, isAuth0Authenticated || customerId != nil { logout() }
+            if !auth0.hasSession, isAuth0Authenticated || customerId != nil {
+                logout()
+                expiredSession = session
+            }
             throw Auth0Service.AuthError.loginRequired
         }
     }
