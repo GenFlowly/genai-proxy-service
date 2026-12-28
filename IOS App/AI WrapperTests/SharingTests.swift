@@ -71,7 +71,7 @@ private nonisolated final class AccessServer: @unchecked Sendable {
     }
 }
 
-private nonisolated extension URLRequest {
+nonisolated extension URLRequest {
     /// A URLProtocol gets the body as a stream.
     var sentBody: Data {
         guard let stream = httpBodyStream else { return httpBody ?? Data() }

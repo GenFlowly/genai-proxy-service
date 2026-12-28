@@ -408,6 +408,12 @@ enum InstructionService {
         try await APIClient.requestJSON(Endpoints.createInstructionDraft, method: .post, token: token, body: request, as: CreatedDraftResponse.self)
     }
 
+    /// The one of `listed` that a `createInstructionDraft` of `sent` made without an answer: a draft alone, it holds the same and
+    /// isn't one of `before`.
+    static func created(_ sent: InstructionSnapshot, in listed: [InstructionResponse], before: Set<String>) -> InstructionResponse? {
+        listed.first { $0.version == 0 && !before.contains($0.id) && sent.name.isSame(as: $0.name) && $0.content == sent.blocks }
+    }
+
     /// The System and public instructions offered as starting points, with their blocks.
     static func templates(token: String) async throws -> [InstructionResponse] {
         try await APIClient.requestJSON(Endpoints.instructionTemplates, token: token, as: GetCustomerInstructionListResponse.self).instructions
@@ -463,6 +469,14 @@ enum PartService {
     /// A new part as its creator's draft alone (version 0) until its first commit makes v1.
     static func createDraft(token: String, request: CreatePartDraftRequest = CreatePartDraftRequest()) async throws -> CreatedDraftResponse {
         try await APIClient.requestJSON(Endpoints.createPartDraft, method: .post, token: token, body: request, as: CreatedDraftResponse.self)
+    }
+
+    /// The person's own part that a create of `sent` made without an answer: it holds the same and isn't one of `before`; `draft`
+    /// for one that is a draft alone. Nil when there is none among their newest.
+    static func findCreated(token: String, sent: PartSnapshot, before: Set<String>, draft: Bool) async throws -> PartResponse? {
+        try await list(token: token, scope: .mine).parts.first { part in
+            (part.version == 0) == draft && !before.contains(part.id) && sent.name.isSame(as: part.name) && sent.text.isSame(as: part.text)
+        }
     }
 
     /// The latest version of each part in one list, newest first.
@@ -544,20 +558,81 @@ enum VersioningService {
         try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("draft"), method: .put, token: token, body: request, safeToRepeat: .draftSave, as: DraftState<Snapshot>.self)
     }
 
-    static func discardDraft(token: String, type: String, id: String, rev: Int?) async throws {
-        var components = URLComponents(url: itemURL(type, id).appendingPathComponent("draft"), resolvingAgainstBaseURL: false)!
-        if let rev { components.queryItems = [URLQueryItem(name: "rev", value: String(rev))] }
-        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+    /// The draft, read because a change of it lost its answer: asked for a second time only, as the person waits.
+    private static func held<Snapshot: Codable>(token: String, type: String, id: String, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        let (data, _) = try await APIClient.request(itemURL(type, id).appendingPathComponent("draft"), token: token, retries: 1)
+        return try JSONDecoder().decode(DraftState<Snapshot>.self, from: data)
     }
 
-    /// Makes your draft at `rev` the next version, what chats and the apps run.
+    /// `send`, a change of the draft, or what it did when its answer was lost, as `found` reads it from the server.
+    private static func readBack<Answer>(_ send: () async throws -> Answer, found: () async throws -> Answer?) async throws -> Answer {
+        do {
+            return try await send()
+        } catch where error.isAnswerLost {
+            if let done = try? await found() { return done }
+            throw error
+        }
+    }
+
+    /// Removes your draft at `rev`; what is there without it. A draft that is gone already is what was asked for: a call whose
+    /// answer never came removed it, or another window.
+    static func discardDraft<Snapshot: Codable>(token: String, type: String, id: String, rev: Int, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
+        var components = URLComponents(url: itemURL(type, id).appendingPathComponent("draft"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "rev", value: String(rev))]
+        do {
+            return try await APIClient.requestJSON(components.url!, method: .delete, token: token, as: DraftState<Snapshot>.self)
+        } catch where error.isAnswerLost || error.isDraftChanged {
+            do {
+                let state = try await held(token: token, type: type, id: id, as: Snapshot.self)
+                if state.draft == nil { return state }
+            } catch let missing as APIError where missing.status == 404 {
+                // An item that was only its draft went with it.
+                return DraftState(publishedVersion: 0)
+            } catch {}
+            throw error
+        }
+    }
+
+    /// Makes your draft at `rev` the next version, what chats and the apps run. A commit takes the draft away: gone, it was done.
     static func commit(token: String, type: String, id: String, request: CommitDraftRequest) async throws -> CommitDraftResponse {
-        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("commit"), method: .post, token: token, body: request, as: CommitDraftResponse.self)
+        try await readBack {
+            try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("commit"), method: .post, token: token, body: request, as: CommitDraftResponse.self)
+        } found: {
+            let state = try await held(token: token, type: type, id: id, as: AnySnapshot.self)
+            return state.draft == nil ? CommitDraftResponse(version: state.publishedVersion) : nil
+        }
+    }
+
+    /// Commits `snapshot` over version `base` of a part; the new version's number.
+    static func commitPart(token: String, partId: String, base: Int, snapshot: PartSnapshot) async throws -> Int {
+        let saved: DraftState<PartSnapshot>
+        do {
+            saved = try await saveDraft(token: token, type: "parts", id: partId, request: SaveDraftRequest(baseVersion: base, rev: nil, snapshot: snapshot))
+        } catch where error.isDraftChanged {
+            // The draft in the way is this one when an earlier try lost its answer.
+            let held = try await draft(token: token, type: "parts", id: partId, as: PartSnapshot.self)
+            guard held.draft != nil, held.snapshot == snapshot else { throw error }
+            saved = held
+        }
+        return try await commit(token: token, type: "parts", id: partId, request: CommitDraftRequest(rev: saved.draft?.rev ?? 0, message: nil)).version
     }
 
     /// Puts `version` into your draft, replacing the one at `rev`.
     static func restore<Snapshot: Codable>(token: String, type: String, id: String, request: RestoreVersionRequest, as: Snapshot.Type) async throws -> DraftState<Snapshot> {
-        try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("restore"), method: .post, token: token, body: request, as: DraftState<Snapshot>.self)
+        try await readBack {
+            try await APIClient.requestJSON(itemURL(type, id).appendingPathComponent("restore"), method: .post, token: token, body: request, as: DraftState<Snapshot>.self)
+        } found: {
+            let state = try await held(token: token, type: type, id: id, as: Snapshot.self)
+            guard let draft = state.draft, draft.restoredFrom == request.version, draft.rev != request.rev else { return nil }
+            return state
+        }
+    }
+}
+
+private extension String {
+    /// The server keeps a name or a text of nothing but spaces as none.
+    func isSame(as kept: String) -> Bool {
+        self == kept || (kept.isEmpty && trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }
 

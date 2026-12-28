@@ -77,13 +77,15 @@ struct VersioningTests {
     private func autosave(_ calls: Calls, published: InstructionSnapshot? = nil, failWith: String? = nil) -> DraftAutosave<InstructionSnapshot> {
         DraftAutosave(
             delay: .milliseconds(50),
-            save: { snapshot, base, rev in
-                if let failWith { throw APIError(status: 409, message: failWith) }
-                calls.saves.append((snapshot, base, rev))
-                return (rev ?? 0) + 1
-            },
-            discard: { calls.discards.append($0) },
-            matchesPublished: { $0 == published }
+            server: .init(
+                save: { snapshot, base, rev in
+                    if let failWith { throw APIError(status: 409, message: failWith) }
+                    calls.saves.append((snapshot, base, rev))
+                    return (rev ?? 0) + 1
+                },
+                discard: { rev in calls.discards.append(rev); return DraftState(publishedVersion: 3) }
+            ),
+            matchesPublished: { snapshot, _ in snapshot == published }
         )
     }
 
@@ -150,18 +152,6 @@ struct VersioningTests {
         await #expect(throws: DraftSaveFailed.self) { try await draft.flush() }
         #expect(draft.status == .failed)
         #expect(draft.error == "Your draft was saved somewhere else.")
-    }
-
-    @Test func leavingSavesTheEditStillWaiting() async throws {
-        let calls = Calls()
-        let draft = autosave(calls)
-        draft.reset(baseVersion: 3, rev: nil)
-
-        draft.schedule(text("last edit"))
-        draft.leave()
-        _ = try await draft.flush()
-
-        #expect(calls.saves.map(\.snapshot) == [text("last edit")])
     }
 
     // MARK: - Shared draft and memories

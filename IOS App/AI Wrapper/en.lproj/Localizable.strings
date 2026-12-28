@@ -1862,6 +1862,9 @@
 "versionDraft.keepDraft" = "Keep my draft";
 "versionDraft.nothingToCommit" = "Nothing to commit: your draft is the same as v{{version}}.";
 "versionDraft.commitFailed" = "Couldn't commit your draft. Try again.";
+"versionDraft.discardedForOther" = "What you typed here is discarded. This is your draft as it was saved somewhere else.";
+"versionDraft.notSaved" = "This isn't saved yet. What you typed is still here.";
+"versionDraft.tryAgain" = "Try again";
 "versionHistory.title" = "History";
 "versionHistory.intro" = "Every committed version, newest first. Tick two to compare them, or restore one into your draft.";
 "versionHistory.message" = "Message";

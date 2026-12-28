@@ -137,11 +137,13 @@ struct EditAgentView: View {
                         .frame(minHeight: 36)
                         .accessibilityIdentifier("agent-editor-draft-status")
                 }
-                if model.draft.autosave.hasDraft {
+                if model.draft.canDiscard {
                     if confirmingDiscard {
                         VersionTextButton(label: L("versionDraft.discardYes"), id: "agent-draft-discard-confirm") {
                             Task {
-                                if await model.discardDraft() { confirmingDiscard = false }
+                                guard let discarded = await model.discardDraft() else { return }
+                                confirmingDiscard = false
+                                if discarded == .savedElsewhere { toasts.showToast(L("versionDraft.discardedForOther")) }
                             }
                         }
                         VersionTextButton(label: L("versionDraft.cancel")) { confirmingDiscard = false }

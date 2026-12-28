@@ -63,6 +63,9 @@ extension Error {
         return isAnswerLost || RepeatRule.outcome(status: error.status, code: error.code) == .unknown
     }
 
+    /// The draft isn't at the revision the change named.
+    var isDraftChanged: Bool { (self as? APIError)?.code == "VERSION_DRAFT_CHANGED" }
+
     /// What to say of a change that failed: `refused`, the screen's own words, only when it was not done.
     func changeFailure(_ refused: String) -> String { isAnswerLost ? localizedDescription : refused }
 }

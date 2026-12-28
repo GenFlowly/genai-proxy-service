@@ -465,9 +465,16 @@ struct PartDetailView: View {
     private func open() async {
         guard auth.isAuthenticated, !opened else { return }
         let auth = auth
+        let session = auth.session
+        draft.onLeftEmpty = { if session == auth.session { auth.removePart($0) } }
         if isNew {
+            var listedBefore: Set<String> = []
             draft.create = { snapshot in
-                try await auth.askOrThrow { try await PartService.createDraft(token: $0, request: CreatePartDraftRequest(name: snapshot.name, text: snapshot.text)) }.id
+                listedBefore = Set(auth.myParts.map(\.id))
+                return try await auth.askOrThrow { try await PartService.createDraft(token: $0, request: CreatePartDraftRequest(name: snapshot.name, text: snapshot.text)) }.id
+            }
+            draft.findCreated = { sent in
+                try await auth.askOrThrow { try await PartService.findCreated(token: $0, sent: sent, before: listedBefore, draft: true) }?.id
             }
             draft.start(published: Self.empty, getToken: auth.tokenSource())
             opened = true
@@ -557,7 +564,7 @@ struct PartDetailView: View {
     /// version adopted, any other following its latest.
     private func useIn(_ target: AppRouter.PartTarget) {
         guard let part else { return }
-        draft.leave()
+        draft.save()
         router.partToAdd = AppRouter.PartToAdd(target: target, part: part, library: part.visibility == .public && part.role != "OWNER")
         router.addingPartTo = nil
         switch target {

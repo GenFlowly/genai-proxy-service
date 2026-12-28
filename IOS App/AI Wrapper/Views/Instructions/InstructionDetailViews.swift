@@ -249,7 +249,7 @@ struct InstructionDetailView: View {
                 onNew: { model.newPart(named: $0) },
                 onBrowse: {
                     model.picker = nil
-                    model.draft.leave()
+                    model.draft.save()
                     router.addingPartTo = partTarget
                     router.navigate(.parts(.library))
                 },
@@ -365,14 +365,24 @@ struct InstructionDetailView: View {
         model.toast = { [toasts] in toasts.showToast($0) }
         let session = auth.session
         model.onPartCreated = { if session == auth.session { auth.updatePart($0) } }
+        model.listedParts = { Set(auth.myParts.map(\.id)) }
+        model.draft.onLeftEmpty = { if session == auth.session { auth.removeInstruction($0) } }
+        model.draft.isKept = { router.addingPartTo == .instruction($0) }
         if isNew {
             guard auth.isAuthenticated else { return }
+            var listedBefore: Set<String> = []
             model.draft.create = { snapshot in
-                try await auth.askOrThrow {
+                listedBefore = Set(auth.customerInstructions.map(\.id))
+                return try await auth.askOrThrow {
                     try await InstructionService.createInstructionDraft(token: $0, request: CreateInstructionDraftRequest(name: snapshot.name, blocks: snapshot.blocks))
                 }.id
             }
+            model.draft.findCreated = { sent in
+                let listed = try await auth.askOrThrow { try await InstructionService.getCustomerInstructions(token: $0) }.instructions
+                return InstructionService.created(sent, in: listed, before: listedBefore)?.id
+            }
             model.draft.onCreated = { [model] id in
+                guard session == auth.session else { return }
                 let snapshot = model.snapshot
                 auth.updateInstruction(InstructionResponse(
                     id: id, version: 0, name: snapshot.name, instruction: "", role: "OWNER", blocks: snapshot.blocks,
@@ -431,7 +441,7 @@ struct InstructionDetailView: View {
     /// The part's page, where its text changes.
     private var openPart: ((String) -> Void)? {
         { partId in
-            model.draft.leave()
+            model.draft.save()
             router.navigate(.partDetail(partId))
         }
     }
@@ -477,7 +487,7 @@ struct InstructionDetailView: View {
     // MARK: Loading and actions
 
     private func useInNewChat(_ instruction: InstructionResponse) {
-        model.draft.leave()
+        model.draft.save()
         ai.selectedInstructionId = instruction.id
         ai.systemPrompt = instruction.instruction
         conversation.resetConversation()

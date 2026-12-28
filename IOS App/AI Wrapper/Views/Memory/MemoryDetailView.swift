@@ -351,7 +351,7 @@ struct MemoryEditView: View {
     }
 
     private func back() {
-        draft.leave()
+        draft.save()
         router.navigate(.memoryDetail(memoryId))
     }
 }
