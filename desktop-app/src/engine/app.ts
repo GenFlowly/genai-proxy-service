@@ -19,7 +19,7 @@ import { ConnectorTarget, VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { AccountSession, EngineHost } from './hostServer';
-import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloud } from './partitions';
+import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloudOf } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
 import { AfterLoad, EngineItems, ItemSource, type ListedConnector } from './items';
@@ -106,7 +106,7 @@ export interface EngineApp {
   /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
   partitions: EnginePartitions;
   /** The partition's vendor keys the cloud has a copy of. */
-  vendorKeysInCloud(partition: string): Promise<VendorKeysInCloud | null>;
+  vendorKeysInCloud: VendorKeysInCloudOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */

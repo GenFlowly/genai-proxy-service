@@ -26,7 +26,7 @@ class StartingTest(unittest.TestCase):
 
         client = TestClient(api.create_app(b"token", version="1").app)
         with patch.object(durable_runtime, "is_ready", return_value=False):
-            for method, path, body in (("GET", "keys-in-cloud", None),
+            for method, path, body in (("GET", "keys-in-cloud", None), ("GET", "keys-in-cloud?ask=1", None),
                                        ("POST", "key-set", {"namespace": "llm", "vendor": "openai"})):
                 said = client.request(method, f"/engine/partitions/cust-1/{path}", json=body)
                 self.assertEqual((said.status_code, said.json()["code"]), (503, "ENGINE_STARTING"), path)
@@ -155,6 +155,11 @@ class PartitionTest(_Durable):
                              {"answered": False, "keys": [{"namespace": "llm", "vendor": "openai"}]}, "no account is in use, so none is asked for")
             self.assertEqual(c.get("/engine/partitions/cust-2/keys-in-cloud").json(), {"answered": False, "keys": []})
             self.assertEqual(c.get("/engine/partitions/bad%20id/keys-in-cloud").status_code, 400)
+            self.assertEqual(c.get("/engine/partitions/cust-1/keys-in-cloud?ask=1").json(),
+                             {"answered": False, "keys": [{"namespace": "llm", "vendor": "openai"}]})
+            quiet = c.post("/engine/partitions/cust-1/keys-quiet")
+            self.assertEqual((quiet.status_code, quiet.json()), (200, {"quiet": True}))
+            self.assertEqual(c.post("/engine/partitions/bad%20id/keys-quiet").status_code, 400)
 
     def test_an_attach_leaves_every_vendor_keys_row_where_its_key_is_until_the_app_moved_both(self):
         theirs = {"endpoint": "https://account.example", "webVendor": "Zilliz", "cloudUpdatedAt": "2026-12-20T00:00:00Z"}

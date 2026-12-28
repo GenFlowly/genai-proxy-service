@@ -42,7 +42,7 @@ describe('the vendor keys as "Sync this Mac" takes them (UA-666)', () => {
     return vault;
   }
 
-  const rows = (keys: VendorKeyName[] = [], answered: boolean | null = true) => ({ inCloud: jest.fn(async (): Promise<VendorKeysInCloud | null> => ({ keys, answered })), setHere: jest.fn(async () => undefined) });
+  const rows = (keys: VendorKeyName[] = [], answered: boolean | null = true) => ({ inCloud: jest.fn(async (): Promise<VendorKeysInCloud | null> => ({ keys, answered })), quiet: jest.fn(async () => undefined), setHere: jest.fn(async () => undefined) });
 
   it('offers every one by its vendor, a staged twin with it, flagging a vendor the account has', async () => {
     const keys = attachableVendorKeys(await vaultWith(), rows());
@@ -88,6 +88,18 @@ describe('the vendor keys as "Sync this Mac" takes them (UA-666)', () => {
     expect(await keys.copy('local', 'cus_1', 'llm/anthropic', 'an-local', undefined, true)).toBe(true);
     expect(seen).toEqual([['cus_1', { namespace: 'llm', vendor: 'anthropic' }, [`cus_1/openai${STAGED_KEY_SUFFIX}`]]]);
     expect(await vault.get('llm', 'cus_1/anthropic')).toBe('an-local');
+  });
+
+  it("the account keeps its key when none can be on its way and that takes too long, and another one that came meanwhile", async () => {
+    const vault = await vaultWith();
+    const said = rows();
+    const keys = attachableVendorKeys(vault, said);
+    said.quiet.mockRejectedValueOnce(new Error('busy'));
+    await expect(keys.copy('local', 'cus_1', 'llm/anthropic', 'an-local', 'an-account', true)).rejects.toThrow('busy');
+    expect([await vault.get('llm', 'cus_1/anthropic'), said.setHere.mock.calls.length]).toEqual(['an-account', 0]);
+    said.quiet.mockImplementationOnce(async () => { await vault.set('llm', 'cus_1/anthropic', 'an-typed-now'); return undefined; });
+    expect(await keys.copy('local', 'cus_1', 'llm/anthropic', 'an-local', 'an-account', true)).toBe(false);
+    expect([await vault.get('llm', 'cus_1/anthropic'), said.setHere.mock.calls.length]).toEqual(['an-typed-now', 0]);
   });
 
   it("is kept as the account's too, in the place of the one it was meant to replace and no other, and deleted as the one it was", async () => {

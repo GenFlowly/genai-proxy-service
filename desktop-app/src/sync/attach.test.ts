@@ -356,6 +356,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
           if (options.countsFail) throw new SyncError('ENGINE_STARTING');
           return ENGINE_COUNTS;
         }),
+        keysQuiet: jest.fn(async () => undefined),
         keySet: jest.fn(async () => undefined),
       };
       return { engine, calls };

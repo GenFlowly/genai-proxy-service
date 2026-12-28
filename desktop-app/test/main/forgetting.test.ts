@@ -165,7 +165,7 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toMatch(/sidecarSync\.onKeys\(\(posted\) => \{\s+void afterSidecarSync\(posted, kept, engine\.items,/);
     // The app's own sync and the sidecar's take the same along.
     expect(main.match(/^ {4}attachable,$/gm)).toHaveLength(2);
-    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault, \{\s+inCloud: async \(partition\) => \(engine \? engine\.vendorKeysInCloud\(partition\) : \{ keys: \[\], answered: true \}\),\s+setHere: async \(partition, key\) => engine\?\.partitions\.keySet\(partition, key\),\s+\}\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
+    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault, \{\s+inCloud: async \(partition\) => \(engine \? engine\.vendorKeysInCloud\(partition, true\) : \{ keys: \[\], answered: true \}\),\s+quiet: async \(partition\) => engine\?\.partitions\.keysQuiet\(partition\),\s+setHere: async \(partition, key\) => engine\?\.partitions\.keySet\(partition, key\),\s+\}\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
     expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),');
     // What a key is used by is read afresh, and never while a Sync is halfway.
     expect(main).toContain('if (engine) return engine.connectorsNow(partition);');

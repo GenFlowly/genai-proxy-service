@@ -259,15 +259,18 @@ class SqliteStorage:
         """This Mac's rows become the account's, in one transaction. A row the
         account already has under the same key is replaced by this Mac's. A
         vendor key's row stays: it goes with its key, which only the app can
-        move (hosts/mac/sync/keys.py set_here). The
+        move (hosts/mac/sync/keys.py set_here); the account's keys are asked for
+        from the start, so one deleted on the way comes down again. The
         blobs follow once the rows are the account's: a message's attachment
         keys and the files under them take the account's prefix, so the same
         key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py)."""
         from hosts.mac.sync.blobs import BlobMarks
+        from hosts.mac.sync.keys import META_SINCE
         from hosts.mac.sync.state import SyncState
 
         def attach(conn):
             out = {}
+            conn.execute("DELETE FROM engine_meta WHERE key = ?", (META_SINCE.format(partition=to_account),))
             for table in _account_tables(conn):
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"

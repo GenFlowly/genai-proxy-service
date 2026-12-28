@@ -69,11 +69,13 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     expect(await engine.attach('local', 'cus_1')).toEqual({ rows: 12 });
     await engine.remove('cus_1');
     expect(await engine.counts('local')).toEqual({ conversations: 3, agents: 1, jobs: 0, instructions: 2, parts: 4, connectors: 1 });
+    await engine.keysQuiet('cus_1');
     await engine.keySet('cus_1', { namespace: 'llm', vendor: 'openai' });
     expect(seen).toEqual([
       { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1' }, partition: null },
       { method: 'DELETE', path: '/engine/partitions/cus_1', body: null, partition: null },
       { method: 'GET', path: '/engine/partitions/local/counts', body: null, partition: null },
+      { method: 'POST', path: '/engine/partitions/cus_1/keys-quiet', body: null, partition: null },
       { method: 'POST', path: '/engine/partitions/cus_1/key-set', body: { namespace: 'llm', vendor: 'openai' }, partition: null },
     ]);
     expect(log.mock.calls.map(([event]) => event)).toEqual(['engine partition attached', 'engine partition removed']);
@@ -127,6 +129,8 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
       expect(await inCloud('cus_1')).toEqual({ keys, answered: told });
     }
     expect(seen.at(-1)).toMatchObject({ method: 'GET', path: '/engine/partitions/cus_1/keys-in-cloud' });
+    await inCloud('cus_1', true);
+    expect(seen.at(-1)).toMatchObject({ method: 'GET', path: '/engine/partitions/cus_1/keys-in-cloud?ask=1' });
     for (const reply of [{ status: 404, body: { detail: 'Not Found' } }, { status: 503, body: { code: 'ENGINE_STARTING' } }, { status: 200, body: { keys: 'none' } }]) {
       answer = () => reply;
       expect(await inCloud('cus_1')).toBeNull();

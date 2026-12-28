@@ -158,6 +158,7 @@ class Mac {
     const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, notice: () => undefined, log: () => undefined });
     const vendorKind = attachableVendorKeys(written, {
       inCloud: async (partition) => ({ keys: this.vendorInCloud(partition), answered: true }),
+      quiet: async () => undefined,
       setHere: async (partition) => this.write(() => {
         if (this.refuseRow) throw new SyncError('ENGINE_STARTING');
         const [its, theirs] = [this.vendorRows.get(L), this.vendorRows.get(partition)];

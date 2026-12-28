@@ -8,8 +8,9 @@ accepted, the `VendorKeys` row here takes the cloud's `updatedAt` and `setOn`,
 so Settings shows where and when the key in use was set.
 
 The cursor is the proxy's `now` of the last ask, kept in `engine_meta`. Without
-it everything is asked for: also after the account left, and whenever the vault
-holds no key for it (a sign-out deleted them; a fresh Mac). Whether the cloud
+it everything is asked for: also after the account left, whenever the vault
+holds no key for it (a sign-out deleted them; a fresh Mac), and after "Sync this
+Mac" (storage.attach_partition), which may delete one of several and stop there. Whether the cloud
 answered since the account signed in is kept in memory alone, since the loop
 must not wait for the store. One ask at a time; a pull that ends during one
 queues exactly one more.
@@ -27,6 +28,7 @@ refused waits for a change here (`cloudRefusedAt`).
 import asyncio
 import logging
 import re
+import time
 from typing import Optional
 
 from hosts.mac import keys as vault_keys
@@ -46,6 +48,8 @@ CLOUD_REFUSED_AT = "cloudRefusedAt"
 HOST_TIMEOUT_S = 30.0
 # Less than the app waits for the call that needs it (desktop-app/src/engine/partitions.ts KEY_SET_MS).
 SET_HERE_WAIT_S = 30.0
+# Less than the app waits for `keys-in-cloud` (desktop-app/src/engine/partitions.ts).
+ASK_WAIT_S = 8.0
 # What a VendorKeys row says of itself and of when and where its key was set; the rest is what the key is for.
 _OF_THE_ROW = ("customerId", "keyName", "namespace", "vendor", "updatedAt", "setOn", CLOUD_UPDATED_AT, CLOUD_REFUSED_AT)
 # Of the rest, what no other key may be used or sent with.
@@ -63,13 +67,18 @@ def register(client) -> None:
     client.leavers.append(_cloud_keys.account_left)
 
 
+async def quiet() -> bool:
+    """Whether no ask runs any more, its keys down and up with it; False when that takes too long."""
+    return _cloud_keys is None or await _cloud_keys.idle(SET_HERE_WAIT_S)
+
+
 async def set_here(partition: str, namespace: str, vendor: str) -> bool:
     """The app is about to put This Mac's key in the vault as the account's ("Sync this Mac"), and has
     deleted the one there: the account's row says what This Mac's says the key is for, its address
     among it, and none of the key before; it is set on this Mac now, so it goes up. This Mac's row
     stays for as long as its key may. Not while an ask runs, which may write the row too: False, and
     nothing is written, when that takes too long."""
-    if _cloud_keys is not None and not await _cloud_keys.idle(SET_HERE_WAIT_S):
+    if not await quiet():
         return False
     await asyncio.to_thread(_take_over, partition, namespace, vendor)
     return True
@@ -151,6 +160,12 @@ def answered(partition: str) -> Optional[bool]:
     return _cloud_keys.answered(partition) if _cloud_keys is not None else False
 
 
+async def answered_now(partition: str) -> Optional[bool]:
+    """`answered`, of this moment: the cloud is asked once more, as a key may have been set on the
+    website since. One that doesn't answer in time may have such a key, so False."""
+    return await _cloud_keys.answered_now(partition, ASK_WAIT_S) if _cloud_keys is not None else False
+
+
 def unregistered(partition: str) -> bool:
     """Whether the cloud's last answer was that the account has no row of this Mac."""
     return _cloud_keys is not None and _cloud_keys.unregistered and _cloud_keys.answered(partition) is not None
@@ -181,6 +196,8 @@ class CloudKeys:
         self._again = False
         # What the asks came to since the account signed in: None before the first one ended.
         self._answered: Optional[bool] = None
+        # Whether the last ask got through.
+        self._came = False
         self.unregistered = False
         # The accounts that left since the sidecar started: the cursor of one says nothing of what the vault has now.
         self._left: set[str] = set()
@@ -214,6 +231,18 @@ class CloudKeys:
             return False
         return self._answered
 
+    async def answered_now(self, partition: str, limit_s: float) -> Optional[bool]:
+        answered = self.answered(partition)
+        if not answered:
+            return answered
+        until = time.monotonic() + limit_s
+        # One that runs may have heard from the cloud before the key was set.
+        if not await self.idle(limit_s):
+            return False
+        if self._task is None:
+            self.page_applied(partition, {})
+        return await self.idle(until - time.monotonic()) and self._came
+
     def ask_anew(self) -> None:
         if self._answered is False:
             self._answered = None
@@ -235,6 +264,7 @@ class CloudKeys:
         try:
             came = await self._down(partition)
         finally:
+            self._came = came
             if self._client.partition() == partition:
                 self._answered = came or bool(self._answered)
                 self._client._emit()
@@ -257,7 +287,7 @@ class CloudKeys:
         if not device_id:
             logger.warning("The keys pull has no runner id to ask for")
             return False
-        since = await asyncio.to_thread(self._since, partition)
+        cursor, since = await asyncio.to_thread(self._since, partition)
         reply = await client_wire._call("GET", KEYS_PATH.format(device_id=device_id),
                                         params={"since": since} if since else None)
         if reply.status != 200 or not isinstance(reply.body, dict):
@@ -271,23 +301,24 @@ class CloudKeys:
         now = reply.body.get("now")
         if isinstance(now, str) and now and self._client.partition() == partition:
             self._left.discard(partition)
-            await asyncio.to_thread(self._keep_cursor, partition, now)
+            await asyncio.to_thread(self._keep_cursor, partition, cursor, now)
         return True
 
-    def _keep_cursor(self, partition: str, now: str) -> None:
-        """Off the loop: a run that saves its state may hold the store for as long as a write waits. One that isn't kept is only asked from again."""
+    def _keep_cursor(self, partition: str, cursor: Optional[str], now: str) -> None:
+        """Not over one an attach cleared since `cursor` was read. Off the loop: a run that saves its state
+        may hold the store for as long as a write waits. One that isn't kept is only asked from again."""
         try:
-            self._storage().db.set_meta(META_SINCE.format(partition=partition), now)
+            self._storage().db.swap_meta(META_SINCE.format(partition=partition), cursor, now)
         except Exception as e:
             logger.warning("The keys cursor was not kept (%s)", type(e).__name__)
 
     def _storage(self):
         return self._client._storage
 
-    def _since(self, partition: str) -> Optional[str]:
-        if partition in self._left or not vault_keys.stored(partition):
-            return None
-        return self._storage().db.meta(META_SINCE.format(partition=partition))
+    def _since(self, partition: str) -> tuple[Optional[str], Optional[str]]:
+        """The cursor that is kept, and the time to ask from: None for everything."""
+        cursor = self._storage().db.meta(META_SINCE.format(partition=partition))
+        return cursor, None if partition in self._left or not vault_keys.stored(partition) else cursor
 
     def _item(self, partition: str, raw) -> Optional[dict]:
         if not isinstance(raw, dict) or not isinstance(raw.get("kind"), str) or not isinstance(raw.get("vendor"), str):

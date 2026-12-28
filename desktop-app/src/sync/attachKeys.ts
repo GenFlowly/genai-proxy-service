@@ -66,8 +66,10 @@ export function attachableConnectorKeys(keys: Pick<ConnectorKeys, 'text' | 'copy
 
 /** The sidecar's rows of the vendor keys: when each was set, on which Mac, and what the cloud has. */
 export interface VendorKeyRows {
-  /** The partition's keys the cloud has as they are here, one a sign-out deleted here too; null while the sidecar can't be asked. */
+  /** The partition's keys the cloud has as they are here, one a sign-out deleted here too; null while the sidecar can't be asked. The cloud is asked once more for it: a key set on the website a moment ago is one Sync replaces. */
   inCloud(partition: Partition): Promise<VendorKeysInCloud | null>;
+  /** Waits until none of the partition's keys is on its way up or down. */
+  quiet(partition: Partition): Promise<void>;
   /** This Mac's key becomes the partition's: its row takes over what This Mac's says of the key, and is set on this Mac now, so it goes up and the cloud's older one doesn't come down over it. This Mac's row stays. */
   setHere(partition: Partition, key: VendorKeyName): Promise<void>;
 }
@@ -99,9 +101,12 @@ export function attachableVendorKeys(vault: Secrets, rows: VendorKeyRows): Attac
     inUse: async () => new Set(),
     text,
     async copy(_from, to, id, value, was) {
+      const staged = id.endsWith(STAGED_KEY_SUFFIX);
+      // Before the account's key is deleted, so that one held up for too long costs the account nothing.
+      if (!staged) await rows.quiet(to);
       const now = await text(to, id);
       if (now !== value && now !== was) return false;
-      if (!id.endsWith(STAGED_KEY_SUFFIX)) {
+      if (!staged) {
         // The account has no key while its row changes: wherever this stops, none is left, or goes up, with the address of another.
         if (now !== value && now !== undefined) await vault.delete(...place(to, id));
         const [namespace, name] = place(to, id);

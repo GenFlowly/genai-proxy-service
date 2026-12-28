@@ -25,6 +25,8 @@ export interface EnginePartitions {
   attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   remove(partition: Partition): Promise<void>;
   counts(partition: Partition): Promise<EngineCounts>;
+  /** Waits until none of the account's keys is on its way up or down. @throws ENGINE_STARTING when that takes too long. */
+  keysQuiet(partition: Partition): Promise<void>;
   /** The partition's row of a vendor key takes over what This Mac's says of it and is set on this Mac now, once none of the account's keys is on its way up or down. */
   keySet(partition: Partition, key: VendorKeyName): Promise<void>;
 }
@@ -38,7 +40,7 @@ export interface VendorKeysInCloud {
 
 /** How long an attach, a removal or a count waits for a sidecar that is starting. */
 export const PARTITION_READY_MS = 15_000;
-/** How long the app waits for `keySet`; the sidecar gives up before (hosts/mac/sync/keys.py SET_HERE_WAIT_S). */
+/** How long the app waits for `keysQuiet` and `keySet`; the sidecar gives up before (hosts/mac/sync/keys.py SET_HERE_WAIT_S). */
 export const KEY_SET_MS = 45_000;
 
 export interface EnginePartitionsDeps {
@@ -98,18 +100,26 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
       }
       return counts;
     },
+    keysQuiet: async (partition) => {
+      await call('keys quiet', { method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/keys-quiet`, timeoutMs: KEY_SET_MS });
+    },
     keySet: async (partition, { namespace, vendor }) => {
       await call('key set', { method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/key-set`, body: JSON.stringify({ namespace, vendor }), timeoutMs: KEY_SET_MS });
     },
   };
 }
 
-/** What the sidecar knows of the partition's vendor keys in the cloud; null while it can't say. */
-export function vendorKeysInCloud({ link, request, log }: EnginePartitionsDeps): (partition: Partition) => Promise<VendorKeysInCloud | null> {
-  return async (partition) => {
+/** How long the app waits for the keys in the cloud; the sidecar gives up asking before (hosts/mac/sync/keys.py ASK_WAIT_S). */
+const IN_CLOUD_MS = 10_000;
+
+/** What the sidecar knows of the partition's vendor keys in the cloud; null while it can't say. `ask`: it asks the cloud once more before. */
+export type VendorKeysInCloudOf = (partition: Partition, ask?: boolean) => Promise<VendorKeysInCloud | null>;
+
+export function vendorKeysInCloud({ link, request, log }: EnginePartitionsDeps): VendorKeysInCloudOf {
+  return async (partition, ask = false) => {
     if (link.gate()) return null;
     try {
-      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/keys-in-cloud`, timeoutMs: 10_000 });
+      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/keys-in-cloud${ask ? '?ask=1' : ''}`, timeoutMs: IN_CLOUD_MS });
       const body = reply.status === 200 ? parseBody(reply) : null;
       if (Array.isArray(body?.keys)) {
         const keys = body.keys.filter((k): k is VendorKeyName => !!k && typeof k === 'object' && typeof k.namespace === 'string' && typeof k.vendor === 'string');

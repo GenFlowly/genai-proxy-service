@@ -130,6 +130,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
       counts: jest.fn(async () => counts),
+      keysQuiet: jest.fn(async () => undefined),
       keySet: jest.fn(async () => undefined),
     };
     const engine = fakeEngine();
@@ -138,7 +139,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const who = { identity };
     let cloud: VendorKeysInCloud | null = { keys: [], answered: true };
     const vault = new MemoryVault();
-    const vendors = attachableVendorKeys(vault, { inCloud: async () => cloud, setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
+    const vendors = attachableVendorKeys(vault, { quiet: async () => undefined, inCloud: async () => cloud, setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
     /** One connector of This Mac's that needs no key moved. */
     const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], ofRows: true, inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined };
     const attachEnded = jest.fn((account: string) => { calls.push(`ended ${account}`); });
