@@ -20,6 +20,7 @@ import {
 } from '../../../../services/conversationHistoryService'
 import { clearHistoryCache, loadHistoryCache, saveHistoryCache, setExpandedProject } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../../../constants/events'
+import { ServerMessageError } from '../../../../utils/serverMessage'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 jest.mock('../../../../context/AuthContext')
@@ -291,6 +292,18 @@ describe('ConversationHistoryComponent', () => {
         await waitFor(() => {
             expect(screen.getByText('Failed to load history')).toBeInTheDocument()
         })
+    })
+
+    test('a project the engine may have made is not called failed: its own notice says what became of it (UA-847)', async () => {
+        mockCreateProject.mockRejectedValueOnce(new ServerMessageError('x', 502, 'ENGINE_STOPPED')).mockRejectedValueOnce(new Error('nope'))
+        jest.spyOn(console, 'error').mockImplementation(() => {})
+        render(<ConversationHistoryComponent />)
+        fireEvent.click(await screen.findByTestId('conv-history-new-project'))
+        fireEvent.change(screen.getByPlaceholderText('Project name'), { target: { value: 'My Research' } })
+        await act(async () => { fireEvent.click(screen.getByTestId('new-project-create-btn')) })
+        expect(mockShowToast).not.toHaveBeenCalled()
+        await act(async () => { fireEvent.click(screen.getByTestId('new-project-create-btn')) })
+        expect(mockShowToast).toHaveBeenCalledTimes(1)
     })
 
     test('does not fetch when not authenticated', async () => {
@@ -1898,6 +1911,7 @@ describe('ConversationHistoryComponent', () => {
 
             act(() => { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT)) })
             await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(3))
+            expect(mockGetProjects).toHaveBeenCalledTimes(2)
         })
 
         test('opens a conversation on Build, and deleting the open one returns to Build', async () => {

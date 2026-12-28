@@ -4,7 +4,9 @@ import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { ToastProvider } from '../context/ToastContext'
 import { installMacBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
 import type { MacEngineState } from '../utils/macBridge'
+import { CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
 import { queryClient } from '../queryClient'
+import { noteLostChange } from '../stores/engineStore'
 import { useMacEngine } from './useMacEngine'
 
 function Probe(): null {
@@ -75,6 +77,33 @@ describe('useMacEngine', () => {
         send({ kind: 'ready', version: '1.0.0' })
         expect(await screen.findByText('the catalog')).toBeInTheDocument()
         expect([failing, fine, gone].map(asked => asked.mock.calls.length)).toEqual([2, 1, 1])
+        queryClient.clear()
+    })
+
+    it('after a change it may have done, asks again for everything the page shows, the chat lists too, once (UA-847)', async () => {
+        const list = jest.fn().mockResolvedValue('the list')
+        const changed = jest.fn()
+        window.addEventListener(CONVERSATION_LIST_CHANGED_EVENT, changed)
+        const Shown = () => {
+            useQuery({ queryKey: ['shown'], queryFn: list, staleTime: Infinity })
+            return null
+        }
+        const { send } = installEngine({ kind: 'ready', version: '1.0.0' })
+        render(<QueryClientProvider client={queryClient}><ToastProvider><Probe /><Shown /></ToastProvider></QueryClientProvider>)
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+
+        noteLostChange()
+        send({ kind: 'degraded', restarts: 1 })
+        expect([list.mock.calls.length, changed.mock.calls.length]).toEqual([1, 0])
+        send({ kind: 'ready', version: '1.0.0' })
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+        expect(changed).toHaveBeenCalledTimes(1)
+
+        send({ kind: 'degraded', restarts: 2 })
+        send({ kind: 'ready', version: '1.0.0' })
+        await act(async () => {})
+        expect([list.mock.calls.length, changed.mock.calls.length]).toEqual([2, 1])
+        window.removeEventListener(CONVERSATION_LIST_CHANGED_EVENT, changed)
         queryClient.clear()
     })
 

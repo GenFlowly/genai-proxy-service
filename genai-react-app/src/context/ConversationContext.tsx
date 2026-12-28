@@ -754,7 +754,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         }
         const ok = await resumeRunApi(token, runId, conversationIdRef.current, answer)
         if (!ok) {
-            showToast(i18n.t('conversation.approval.notSent'))
+            if (ok === false) showToast(i18n.t('conversation.approval.notSent'))
             return false
         }
         // Clear only the request answered: the stream may already carry the next one.

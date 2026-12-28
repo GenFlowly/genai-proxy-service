@@ -1,6 +1,8 @@
 import { resumeRun } from '../../services/resumeRunService';
 import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
+import { clearHostRefusal, getHostRefusal } from '../../stores/hostRefusalStore';
+import { takeLostChange } from '../../stores/engineStore';
 
 describe('resumeRunService', () => {
     const realFetch = global.fetch;
@@ -24,6 +26,17 @@ describe('resumeRunService', () => {
         global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500 }) as any;
         expect(await resumeRun('t', 'r', 'c', {})).toBe(false);
     });
+
+    test.each([[502, 'ENGINE_STOPPED', true], [409, 'ACCOUNT_CHANGED', false]])(
+        'a %i %s tells the person what became of the answer, in place of "try again" (UA-846, UA-847)', async (status, code, lost) => {
+            clearHostRefusal();
+            takeLostChange();
+            global.fetch = jest.fn().mockResolvedValue({ ok: false, status, json: async () => ({ code }) }) as any;
+            expect(await resumeRun('t', 'r', 'c', {})).toBeNull();
+            expect(global.fetch).toHaveBeenCalledTimes(1);
+            expect(getHostRefusal()?.code).toBe(code);
+            expect(takeLostChange()).toBe(lost);
+        });
 
     test('returns false when resumed flag is not true', async () => {
         global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ resumed: false }) }) as any;

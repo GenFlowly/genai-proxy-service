@@ -2,7 +2,9 @@ import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { ToastOptions, useToast } from '../context/ToastContext'
-import { repeatFailedQueries } from '../queryClient'
+import { CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
+import { repeatFailedQueries, repeatQueries } from '../queryClient'
+import { takeLostChange } from '../stores/engineStore'
 import { engineBridge, MacEngineBridge, MacEngineState } from '../utils/macBridge'
 
 /** Failures only an update mends: Retry would fail the same way. */
@@ -46,6 +48,14 @@ export function engineToast(state: MacEngineState, t: TFunction, bridge: MacEngi
     }
 }
 
+/** The engine can be asked again: what failed while it couldn't be is, and everything after a change it may have done. */
+function askAgain(): void {
+    if (takeLostChange()) {
+        repeatQueries()
+        window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT))
+    } else repeatFailedQueries()
+}
+
 /**
  * The engine's page state in the Mac app (I-9 rule 13): while it gets ready or starts, a toast says
  * so (turns and search wait with ENGINE_STARTING meanwhile); once it can't run, one message offers
@@ -68,7 +78,7 @@ export function useMacEngine(): void {
                 updateToast(shown, toast.message, toast.options)
                 return
             }
-            if (state.kind === 'ready' && lastKind !== 'ready') repeatFailedQueries()
+            if (state.kind === 'ready' && lastKind !== 'ready') askAgain()
             lastKind = state.kind
             if (shown) dismissToast(shown)
             shown = toast ? showToast(toast.message, toast.options) : null

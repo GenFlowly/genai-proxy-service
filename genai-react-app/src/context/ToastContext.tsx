@@ -39,15 +39,18 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
     return (
         <ToastContext.Provider value={{ showToast, updateToast, dismissToast: removeToast }}>
             {children}
-            <ToastContainer>
-                {toasts.map((toast) => (
-                    <Toast
-                        key={toast.id}
-                        toast={toast}
-                        onRemove={removeToast}
-                    />
-                ))}
-            </ToastContainer>
+            {/* Above an open dialog (z-index 9999): what became of a press in one is said while it is still open. */}
+            <div style={{ position: 'relative', zIndex: 10000 }}>
+                <ToastContainer>
+                    {toasts.map((toast) => (
+                        <Toast
+                            key={toast.id}
+                            toast={toast}
+                            onRemove={removeToast}
+                        />
+                    ))}
+                </ToastContainer>
+            </div>
         </ToastContext.Provider>
     )
 }

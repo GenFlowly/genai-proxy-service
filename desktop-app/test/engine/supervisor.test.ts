@@ -164,6 +164,46 @@ describe('the engine supervisor (UA-605), against the fake sidecar', () => {
     expect(waits).toEqual([40, 80, 120, 120, 120]);
   });
 
+  it('a sidecar that hangs at each start is failed after two starts, however far apart, and Retry starts it again (UA-847)', async () => {
+    setKnobs(dataDir, { notReadyMs: 60_000 });
+    let at = 0;
+    const engine = make({ startTimeoutMs: 500, now: () => (at += 11 * 60_000) });
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'failed', 15_000);
+    expect(engine.state).toEqual({ kind: 'failed', code: 'ENGINE_START_TIMEOUT' });
+    expect(fakeStarts(dataDir)).toHaveLength(2);
+    expect([engine.canRetry(), engine.pid]).toEqual([true, null]);
+
+    await engine.retry();
+    await waitFor(() => engine.state.kind === 'failed' && fakeStarts(dataDir).length === 4, 15_000);
+    setKnobs(dataDir, {});
+    await engine.retry();
+    await waitFor(() => engine.state.kind === 'ready');
+  });
+
+  it('one start that times out after each good one is no reason to give up', async () => {
+    const engine = make({ startTimeoutMs: 600 });
+    for (let round = 0; round < 3; round++) {
+      setKnobs(dataDir, { notReadyMs: 60_000 });
+      if (round === 0) await engine.start();
+      else engine.restart('memory');
+      await waitFor(() => lines.filter((line) => line.startsWith('engine start timed out')).length === round + 1);
+      setKnobs(dataDir, {});
+      await waitFor(() => engine.state.kind === 'ready');
+    }
+    expect(states.filter((state) => state.kind === 'failed')).toEqual([]);
+  });
+
+  it('a sidecar that dies at each start, too slowly for the restart window, is failed all the same', async () => {
+    setKnobs(dataDir, { crashOnStart: true });
+    let at = 0;
+    const engine = make({ now: () => (at += 11 * 60_000) });
+    await engine.start();
+    await waitFor(() => engine.state.kind === 'failed', 15_000);
+    expect(engine.state).toEqual({ kind: 'failed', code: 'ENGINE_CRASHED' });
+    expect(fakeStarts(dataDir)).toHaveLength(6);
+  });
+
   it.each([[65, 'ENGINE_VERSION_MISMATCH'], [66, 'ENGINE_SCHEMA_TOO_NEW']])('a sidecar that exits %i is failed with %s at once, never restarted', async (exitCode, code) => {
     setKnobs(dataDir, { crashOnStart: true, exitCode });
     const engine = make();

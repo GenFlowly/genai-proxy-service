@@ -3207,6 +3207,7 @@
 "serverMessages.OFFLINE" = "Unbiase AI can't be reached right now, and {{feature}} needs it.";
 "serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac yet.";
 "serverMessages.ENGINE_STARTING" = "Starting the engine…";
+"serverMessages.ENGINE_STOPPED" = "The engine stopped before it answered. This may have been done, so check before you try again.";
 "serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
 "serverMessages.ACCOUNT_CHANGED" = "You switched accounts, so this wasn't done.";
 "serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search, memory and notes still work here.";

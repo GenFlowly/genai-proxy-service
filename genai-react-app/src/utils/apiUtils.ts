@@ -2,6 +2,7 @@
 import { isPaygoRefusal } from '../stores/paygoStore'
 import { isHostRefusal, recordHostRefusal, saysOutcome } from '../stores/hostRefusalStore'
 import { noteNetworkFailure } from '../stores/connectivityStore'
+import { noteLostChange } from '../stores/engineStore'
 import { ServerMessage, serverMessageOf } from './serverMessage'
 
 export interface FetchRetryOptions extends RequestInit {
@@ -76,14 +77,16 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             }
 
             // A host's refusal (the Mac app's facade) goes back at once, classified for the
-            // notice; a starting engine is waited for once, as long as it asks.
+            // notice; a starting engine, which has done nothing of the call, is waited for once,
+            // as long as it asks, unless the caller wants no repeat.
             const message = await serverMessageOf(response);
             if (isHostRefusal(message)) {
-                if (message?.code === 'ENGINE_STARTING' && !waitedForEngine && !fetchOptions.signal?.aborted) {
+                if (message?.code === 'ENGINE_STARTING' && retries > 0 && !waitedForEngine && !fetchOptions.signal?.aborted) {
                     waitedForEngine = true;
                     await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
                     continue;
                 }
+                if (message?.code === 'ENGINE_STOPPED') noteLostChange();
                 if (tellsPerson(message?.code, fetchOptions.method, notice, background)) recordHostRefusal(message);
                 return response;
             }

@@ -42,6 +42,13 @@ describe('HostRefusalNotice', () => {
         expect(screen.getAllByText("You switched accounts, so this wasn't done.")).toHaveLength(2)
     })
 
+    test('says of each change the engine stopped with that it may have been done (UA-847)', () => {
+        renderNotice()
+        act(() => { recordHostRefusal({ code: 'ENGINE_STOPPED' }) })
+        act(() => { recordHostRefusal({ code: 'ENGINE_STOPPED' }) })
+        expect(screen.getAllByText('The engine stopped before it answered. This may have been done, so check before you try again.')).toHaveLength(2)
+    })
+
     test('ignores a code that is not a host refusal', () => {
         renderNotice()
         act(() => { recordHostRefusal({ code: 'NOT_FOUND' }) })

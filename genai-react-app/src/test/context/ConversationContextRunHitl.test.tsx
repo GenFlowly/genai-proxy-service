@@ -34,7 +34,8 @@ jest.mock('../../context/LayoutContext', () => ({
     }),
 }));
 
-jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }));
+const mockShowToast = jest.fn();
+jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }));
 
 jest.mock('../../services/generateTextStreamService');
 jest.mock('../../services/reattachRunService');
@@ -125,7 +126,10 @@ describe('ConversationContext durable-run HITL', () => {
         await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
     });
 
-    test('an Approval decision names its request, and a failed send keeps the request open', async () => {
+    test.each([
+        ['a failed send keeps the request open and says so', false, 1],
+        ['one whose outcome the person was told keeps it open and says no more (UA-847)', null, 0],
+    ])('an Approval decision names its request, and %s', async (_what, sent, toasts) => {
         const { generateTextStream } = require('../../services/generateTextStreamService');
         generateTextStream.mockImplementation((...args: any[]) => {
             args[3]?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
@@ -133,7 +137,7 @@ describe('ConversationContext durable-run HITL', () => {
             return new Promise(() => {});
         });
         const { resumeRun } = require('../../services/resumeRunService');
-        resumeRun.mockResolvedValue(false);
+        resumeRun.mockResolvedValue(sent);
         const { getByTestId } = render(
             <MemoryRouter><ConversationProvider><HitlTester /></ConversationProvider></MemoryRouter>
         );
@@ -144,6 +148,7 @@ describe('ConversationContext durable-run HITL', () => {
             expect(resumeRun).toHaveBeenCalledWith('token', 'run-1', expect.any(String), { request_id: 'NODA:1', decision: 'approve' })
         );
         expect(getByTestId('await-count')).toHaveTextContent('1');
+        expect(mockShowToast.mock.calls.filter(([text]) => text === "Your answer didn't reach the run. Try again.")).toHaveLength(toasts);
     });
 
     test('reattaches to a pending run on conversation load', async () => {

@@ -461,6 +461,11 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect(Buffer.compare(sidecar.seen[0].body, bytes)).toBe(0);
   });
 
+  it("a removal's body goes with the call, not after it as a call of its own", async () => {
+    await call('DELETE', '/v1/conversation/c-1', { body: '{"reason":"done"}' });
+    expect(sidecar.seen.map((seen) => [seen.method, seen.body.toString('utf8')])).toEqual([['DELETE', '{"reason":"done"}']]);
+  });
+
   it('waits a short while for a sidecar that is starting, then answers ENGINE_STARTING with Retry-After; a failed one ENGINE_FAILED at once', async () => {
     gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_500 };
     becomesReady = 50;
@@ -508,6 +513,78 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     expect((await response.json()).code).toBe('ENGINE_STARTING');
     const throwing = createFacade({ ...options(), relay: { gate: () => null, ready: async () => true, open: () => { throw new Error('The engine is not running.'); } } });
     expect((await throwing(new Request(`${ORIGIN}/api/v1/conversations`, { headers: { authorization: auth() } }))).status).toBe(503);
+  });
+
+  describe('a sidecar that ends before it answers (UA-847)', () => {
+    /** A sidecar that takes each call and hangs up `after` it read this much of it. */
+    async function dying(after: 'request' | 'headers', run: (link: EngineLink, taken: string[]) => Promise<void>): Promise<void> {
+      const taken: string[] = [];
+      const server = http.createServer((req, res) => {
+        req.on('data', () => undefined);
+        req.on('end', () => {
+          taken.push(`${req.method} ${req.url}`);
+          if (after === 'request') return req.socket.destroy();
+          res.writeHead(200, { 'content-type': 'application/json', 'content-length': '100' });
+          res.write('{"id":', () => req.socket.destroy());
+        });
+      });
+      const socket = path.join(dir, `dies-${after}.sock`);
+      await listenOn(server, socket);
+      try {
+        await run({ gate: () => null, ready: async () => true, open: (request, onResponse) => openRequest(socket, sidecar.token, request, onResponse) }, taken);
+      } finally {
+        await closeServer(server);
+      }
+    }
+    const ask = (relay: EngineLink, method: string, pathAndQuery: string) => createFacade({ ...options(), relay })(new Request(`${ORIGIN}/api${pathAndQuery}`, {
+      method, headers: { authorization: auth(), 'content-type': 'application/json' }, ...(method !== 'GET' && { body: '{"name":"Pets"}' }),
+    }));
+
+    it.each([['POST', '/v1/projects'], ['PUT', '/v1/chat/preferences'], ['DELETE', '/v1/conversation/c-1'], ['POST', '/v1/generate-text-stream']])(
+      'a %s %s it took and never answered may have been done: ENGINE_STOPPED without Retry-After, asked of it once', async (method, pathAndQuery) => {
+        await dying('request', async (relay, taken) => {
+          const response = await ask(relay, method, pathAndQuery);
+          expect([response.status, response.headers.get('retry-after'), (await response.json()).code]).toEqual([502, null, 'ENGINE_STOPPED']);
+          expect(taken).toEqual([`${method} /api${pathAndQuery}`]);
+        });
+      });
+
+    it('a read it took and never answered is one to repeat: ENGINE_STARTING', async () => {
+      await dying('request', async (relay) => {
+        const response = await ask(relay, 'GET', '/v1/conversations?space=build');
+        expect([response.status, (await response.json()).code]).toEqual([503, 'ENGINE_STARTING']);
+      });
+    });
+
+    it('a change no sidecar took is one to repeat: ENGINE_STARTING, whether its socket is gone or nothing listens', async () => {
+      const stale = path.join(dir, 'stale.sock');
+      fs.writeFileSync(stale, '');
+      for (const open of [
+        (request: Parameters<EngineLink['open']>[0], onResponse: Parameters<EngineLink['open']>[1]) => openRequest(path.join(dir, 'gone.sock'), sidecar.token, request, onResponse),
+        (request: Parameters<EngineLink['open']>[0], onResponse: Parameters<EngineLink['open']>[1]) => openRequest(stale, sidecar.token, request, onResponse),
+        () => { throw new Error('The engine is not running.'); },
+      ]) {
+        const response = await ask({ gate: () => null, ready: async () => true, open }, 'POST', '/v1/projects');
+        expect([response.status, (await response.json()).code]).toEqual([503, 'ENGINE_STARTING']);
+      }
+    });
+
+    it("an answer that breaks off is an error of the page's read, never one to repeat", async () => {
+      await dying('headers', async (relay, taken) => {
+        const response = await ask(relay, 'POST', '/v1/projects');
+        expect(response.status).toBe(200);
+        await expect(response.text()).rejects.toThrow();
+        expect(taken).toHaveLength(1);
+      });
+    });
+
+    it('a change goes on a connection of its own, so one the sidecar just closed is no change lost', async () => {
+      const agents: (boolean | undefined)[] = [];
+      const recording: EngineLink = { ...link(), open: (request, onResponse) => { agents.push(request.fresh); return link().open(request, onResponse); } };
+      await ask(recording, 'GET', '/v1/conversations?space=build');
+      await ask(recording, 'POST', '/v1/projects');
+      expect(agents).toEqual([undefined, true]);
+    });
   });
 
   it('keeps the release feed, the cloud-only routes and the signed-in account\'s onboard and profile in Electron', async () => {

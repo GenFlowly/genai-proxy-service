@@ -30,3 +30,8 @@ export const queryClient = new QueryClient({
 export function repeatFailedQueries(): void {
     void queryClient.refetchQueries({ type: 'active', predicate: ({ state }) => state.status === 'error' })
 }
+
+/** Asks again for everything the page shows: a change may have been done that no answer told of. */
+export function repeatQueries(): void {
+    void queryClient.invalidateQueries()
+}

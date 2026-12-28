@@ -26,6 +26,8 @@ import {
     Space,
 } from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
+import { saysOutcome } from '../../../stores/hostRefusalStore'
+import { ServerMessageError } from '../../../utils/serverMessage'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
 import {
@@ -141,6 +143,11 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     const hasLoadedRef = useRef(!!cached)
 
     const [pageRetries, setPageRetries] = useState(0)
+
+    // What became of a refused change is said by its own notice (HostRefusalNotice)
+    const showFailure = (err: unknown, text: string) => {
+        if (!(err instanceof ServerMessageError && saysOutcome(err.code))) showToast(text)
+    }
 
     const fetchPage = useCallback(async (startKey?: string | null) => {
         if (!canList) return
@@ -447,12 +454,13 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     // A reply that finished (here or anywhere else) can leave a chat unread: the
     // list is refreshed when one of its space ends and whenever the tab comes
-    // back into view.
+    // back into view. A change that names no space can be of anything, a project too.
     useEffect(() => {
         const refresh = () => { fetchPage(); fetchPinned() }
         const onChanged = (e: Event) => {
             const changed = (e as CustomEvent<ConversationListChange | undefined>).detail?.space
             if (!changed || changed === space) refresh()
+            if (!changed) fetchProjects()
         }
         const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
         window.addEventListener(CONVERSATION_LIST_CHANGED_EVENT, onChanged)
@@ -461,7 +469,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             window.removeEventListener(CONVERSATION_LIST_CHANGED_EVENT, onChanged)
             document.removeEventListener('visibilitychange', onVisible)
         }
-    }, [fetchPage, fetchPinned, space])
+    }, [fetchPage, fetchPinned, fetchProjects, space])
 
     const loadMore = useCallback(() => { fetchPage(lastKey) }, [fetchPage, lastKey])
 
@@ -551,7 +559,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } catch (err) {
             console.error('Failed to pin conversation:', err)
             revertPinChange(conv.conversationId, change)
-            showToast(t('conversation.conversationHistory.pinFailed'))
+            showFailure(err, t('conversation.conversationHistory.pinFailed'))
         }
     }
 
@@ -575,7 +583,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } catch (err) {
             console.error('Failed to unpin conversation:', err)
             revertPinChange(conv.conversationId, change)
-            showToast(t('conversation.conversationHistory.unpinFailed'))
+            showFailure(err, t('conversation.conversationHistory.unpinFailed'))
         }
     }
 
@@ -608,7 +616,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             showToast(t('conversation.conversationHistory.projectCreated'))
         } catch (err) {
             console.error('Failed to create project:', err)
-            showToast(t('conversation.conversationHistory.createProjectFailed'))
+            showFailure(err, t('conversation.conversationHistory.createProjectFailed'))
         } finally {
             setIsCreatingProject(false)
         }
@@ -639,7 +647,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             showToast(t('conversation.conversationHistory.projectRenamed'))
         } catch (err) {
             console.error('Failed to rename project:', err)
-            showToast(t('conversation.conversationHistory.renameProjectFailed'))
+            showFailure(err, t('conversation.conversationHistory.renameProjectFailed'))
         } finally {
             setIsRenamingProject(false)
         }
@@ -701,7 +709,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } catch (err) {
             console.error('Failed to move conversation to project:', err)
             applyProjectLocally(conv, previous.projectId, previous.projectName)
-            showToast(t('conversation.conversationHistory.moveToProjectFailed'))
+            showFailure(err, t('conversation.conversationHistory.moveToProjectFailed'))
         }
     }
 
@@ -716,7 +724,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } catch (err) {
             console.error('Failed to remove conversation from project:', err)
             applyProjectLocally(conv, previous.projectId, previous.projectName)
-            showToast(t('conversation.conversationHistory.removeFromProjectFailed'))
+            showFailure(err, t('conversation.conversationHistory.removeFromProjectFailed'))
         }
     }
 

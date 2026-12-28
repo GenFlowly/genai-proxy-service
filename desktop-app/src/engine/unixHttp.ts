@@ -17,6 +17,8 @@ export interface EngineRequest {
   partition?: string | null;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** On a connection of its own: a kept one can turn out closed only once the request was written to it. */
+  fresh?: boolean;
 }
 
 export interface EngineReply {
@@ -51,6 +53,7 @@ export function openRequest(socketPath: string, token: string, request: EngineRe
     headers: { ...request.headers, ...authHeaders(token, request.method, request.path, request.partition ?? null), host: 'engine' },
     ...(request.timeoutMs && { timeout: request.timeoutMs }),
     ...(request.signal && { signal: request.signal }),
+    ...(request.fresh && { agent: false }),
   }, onResponse);
   if (request.timeoutMs) req.on('timeout', () => req.destroy(new Error('the engine socket timed out')));
   return req;

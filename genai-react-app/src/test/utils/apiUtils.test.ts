@@ -1,3 +1,4 @@
+import { takeLostChange } from '../../stores/engineStore';
 import { fetchWithRetry, retryAfterMs } from '../../utils/apiUtils';
 import { clearHostRefusal, getHostRefusal } from '../../stores/hostRefusalStore';
 
@@ -246,11 +247,37 @@ describe('fetchWithRetry and a host refusal (I-9 rule 39)', () => {
             .mockResolvedValueOnce(refusal(503, { code: 'ENGINE_STARTING' }, { 'Retry-After': '0' }))
             .mockResolvedValueOnce({ ok: true, status: 200 });
 
-        const response = await fetchWithRetry('https://api.example.com/data', { retries: 0 });
+        const response = await fetchWithRetry('https://api.example.com/data', { retries: 1 });
 
         expect(response.status).toBe(200);
         expect(global.fetch).toHaveBeenCalledTimes(2);
         expect(getHostRefusal()).toBeNull();
+    });
+
+    it('asks once, also of a starting engine, for a caller that wants no repeat (UA-847)', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue(refusal(503, { code: 'ENGINE_STARTING' }, { 'Retry-After': '0' }));
+
+        const response = await fetchWithRetry('https://api.example.com/data', { method: 'POST', retries: 0 });
+
+        expect(response.status).toBe(503);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, object, boolean]>([
+        ['a change the person asked for', { method: 'POST' }, true],
+        ['a deletion', { method: 'DELETE' }, true],
+        ['a message, whose reply card says it', { method: 'POST', notice: false }, false],
+        ['a change the page makes by itself', { method: 'POST', background: true }, false],
+    ])('a change the engine stopped with is never repeated, as it may have been done (UA-847): %s', async (_what, init, told) => {
+        takeLostChange();
+        (global.fetch as jest.Mock).mockResolvedValue(refusal(502, { code: 'ENGINE_STOPPED' }));
+
+        const response = await fetchWithRetry('https://api.example.com/data', { retries: 3, backoff: 1, ...init });
+
+        expect(response.status).toBe(502);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(getHostRefusal()?.code ?? null).toBe(told ? 'ENGINE_STOPPED' : null);
+        expect(takeLostChange()).toBe(true);
     });
 
     it('returns a second ENGINE_STARTING to the caller and classifies it', async () => {
