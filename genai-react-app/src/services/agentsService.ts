@@ -102,6 +102,7 @@ export async function checkAgentDraft(
     category: string | undefined,
 ): Promise<AgentValidationResponse> {
     const response = await fetchWithRetry(endpoints.agentCheck, {
+        background: true,
         method: HttpMethod.POST,
         headers: {
             'Content-Type': 'application/json',

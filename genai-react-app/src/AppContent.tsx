@@ -89,7 +89,15 @@ function NewChatRoute(): React.ReactElement {
 /** The pages whose addresses name something of an account. */
 const ACCOUNT_PAGES = ['chat', 'build', 'memory', 'agents', 'instructions']
 
-export default function AppContent(): React.ReactElement | null {
+/**
+ * The toasts stand around everything the app shows: the consent screen and the wizard take the place of the pages, and
+ * what became of a sign-out is said over them too.
+ */
+export default function AppContent(): React.ReactElement {
+    return <ToastProvider><Screens /></ToastProvider>
+}
+
+function Screens(): React.ReactElement | null {
     const {
         isLoading, isOnboarding, isAuthenticated, onboardingCompleted, completeOnboarding,
         aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity, isSwitchingAccount,
@@ -138,7 +146,7 @@ export default function AppContent(): React.ReactElement | null {
 
     return (
         <LayoutProvider>
-            <ToastProvider>
+            <PageToasts account="">
                 <ServiceWorkerUpdateNotifier />
                 <MacAppUpdates />
                 <HostRefusalNotice />
@@ -192,7 +200,7 @@ export default function AppContent(): React.ReactElement | null {
                         {!isNarrow && pathname !== '/' && <AppFooter />}
                     </ConversationProvider>
                 </AIProvider></PageToasts>}
-            </ToastProvider>
+            </PageToasts>
         </LayoutProvider>
     )
 }

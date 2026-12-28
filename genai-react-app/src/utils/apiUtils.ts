@@ -1,6 +1,6 @@
 
 import { isPaygoRefusal } from '../stores/paygoStore'
-import { isHostRefusal, recordHostRefusal, saysOutcome } from '../stores/hostRefusalStore'
+import { isHostRefusal, recordHostRefusal, recordLeftChange, saysOutcome } from '../stores/hostRefusalStore'
 import { noteNetworkFailure } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
 import { ServerMessage, serverMessageOf } from './serverMessage'
@@ -13,7 +13,7 @@ export interface FetchRetryOptions extends RequestInit {
     retryOn?: number[]; // status codes to retry on
     /** False when the caller shows a host's refusal where it happened (a reply card): no notice then. */
     notice?: boolean;
-    /** True for a change the page makes by itself (a read mark, a title): the person isn't told that it wasn't done. */
+    /** True for a change the page makes by itself (a read mark, a title), or a POST that changes nothing (a check, a preview): the person isn't told that it wasn't done. */
     background?: boolean;
 }
 
@@ -39,8 +39,19 @@ function isPaygoRefusalResponse(response: Response, message: ServerMessage | nul
  */
 function tellsPerson(code: string | null | undefined, call: RequestInit, notice: boolean, background: boolean): boolean {
     if (!saysOutcome(code)) return notice && !hasLeftPage(tokenOf(call))
-    const reads = !call.method || call.method === 'GET' || call.method === 'HEAD'
-    return !reads && !background && (notice || code === 'ACCOUNT_CHANGED')
+    return isChange(call) && !background && (notice || code === 'ACCOUNT_CHANGED')
+}
+
+function isChange(call: RequestInit): boolean {
+    return !!call.method && call.method !== 'GET' && call.method !== 'HEAD'
+}
+
+/**
+ * Whether a failure leaves open what became of the call: the Mac app didn't reach the cloud, its engine stopped, the
+ * server failed at any point of the work, or a gateway answered in its place.
+ */
+function mayHaveBeenDone(status: number, code: string | null | undefined): boolean {
+    return code === 'OFFLINE' || code === 'ENGINE_STOPPED' || status === 500 || (status > 500 && !code)
 }
 
 /** How long an ENGINE_STARTING answer asks to wait: its Retry-After (seconds or a date), else its `retryAfterMs`. */
@@ -70,6 +81,14 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
 
     let attempt = 0;
     let waitedForEngine = false;
+    let mayBeDone = false;
+
+    /** The page tells its person of a failure that goes back to it. A change whose account has left it is the app's to tell. */
+    const tell = (message: ServerMessage | null) => {
+        const left = isChange(fetchOptions) && !background && hasLeftPage(tokenOf(fetchOptions));
+        if (left && (mayBeDone || message?.code !== 'ACCOUNT_CHANGED')) recordLeftChange(mayBeDone);
+        else if (tellsPerson(message?.code, fetchOptions, notice, background)) recordHostRefusal(message);
+    };
 
     while (attempt <= retries) {
         try {
@@ -83,6 +102,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             // notice; a starting engine, which has done nothing of the call, is waited for once,
             // as long as it asks, unless the caller wants no repeat.
             const message = await serverMessageOf(response);
+            mayBeDone ||= mayHaveBeenDone(response.status, message?.code);
             if (isHostRefusal(message)) {
                 if (message?.code === 'ENGINE_STARTING' && retries > 0 && !waitedForEngine && !fetchOptions.signal?.aborted) {
                     waitedForEngine = true;
@@ -90,7 +110,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                     continue;
                 }
                 if (message?.code === 'ENGINE_STOPPED') noteLostChange();
-                if (tellsPerson(message?.code, fetchOptions, notice, background)) recordHostRefusal(message);
+                tell(message);
                 return response;
             }
 
@@ -106,6 +126,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             }
 
             // If not retryable or retries exhausted, return response (caller handles error)
+            tell(message);
             return response;
 
         } catch (error) {
@@ -117,6 +138,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             ) {
                 throw error
             }
+            mayBeDone = true;
             // Network errors (fetch throws) are also candidates for retry; the connection is checked
             if (attempt === 0) noteNetworkFailure();
             if (attempt < retries) {
@@ -126,6 +148,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                 attempt++;
                 continue;
             }
+            tell(null);
             throw error;
         }
     }

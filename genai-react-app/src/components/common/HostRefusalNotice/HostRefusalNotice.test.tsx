@@ -3,7 +3,7 @@ import { act, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { HostRefusalNotice } from './HostRefusalNotice'
 import { ToastProvider } from '../../../context/ToastContext'
-import { clearHostRefusal, recordHostRefusal } from '../../../stores/hostRefusalStore'
+import { clearHostRefusal, recordHostRefusal, recordLeftChange } from '../../../stores/hostRefusalStore'
 import { noteHostRefusal } from '../../../queryClient'
 import { ServerMessageError } from '../../../utils/serverMessage'
 
@@ -49,13 +49,20 @@ describe('HostRefusalNotice', () => {
         expect(screen.getAllByText('The engine stopped before it answered. This may have been done, so check before you try again.')).toHaveLength(2)
     })
 
+    test('says of each change of the account before that it was not done, or may not have been (UA-852)', () => {
+        renderNotice()
+        for (const mayBeDone of [false, false, true]) act(() => recordLeftChange(mayBeDone))
+        expect(screen.getAllByText("A change you made before you switched accounts wasn't done.")).toHaveLength(2)
+        expect(screen.getAllByText('A change you made before you switched accounts may not have been done.')).toHaveLength(1)
+    })
+
     test('ignores a code that is not a host refusal', () => {
         renderNotice()
         act(() => { recordHostRefusal({ code: 'NOT_FOUND' }) })
         expect(screen.queryByRole('status')).not.toBeInTheDocument()
     })
 
-    test('a query or mutation failure with a refusal code reaches it through the query cache', () => {
+    test('a query failure with a refusal code reaches it through the query cache', () => {
         renderNotice()
         act(() => noteHostRefusal(new ServerMessageError('x', 401, 'LOGIN_REQUIRED', { feature: 'memory' })))
         expect(screen.getByText('Sign in to use memory.')).toBeInTheDocument()

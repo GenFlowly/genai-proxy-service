@@ -3009,7 +3009,9 @@
         "auth": {
             "loginFirst": "Please log in first.",
             "sessionExpiredDraftSaved": "Session expired. Your draft is saved — log in to continue.",
-            "takenOver": "Someone else signed in to this browser, so this tab signed out of the account it had open. Anything not sent or saved in it is gone."
+            "takenOver": "Someone else signed in to this browser, so this tab signed out of the account it had open. Anything not sent or saved in it is gone.",
+            "leftChangeNotDone": "A change you made before you switched accounts wasn't done.",
+            "leftChangeUnknown": "A change you made before you switched accounts may not have been done."
         },
         "conversation": {
             "noAccess": "You do not have access to this conversation"

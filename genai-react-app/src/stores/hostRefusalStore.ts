@@ -8,8 +8,12 @@ import type { ServerMessage } from '../utils/serverMessage'
  */
 export const HOST_REFUSAL_CODES: readonly string[] = ['OFFLINE', 'LOGIN_REQUIRED', 'NOT_IMPLEMENTED_LOCALLY', 'ENGINE_STARTING', 'ENGINE_STOPPED', 'ACCOUNT_CHANGED']
 
-/** The refusals that say what became of a change. A read has nothing to tell, and is asked again by what is on the page. */
-const OUTCOME_CODES: readonly string[] = ['ENGINE_STOPPED', 'ACCOUNT_CHANGED']
+/** The app's own words for a change that failed once its account had left the page: no host answers with them. */
+export const LEFT_CHANGE_NOT_DONE = 'LEFT_CHANGE_NOT_DONE'
+export const LEFT_CHANGE_UNKNOWN = 'LEFT_CHANGE_UNKNOWN'
+
+/** What says what became of a change. A read has nothing to tell, and is asked again by what is on the page. */
+const OUTCOME_CODES: readonly string[] = ['ENGINE_STOPPED', 'ACCOUNT_CHANGED', LEFT_CHANGE_NOT_DONE, LEFT_CHANGE_UNKNOWN]
 
 export function saysOutcome(code: string | null | undefined): boolean {
     return !!code && OUTCOME_CODES.includes(code)
@@ -51,6 +55,12 @@ export function recordHostRefusal(message: ServerMessage | null | undefined): bo
     seq += 1
     set({ code: message.code, params: message.params ?? null, seq })
     return true
+}
+
+/** Tells whoever is on the page by now that a change made before the switch failed. It names nothing of it, nor whose it was. */
+export function recordLeftChange(mayBeDone: boolean): void {
+    seq += 1
+    set({ code: mayBeDone ? LEFT_CHANGE_UNKNOWN : LEFT_CHANGE_NOT_DONE, params: null, seq })
 }
 
 export function clearHostRefusal(): void {

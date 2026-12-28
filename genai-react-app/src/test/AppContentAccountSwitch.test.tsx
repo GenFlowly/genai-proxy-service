@@ -10,7 +10,7 @@ import { queryClient } from '../queryClient'
 import DeleteMemoryDialog from '../pages/MemoryPage/components/DeleteMemoryDialog'
 import { MacAccountSettings } from '../pages/SettingsPage/components/macApp/MacAccountSettings'
 import { FakeHostIdentityBridge, installIdentityBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
-import { clearHostRefusal } from '../stores/hostRefusalStore'
+import { clearHostRefusal, recordHostRefusal } from '../stores/hostRefusalStore'
 import { HostIdentity, hostToken, LOCAL_IDENTITY } from '../utils/macBridge'
 import { mockOnboardResponse } from './fixtures/customerProfile'
 
@@ -24,6 +24,8 @@ jest.mock('../components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateN
 jest.mock('../components/common/CodingAgentModelGuard/CodingAgentModelGuard', () => () => null)
 jest.mock('../components/sections/L1Menu/AppMenuOverlay', () => ({ AppMenuOverlay: () => null }))
 jest.mock('../components/AppFooter/AppFooter', () => () => null)
+jest.mock('../components/onboarding/OnboardingWizard', () => ({ OnboardingWizard: () => <div data-testid="wizard" /> }))
+jest.mock('../components/onboarding/AiDataConsentScreen', () => ({ AiDataConsentScreen: () => <div data-testid="consent" /> }))
 jest.mock('../pages/ChatPage', () => () => <div data-testid="chat-page" />)
 jest.mock('../pages/MemoryPage/MemoryPage', () => () => <MockMemoryPage />)
 jest.mock('../pages/SettingsPage/SettingsPage', () => () => <MockSettingsPage />)
@@ -132,6 +134,26 @@ describe('what a page says of a change once another account is on it (UA-852)', 
         expect(notices()).toEqual([expect.stringContaining("You switched accounts, so this wasn't done.")])
     })
 
+    test.each([
+        [404, {}, "A change you made before you switched accounts wasn't done."],
+        [503, { code: 'OFFLINE', params: { feature: 'memories' } }, 'A change you made before you switched accounts may not have been done.'],
+    ])('one that failed is told once, without a word of what it was: %s', async (status, body, words) => {
+        await deleteOnPageOfA()
+        await switchToB('memory-page')
+        await answered(status, body)
+        expect(notices()).toEqual([expect.stringContaining(words)])
+    })
+
+    test("nothing else the app said stays over the next account's consent screen", async () => {
+        await pageOfA('/memory', 'memory-page')
+        act(() => { recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } }) })
+        expect(notices()).toEqual([expect.stringContaining('Sign in to use sharing.')])
+        onboardCustomer.mockResolvedValue({ ...mockOnboardResponse, customerId: 'cust-b', onboardingCompleted: true, aiDataConsentRequired: true })
+        act(() => bridge.announce(B))
+        await screen.findByTestId('consent')
+        expect(notices()).toEqual([])
+    })
+
     test('the next account hears of its own', async () => {
         await deleteOnPageOfA()
         await switchToB('memory-page')
@@ -141,10 +163,17 @@ describe('what a page says of a change once another account is on it (UA-852)', 
         expect(notices()).toEqual([expect.stringContaining('Memory deleted')])
     })
 
-    test('a sign-out says which keys left this Mac, though it ends with This Mac on the page', async () => {
+    test.each([
+        ['This Mac on the page', 'settings-page-of-local', {}],
+        ['the consent screen', 'consent', { aiDataConsentRequired: true }],
+        ['the setup', 'wizard', { onboardingCompleted: false }],
+    ])('a sign-out says which keys left this Mac, though it ends with %s', async (_what, shown, thisMac) => {
+        onboardCustomer.mockImplementation(async (user: { sub: string }) => ({
+            ...mockOnboardResponse, customerId: user.sub, onboardingCompleted: true, aiDataConsentRequired: false, ...(user.sub === 'cust-a' ? {} : thisMac),
+        }))
         const signOut = jest.fn(async () => {
             bridge.announce(LOCAL_IDENTITY)
-            await screen.findByTestId('settings-page-of-local')
+            await screen.findByTestId(shown)
             return { keysRemoved: 2 }
         })
         const none = async () => undefined

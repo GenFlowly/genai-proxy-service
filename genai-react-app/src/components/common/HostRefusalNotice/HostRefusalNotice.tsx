@@ -1,11 +1,14 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router'
 import { useToast } from '../../../context/ToastContext'
-import { getHostRefusal, saysOutcome, subscribeHostRefusal } from '../../../stores/hostRefusalStore'
+import i18n from '../../../i18n'
+import { getHostRefusal, LEFT_CHANGE_NOT_DONE, LEFT_CHANGE_UNKNOWN, saysOutcome, subscribeHostRefusal } from '../../../stores/hostRefusalStore'
 import { engineBridge } from '../../../utils/macBridge'
 import { serverMessageText } from '../../../utils/serverMessage'
 
 const NOTICE_MS = 6000
+/** The refusals that are the app's own to word: the rest are a host's codes. */
+const OWN_WORDS: Record<string, string> = { [LEFT_CHANGE_NOT_DONE]: 'toasts.auth.leftChangeNotDone', [LEFT_CHANGE_UNKNOWN]: 'toasts.auth.leftChangeUnknown' }
 
 /**
  * A host's refusal in the app's words, the moment fetchWithRetry classifies it: one toast per
@@ -28,7 +31,8 @@ export function HostRefusalNotice(): null {
         const key = `${refusal.code}\n${refusal.params?.feature ?? ''}`
         if (said.current.has(key) && !saysOutcome(refusal.code)) return
         said.current.add(key)
-        showToast(serverMessageText({ code: refusal.code, params: refusal.params }), NOTICE_MS)
+        const own = OWN_WORDS[refusal.code]
+        showToast(own ? i18n.t(own) : serverMessageText({ code: refusal.code, params: refusal.params }), NOTICE_MS)
     }, [refusal, showToast])
 
     return null

@@ -253,6 +253,49 @@ describe('fetchWithRetry and a host refusal (I-9 rule 39)', () => {
         }
     });
 
+    const NOT_DONE = 'LEFT_CHANGE_NOT_DONE';
+    const UNKNOWN = 'LEFT_CHANGE_UNKNOWN';
+    const failed = (status: number, body: object = {}) => refusal(status, body, { 'Retry-After': '0' });
+    const noAnswer = new TypeError('Failed to fetch');
+
+    it.each<[string, object, (object | Error)[], string | null]>([
+        ['refused', { method: 'DELETE' }, [failed(404, { code: 'NOT_FOUND' })], NOT_DONE],
+        ['refused, whose card is gone', { method: 'POST', notice: false }, [failed(400)], NOT_DONE],
+        ['over the limit of its plan', { method: 'POST' }, [failed(429, { code: 'LIMIT_REACHED' })], NOT_DONE],
+        ['that needed a sign-in', { method: 'POST' }, [failed(401, { code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } })], NOT_DONE],
+        ['an engine never started for', { method: 'POST' }, [failed(503, { code: 'ENGINE_STARTING' }), failed(503, { code: 'ENGINE_STARTING' })], NOT_DONE],
+        ['refused for its account', { method: 'POST' }, [failed(409, { code: 'ACCOUNT_CHANGED' })], 'ACCOUNT_CHANGED'],
+        ['the server failed at', { method: 'POST', retries: 0 }, [failed(500, { code: 'INTERNAL_ERROR' })], UNKNOWN],
+        ['a gateway answered for', { method: 'POST', retries: 0 }, [failed(504)], UNKNOWN],
+        ['the cloud was out of reach for', { method: 'POST' }, [failed(503, { code: 'OFFLINE', params: { feature: 'account' } })], UNKNOWN],
+        ['the engine stopped with, whose card is gone', { method: 'POST', notice: false }, [failed(502, { code: 'ENGINE_STOPPED' })], UNKNOWN],
+        ['with no answer', { method: 'POST', retries: 1 }, [noAnswer, noAnswer], UNKNOWN],
+        ['with no answer, then refused', { method: 'DELETE' }, [noAnswer, failed(404)], UNKNOWN],
+        ['the server failed at, then refused for its account', { method: 'POST' }, [failed(500), failed(409, { code: 'ACCOUNT_CHANGED' })], UNKNOWN],
+        ['the page made by itself', { method: 'POST', background: true }, [failed(400)], null],
+        ['that is none but a read', { method: 'GET', retries: 0 }, [failed(500)], null],
+        ['that was stopped', { method: 'POST' }, [new DOMException('stopped', 'AbortError')], null],
+        ['that was done', { method: 'POST' }, [{ ok: true, status: 200 }], null],
+    ])('a change of the account before is told in words that name nothing of it, and only when it failed (UA-852): one %s', async (_what, init, answers, told) => {
+        const call = async (onPage: string) => {
+            clearHostRefusal();
+            const answer = (global.fetch as jest.Mock).mockReset();
+            answers.forEach(each => each instanceof Error || each instanceof DOMException ? answer.mockRejectedValueOnce(each) : answer.mockResolvedValueOnce(each));
+            setPageAccount(hostToken(onPage));
+            await fetchWithRetry('https://api.example.com/data', { backoff: 1, ...init, headers: { Authorization: `Bearer ${hostToken('cust-a')}` } }).catch(() => undefined);
+            expect(answer).toHaveBeenCalledTimes(answers.length);
+            return getHostRefusal();
+        };
+        try {
+            const next = await call('cust-b');
+            expect(next?.code ?? null).toBe(told);
+            expect(next?.params ?? null).toBeNull();
+            expect([NOT_DONE, UNKNOWN]).not.toContain((await call('cust-a'))?.code);
+        } finally {
+            setPageAccount(undefined);
+        }
+    });
+
     it('leaves the notice out when the caller shows the refusal itself', async () => {
         (global.fetch as jest.Mock).mockResolvedValue(refusal(401, { code: 'LOGIN_REQUIRED', params: { feature: 'steps' } }));
 
