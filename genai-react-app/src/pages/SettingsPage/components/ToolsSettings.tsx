@@ -34,7 +34,7 @@ import {
     dryRunCustomerTool,
     getCustomerTool,
     getToolCredentialStatuses,
-    hasKeyFor,
+    keyStateFor,
     listCustomerTools,
     maskOutboundRequest,
     parseJsonField,
@@ -45,10 +45,14 @@ import {
 } from '../../../services/customerToolsService'
 import styles from './ToolsSettings.module.scss'
 import { McpToolPanel } from './McpToolPanel'
+import { keyAddress, shownAddress } from '../../../utils/keyAddress'
 import { serverMessageText } from '../../../utils/serverMessage'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
 const AUTH_TYPE = 'api_key'
+
+/** What a tool's row says of its key. */
+const CREDENTIAL_STATE_TEXT = { saved: 'credentialConnected', elsewhere: 'credentialElsewhere', none: 'credentialMissing' }
 
 const ARGUMENT_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 const CREDENTIAL_PLACEHOLDER = /\{\{\s*credential\.([a-zA-Z0-9_]+)\s*\}\}/g
@@ -281,9 +285,11 @@ export function ToolsSettings(): React.ReactElement {
         loadTools()
     }, [loadTools])
 
-    const credentialConnected = useCallback((tool: CustomerTool) => (
-        hasKeyFor(credentialStatuses, tool.credentialRef, parseJsonField<Partial<ToolRequestTemplate>>(tool.request, {})?.url ?? '')
+    const credentialState = useCallback((tool: CustomerTool) => (
+        keyStateFor(credentialStatuses, tool.credentialRef, parseJsonField<Partial<ToolRequestTemplate>>(tool.request, {})?.url ?? '')
     ), [credentialStatuses])
+    // Where the values typed in the form will go
+    const draftAddress = keyAddress(draft.url.trim())
 
     const statusLabel = (status: CustomerToolStatus) => t(`settingsPage.toolsSettings.status_${status}`)
 
@@ -730,9 +736,7 @@ export function ToolsSettings(): React.ReactElement {
                                         {statusLabel(tool.status)}
                                     </span>
                                     <span className={styles.pill}>
-                                        {credentialConnected(tool)
-                                            ? t('settingsPage.toolsSettings.credentialConnected')
-                                            : t('settingsPage.toolsSettings.credentialMissing')}
+                                        {t(`settingsPage.toolsSettings.${CREDENTIAL_STATE_TEXT[credentialState(tool)]}`)}
                                     </span>
                                 </div>
                                 <div className={styles.toolActions}>
@@ -967,6 +971,11 @@ export function ToolsSettings(): React.ReactElement {
                                         />
                                     </label>
                                 ))}
+                                {draftAddress && (
+                                    <p className={styles.fieldHelp} data-testid="credential-address">
+                                        {t('settingsPage.toolsSettings.credentialSentOnlyTo', { address: shownAddress(draftAddress) })}
+                                    </p>
+                                )}
                                 <div className={styles.sectionFooter}>
                                     <PillButton
                                         onClick={handleSaveCredential}

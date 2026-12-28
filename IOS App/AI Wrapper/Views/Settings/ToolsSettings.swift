@@ -496,8 +496,12 @@ struct ToolsSettingsView: View {
         dryRunResult?.ok == true || editing?.lastDryRunAt?.isEmpty == false
     }
 
-    private func credentialConnected(_ ref: String) -> Bool {
-        !ref.isEmpty && credentialStatuses.contains { $0.toolType == ref && $0.connected }
+    private func credentialText(_ tool: CustomerTool) -> String {
+        switch KeyState.of(tool.credentialRef, for: JSONValue.parse(tool.request)?["url"]?.string ?? "", in: credentialStatuses) {
+        case .saved: L("settingsPage.toolsSettings.credentialConnected")
+        case .elsewhere: L("settingsPage.toolsSettings.credentialElsewhere")
+        case .none: L("settingsPage.toolsSettings.credentialMissing")
+        }
     }
 
     var body: some View {
@@ -558,7 +562,7 @@ struct ToolsSettingsView: View {
             }
             HStack(spacing: 8) {
                 statusChip(tool.status)
-                SettingsChip(text: credentialConnected(tool.credentialRef) ? L("settingsPage.toolsSettings.credentialConnected") : L("settingsPage.toolsSettings.credentialMissing"))
+                SettingsChip(text: credentialText(tool))
             }
             HStack(spacing: 8) {
                 PillButton(label: L("settingsPage.toolsSettings.edit"), style: .secondary) { openEditor(tool) }
@@ -827,6 +831,9 @@ struct ToolsSettingsView: View {
                             isSecure: true
                         )
                     }
+                }
+                if let address = KeyAddress.of(draft.url.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    WebFieldHelp(L("settingsPage.toolsSettings.credentialSentOnlyTo", ["address": KeyAddress.shown(address)]))
                 }
                 PillButton(
                     label: savingCredential ? L("settingsPage.toolsSettings.savingLabel") : L("settingsPage.toolsSettings.saveCredential"),

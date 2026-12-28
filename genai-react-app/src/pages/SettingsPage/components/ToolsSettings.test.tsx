@@ -196,13 +196,14 @@ describe('ToolsSettings', () => {
         expect(draftRow.getByText('No secret')).toBeInTheDocument()
     })
 
-    test('a secret that goes to other addresses, or to none, is no secret of this tool', async () => {
+    test('a row says whether its key is saved, is for another address, or goes nowhere', async () => {
         mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
         // `connected` is about every tool that uses the key, the addresses about this one
         for (const [addresses, connected, shown] of [
             [['https://api.example.com'], true, 'Secret saved'],
             [['https://api.example.com'], false, 'Secret saved'],
-            [['https://other.example.com'], true, 'No secret'],
+            [['https://other.example.com'], true, 'Its key is for another address'],
+            [['https://other.example.com'], false, 'Its key is for another address'],
             [[], false, 'No secret'],
             [null, true, 'Secret saved'],
             [null, false, 'No secret'],
@@ -275,12 +276,25 @@ describe('ToolsSettings', () => {
         mockStoreCredentials.mockResolvedValue({})
         render(<ToolsSettings />)
         await userEvent.click(await screen.findByTestId('edit-tool-create_issue'))
+        // The address stands beside the field the key is typed into
+        expect(screen.getByTestId('credential-address')).toHaveTextContent('What you type here is sent only to api.example.com.')
         await userEvent.type(screen.getByTestId('credential-value-api_key'), SECRET)
         await userEvent.click(screen.getByTestId('save-credential'))
 
         await waitFor(() => expect(mockStoreCredentials).toHaveBeenCalledWith('test-token', {
             toolType: 'create_issue', authType: 'api_key', credentials: { api_key: SECRET }, addresses: ['https://api.example.com/v1/issues'],
         }, 'cust-123'))
+    })
+
+    test('the address beside the key follows the call as it is typed, and is none for one no key goes to', async () => {
+        mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+        render(<ToolsSettings />)
+        await userEvent.click(await screen.findByTestId('edit-tool-create_issue'))
+        const url = screen.getByDisplayValue('https://api.example.com/v1/issues')
+        fireEvent.change(url, { target: { value: ' https://API.other.example.com:8443/v2 ' } })
+        expect(screen.getByTestId('credential-address')).toHaveTextContent('sent only to api.other.example.com:8443.')
+        fireEvent.change(url, { target: { value: 'http://api.example.com' } })
+        expect(screen.queryByTestId('credential-address')).not.toBeInTheDocument()
     })
 
     test('masks the secret value in the dry-run panel', async () => {

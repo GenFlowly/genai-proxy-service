@@ -1308,13 +1308,15 @@
 "settingsPage.toolsSettings.callTitle" = "The call";
 "settingsPage.toolsSettings.cancel" = "Cancel";
 "settingsPage.toolsSettings.credentialConnected" = "Secret saved";
+"settingsPage.toolsSettings.credentialElsewhere" = "Its key is for another address";
 "settingsPage.toolsSettings.credentialErrorToast" = "Error saving the secret values.";
-"settingsPage.toolsSettings.credentialHelp" = "Anything written as {{credential.name}} in the call is filled in from here. Values are encrypted, are sent only to the address of this call, are never shown again, and stay hidden in dry run results.";
+"settingsPage.toolsSettings.credentialHelp" = "Anything written as {{credential.name}} in the call is filled in from here. Values are encrypted, are never shown again, and stay hidden in dry run results.";
 "settingsPage.toolsSettings.credentialMissing" = "No secret";
 "settingsPage.toolsSettings.credentialNameHint" = "Saved under";
 "settingsPage.toolsSettings.credentialNamePlaceholder" = "e.g. my_api";
 "settingsPage.toolsSettings.credentialNoneHelp" = "This tool uses no secret values. To add one, write {{credential.api_key}} in a header, or in a query parameter named for a key, such as api_key — a field for it appears here.";
 "settingsPage.toolsSettings.credentialSavedToast" = "Secret values saved.";
+"settingsPage.toolsSettings.credentialSentOnlyTo" = "What you type here is sent only to {{address}}.";
 "settingsPage.toolsSettings.credentialTitle" = "Secret values";
 "settingsPage.toolsSettings.credentialValuePlaceholder" = "Paste the value";
 "settingsPage.toolsSettings.credentialValuesRequiredToast" = "Enter a value for each secret before saving.";

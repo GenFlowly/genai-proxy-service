@@ -88,6 +88,23 @@ struct ConnectorListTests {
         #expect(connectors.map(\.addresses) == [["https://a.example.com"], []])
     }
 
+    /// UA-810: "No secret" is wrong for a key that is there and goes elsewhere.
+    @Test func aToolsKeyIsSavedForItsAddressForAnotherOrNotAtAll() throws {
+        let url = " https://API.example.com/v1/issues?x=1 "
+        for (addresses, connected, state) in [
+            (["https://api.example.com"], true, KeyState.saved), (["https://api.example.com"], false, .saved), (["https://other.example.com"], true, .elsewhere),
+            ([], false, .none), (nil, true, .saved), (nil, false, .none),
+        ] as [([String]?, Bool, KeyState)] {
+            let statuses = [ToolCredentialStatus(toolType: "CRM", connected: connected, addresses: addresses)]
+            #expect(KeyState.of("CRM", for: url, in: statuses) == state, "\(String(describing: addresses)) \(connected)")
+            #expect(KeyState.of("WIKI", for: url, in: statuses) == .none)
+            #expect(KeyState.of("", for: url, in: statuses) == .none)
+        }
+        #expect(KeyState.of("CRM", for: "http://api.example.com", in: [ToolCredentialStatus(toolType: "CRM", connected: true, addresses: ["https://api.example.com"])]) == .elsewhere)
+        let read = try JSONDecoder().decode(ToolCredentialStatus.self, from: Data(#"{"toolType":"CRM","connected":true,"addresses":["https://a.example.com"]}"#.utf8))
+        #expect(read.addresses == ["https://a.example.com"])
+    }
+
     /// UA-810: the person is asked before a key goes to another connector's address too.
     @Test func aConnectorAtAnotherAddressWithTheSameKeyIsAskedAbout() {
         let own = connector("own", "https://a.example.com")

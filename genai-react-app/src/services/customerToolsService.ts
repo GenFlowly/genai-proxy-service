@@ -121,14 +121,22 @@ export interface ToolCredentialStatus {
 }
 
 /**
- * Whether a key is saved under `ref` that goes to the address of `url`: any other has to be typed again.
- * Its addresses say so where it has them; `connected` is about the connectors that use it already.
+ * What is saved under `ref` for the address of `url`: a key that goes there, one that goes only to
+ * other addresses and has to be typed again, or none. Its addresses say so where it has them;
+ * `connected` is about the connectors that use it already.
  */
-export function hasKeyFor(statuses: ToolCredentialStatus[], ref: string, url: string): boolean {
+export function keyStateFor(statuses: ToolCredentialStatus[], ref: string, url: string): 'saved' | 'elsewhere' | 'none' {
     const address = keyAddress(url.trim())
     const status = ref ? statuses.find(({ toolType }) => toolType === ref) : undefined
-    return status?.addresses ? !!address && status.addresses.includes(address) : !!status?.connected
+    if (!status?.addresses) return status?.connected ? 'saved' : 'none'
+    if (address && status.addresses.includes(address)) return 'saved'
+    return status.addresses.length ? 'elsewhere' : 'none'
 }
+
+/** Whether a key is saved under `ref` that goes to the address of `url`. */
+export const hasKeyFor = (statuses: ToolCredentialStatus[], ref: string, url: string): boolean => (
+    keyStateFor(statuses, ref, url) === 'saved'
+)
 
 export interface GetToolCredentialStatusListResponse {
     toolCredentialStatuses: ToolCredentialStatus[]

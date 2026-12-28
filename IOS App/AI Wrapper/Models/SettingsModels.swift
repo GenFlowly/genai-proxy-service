@@ -154,7 +154,23 @@ struct ToolCredentialStatus: Codable, Equatable, Identifiable {
     var connectedAt: String?
     /// Non-secret per-tool config, e.g. WEB_SEARCH's `max_searches_per_turn`.
     var settings: [String: String]?
+    /// Where a connector's key may be sent; nil for a key without a list, or a built-in tool's.
+    var addresses: [String]?
     var id: String { toolType }
+}
+
+/// What is saved under a name for the address of a call: a key that goes there, one that goes only to
+/// other addresses and has to be typed again, or none.
+enum KeyState: Equatable {
+    case saved, elsewhere, none
+
+    /// A key's addresses say so where it has them; `connected` is about the connectors that use it already.
+    static func of(_ ref: String, for url: String, in statuses: [ToolCredentialStatus]) -> KeyState {
+        guard !ref.isEmpty, let status = statuses.first(where: { $0.toolType == ref }) else { return .none }
+        guard let addresses = status.addresses else { return status.connected ? .saved : .none }
+        if let address = KeyAddress.of(url.trimmingCharacters(in: .whitespacesAndNewlines)), addresses.contains(address) { return .saved }
+        return addresses.isEmpty ? .none : .elsewhere
+    }
 }
 
 struct GetToolCredentialStatusListResponse: Codable { var toolCredentialStatuses: [ToolCredentialStatus] }
