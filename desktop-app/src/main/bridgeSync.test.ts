@@ -1,6 +1,8 @@
 import type { HostIdentity } from '../facade/types';
-import type { AttachOffer, SyncStatus } from '../sync/syncEngine';
-import { ATTACH_OFFER_EVENT, BRIDGE_CHANNELS, sendAttachOffer, sendSyncStatus, settingsBridge, SettingsBridgeDeps, SYNC_STATUS_EVENT } from './bridge';
+import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
+import { ATTACH_OFFER_EVENT, BRIDGE_CHANNELS, NOT_CONFIRMED, sendAttachOffer, sendSyncStatus, settingsBridge, SettingsBridgeDeps, SYNC_STATUS_EVENT } from './bridge';
+import type { ConfirmRequest } from './jobDialogs';
+import { named } from './page';
 import { PRELOAD_ATTACH_OFFER_EVENT, PRELOAD_CHANNELS, PRELOAD_SYNC_STATUS_EVENT } from './preload';
 
 const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
@@ -20,15 +22,20 @@ function setup() {
     removeAccountData: jest.fn(async (id: string) => {
       if (id !== 'cus_1') throw new Error('Not an account on this Mac.');
     }),
-    partitions: jest.fn(() => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 1, messages: 2, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 2 } }]),
+    partitions: jest.fn((): PartitionInfo[] => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 1, messages: 2, agents: 3, localAgents: 3, jobs: 0, instructions: 1, parts: 2, connectors: 4 }, unsynced: 0 }]),
   };
+  const confirm = jest.fn(async (_request: ConfirmRequest) => true);
   const deps = {
     identity: { current: () => LOCAL, signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
     sync,
-    confirm: jest.fn(async () => true),
+    confirm,
     log,
   } as unknown as SettingsBridgeDeps;
-  return { bridge: settingsBridge(deps), sync, log };
+  const [account] = sync.partitions();
+  const unsynced = (...counts: (number | null)[]) => {
+    for (const count of counts) sync.partitions.mockReturnValueOnce([{ ...account, unsynced: count }]);
+  };
+  return { bridge: settingsBridge(deps), sync, log, confirm, unsynced };
 }
 
 describe('the sync calls of the bridge (UA-461)', () => {
@@ -53,6 +60,42 @@ describe('the sync calls of the bridge (UA-461)', () => {
     await expect(bridge.removeAccountData('x'.repeat(500))).rejects.toThrow('Not an account.');
     await expect(bridge.removeAccountData('cus_other')).rejects.toThrow('Not an account on this Mac.');
     expect(sync.removeAccountData).toHaveBeenCalledTimes(2);
+  });
+
+  it('says what of an account exists only on this Mac before it is removed, and asks for that apart (UA-830)', async () => {
+    const { bridge, sync, log, confirm, unsynced } = setup();
+    const goes = 'Its 1 conversations, 3 agents, 0 coding jobs, 1 instructions and 4 connectors on this Mac are deleted.';
+    await bridge.removeAccountData('cus_1');
+    expect(confirm.mock.calls).toEqual([[{ title: `Remove ${named('Neel K')}'s data from this Mac?`, message: `${goes} What is in Unbiase AI's cloud stays. You are signed out.`, action: 'Remove' }]]);
+
+    const asked = async (...counts: (number | null)[]) => {
+      confirm.mockClear();
+      unsynced(...counts);
+      await bridge.removeAccountData('cus_1');
+      return confirm.mock.calls.map(([request]) => [request.message, request.loss]);
+    };
+    const only = `${goes} Only what is in Unbiase AI's cloud stays. You are signed out.`;
+    expect(await asked(25)).toEqual([[only, {
+      warning: "25 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete the 25 changes that exist only on this Mac. They can't be brought back.",
+    }]]);
+    expect(await asked(1)).toEqual([[only, {
+      warning: "1 change exists only on this Mac: it never reached Unbiase AI's cloud.", choice: "Also delete the change that exists only on this Mac. It can't be brought back.",
+    }]]);
+    expect(await asked(null)).toEqual([[only, {
+      warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back.",
+    }]]);
+    expect(log).toHaveBeenCalledWith('account data removal confirmed', { account: 'cus_1', unsynced: 'unknown' });
+    // Written while the window was open: what was agreed to had a copy in the cloud, this doesn't.
+    expect((await asked(0, 2)).map(([, loss]) => !!loss)).toEqual([false, true]);
+
+    sync.removeAccountData.mockClear();
+    unsynced(25);
+    confirm.mockResolvedValueOnce(false);
+    await expect(bridge.removeAccountData('cus_1')).rejects.toThrow(NOT_CONFIRMED);
+    unsynced(0, 2);
+    confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(bridge.removeAccountData('cus_1')).rejects.toThrow(NOT_CONFIRMED);
+    expect(sync.removeAccountData).not.toHaveBeenCalled();
   });
 
   it('sends the status and the attach offer only to the main window showing our site', () => {

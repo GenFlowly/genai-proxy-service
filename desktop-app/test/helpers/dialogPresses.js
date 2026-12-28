@@ -161,6 +161,31 @@ async function main() {
     out.newSpace = asked.answer;
   }
 
+  // What is lost for good has a box of its own: its button does nothing until that is ticked.
+  {
+    const lossy = { title: 'Remove it?', message: 'It goes.', action: 'Remove', loss: { warning: '25 exist only here.', choice: 'Also delete the 25.' } };
+    const asked = kept(dialogs.confirm(lossy));
+    const window = await opened();
+    const at = await place(window, 'button[data-hold]');
+    await free(window);
+    click(window, at);
+    await pause(150);
+    press(window, 'Return');
+    await pause(150);
+    out.unticked = [asked.answer, await run(window, "document.querySelector('input[name=loss]').checked")];
+    click(window, await place(window, 'input[name=loss]'));
+    click(window, at);
+    await until(() => asked.answer !== 'open', 'an answer');
+    out.ticked = asked.answer;
+    // Return as the window opens is Cancel's, whatever is lost.
+    const again = kept(dialogs.confirm(lossy));
+    const next = await opened(window);
+    await free(next);
+    press(next, 'Return');
+    await until(() => again.answer !== 'open', 'an answer');
+    out.returnAtOnce = again.answer;
+  }
+
   // An assistive app presses the button with no key or pointer.
   {
     const asked = kept(dialogs.approveLocalServer(server));

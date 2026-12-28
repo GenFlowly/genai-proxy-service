@@ -227,7 +227,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     h.store.putAgent(OTHER.id, { spec: codingAgentSpec('theirs'), origin: 'account', pendingSync: false });
     h.engine.start();
     await synced(h);
-    expect(h.engine.partitions().map((p) => p.id).sort()).toEqual([P, OTHER.id].sort());
+    expect(Object.fromEntries(h.engine.partitions().map((p) => [p.id, p.unsynced]))).toEqual({ [P]: 0, [OTHER.id]: 1 });
 
     await expect(h.engine.removeAccountData('99999999-9999-4999-8999-999999999999')).rejects.toThrow('Not an account on this Mac.');
     await expect(h.engine.removeAccountData(LOCAL_PARTITION)).rejects.toThrow('Not an account on this Mac.');

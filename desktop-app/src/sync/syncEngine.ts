@@ -94,6 +94,8 @@ export interface PartitionInfo {
   attachedAt: string | null;
   current: boolean;
   counts: PartitionCounts;
+  /** How many of its changes exist only on this Mac, as they never reached the cloud; null when this Mac can't tell. */
+  unsynced: number | null;
 }
 
 export interface Timers {
@@ -407,6 +409,7 @@ export class SyncEngine {
       attachedAt: account.attachedAt,
       current: account.id === current,
       counts: this.deps.store.counts(account.id),
+      unsynced: this.deps.store.pendingCount(account.id, PUSHED_TABLES),
     }));
   }
 
