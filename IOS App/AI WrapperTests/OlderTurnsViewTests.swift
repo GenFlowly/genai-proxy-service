@@ -428,6 +428,23 @@ struct ReadingPlaceTests {
         #expect(ReadingPlace.offset(290, before: 300, movedBy: 900, range: -60...5000, isMoving: true) == 1190)
     }
 
+    /// The device was turned: the page has its new size first, and the turns their new places later.
+    @Test func aNewLayoutIsToldOnceEveryTurnHasItsPlace() async throws {
+        let place = ReadingPlace()
+        var told: [String?] = []
+        place.onSettled = { told.append(place.markedTurn) }
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        scroll.contentSize = CGSize(width: 400, height: 9000)
+        scroll.contentOffset.y = 500
+        place.scrollView = scroll
+        for (id, top) in [("a", 0.0), ("b", 400), ("c", 900)] { place.moved(id, to: top) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(told == ["b"])
+        for (id, top) in [("b", 300.0), ("c", 450)] { place.moved(id, to: top) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(told == ["b", "c"])
+    }
+
     @Test func onItsWayToATurnThePageIsLeftAloneAndThenHeldAgain() async throws {
         let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
         scroll.contentSize = CGSize(width: 400, height: 9000)

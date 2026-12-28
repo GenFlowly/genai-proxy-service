@@ -93,6 +93,8 @@ final class ReadingPlace {
     }
     /// Off until the chat has older pages: a chat loaded whole scrolls as it always has.
     var isHeld = false
+    /// Called after a new layout, once every mark has its place in it.
+    var onSettled: (() -> Void)?
 
     private var tops: [String: CGFloat] = [:]
     private var mark: String?
@@ -209,6 +211,7 @@ final class ReadingPlace {
             isDrawn = false
             if let scrollView { pageTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top }
             mark = Self.mark(in: tops, at: pageTop)
+            onSettled?()
         }
     }
 

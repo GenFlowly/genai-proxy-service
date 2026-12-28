@@ -296,6 +296,12 @@ struct ChatView: View {
                 // A turn that goes in on the way moves the one the page is going to.
                 turnRows.isPaused = { [readingPlace] in readingPlace.isJumping }
                 turnRows.onWaiting = { hasWaitingTurns = $0 }
+                // Turning the device gives the page its new size before the turns have their new places.
+                readingPlace.onSettled = {
+                    guard let offset = readingPlace.scrollView?.contentOffset.y else { return }
+                    let id = viewedBlock(at: offset, height: viewportHeight)
+                    if id != viewedBlockId { viewedBlockId = id }
+                }
                 // Out of the geometry callbacks that ask for it, and after the turn has laid out
                 turnScroll.scrollTo = { id, anchor, animated in
                     DispatchQueue.main.async {
