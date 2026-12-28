@@ -55,6 +55,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
@@ -353,22 +354,21 @@ class ConversationOwnerContractTest {
     }
 
     @Test
-    fun `a push takes only coding jobs of the account itself`() = runBlocking<Unit> {
+    fun `a push writes only the account's own coding jobs`() = runBlocking<Unit> {
         val eve = "CU-eve"
         fun push(diff: String, events: String = "") = Json.parseToJsonElement(
             """{"jobs":[{"record":{"jobId":"job_1","prompt":"Fix it","status":"finished"},"events":[$events],"diffChunks":["$diff"]}]}"""
         ) as JsonObject
         assertEquals(emptyList(), sync.push(ada, push("+ Ada's", """{"seq":1,"text":"Ada's"}""")).rejected)
-
-        val refused = sync.push(eve, push("+ Eve's", """{"seq":1,"text":"Eve's"},{"seq":2,"text":"Eve's"}""")).rejected
-        assertEquals(setOf("jobs" to "job_1"), refused.map { it.table to it.id }.toSet())
-        assertNull(audit.getJob(eve, "job_1"))
-        assertEquals("+ Ada's", audit.diff("job_1"))
-        assertEquals(1, audit.events("job_1").events.size)
+        assertEquals(emptyList(), sync.push(eve, push("+ Eve's", """{"seq":1,"text":"Eve's"},{"seq":2,"text":"Eve's"}""")).rejected)
 
         // The same again, with an event more: the account's own job goes on.
         assertEquals(emptyList(), sync.push(ada, push("+ Ada's", """{"seq":1,"text":"Ada's"},{"seq":2,"text":"Ada's"}""")).rejected)
-        assertEquals(2, audit.events("job_1").events.size)
+        for ((who, whose) in listOf(ada to "Ada's", eve to "Eve's")) {
+            val record = assertNotNull(audit.getJob(who, "job_1"))
+            assertEquals("+ $whose", audit.diff(record))
+            assertEquals(listOf(whose, whose), audit.events(record).events.map { Json.parseToJsonElement(it).jsonObject.getValue("text").jsonPrimitive.content })
+        }
     }
 
     private companion object {
