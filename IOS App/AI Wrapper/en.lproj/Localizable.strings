@@ -3201,6 +3201,7 @@
 "serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
 "serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search, memory and notes still work here.";
 "serverMessages.VENDOR_UNREACHABLE" = "Your model provider couldn't be reached. Check the connection and try again.";
+"serverMessages.SIGN_OUT_AFTER_SYNC" = "This Mac is still syncing. Signing out goes on as soon as that is done.";
 "serverMessages.KEY_REPLACED_ELSEWHERE" = "Your {{vendor}} key was replaced on {{setOn}} ({{replacedAt}}). The newer key is the one in use.";
 "serverMessages.CONNECTOR_ADDRESS_NOT_ALLOWED" = "{{address}} leads to a private address and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.";
 "serverMessages.CONNECTOR_KEY_NOT_ALLOWED" = "The connector's key wasn't sent to {{address}}, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.";
