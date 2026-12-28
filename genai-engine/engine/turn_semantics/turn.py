@@ -39,7 +39,10 @@ logger = logging.getLogger(__name__)
 
 POLL_SEC = 0.25
 KEEPALIVE_SEC = 15.0
-SAVE_WAIT_SEC = 5.0
+SAVE_WAIT_SEC = 5.0  # RATES_WAIT_SEC and the longest a store takes to answer put_message fit into it
+RATES_WAIT_SEC = 1.0
+# The pauses before each new try to read a run's events: in all less than the time an ended run's events are kept.
+READ_RETRY_SEC = (0.5, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 60.0, 60.0)
 PENDING_RETRY_SEC = (10.0, 60.0, 300.0)  # the pauses before each new try to drop a finished run's pending entry
 MAX_UNSAVED = 1000
 # The proxy's TurnMessage.TURN_REPLY_NOT_SAVED: the reply is whole on the screen and stored nowhere.
@@ -571,13 +574,15 @@ async def _saved(run_id: str) -> bool:
     _ended[run_id].set()
     # Neither the limit nor a listener who leaves cancels the task: the reply is saved without them.
     await asyncio.wait({task}, timeout=SAVE_WAIT_SEC)
+    if run_id in _unsaved:
+        count("turn_done_unsaved_total", reason="failed")
+        logger.error("The reply of run %s was not saved", run_id,
+                     exc_info=task.exception() if task.done() and not task.cancelled() else None)
+        return False
     if not task.done():
         count("turn_done_unsaved_total", reason="late")
         logger.warning("The reply of run %s is not saved after %s s", run_id, SAVE_WAIT_SEC)
-    elif not task.cancelled() and task.exception() is not None:
-        count("turn_done_unsaved_total", reason="failed")
-        logger.error("The reply of run %s was not saved", run_id, exc_info=task.exception())
-    return run_id not in _unsaved
+    return True
 
 
 def _done(framer: frames.Framer, status: str, error: Optional[dict], saved: bool) -> str:
@@ -711,13 +716,34 @@ def reply_item(turn: Turn, collected: Collected, status: str, rates: cost.RateLo
     return rows.message_item(message)
 
 
-async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Collected, str]:
-    """Reads a run to its end, whoever else watches it: what it added up to and how it ended."""
+async def _priced_reply(turn: Turn, collected: Collected, status: str, rates: cost.RateLookup) -> dict:
+    """The reply's row with the prices `rates` finds within RATES_WAIT_SEC, else with the bundled ones."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(reply_item, turn, collected, status, rates), RATES_WAIT_SEC)
+    except asyncio.TimeoutError:
+        logger.warning("Reply %s is priced without the catalog", turn.response_message_id)
+        return reply_item(turn, collected, status, cost.bundled_rates)
+
+
+async def _events_since(run_id: str, last: int, ended: Optional[asyncio.Event]) -> list[dict]:
+    """The run's events after `last`, read again after every pause of READ_RETRY_SEC while the read
+    fails: a run outlives a database that is away for a while. `ended` cuts a pause short."""
     import run_events
 
+    for pause in READ_RETRY_SEC:
+        try:
+            return await run_events.read_since(run_id, last)
+        except Exception:
+            logger.warning("The events of run %s can't be read: again in %s s", run_id, pause, exc_info=True)
+        await _until(ended, pause)
+    return await run_events.read_since(run_id, last)
+
+
+async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Collected, str]:
+    """Reads a run to its end, whoever else watches it: what it added up to and how it ended."""
     collected, last = Collected(), 0
     while True:
-        rows_ = await run_events.read_since(run_id, last)
+        rows_ = await _events_since(run_id, last, ended)
         for row in rows_:
             last = row["seq"]
             collected.feed(row["event"] or {})
@@ -726,7 +752,7 @@ async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Co
         if not rows_:
             st = await _status(run_id)
             if st is not None and st.status in _TERMINAL_STATES:
-                for row in await run_events.read_since(run_id, last):
+                for row in await _events_since(run_id, last, ended):
                     collected.feed(row["event"] or {})
                 if st.status == "CANCELLED":
                     return collected, "cancelled"
@@ -764,23 +790,27 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
     """Writes the reply once the run ends, and the conversation's bookkeeping. `ended` makes it
     look at once instead of at its next turn. In a conversation deleted meanwhile only the usage
     is recorded: the model was paid. So is that of a reply the store doesn't take, which raises
-    ReplyNotSaved once the rest is done."""
-    collected, status = await follow(turn.run_id, ended)
+    ReplyNotSaved once the rest is done, as does a run that can't be followed to its end. Whatever
+    this raises, the run is in _unsaved first."""
+    try:
+        collected, status = await follow(turn.run_id, ended)
+    except Exception as e:
+        _remember_unsaved(turn.run_id)
+        await _let_go(store, turn)
+        raise ReplyNotSaved(turn.response_message_id) from e
     item, deleted, failure = None, False, None
     answered = bool(collected.text or collected.tool_calls or status == "interrupted")
     try:
         if status == "cancelled" or answered or collected.error is not None:
             try:
-                item = reply_item(turn, collected, status, rates or cost.bundled_rates)
+                item = await _priced_reply(turn, collected, status, rates or cost.bundled_rates)
                 await asyncio.to_thread(store.put_message, turn.account_id, item)
             except TurnRefused:
                 deleted = True
                 logger.info("Reply %s is not kept: its conversation was deleted", turn.response_message_id)
             except Exception as e:
                 failure = e
-                _unsaved[turn.run_id] = None
-                while len(_unsaved) > MAX_UNSAVED:
-                    _unsaved.popitem(last=False)
+                _remember_unsaved(turn.run_id)
             try:
                 from turn_semantics.usage import llm_rollup
 
@@ -795,10 +825,7 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
                 except Exception:
                     logger.warning("Conversation %s not marked replied", turn.conversation_id, exc_info=True)
     finally:
-        if turn.pending_entry and not await _pending_dropped(store, turn):
-            task = asyncio.create_task(_drop_pending(store, turn), name=f"drop-pending-{turn.run_id}")
-            _dropping.add(task)
-            task.add_done_callback(_dropping.discard)
+        await _let_go(store, turn)
     if failure is not None:
         raise ReplyNotSaved(turn.response_message_id) from failure
     outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
@@ -809,6 +836,20 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
             except Exception:
                 logger.warning("A turn listener failed for reply %s", turn.response_message_id, exc_info=True)
     return outcome
+
+
+def _remember_unsaved(run_id: str) -> None:
+    _unsaved[run_id] = None
+    while len(_unsaved) > MAX_UNSAVED:
+        _unsaved.popitem(last=False)
+
+
+async def _let_go(store: TurnStore, turn: Turn) -> None:
+    """Takes the run out of its conversation's pending set, in the background when the store refuses."""
+    if turn.pending_entry and not await _pending_dropped(store, turn):
+        task = asyncio.create_task(_drop_pending(store, turn), name=f"drop-pending-{turn.run_id}")
+        _dropping.add(task)
+        task.add_done_callback(_dropping.discard)
 
 
 async def _pending_dropped(store: TurnStore, turn: Turn) -> bool:

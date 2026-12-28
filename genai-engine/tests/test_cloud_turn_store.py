@@ -1,12 +1,16 @@
 """The engine turn's rows on DynamoDB keep the proxy's keys and atomic set
 updates (hosts/cloud/turn_store.py, UA-582). Run with
 `python -m unittest tests.test_cloud_turn_store`."""
+import json
+import threading
 import unittest
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
 import turn_store
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
+from turn_semantics import turn as turns
 from turn_semantics.turn import TurnRefused
 from turn_store import DynamoTurnStore
 
@@ -16,6 +20,82 @@ LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
 def cancelled(*reasons):
     return ClientError({"Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
                         "CancellationReasons": [{"Code": r} for r in reasons]}, "TransactWriteItems")
+
+
+class ReplyClientTest(unittest.TestCase):
+    """What a finished reply waits for is answered within the wait its stream grants (UA-853)."""
+
+    REPLY = {"conversationId": "c", "messageId": "m", "customerId": "cust-1", "role": "assistant"}
+
+    def _database(self, answers=True):
+        """A store against a database that throttles every request, or takes it and never answers; and the requests."""
+        requests, over = [], threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if not answers:
+                    over.wait(10)
+                    return
+                body = json.dumps({"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "Slow down"}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/x-amz-json-1.0")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        for step in (serving.join, server.server_close, server.shutdown, over.set):
+            self.addCleanup(step)
+        env = patch.dict("os.environ", {
+            "AWS_ENDPOINT_URL_DYNAMODB": f"http://127.0.0.1:{server.server_port}", "AWS_ACCESS_KEY_ID": "local",
+            "AWS_SECRET_ACCESS_KEY": "local", "AWS_REGION": "us-east-1", "TURN_SAVE_READ_TIMEOUT_SEC": "0.2"})
+        env.start()
+        self.addCleanup(env.stop)
+        return DynamoTurnStore(), requests
+
+    def test_every_try_and_pause_of_a_save_fits_into_the_streams_wait(self):
+        with patch.dict("os.environ"):
+            for name in ("TURN_SAVE_CONNECT_TIMEOUT_SEC", "TURN_SAVE_READ_TIMEOUT_SEC", "TURN_SAVE_ATTEMPTS"):
+                turn_store.os.environ.pop(name, None)
+            config = turn_store._reply_config()
+        attempts = config.retries["total_max_attempts"]
+        pauses = sum(2 ** i for i in range(attempts - 1))  # botocore's longest
+        self.assertGreater(attempts, 1)
+        self.assertLessEqual(turns.RATES_WAIT_SEC + attempts * (config.connect_timeout + config.read_timeout) + pauses,
+                             turns.SAVE_WAIT_SEC)
+
+    def test_a_database_that_throttles_is_asked_twice_and_then_the_save_fails(self):
+        store, requests = self._database()
+        with patch.object(turn_store.time, "sleep") as sleep, self.assertRaises(ClientError):
+            store.put_message("cust-1", self.REPLY)
+        self.assertEqual(len(requests), 2)
+        self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 1)
+
+    def test_a_database_that_never_answers_is_asked_twice_for_the_same_write_and_then_the_save_fails(self):
+        store, requests = self._database(answers=False)
+        with patch.object(turn_store.time, "sleep"), self.assertRaises(ReadTimeoutError):
+            store.put_message("cust-1", self.REPLY)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0]["ClientRequestToken"], requests[1]["ClientRequestToken"])
+
+    def test_prices_a_database_never_answers_with_are_given_up_as_soon(self):
+        store, requests = self._database(answers=False)
+        with patch.object(turn_store.time, "sleep"):
+            self.assertIsNone(store.catalog_rates("OPENAI", "x"))
+        self.assertEqual(len(requests), 2)
+
+    def test_usage_keeps_the_patient_client(self):
+        store = DynamoTurnStore(MagicMock())
+        store._reply_dynamodb = MagicMock()
+        store.add_usage("cust-1", [{"key": "2026-12-28#llm#OPENAI#x", "vendor": "OPENAI", "model": "x", "add": {"inputTokens": 1}}])
+        store._dynamodb.Table.return_value.update_item.assert_called_once()
+        store._reply_dynamodb.Table.assert_not_called()
 
 
 class CloudTurnStoreTest(unittest.TestCase):

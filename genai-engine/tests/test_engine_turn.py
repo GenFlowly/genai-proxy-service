@@ -465,6 +465,88 @@ class DoneAfterTheSaveTest(EngineTurnCase):
         await asyncio.sleep(0)
         self.assertEqual(turns._dropping, set())
 
+    async def _reads_that_fail(self, times, pauses):
+        """Lets the finalizer's next `times` reads of the run's events fail, with `pauses` between its tries."""
+        failing = patch("run_events.read_since", AsyncMock(side_effect=RuntimeError("the database is away")))
+        for p in (patch.object(turns, "READ_RETRY_SEC", pauses), patch.object(turns, "POLL_SEC", 0.01)):
+            p.start()
+            self.addCleanup(p.stop)
+        with self.assertLogs(turns.logger, "WARNING"):
+            read = failing.start()
+            try:
+                async with asyncio.timeout(5):
+                    while read.await_count < times:
+                        await asyncio.sleep(0.005)
+            finally:
+                failing.stop()
+
+    async def test_a_read_of_the_runs_events_that_fails_is_repeated(self):
+        started = await self._running()
+        await self._reads_that_fail(2, (0.01, 0.01, 0.01))
+        self.run.add("r1", self.END)
+        frames, saved = await self._frames(started)
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+
+    async def test_the_listener_wakes_a_read_that_waits_to_be_repeated(self):
+        started = await self._running()
+        await self._reads_that_fail(1, (60,))
+        self.run.add("r1", self.END)
+        _, saved = await self._frames(started)
+        self.assertTrue(saved)
+
+    async def test_a_run_whose_events_stay_unreadable_ends_with_a_reply_that_is_not_saved(self):
+        started = await self._running()
+        saving = turns._finalizers["r1"]
+        await self._reads_that_fail(2, (0.01,))
+        with self.assertRaises(turns.ReplyNotSaved):
+            await asyncio.wait_for(saving, 5)
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [])
+        self.run.add("r1", self.END)
+        frames = [f async for f in turns.stream("r1")]
+        self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+
+    async def test_a_save_the_process_ends_is_neither_lost_nor_let_go(self):
+        started = await self._running()
+        saving = turns._finalizers["r1"]
+        saving.cancel()
+        await asyncio.gather(saving, return_exceptions=True)
+        self.assertEqual(turns._unsaved, {})
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [started.pending_entry])
+
+    async def test_a_lost_reply_says_so_while_its_usage_is_still_being_recorded(self):
+        await self._running()
+        recorded = threading.Event()
+        self.addCleanup(recorded.set)
+        self.store.fails = True
+        self.run.add("r1", self.END)
+        with patch.object(self.store, "add_usage", lambda *_: recorded.wait(10)), patch.object(turns, "SAVE_WAIT_SEC", 0.2), \
+                self.assertLogs(turns.logger, "ERROR"):
+            frames = [f async for f in turns.stream("r1")]
+            self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+            self.count.assert_called_once_with("turn_done_unsaved_total", reason="failed")
+            recorded.set()
+            await asyncio.gather(turns._finalizers["r1"], return_exceptions=True)
+
+    async def test_prices_that_do_not_come_hold_nothing_up_and_the_bundled_ones_count(self):
+        came = threading.Event()
+        self.addCleanup(came.set)
+
+        def slow(vendor, model):
+            came.wait(10)
+            return {"input": 1000.0, "output": 1000.0}
+
+        request = body("hi")
+        with patch.object(turns, "RATES_WAIT_SEC", 0.05), patch.object(turns.cost, "bundled_rates", rates), \
+                self.assertLogs(turns.logger, "WARNING"):
+            started = await turns.start(self.store, turns.Identity("cust-1"), request, request["aiConfig"], run_id="r1", rates=slow)
+            self.run.add("r1", [{"content": "Hi"}, {"usage": {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}},
+                                {"status": "completed", "run_id": "r1"}])
+            _, saved = await asyncio.wait_for(self._frames(started), 5)
+        self.assertTrue(saved)
+        self.assertEqual(self._message(started.response_message_id)["costUsd"], 1.0)
+
     async def test_a_listener_who_leaves_during_the_wait_does_not_stop_the_save(self):
         started = await self._running()
         self.store.release.clear()

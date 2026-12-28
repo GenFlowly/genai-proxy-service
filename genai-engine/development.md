@@ -359,6 +359,14 @@ is written. DBOS's pickle path is replaced by one that refuses, so a `py_pickle`
 unpickled, and at startup runs an earlier serializer left pending end `CANCELLED` without being
 read. Startup also turns on row-level security for every table in the DBOS schema.
 
+**Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
+`turn_semantics/turn.py`) for the reply to be in DynamoDB. The store gives up within that time, so a
+reply it can't store says so (`TURN_REPLY_NOT_SAVED`): the calls a reply waits for use a client of
+their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default 0.5), `TURN_SAVE_READ_TIMEOUT_SEC` (0.9) and
+`TURN_SAVE_ATTEMPTS` (2, the first included). `RATES_WAIT_SEC` + attempts x (connect + read) + a
+pause of up to 1 s before the second attempt must stay under `SAVE_WAIT_SEC`
+(`tests/test_cloud_turn_store.py` checks the defaults).
+
 **Connection budget.** The session pooler refuses new clients once the project's pool is full (15
 on the smallest compute), counting every machine and laptop pointed at that project. Each process
 opens at most `DBOS_POOL_SIZE` (default 4) connections for DBOS plus `CHECKPOINTER_POOL_MAX`

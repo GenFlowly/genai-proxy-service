@@ -77,9 +77,20 @@ def _written(write):
             time.sleep(random.uniform(0, _CONFLICT_BASE_SEC * 2 ** attempt))
 
 
+def _reply_config():
+    """How long a call a finished reply waits for may take: with RATES_WAIT_SEC, and the pause of up to
+    a second before each repeat, every try fits into the turn's SAVE_WAIT_SEC."""
+    from botocore.config import Config
+
+    return Config(connect_timeout=float(os.getenv("TURN_SAVE_CONNECT_TIMEOUT_SEC", "0.5")),
+                  read_timeout=float(os.getenv("TURN_SAVE_READ_TIMEOUT_SEC", "0.9")),
+                  retries={"mode": "standard", "total_max_attempts": int(os.getenv("TURN_SAVE_ATTEMPTS", "2"))})
+
+
 class DynamoTurnStore:
     def __init__(self, dynamodb=None, s3=None):
         self._dynamodb = dynamodb
+        self._reply_dynamodb = dynamodb
         self._s3_client = s3
         self._catalog: dict = {}
 
@@ -87,6 +98,12 @@ class DynamoTurnStore:
         if self._dynamodb is None:
             self._dynamodb = boto3.resource("dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"))
         return self._dynamodb
+
+    def _reply_db(self):
+        """The database for what a finished reply waits for. Not for usage: an addition repeated after a timeout can count twice."""
+        if self._reply_dynamodb is None:
+            self._reply_dynamodb = boto3.resource("dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"), config=_reply_config())
+        return self._reply_dynamodb
 
     def _s3(self):
         if self._s3_client is None:
@@ -124,7 +141,7 @@ class DynamoTurnStore:
         """The message and the check of its conversation's row are one transaction, as the proxy's
         createMessage: a deletion comes before both or after both."""
         stamp = now_iso()
-        client = self._db().meta.client
+        client = self._reply_db().meta.client
         writes = [
             {"ConditionCheck": {
                 "TableName": self._conversations().name,
@@ -212,7 +229,7 @@ class DynamoTurnStore:
         if hit is not None and time.monotonic() - hit[0] < _CATALOG_TTL_SEC:
             return hit[1]
         try:
-            item = self._db().Table(os.getenv("AI_MODEL_CATALOG_TABLE", "AIModelCatalog")).get_item(
+            item = self._reply_db().Table(os.getenv("AI_MODEL_CATALOG_TABLE", "AIModelCatalog")).get_item(
                 Key={"aiVendor": key[0], "model": model}).get("Item")
         except Exception:
             item = None
