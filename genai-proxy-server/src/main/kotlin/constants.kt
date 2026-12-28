@@ -206,6 +206,9 @@ object DynamoDBConstants {
     const val SYNC_SEQ_KEY = "syncSeq"
     const val CONVERSATION_SYNC_GSI_KEY = "syncIndex"
     const val BUILD_SYNC_SEQ_KEY = "buildSyncSeq"
+    // Beside the counter and advanced with it: the numbers of the conversations and agents
+    // numbered last, which the indexes they are listed from may not show yet.
+    const val BUILD_SYNC_RECENT_KEY = "buildSyncRecent"
     // "usageSeq#<deviceId>" on the customer's CustomerPreferences item: the last usage row of
     // that Mac added to CustomerAIUsage, advanced in the transaction that adds the row.
     const val USAGE_SYNC_SEQ_PREFIX = "usageSeq#"

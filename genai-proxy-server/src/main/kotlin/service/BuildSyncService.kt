@@ -70,6 +70,7 @@ import com.genflowly.repository.NumberedRows
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.SyncChange
 import com.genflowly.repository.SyncChangeRepository
+import com.genflowly.repository.SyncPosition
 import com.genflowly.repository.UsageSyncRepository
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
@@ -1230,7 +1231,7 @@ class BuildSyncService(
         out.includeMemoryOps = ops
         val memoryHistory = ops && !start.memories.sent
         // Read before the memories: one that changes after them has a later number, and comes with the next pull.
-        val upper = if (start is Cursor.History) start.seq else sequence.current(customerId)
+        val position = if (start is Cursor.History) SyncPosition(start.seq) else sequence.position(customerId)
         val memories = if (memoryHistory) out.memoryHistory(start.memories.at) else start.memories
         // Memories that changed while their history took several pages have numbers past the feed's:
         // the feed stands still until the history is over, and the next pull carries them.
@@ -1238,13 +1239,13 @@ class BuildSyncService(
             out.hasMore = true
             start
         } else {
-            page(customerId, start, upper, limit, chat, ops && !memoryHistory, out)
+            page(customerId, start, position, limit, chat, ops && !memoryHistory, out)
         }
         settings(customerId)?.takeIf { it["hash"]?.let { h -> (h as JsonPrimitive).content } != settingsHash }?.let { out.settings(it) }
         out.toJson(encode(next.with(memories)))
     }
 
-    private suspend fun page(customerId: String, cursor: Cursor, upper: Long, limit: Int, chat: Boolean, memoryOps: Boolean, out: PullPage): Cursor = when (cursor) {
+    private suspend fun page(customerId: String, cursor: Cursor, position: SyncPosition, limit: Int, chat: Boolean, memoryOps: Boolean, out: PullPage): Cursor = when (cursor) {
         is Cursor.History -> {
             val items = cursor.items?.let { out.historyItems(it) }
             if (items != null || out.isFull) {
@@ -1265,9 +1266,9 @@ class BuildSyncService(
             }
         }
         // A Build-only pull leaves a Chat history where it stands, for a pull that asks for Chat to finish.
-        is Cursor.ChatHistory -> if (chat) chatHistory(customerId, cursor, limit, out) else cursor.copy(feed = buildChanges(customerId, cursor.feed, upper, limit, out, memoryOps))
+        is Cursor.ChatHistory -> if (chat) chatHistory(customerId, cursor, limit, out) else cursor.copy(feed = buildChanges(customerId, cursor.feed, position, limit, out, memoryOps))
         is Cursor.Changes -> {
-            val feed = buildChanges(customerId, cursor.feed, upper, limit, out, memoryOps)
+            val feed = buildChanges(customerId, cursor.feed, position, limit, out, memoryOps)
             if (chat && cursor.since != null && !out.isFull) chatChanges(customerId, cursor.copy(feed = feed), cursor.since, limit, out)
             else {
                 out.hasMore = out.hasMore || (chat && cursor.since != null)
@@ -1286,18 +1287,19 @@ class BuildSyncService(
     /**
      * One page of the Build rows numbered after [feed], conversations, projects, agents, parts,
      * instructions and ([memoryOps]) memory operations in the order of their numbers; answers where
-     * the feed stands now: everything numbered up to it went, and it is never past [upper], the
+     * the feed stands now: everything numbered up to it went, and it is never past [position], the
      * counter as it was before any of them was read.
      *
      * A conversation has one number, the last it was written at, while its messages keep theirs. So
-     * once the items reach [upper] the conversations are listed past it too: one written again since
+     * once the items reach the counter the conversations are listed past it too: one written again since
      * the counter was read is at a later number, and is the only way to its earlier messages. The feed
      * moves by the number a conversation was listed at: its row is read later, and whatever was
      * numbered between the two wasn't listed. Until the listing is over the floor stays, for those
      * still to come.
      */
-    private suspend fun buildChanges(customerId: String, feed: Feed, upper: Long, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
-        val items = feedItems(customerId, feed.seq, upper, memoryOps, out)
+    private suspend fun buildChanges(customerId: String, feed: Feed, position: SyncPosition, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
+        val upper = position.seq
+        val items = feedItems(customerId, feed.seq, position, memoryOps, out)
         val waiting = ArrayDeque(items.rows)
         var sent = feed.seq
         /** Adds the items numbered up to [to]; false when the page filled up before them. What shares one number goes together. */
@@ -1312,7 +1314,7 @@ class BuildSyncService(
             sent = maxOf(sent, to)
             return true
         }
-        val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end.takeIf { it < upper }, limit)
+        val page = conversations.listBuildRowsBySequence(customerId, feed.seq, items.end.takeIf { it < upper }, limit, position.conversations)
         val stop = out.fill(
             page.rows, Space.BUILD, feed.at, numbered,
             before = { row -> itemsTo(minOf(page.numberOf(row) - 1, items.end)) },
@@ -1324,14 +1326,19 @@ class BuildSyncService(
     }
 
     /**
-     * What is numbered in ([since], [upper]] beside the conversations, in the order of its numbers: each
+     * What is numbered after [since] and up to [position] beside the conversations, in the order of its numbers: each
      * a call that puts it on [out] as it is by then, or as a tombstone when it is gone for the account.
      */
-    private suspend fun feedItems(customerId: String, since: Long, upper: Long, memoryOps: Boolean, out: PullPage): NumberedRows<suspend () -> Unit> {
+    private suspend fun feedItems(customerId: String, since: Long, position: SyncPosition, memoryOps: Boolean, out: PullPage): NumberedRows<suspend () -> Unit> {
+        val upper = position.seq
         val projectRows = LowestNumbered<Map<String, AttributeValue>>(since, upper)
         projects.projectRows(customerId, Space.BUILD).collect { row -> row.seq()?.let { projectRows.add(it, row) } }
         val agentIds = LowestNumbered<String>(since, upper)
-        graphRepository.syncedGraphPages(customerId).collect { page -> page.forEach { row -> row.seq()?.let { seq -> row[GRAPH_ID_KEY]?.s()?.let { agentIds.add(seq, it) } } } }
+        val unlisted = position.agents.toMutableMap()
+        graphRepository.syncedGraphPages(customerId).collect { page ->
+            page.forEach { row -> row[GRAPH_ID_KEY]?.s()?.let { id -> listOfNotNull(row.seq(), unlisted.remove(id)).maxOrNull()?.let { agentIds.add(it, id) } } }
+        }
+        unlisted.forEach { (id, seq) -> agentIds.add(seq, id) }
         val sources = listOfNotNull(
             projectRows.rows().map { row -> suspend { out.project(row, Space.BUILD) } },
             agentIds.rows().map { id -> suspend { agentRows(customerId, listOf(id)).collect { (row, isCode) -> if (isCode) out.agent(row) else out.agentGone(row) } } },

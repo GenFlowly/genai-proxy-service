@@ -1,7 +1,10 @@
 package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants.BUILD_SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
+import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.observability.Metrics
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -26,6 +29,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
@@ -75,6 +79,43 @@ class BuildSyncSequenceRepositoryTest {
         assertEquals(1, BuildSyncSequenceRepository(ddb, logger).allocate("CU1") { emptyList() })
         assertEquals(31, tries)
         assertTrue(currentTime < 10_000, "$currentTime ms")
+    }
+
+    @Test
+    @Tag("contract")
+    fun `the conversations and agents numbered last are named beside the counter, for their account alone`() = runBlocking<Unit> {
+        DynamoDbLocal.recreate(CUSTOMER_PREFERENCES_TABLE, CONVERSATION_TABLE, CUSTOMER_GRAPHS_TABLE, MESSAGE_TABLE)
+        val sequence = BuildSyncSequenceRepository(DynamoDbLocal.client, logger)
+        fun s(value: String) = AttributeValue.fromS(value)
+        fun write(table: String, key: Map<String, AttributeValue>, condition: String? = null) = TransactWriteItem.builder().update {
+            it.tableName(table).key(key).updateExpression("SET x = :x").expressionAttributeValues(mapOf(":x" to s("x"))).conditionExpression(condition)
+        }.build()
+        fun conversation(id: String, condition: String? = null) = write(CONVERSATION_TABLE, mapOf("customerId" to s("CU1"), "conversationId" to s(id)), condition)
+        suspend fun position(customerId: String = "CU1") = sequence.position(customerId).let { Triple(it.seq, it.conversations, it.agents) }
+
+        sequence.allocate("CU1") { listOf(write(MESSAGE_TABLE, mapOf("conversationId" to s("c1"), "messageId" to s("m1"))), conversation("c1")) }
+        sequence.allocate("CU1") { listOf(write(CUSTOMER_GRAPHS_TABLE, mapOf("graphId" to s("g1"), "version" to AttributeValue.fromN("0")))) }
+        assertEquals(Triple(2L, mapOf("c1" to 1L), mapOf("g1" to 2L)), position())
+
+        // Written again, one is at its later number; what lost its own condition took none.
+        sequence.allocate("CU1") { listOf(conversation("c1")) }
+        assertEquals(null, sequence.allocate("CU1") { listOf(conversation("c2", "attribute_exists(x)")) })
+        assertEquals(Triple(3L, mapOf("c1" to 3L), mapOf("g1" to 2L)), position())
+        assertEquals(Triple(0L, emptyMap(), emptyMap()), position("CU2"))
+
+        // A server from before the names moves the counter alone.
+        DynamoDbLocal.client.updateItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(mapOf("customerId" to s("CU1"))).updateExpression("SET buildSyncSeq = :n").expressionAttributeValues(mapOf(":n" to AttributeValue.fromN("4")))
+        }
+        assertEquals(5, sequence.allocate("CU1") { listOf(conversation("c2")) })
+        assertEquals(Triple(5L, mapOf("c1" to 3L, "c2" to 5L), mapOf("g1" to 2L)), position())
+
+        // Each is named for as many numbers as an index may take to show it, and no longer.
+        repeat(BuildSyncSequenceRepository.RECENT_NUMBERS - 3) { sequence.allocate("CU1") { emptyList() } }
+        assertEquals(mapOf("c1" to 3L, "c2" to 5L), position().second)
+        sequence.allocate("CU1") { emptyList() }
+        assertEquals(mapOf("c2" to 5L), position().second)
+        assertEquals(emptyMap(), position().third)
     }
 
     @Test

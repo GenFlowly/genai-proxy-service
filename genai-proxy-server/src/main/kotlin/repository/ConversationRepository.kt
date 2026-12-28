@@ -1968,9 +1968,12 @@ class ConversationRepository(
 
     /**
      * The customer's build rows numbered after [since] and, unless it is null, up to [upper], lowest
-     * number first, at most [limit]: the sync index's page, each row then read whole from the table.
+     * number first, at most [limit]: the sync index's page with those of [recent] ([SyncPosition])
+     * that it doesn't show, each row then read whole from the table.
      */
-    suspend fun listBuildRowsBySequence(customerId: String, since: Long, upper: Long?, limit: Int): BuildRowsPage = withContext(Dispatchers.IO) {
+    suspend fun listBuildRowsBySequence(
+        customerId: String, since: Long, upper: Long?, limit: Int, recent: Map<String, Long> = emptyMap(),
+    ): BuildRowsPage = withContext(Dispatchers.IO) {
         if (upper != null && upper <= since) return@withContext BuildRowsPage(emptyList(), null)
         val response = dynamoDbClient.query(
             QueryRequest.builder()
@@ -1983,9 +1986,14 @@ class ConversationRepository(
                 .limit(limit)
                 .build()
         )
+        // The next page goes on from the last number: the key only says that there is one.
+        val listed = response.items().associate { it.getValue(CONVERSATION_ID_KEY).s() to it.getValue(SYNC_SEQ_KEY).n().toLong() }
+        val all = (listed + recent.filter { (id, seq) -> id !in listed && seq > since && seq <= (upper ?: seq) }).entries.sortedBy { it.value }
+        val page = all.take(limit)
         BuildRowsPage(
-            wholeRows(customerId, response.items()), response.nextKey(),
-            numbers = response.items().associate { it.getValue(CONVERSATION_ID_KEY).s() to it.getValue(SYNC_SEQ_KEY).n().toLong() },
+            wholeRows(customerId, page.map { mapOf(CONVERSATION_ID_KEY to s(it.key)) }),
+            response.nextKey() ?: page.lastOrNull()?.takeIf { page.size < all.size }?.let { conversationKey(customerId, it.key) },
+            numbers = page.associate { it.key to it.value },
         )
     }
 

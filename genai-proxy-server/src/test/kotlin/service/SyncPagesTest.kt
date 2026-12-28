@@ -88,8 +88,10 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.Update
+import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
 
 /** What a Mac's pull carries beside the conversations, when there is more of it than one page holds. */
 @Tag("contract")
@@ -100,10 +102,14 @@ class SyncPagesTest {
     @Volatile private var afterCounter: (suspend () -> Unit)? = null
     @Volatile private var afterListing: (suspend () -> Unit)? = null
     @Volatile private var listing = CONVERSATION_SYNC_GSI_KEY
+    /** The conversations and agents no index shows yet, as for a moment after they were written. */
+    @Volatile private var unlisted = emptySet<String>()
     /** While it is set, the table takes no transaction, and so no number. */
     @Volatile private var refusing = false
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
-    private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+    private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { proxy, method, args ->
+        // A paginator reads its pages through the client it was made with.
+        if (method.name == "queryPaginator") return@newProxyInstance QueryIterable(proxy as DynamoDbClient, args!!.first() as QueryRequest)
         if (refusing && method.name == "transactWriteItems") throw DynamoDbException.builder().message("unavailable").statusCode(503).build()
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         when (val request = args?.firstOrNull()) {
@@ -111,10 +117,19 @@ class SyncPagesTest {
             is QueryRequest -> {
                 queries += request
                 if (request.indexName() == listing) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
+                if (request.indexName() != null && unlisted.isNotEmpty()) return@newProxyInstance lagging(request, answer as QueryResponse)
             }
         }
         answer
     } as DynamoDbClient
+
+    /** What [request]'s index answers while it lacks [unlisted]; with them it is [whole]. */
+    private fun lagging(request: QueryRequest, whole: QueryResponse): QueryResponse {
+        val rows = DynamoDbLocal.client.query(request.toBuilder().limit(null).build()).items().filterNot { (it[CONVERSATION_ID_KEY] ?: it[GRAPH_ID_KEY])?.s() in unlisted }
+        val page = rows.take(request.limit() ?: rows.size)
+        return QueryResponse.builder().items(page).apply { if (page.size < rows.size) lastEvaluatedKey(page.last().filterKeys { it in whole.lastEvaluatedKey() }) }.build()
+    }
+
     private val logger = KotlinLogging.logger("SyncPagesTest")
     private val reads = ConversationReads(limits)
     private val sequence = BuildSyncSequenceRepository(ddb, logger, background = CoroutineScope(Dispatchers.IO))
@@ -390,6 +405,22 @@ class SyncPagesTest {
         assertEquals(stored + "late", mac.ids("messages").filterNot { it.startsWith("build-") }.toSet())
     }
 
+    @Test
+    fun `a chat the index shows only after the first changes still comes whole`() = runBlocking<Unit> {
+        now = Instant.now()
+        val stored = seedHistory(Space.CHAT)
+        val (mac, cursor) = pullAll(limit = 1) { pages -> if (pages == 1) say("conv-0", "late") }
+        unlisted = setOf("conv-0")
+        now = Instant.now()
+        val (_, next) = pullAll(cursor, mac = mac)
+        assertTrue("conv-0" !in mac.ids("conversations"))
+
+        unlisted = emptySet()
+        now = Instant.now()
+        pullAll(next, mac = mac)
+        assertEquals(stored + "late", mac.ids("messages").toSet())
+    }
+
     /** What a cursor could say, between two conversations, before the changes after a history came whole. */
     private val oldFields = setOf("phase", "seq", "floor", "chatSince", "items", "buildCustomerId", "customerId", "conversationId", "updatedAt")
 
@@ -576,6 +607,41 @@ class SyncPagesTest {
         assertEquals(setOf("conv-1-m", "early", "late"), mac.ids("messages").toSet())
         assertEquals(520, mac.gone.size)
         assertEquals(1, mac.came.getValue("messages" to "early"))
+    }
+
+    @Test
+    fun `what the indexes don't show yet comes with the pull all the same, and only once`() = runBlocking<Unit> {
+        for (id in listOf("conv-1", "conv-2")) conversation(id)
+        agent("GRP-1", size = 10)
+        val (_, cursor) = pullAll()
+        say("conv-1", "late-1"); conversation("conv-new"); say("conv-2", "late-2")
+        touchAgent("GRP-1"); agent("GRP-new", size = 10)
+        unlisted = setOf("conv-1", "conv-new", "GRP-1", "GRP-new")
+
+        val (mac, next) = pullAll(cursor)
+
+        assertEquals(setOf("late-1", "conv-new-m", "late-2"), mac.ids("messages").toSet())
+        assertEquals(setOf("conv-1", "conv-new", "conv-2"), mac.ids("conversations").toSet())
+        assertEquals(setOf("GRP-1", "GRP-new"), mac.ids("agents").toSet())
+        assertEquals(setOf(1), mac.came.values.toSet())
+        unlisted = emptySet()
+        assertEquals(emptyMap(), pullAll(next).first.held)
+    }
+
+    @Test
+    fun `pages stay as long as they were asked for, whichever of their conversations the index shows`() = runBlocking<Unit> {
+        val all = List(6) { "conv-$it" }
+        all.forEach { conversation(it) }
+        val (_, cursor) = pullAll()
+        all.forEach { say(it, "$it-late") }
+
+        for (hidden in listOf(setOf("conv-0", "conv-3"), setOf("conv-5"), setOf("conv-1", "conv-2", "conv-4"), all.toSet())) for (limit in 1..3) {
+            unlisted = hidden
+            val (mac, _) = pullAll(cursor, limit = limit)
+            assertEquals(all, mac.ids("conversations"), "$hidden, $limit a page")
+            assertEquals(all.map { "$it-late" }, mac.ids("messages"), "$hidden, $limit a page")
+            assertTrue(mac.pages.all { it.rows("conversations").size <= limit }, "$hidden, $limit a page")
+        }
     }
 
     @Test
