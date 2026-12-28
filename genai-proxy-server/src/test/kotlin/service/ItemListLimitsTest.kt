@@ -19,6 +19,7 @@ import com.genflowly.models.api.InstructionResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.CustomerBlock
+import com.genflowly.utils.HeapWeight
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.coEvery
@@ -165,6 +166,17 @@ class ItemListLimitsTest {
     }
 
     @Test
+    fun `what is shared by name counts before any of it is read`() = runBlocking<Unit> {
+        val small = ItemLists(counting, conversations.copy(readHeapBytes = 60 * HeapWeight.HEAD_BYTES), limits)
+        // Their instructions are gone, so nothing but the shares is there to count.
+        repeat(100) { share("INS-gone%03d".format(it), bob, ada, it) }
+
+        val e = assertFailsWith<ListRefusedException> { small.instructions.listInstructions(bob) }
+        assertEquals(InstructionMessage.INSTRUCTIONS_TOO_LARGE, e.serverMessage)
+        assertEquals(emptyList(), small.instructions.listInstructions(ada).instructions)
+    }
+
+    @Test
     fun `a new instruction's draft counts too, and only its author gets it`() = runBlocking<Unit> {
         writer.versions.saveDraft(VersionedType.INSTRUCTION, "INS-new", ada, 0, """{"name":"New","blocks":[{"type":"text","text":"mine"}]}""", expectedRev = null)
         assertEquals(listOf("INS-new" to 0), list(ada).map { it.id to it.version })
@@ -218,6 +230,11 @@ class ItemListLimitsTest {
         val first = shown + (1..2).flatMap { who -> (1..9).map { "INS-$who-$it" } } + (1..7).map { "INS-3-$it" }
         assertEquals(40, first.size)
         assertEquals(first, list(public).map { it.id }.toSet())
+
+        // System's come before all of them, published last or not.
+        instruction("INS-system", SYSTEM_GRAPH_OWNER)
+        share("INS-system", public, SYSTEM_GRAPH_OWNER, 900)
+        assertEquals(first - "INS-3-7" + "INS-system", list(public).map { it.id }.toSet())
     }
 
     @Test
