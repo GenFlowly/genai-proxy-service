@@ -238,6 +238,7 @@ fun appModule(): Module = module {
             refusePlaintextVendorKeys = get<AppConfig>().refusePlaintextVendorKeys,
             requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
                 com.genflowly.service.KeyAddressMigration.Mode.APPLY,
+            keyAddresses = get(),
             accountEmbeddingModel = get(), engineVectors = get(), devices = get(),
         )
     }

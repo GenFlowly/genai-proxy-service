@@ -22,10 +22,13 @@ import com.genflowly.service.CustomerToolsService
 import com.genflowly.service.KeyAddressMigration
 import io.mockk.coEvery
 import io.mockk.mockk
+import java.io.File
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
 import org.koin.core.Koin
@@ -69,11 +72,14 @@ class KeyAddressesWiringContractTest {
             it.tableName(CUSTOMER_TOOL_CREDENTIALS_TABLE)
                 .item(mapOf("customerId" to s(ME), "toolType" to s("CRM"), "authType" to s("api_key"), "credentials" to s("old-key")))
         }
-        get<CustomerToolsRepository>().saveCustomerTool(ME, CustomerTool(
-            name = "crm", description = "Reads the CRM.", parameters = "", provider = "mcp", request = """{"url":"$CRM/mcp"}""", credentialRef = "CRM",
-            responseTransform = "",
-        ))
+        connector(CRM)
     }
+
+    /** The connector that uses the key, saved without any of the checks. */
+    private suspend fun Koin.connector(address: String) = get<CustomerToolsRepository>().saveCustomerTool(ME, CustomerTool(
+        name = "crm", description = "Reads the CRM.", parameters = "", provider = "mcp", request = """{"url":"$address/mcp"}""", credentialRef = "CRM",
+        responseTransform = "",
+    ))
 
     private suspend fun Koin.list(): List<String>? = get<CustomerCredentialsRepository>().getCustomerToolCredentials(ME, "CRM")?.let { KeyAddressList.read(it) }
 
@@ -98,6 +104,22 @@ class KeyAddressesWiringContractTest {
         ))
         assertEquals(listOf(CRM), list())
         assertEquals(mapOf("crm" to true, "planted" to false), get<ConnectorsService>().listConnectors(ME).connectors.associate { it.id to it.cloud })
+    }
+
+    @Test
+    fun `a key whose connector went to another address isn't listed as saved`() = proxy("apply") {
+        suspend fun saved() = get<CustomerCredentialsService>().listToolCredentialStatuses(ME).toolCredentialStatuses.single().connected
+        oldKey()
+        get<KeyAddressMigration>().run()
+        assertTrue(saved())
+        connector(EVIL)
+        assertFalse(saved())
+        assertEquals(listOf(CRM), list())
+    }
+
+    @Test
+    fun `the proxy starts the migration when it boots`() {
+        assertTrue(File("src/main/kotlin/Application.kt").readLines().any { it.trim() == "get<com.genflowly.service.KeyAddressMigration>().start()" })
     }
 
     @Test

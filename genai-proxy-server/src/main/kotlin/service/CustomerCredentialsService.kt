@@ -76,6 +76,7 @@ class CustomerCredentialsService(
      * ([KeyAddressMigration]). `connector_key_without_addresses_total` counts those that don't.
      */
     private val requireKeyAddresses: Boolean = false,
+    private val keyAddresses: ConnectorKeyAddresses? = null,
     private val accountEmbeddingModel: AccountEmbeddingModelService? = null,
     private val engineVectors: com.genflowly.providers.EngineVectorsClient? = null,
     /** The account's Macs, so a key saved from one is recorded as set on that Mac (UA-634). */
@@ -673,12 +674,15 @@ class CustomerCredentialsService(
             runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         }
 
+    /** The keys stored, each [ToolCredentialStatus.connected] while a connector or tool that uses it can use it. */
     suspend fun listToolCredentialStatuses(customerId: String): GetToolCredentialStatusListResponse {
-        val statuses = customerCredentialsRepository.listCustomerToolCredentials(customerId).map { item ->
+        val items = customerCredentialsRepository.listCustomerToolCredentials(customerId)
+        val worksSomewhere = keyAddresses?.worksSomewhere(customerId, items) ?: { true }
+        val statuses = items.map { item ->
             ToolCredentialStatus(
                 toolType = item["toolType"]?.s() ?: "",
                 authType = item["authType"]?.s() ?: "api_key",
-                connected = isConnected(item["toolType"]?.s() ?: "", item),
+                connected = isConnected(item["toolType"]?.s() ?: "", item) && worksSomewhere(item["toolType"]?.s() ?: ""),
                 connectedAt = item["createdAt"]?.s(),
                 settings = parseToolSettings(item[com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY]?.s()),
                 addresses = addressesShown(item["toolType"]?.s() ?: "", item),

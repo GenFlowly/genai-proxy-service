@@ -71,7 +71,7 @@ class ConnectorKeyAddressesContractTest {
 
     private fun credentials(required: Boolean = false) = CustomerCredentialsService(
         kms, keys, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), appScope, mockk(relaxed = true),
-        mockk(relaxed = true), requireKeyAddresses = required,
+        mockk(relaxed = true), requireKeyAddresses = required, keyAddresses = addresses,
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
     )
 
@@ -194,9 +194,46 @@ class ConnectorKeyAddressesContractTest {
         assertEquals(listOf(CRM), list())
     }
 
+    private suspend fun connected() = credentials().listToolCredentialStatuses(ME).toolCredentialStatuses.associate { it.toolType to it.connected }
+
+    @Test
+    fun `a key counts as saved while one that uses it is at its address, and is never touched for that`() = runTest {
+        storeTyped(CRM)
+        val stored = keys.getCustomerToolCredentials(ME, "CRM")
+        assertEquals(mapOf("CRM" to true), connected(), "nothing uses it yet")
+        existing("crm", CRM)
+        assertEquals(mapOf("CRM" to true), connected())
+        existing("crm", EVIL)
+        existing("theirs", CRM, customerId = OTHER)
+        assertEquals(mapOf("CRM" to false), connected(), "its one connector went to another address")
+        existing("crm_two", CRM)
+        assertEquals(mapOf("CRM" to true), connected(), "one of two is enough")
+        assertEquals(stored, keys.getCustomerToolCredentials(ME, "CRM"))
+    }
+
+    @Test
+    fun `a key typed for the address a tool is about to get counts as saved at once`() = runTest {
+        storeTyped(CRM)
+        existing("crm", CRM)
+        assertTrue(storeTyped(EVIL).toolCredentialStatus.connected)
+        assertEquals(mapOf("CRM" to false), connected())
+        existing("crm", EVIL)
+        assertEquals(mapOf("CRM" to true), connected())
+    }
+
+    @Test
+    fun `a key without a list counts as saved until every key has one, and a built-in tool's always`() = runTest {
+        storeOld()
+        storeTyped(name = "WEB_SEARCH")
+        existing("crm", EVIL)
+        existing("search", EVIL, ref = "WEB_SEARCH")
+        assertEquals(mapOf("CRM" to true, "WEB_SEARCH" to true), connected())
+        keys.markKeyAddressMigrationDone()
+        assertEquals(mapOf("CRM" to false, "WEB_SEARCH" to true), connected())
+    }
+
     @Test
     fun `a key that goes nowhere counts as none`() = runTest {
-        suspend fun connected() = credentials().listToolCredentialStatuses(ME).toolCredentialStatuses.associate { it.toolType to it.connected }
         storeOld()
         storeOld("UNUSED")
         storeTyped(name = "WEB_SEARCH")

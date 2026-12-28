@@ -54,9 +54,23 @@ class ConnectorKeyAddresses(
             .groupBy { it.credentialRef.trim() }.mapValues { (_, its) -> addressesOf(its) }
 
     /** Which of the customer's keys the engine sends where: `(name, address) -> Boolean`, false for a name without a key. */
-    suspend fun goesTo(customerId: String): (String, String?) -> Boolean {
-        val rows = credentials.listCustomerToolCredentials(customerId).filter(::holdsKey)
-            .associateBy { it[DynamoDBConstants.TOOL_TYPE_KEY]?.s().orEmpty() }
+    suspend fun goesTo(customerId: String): (String, String?) -> Boolean =
+        goesTo(credentials.listCustomerToolCredentials(customerId))
+
+    /**
+     * Whether a key works for any of the connectors and tools that use it: `(name) -> Boolean`, for the
+     * names in the customer's [stored] rows. True for one that nothing uses, as an app stores a key
+     * before its connector, and for a built-in tool's. One of several users is enough: a key that works
+     * somewhere must not look missing because of a connector that someone else added at another address.
+     */
+    suspend fun worksSomewhere(customerId: String, stored: List<Map<String, AttributeValue>>): (String) -> Boolean {
+        val goesTo = goesTo(stored)
+        val users = tools.listCustomerTools(customerId).groupBy { it.credentialRef.trim() }
+        return { ref -> ref in BUILT_IN_TOOL_TYPES || users[ref]?.any { goesTo(ref, addressOf(it)) } ?: true }
+    }
+
+    private suspend fun goesTo(stored: List<Map<String, AttributeValue>>): (String, String?) -> Boolean {
+        val rows = stored.filter(::holdsKey).associateBy { it[DynamoDBConstants.TOOL_TYPE_KEY]?.s().orEmpty() }
         val lists = rows.mapValues { (_, row) -> KeyAddressList.read(row) }
         val unlistedGoes = lists.values.any { it == null } && !credentials.isKeyAddressMigrationDone()
         return { ref, address ->
