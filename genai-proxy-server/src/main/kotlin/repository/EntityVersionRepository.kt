@@ -10,6 +10,7 @@ import com.genflowly.messages.requireInput
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.DraftInfo
 import java.time.Instant
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mu.KLogger
@@ -57,6 +58,7 @@ class EntityVersionRepository(
     data class DraftRow(
         val authorId: String,
         val baseVersion: Int,
+        /** Names this save of the draft: a new one each time ([newRev]), not a count. */
         val rev: Long,
         val updatedAt: String,
         val snapshot: String,
@@ -170,7 +172,7 @@ class EntityVersionRepository(
         expectedRev: Long?,
         restoredFrom: Int? = null,
     ): DraftRow? = withContext(Dispatchers.IO) {
-        val draft = DraftRow(customerId, baseVersion, (expectedRev ?: 0) + 1, Instant.now().toString(), snapshot, restoredFrom)
+        val draft = DraftRow(customerId, baseVersion, newRev(), Instant.now().toString(), snapshot, restoredFrom)
         val item = key(type, id, draftKey(customerId)) + buildMap {
             put(CUSTOMER_ID_KEY, s(customerId))
             put(BASE_VERSION, n(draft.baseVersion))
@@ -396,6 +398,13 @@ class EntityVersionRepository(
         const val RESTORED_FROM = "restoredFrom"
         /** DynamoDB's limit on one transaction. */
         const val MAX_TRANSACTION_ITEMS = 100
+
+        /**
+         * Drawn, not counted: a page can hold the number of a draft that was published or discarded elsewhere since, and no later
+         * draft of the item may get that number again. Above the numbers that drafts used to count from 1, and below 2^53,
+         * which the web and admin apps read exactly.
+         */
+        private fun newRev() = Random.nextLong(1L shl 32, 1L shl 53)
 
         fun entityKey(type: VersionedType, id: String) = "${type.name}#$id"
         fun versionKey(version: Int) = "V#%010d".format(version)
