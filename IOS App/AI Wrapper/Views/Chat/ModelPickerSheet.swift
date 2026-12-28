@@ -241,7 +241,7 @@ struct RightSidebarModal: View {
     // MARK: - Tokens card (TokenCounter)
 
     private var tokensContent: some View {
-        let usage = VendorUsage.byVendor(conversation.blocks)
+        let usage = VendorUsage.byVendor(conversation.blocks, older: conversation.older?.usage ?? [])
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("sidebar.tokenCounter.promptEstimated")).foregroundStyle(AppTheme.textMuted)

@@ -2025,6 +2025,10 @@
 "conversation.outline.responses_one" = "{{count}} response";
 "conversation.outline.responses_other" = "{{count}} responses";
 "conversation.outline.openFor" = "Outline: {{title}}";
+"conversation.olderTurns.loading" = "Loading earlier messages";
+"conversation.olderTurns.failed" = "Couldn't load earlier messages.";
+"conversation.openFailure.title" = "Couldn't open this chat";
+"conversation.openFailure.retry" = "Try again";
 "sidebar.tokenCounter.title" = "Tokens";
 "sidebar.tokenCounter.promptEstimated" = "Prompt, estimated";
 "sidebar.tokenCounter.thisConversation" = "This conversation";

@@ -31,15 +31,44 @@ enum GenerateTextService {
 // MARK: - Conversations (src/services/conversationService.ts)
 
 enum ConversationService {
-    /// GET /api/v1/chat?conversationId={id} — the conversation fetch (query param, not a path segment).
-    static func getConversation(token: String, conversationId: String) async throws -> GetConversationResult {
-        var components = URLComponents(url: AppConfig.backendBaseURL.appendingPathComponent("api/v1/chat"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "conversationId", value: conversationId)]
-        let (data, _) = try await APIClient.request(components.url!, method: .get, token: token.isEmpty ? nil : token)
+    /// Messages asked for at a time. A page holds whole turns, so it can come back with fewer.
+    static let pageSize = 50
+
+    /// GET /api/v1/chat?conversationId={id} — one page of the conversation (query param, not a path
+    /// segment): its newest turns, or with a cursor the turns before it. A server that doesn't know
+    /// pages answers with the whole conversation.
+    static func getConversation(token: String, conversationId: String, cursor: String? = nil, retries: Int = APIClient.defaultRetries) async throws -> GetConversationResult {
+        let (data, _) = try await APIClient.request(pageURL(conversationId, cursor: cursor), token: token.isEmpty ? nil : token, retries: retries)
         guard let json = JSONValue.parse(data), let backend = BackendGetConversationResponse(json: json) else {
             throw APIError(status: -1, message: "Invalid conversation response")
         }
         return result(conversationId: conversationId, backend: backend)
+    }
+
+    /// Every turn of the conversation, by its ids and the start of its prompt. Nil from a server
+    /// that doesn't know the view and answers with the conversation itself.
+    static func getOutline(token: String, conversationId: String) async throws -> [OutlineTurn]? {
+        struct Answer: Decodable { let turns: [OutlineTurn]? }
+        let (data, _) = try await APIClient.request(outlineURL(conversationId), token: token.isEmpty ? nil : token)
+        return try JSONDecoder().decode(Answer.self, from: data).turns
+    }
+
+    static func pageURL(_ conversationId: String, cursor: String?) -> URL {
+        var query = [URLQueryItem(name: "limit", value: String(pageSize))]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return chatURL(conversationId, query)
+    }
+
+    static func outlineURL(_ conversationId: String) -> URL {
+        chatURL(conversationId, [URLQueryItem(name: "view", value: "outline")])
+    }
+
+    private static func chatURL(_ conversationId: String, _ query: [URLQueryItem]) -> URL {
+        var components = URLComponents(url: AppConfig.backendBaseURL.appendingPathComponent("api/v1/chat"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "conversationId", value: conversationId)] + query
+        // A form decoder on the server reads a bare "+" as a space, and a cursor can hold one.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return components.url!
     }
 
     /// The conversation as the app shows it, from what the server returned.
@@ -51,7 +80,9 @@ enum ConversationService {
             )
         }
         var pendingRuns: [PendingRunRef] = []
-        let blocks: [ConversationBlock] = backend.items.enumerated().map { index, item in
+        let blocks: [ConversationBlock] = backend.items.map { item in
+            // Ids stay the same whichever page a turn comes on, and never repeat across pages.
+            let turnId = item.promptMessageId ?? UUID().uuidString
             var responses: [Message] = []
             for (respIndex, resp) in item.responses.enumerated() {
                 // Responses with text, plus an in-flight placeholder (empty text) for a
@@ -64,7 +95,7 @@ enum ConversationService {
                 responses.append(Message(
                     aiVendor: vendorRaw.isEmpty ? AIVendor.openai : AIVendor(rawValue: vendorRaw),
                     text: resp.text ?? "",
-                    messageId: resp.messageId ?? "msg-\(index)-\(respIndex)",
+                    messageId: resp.messageId ?? "msg-\(turnId)-\(respIndex)",
                     previousMessageId: item.promptMessageId,
                     isLoading: resp.inFlight,
                     // An in-flight placeholder's log continues over the reattach stream,
@@ -87,7 +118,7 @@ enum ConversationService {
                     pendingRuns.append(PendingRunRef(messageId: messageId, runId: runId))
                 }
             }
-            let blockId = item.responses.first?.messageId.map { "block-\($0)" } ?? "block-\(index)-\(UUID().uuidString)"
+            let blockId = item.responses.first?.messageId.map { "block-\($0)" } ?? "block-\(turnId)"
             return ConversationBlock(
                 conversationBlockId: blockId,
                 prompt: item.promptText,
@@ -96,13 +127,15 @@ enum ConversationService {
                 isLoading: responses.contains { $0.isLoading },
                 status: .resolved,
                 sentAt: ServerDate.parse(item.promptCreatedAt),
-                sender: item.sender
+                sender: item.sender,
+                promptMessageId: item.promptMessageId
             )
         }
 
         // The instruction can change mid-conversation (a default applied after some
         // messages existed), so surface the most recent prompt that carries one.
         let instructionId = backend.items.reversed().first { !($0.instructionId ?? "").isEmpty }?.instructionId
+            ?? backend.older?.instructionId
 
         return GetConversationResult(
             conversationId: conversationId,
@@ -111,7 +144,8 @@ enum ConversationService {
             instructionId: instructionId,
             role: backend.role ?? .owner,
             pendingRunId: backend.pendingRunId,
-            pendingRuns: pendingRuns
+            pendingRuns: pendingRuns,
+            older: backend.older
         )
     }
 

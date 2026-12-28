@@ -736,6 +736,8 @@ struct BackendGetConversationResponse {
     /// True when the server left the messages out: a build conversation asked for outside the
     /// Mac app.
     var contentWithheld: Bool
+    /// What lies before this page; nil when nothing does, or from a server that sends whole chats.
+    var older: OlderTurns?
 
     init?(json: JSONValue) {
         guard let list = json["promptAndResponseList"]?.array else { return nil }
@@ -744,6 +746,7 @@ struct BackendGetConversationResponse {
         pendingRunId = json["pendingRunId"]?.string
         space = json["space"]?.string.flatMap(ConversationSpace.init(rawValue:))
         contentWithheld = json["contentWithheld"]?.boolean ?? false
+        older = json["older"].flatMap(OlderTurns.init(json:))
         items = list.map { item in
             let prompt = item["prompt"]
             let attachments: [AttachmentRef] = prompt?["attachments"]?.array?.compactMap(Self.attachment) ?? []
@@ -799,6 +802,43 @@ struct PendingRunRef: Equatable {
     var runId: String
 }
 
+/// The turns before the oldest loaded one: where the next older page starts, and what the loaded
+/// turns can't tell about the ones that aren't. Each older page brings its own, which replaces it.
+struct OlderTurns: Equatable {
+    /// The server's; sent back as it came.
+    var cursor: String
+    var turns: Int
+    /// The viewer's own replies in those turns, one entry per vendor.
+    var usage: [VendorUsage] = []
+    /// The last instruction the viewer used in those turns.
+    var instructionId: String?
+
+    init(cursor: String, turns: Int, usage: [VendorUsage] = [], instructionId: String? = nil) {
+        self.cursor = cursor
+        self.turns = turns
+        self.usage = usage
+        self.instructionId = instructionId
+    }
+
+    init?(json: JSONValue) {
+        guard let cursor = json["cursor"]?.string, !cursor.isEmpty else { return nil }
+        self.init(
+            cursor: cursor,
+            turns: max(0, json["turns"]?.int ?? 0),
+            usage: (json["usage"]?.array ?? []).compactMap(VendorUsage.init(json:)),
+            instructionId: json["instruction"]?["instructionId"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        )
+    }
+}
+
+/// One turn of the whole chat's list (`view=outline`), for the turns that aren't loaded.
+struct OutlineTurn: Decodable, Equatable {
+    var promptMessageId: String
+    var responseMessageIds: [String]
+    /// The start of the prompt.
+    var preview: String
+}
+
 struct GetConversationResult {
     var conversationId: String
     var blocks: [ConversationBlock]
@@ -809,6 +849,7 @@ struct GetConversationResult {
     var pendingRuns: [PendingRunRef]
     /// A build conversation: it runs only in the Mac app, so this app shows none of it.
     var opensInMacApp = false
+    var older: OlderTurns?
 }
 
 // MARK: - Conversation title (src/models/createConversationTitle.models.ts)

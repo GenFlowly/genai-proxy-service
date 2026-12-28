@@ -36,6 +36,51 @@ final class ConversationStore: ObservableObject {
     /// reply the source came from).
     @Published var revealMessageId: String?
 
+    /// What lies before the loaded turns; nil when they are the whole chat.
+    @Published private(set) var older: OlderTurns?
+    @Published private(set) var olderState = LoadState.idle
+    enum LoadState { case idle, loading, failed }
+    /// Turns are being loaded back to one the person asked for: a cited reply, or a pick in the Outline.
+    @Published private(set) var isSeeking = false
+    /// Every turn of the chat by its prompt, once the Outline asked for them. Empty from a server
+    /// that can't list them.
+    @Published private(set) var outline: [OutlineTurn]?
+    @Published private(set) var outlineState = LoadState.idle
+    /// The chat that couldn't be opened, shown in place of the previous one.
+    @Published private(set) var openFailure: OpenFailure?
+    struct OpenFailure: Equatable {
+        let conversationId: String
+        let revealMessageId: String?
+        /// Why, when the server or the phone says so in words for a person.
+        let reason: String?
+    }
+
+    /// Changes whenever a chat is put on screen or leaves it. Older turns asked for by an earlier
+    /// one don't belong on this one.
+    @Published private(set) var openLoad = UUID()
+    /// Changes when a different chat is opened, or the open one is left; not when it is loaded again.
+    @Published private(set) var openedChat = UUID()
+    /// The chat asked for last. An answer for any other is dropped.
+    private var openRequest = UUID()
+    private var olderTask: Task<Bool, Never>?
+    private var seek: UUID?
+    /// The server refused this chat's cursor and the chat was loaded anew for it. A second refusal
+    /// in a row waits for the person, or the two would take turns forever.
+    private var wasCursorRefused = false
+    /// A failed older page is asked for again after these delays, then waits for "Try again".
+    static let olderRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+
+    /// One page of a chat: its newest turns, or the ones before the cursor. Replaced in tests.
+    var fetchPage: (_ token: String, _ conversationId: String, _ cursor: String?) async throws -> GetConversationResult = { token, id, cursor in
+        // An older page has retries of its own.
+        try await ConversationService.getConversation(token: token, conversationId: id, cursor: cursor, retries: cursor == nil ? APIClient.defaultRetries : 0)
+    }
+    /// Replaced in tests.
+    var fetchOutline: (_ token: String, _ conversationId: String) async throws -> [OutlineTurn]? = { token, id in
+        try await ConversationService.getOutline(token: token, conversationId: id)
+    }
+    var retrySleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
     var streamTasks: [String: Task<Void, Error>] = [:]
     /// The text of each reply still streaming, by message id: its placeholder's, then the
     /// server's once the headers name it.
@@ -268,8 +313,7 @@ final class ConversationStore: ObservableObject {
 
     /// Opens a conversation at one of its replies: the view scrolls to it once it has loaded.
     func openConversation(_ id: String, revealing messageId: String?) async {
-        revealMessageId = messageId
-        await loadConversation(id)
+        await loadConversation(id, revealing: messageId)
     }
 
     /// The turn holding the reply with this id, if it is on screen.
@@ -277,55 +321,281 @@ final class ConversationStore: ObservableObject {
         blocks.first { $0.responseMessages.contains { $0.messageId == messageId } }?.conversationBlockId
     }
 
-    func loadConversation(_ id: String) async {
+    /// Opens a chat with its newest turns. `anew` drops the older ones already loaded.
+    func loadConversation(_ id: String, revealing messageId: String? = nil, anew: Bool = false) async {
+        revealMessageId = messageId
         guard let auth else { return }
+        let request = UUID()
+        openRequest = request
         if id != conversationId {
             detachStreams()
         } else if !streamTasks.isEmpty {
-            return   // already on screen and streaming live
+            // already on screen and streaming live
+            await loadBackToCitedReply()
+            return
         }
         resetAskSession()
         do {
-            var token = ""
-            if auth.isAuth0Authenticated {
-                token = (try? await auth.getAccessTokenSilently()) ?? ""
+            let token = await token(auth)
+            let data = try await fetchPage(token, id, nil)
+            guard openRequest == request else { return }
+            // A message sent in this chat meanwhile isn't in the answer.
+            if id == conversationId, !streamTasks.isEmpty {
+                await loadBackToCitedReply()
+                return
             }
-            let data = try await ConversationService.getConversation(token: token, conversationId: id)
-            conversationId = data.conversationId
-            blocks = data.blocks.isEmpty ? [Self.defaultBlock()] : data.blocks
-            conversationRole = data.role
-            conversationTitle = data.title
-            opensInMacApp = data.opensInMacApp
+            show(data, anew: anew)
             // Nothing of a build conversation shows here, so the chat's instruction pick stays.
             if data.opensInMacApp { return }
             ai?.selectedInstructionId = data.instructionId
             if data.role == .owner, !token.isEmpty { markRead(data.conversationId, token: token) }
-
-            // Durable runs still generating the latest reply: reattach to each so the
-            // responses continue live. A multi-vendor turn has one run per vendor.
-            guard let lastBlock = data.blocks.last, !data.pendingRuns.isEmpty || data.pendingRunId != nil else { return }
-            let blockId = lastBlock.conversationBlockId
-            if !data.pendingRuns.isEmpty {
-                for run in data.pendingRuns {
-                    reattach(blockId: blockId, messageId: run.messageId, runId: run.runId, synthetic: false, token: token, conversationId: data.conversationId)
-                }
-            } else if let runId = data.pendingRunId {
-                // Legacy single-run proxy without placeholders: synthesize a card to
-                // receive the stream (no server record, so the usage fetch is skipped).
-                let existing = lastBlock.responseMessages.last
-                let targetId = existing?.messageId ?? "reattach-\(runId)"
-                if existing == nil {
-                    let prior = data.blocks.reversed().flatMap(\.responseMessages).first
-                    let placeholder = Message(aiVendor: prior?.aiVendor ?? .openai, text: "", messageId: targetId, isLoading: true, model: prior?.model)
-                    updateBlock(blockId) { $0.isLoading = true; $0.responseMessages.append(placeholder) }
-                }
-                reattach(blockId: blockId, messageId: targetId, runId: runId, synthetic: existing == nil, token: token, conversationId: data.conversationId)
-            }
+            reattachRuns(data, token: token)
+            await loadBackToCitedReply()
         } catch let error as APIError where error.status == 403 {
+            guard openRequest == request else { return }
             toasts?.showToast(L("toasts.conversation.noAccess"))
             resetConversation()
+        } catch is CancellationError {
+            return
         } catch {
             AppObservability.capture(error, context: ["where": "loadConversation"])
+            guard openRequest == request, id != conversationId else { return }
+            clearChat()
+            openFailure = OpenFailure(conversationId: id, revealMessageId: messageId, reason: Self.reason(error))
+        }
+    }
+
+    /// "Try again" on a chat that couldn't be opened.
+    func retryOpen() async {
+        guard let openFailure else { return }
+        await loadConversation(openFailure.conversationId, revealing: openFailure.revealMessageId)
+    }
+
+    /// What to tell the person about a failed load: the server's own message, or that the phone is
+    /// offline. Nil for anything else, whose text isn't written for them.
+    static func reason(_ error: Error) -> String? {
+        if let error = error as? APIError {
+            let text = serverMessageText(error.body.flatMap(ServerMessage.init(body:)))
+            return text.isEmpty ? nil : text
+        }
+        guard let code = (error as? URLError)?.code else { return nil }
+        return code == .notConnectedToInternet || code == .dataNotAllowed ? L("connectivity.noInternet") : nil
+    }
+
+    private func token(_ auth: AuthStore) async -> String {
+        auth.isAuth0Authenticated ? (try? await auth.getAccessTokenSilently()) ?? "" : ""
+    }
+
+    private func show(_ data: GetConversationResult, anew: Bool) {
+        // Loading the open chat again keeps the older turns that lead up to the page, and with them
+        // the reader's place.
+        let kept = data.conversationId == conversationId && !anew ? turnsLeading(to: data.blocks) : []
+        if data.conversationId != conversationId {
+            detachStreams()
+            wasCursorRefused = false
+            openedChat = UUID()
+        }
+        startLoad()
+        openFailure = nil
+        conversationId = data.conversationId
+        blocks = data.blocks.isEmpty ? [Self.defaultBlock()] : kept + data.blocks
+        if kept.isEmpty { older = data.older }
+        conversationRole = data.role
+        conversationTitle = data.title
+        opensInMacApp = data.opensInMacApp
+    }
+
+    private func turnsLeading(to page: [ConversationBlock]) -> [ConversationBlock] {
+        guard let first = page.first?.turnId, let index = blocks.firstIndex(where: { $0.turnId == first }) else { return [] }
+        return Array(blocks[..<index])
+    }
+
+    /// What was asked for the chat until now no longer counts.
+    private func startLoad() {
+        openLoad = UUID()
+        olderTask?.cancel()
+        olderTask = nil
+        olderState = .idle
+        endSeek()
+        outline = nil
+        outlineState = .idle
+    }
+
+    /// Durable runs still generating the latest reply: reattach to each so the responses continue
+    /// live. A multi-vendor turn has one run per vendor.
+    private func reattachRuns(_ data: GetConversationResult, token: String) {
+        guard let lastBlock = data.blocks.last else { return }
+        let blockId = lastBlock.conversationBlockId
+        if !data.pendingRuns.isEmpty {
+            for run in data.pendingRuns {
+                reattach(blockId: blockId, messageId: run.messageId, runId: run.runId, synthetic: false, token: token, conversationId: data.conversationId)
+            }
+        } else if let runId = data.pendingRunId {
+            // Legacy single-run proxy without placeholders: synthesize a card to
+            // receive the stream (no server record, so the usage fetch is skipped).
+            let existing = lastBlock.responseMessages.last
+            let targetId = existing?.messageId ?? "reattach-\(runId)"
+            if existing == nil {
+                let prior = data.blocks.reversed().flatMap(\.responseMessages).first
+                let placeholder = Message(aiVendor: prior?.aiVendor ?? .openai, text: "", messageId: targetId, isLoading: true, model: prior?.model)
+                updateBlock(blockId) { $0.isLoading = true; $0.responseMessages.append(placeholder) }
+            }
+            reattach(blockId: blockId, messageId: targetId, runId: runId, synthetic: existing == nil, token: token, conversationId: data.conversationId)
+        }
+    }
+
+    // MARK: - Older turns
+
+    /// Brings in the page before the oldest loaded turn, and changes nothing else of the chat. One
+    /// request at a time: a second caller waits for the first one's answer. After a failure only
+    /// `retrying` asks again.
+    @discardableResult
+    func loadOlderTurns(retrying: Bool = false) async -> Bool {
+        guard retrying || olderState != .failed else { return false }
+        return await loadOlder { _ in true }
+    }
+
+    /// Loads back to the turn the Outline names. The id of its block, or nil when it couldn't be
+    /// reached or the person no longer waits for it (`stopSeeking`).
+    func loadBack(toTurn turnId: String) async -> String? {
+        await loadBack { $0.turnId == turnId }
+        return blocks.first { $0.turnId == turnId }?.conversationBlockId
+    }
+
+    /// The person no longer waits for the turn being loaded back to: it doesn't move the view when
+    /// it comes.
+    func stopSeeking() {
+        guard isSeeking else { return }
+        endSeek()
+        revealMessageId = nil
+    }
+
+    private func endSeek() {
+        seek = nil
+        if isSeeking { isSeeking = false }
+    }
+
+    /// A cited reply on an older page: its page is loaded, then the view shows it. One that can't be
+    /// reached is let go, so it never moves the view later.
+    private func loadBackToCitedReply() async {
+        guard let messageId = revealMessageId, blockId(holding: messageId) == nil else { return }
+        await loadBack { $0.responseMessages.contains { $0.messageId == messageId } }
+        guard revealMessageId == messageId, blockId(holding: messageId) == nil else { return }
+        revealMessageId = nil
+        if olderState == .failed { toasts?.showToast(L("conversation.olderTurns.failed")) }
+    }
+
+    private func loadBack(until isWanted: @escaping (ConversationBlock) -> Bool) async {
+        let id = UUID()
+        let load = openLoad
+        seek = id
+        isSeeking = true
+        defer { if seek == id { endSeek() } }
+        // A page already on its way ends just before the next one to ask for.
+        _ = await olderTask?.value
+        guard seek == id, openLoad == load, !blocks.contains(where: isWanted) else { return }
+        await loadOlder { [weak self] page in self?.seek != id || page.contains(where: isWanted) }
+    }
+
+    @discardableResult
+    private func loadOlder(until isEnough: @escaping ([ConversationBlock]) -> Bool) async -> Bool {
+        if let olderTask { return await olderTask.value }
+        guard let older, let auth else { return false }
+        let load = openLoad
+        olderState = .loading
+        let task = Task { [weak self] in
+            await self?.bringOlderTurns(before: older, load: load, auth: auth, until: isEnough) ?? false
+        }
+        olderTask = task
+        return await task.value
+    }
+
+    /// The pages before `start`, put in together: the page lays out once however many it takes.
+    private func bringOlderTurns(before start: OlderTurns, load: UUID, auth: AuthStore, until isEnough: ([ConversationBlock]) -> Bool) async -> Bool {
+        let id = conversationId
+        var turns: [ConversationBlock] = []
+        var rest: OlderTurns? = start
+        var failure: Error?
+        while let next = rest, failure == nil {
+            do {
+                let page = try await olderPage(of: id, cursor: next.cursor, load: load, auth: auth)
+                guard openLoad == load else { return false }
+                // A page that leads back to itself would be asked for forever.
+                if page.older?.cursor == next.cursor { throw APIError(status: -1, message: "Older page doesn't advance") }
+                turns = page.blocks + turns
+                rest = page.older
+                if isEnough(page.blocks) { break }
+            } catch {
+                failure = error
+            }
+        }
+        guard openLoad == load else { return false }
+        olderTask = nil
+        let loaded = Set(blocks.compactMap(\.turnId))
+        let added = turns.filter { $0.turnId.map { !loaded.contains($0) } ?? true }
+        if !added.isEmpty { blocks.insert(contentsOf: added, at: 0) }
+        older = rest
+        if !turns.isEmpty { wasCursorRefused = false }
+        olderState = failure == nil ? .idle : .failed
+        if let failure { await olderPageFailed(failure, of: id, load: load) }
+        return failure == nil
+    }
+
+    private func olderPage(of id: String, cursor: String, load: UUID, auth: AuthStore) async throws -> GetConversationResult {
+        var delays = Self.olderRetryDelays[...]
+        while true {
+            do {
+                return try await fetchPage(await token(auth), id, cursor)
+            } catch {
+                guard openLoad == load, Self.isPassing(error), let delay = delays.popFirst() else { throw error }
+                try await retrySleep(delay)
+            }
+        }
+    }
+
+    /// A failure that asking again soon can get past: a busy server or a lost connection.
+    static func isPassing(_ error: Error) -> Bool {
+        if let error = error as? APIError { return APIClient.retryOnStatuses.contains(error.status) }
+        return error is URLError
+    }
+
+    private func olderPageFailed(_ error: Error, of id: String, load: UUID) async {
+        switch (error as? APIError)?.status {
+        case 403:
+            toasts?.showToast(L("toasts.conversation.noAccess"))
+            resetConversation()
+        case 400 where !wasCursorRefused && streamTasks.isEmpty:
+            wasCursorRefused = true
+            olderState = .loading
+            // Its own task: loading the chat cancels the one this runs in.
+            await Task { [weak self] in
+                await self?.loadConversation(id, revealing: self?.revealMessageId, anew: true)
+            }.value
+            if openLoad == load { olderState = .failed }
+        default:
+            AppObservability.capture(error, context: ["where": "loadOlderTurns"])
+        }
+    }
+
+    /// The list of every turn, for the Outline of a chat that isn't loaded whole.
+    func loadOutline() async {
+        guard older != nil, outline == nil, outlineState != .loading, let auth else { return }
+        let load = openLoad
+        outlineState = .loading
+        do {
+            let turns = try await fetchOutline(await token(auth), conversationId)
+            guard openLoad == load else { return }
+            // Made plain once: the sheet is drawn again with every word that streams in under it.
+            outline = (turns ?? []).map { turn in
+                var turn = turn
+                turn.preview = ChatOutline.plainPrompt(turn.preview)
+                return turn
+            }
+            outlineState = .idle
+        } catch {
+            guard openLoad == load else { return }
+            outlineState = .failed
+            AppObservability.capture(error, context: ["where": "loadOutline"])
         }
     }
 
@@ -544,10 +814,21 @@ final class ConversationStore: ObservableObject {
     }
 
     func resetConversation() {
-        detachStreams()
         if let customerId = auth?.customerId {
             CacheStore.shared.removeAll(withPrefix: StorageSuffix.customerKey(customerId, StorageSuffix.promptEditorContentPrefix))
         }
+        clearChat()
+    }
+
+    /// Takes the chat off the screen; drafts written in it stay saved.
+    private func clearChat() {
+        detachStreams()
+        openRequest = UUID()
+        openedChat = UUID()
+        startLoad()
+        older = nil
+        openFailure = nil
+        revealMessageId = nil
         conversationId = ""
         blocks = [Self.defaultBlock()]
         selectedResponseByBlock = [:]
@@ -1107,10 +1388,10 @@ final class ConversationStore: ObservableObject {
         return nil
     }
 
-    /// The saved copy of a reply, if it has text yet.
-    private func fetchPersistedResponse(token: String, conversationId: String, messageId: String) async -> Message? {
+    /// The saved copy of a reply, if it has text yet. The turn is among the chat's newest.
+    func fetchPersistedResponse(token: String, conversationId: String, messageId: String) async -> Message? {
         guard !conversationId.isEmpty,
-              let data = try? await ConversationService.getConversation(token: token, conversationId: conversationId) else { return nil }
+              let data = try? await fetchPage(token, conversationId, nil) else { return nil }
         return data.blocks.flatMap(\.responseMessages).first { $0.messageId == messageId && !$0.text.isEmpty }
     }
 }

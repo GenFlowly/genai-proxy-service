@@ -235,8 +235,14 @@ struct ConversationBlock: Identifiable, Equatable {
     /// When the prompt was sent (client on send; server's promptCreatedAt on load).
     var sentAt: Date?
     var sender: MessageSender?
+    /// The prompt's message id on a loaded turn.
+    var promptMessageId: String?
 
     var id: String { conversationBlockId }
+
+    /// What names the turn on every page and in the outline: its prompt's message id, which a turn
+    /// sent from this screen carries on its replies. Nil until the server has named it.
+    var turnId: String? { promptMessageId ?? responseMessages.lazy.compactMap(\.previousMessageId).first }
 }
 
 enum ConversationRole: String, Codable {
