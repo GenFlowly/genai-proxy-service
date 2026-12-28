@@ -32,7 +32,9 @@ import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.observability.Metrics
+import com.genflowly.utils.TtlCache
 import com.genflowly.utils.redactedForLog
+import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlin.time.Duration.Companion.milliseconds
@@ -198,6 +200,11 @@ class ConversationRepository(
     val reads: ConversationReads = ConversationReads(),
 ) {
     private val sequenceIndex = MessageSequenceIndex(dynamoDbClient, logger, reads.limits)
+
+    /** Who wrote the message of a conversation that the server received first, and when that was. */
+    private class FirstMessage(val author: String, val receivedAt: String)
+
+    private val firstMessages = TtlCache<String, FirstMessage>(Duration.ofMinutes(5), capacity = 10_000)
 
     suspend fun createConversation(
         conversation: Conversation
@@ -791,12 +798,28 @@ class ConversationRepository(
     private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>): Map<String, AttributeValue>? {
         if (rows.size <= 1) return rows.firstOrNull()
         rows.firstOrNull { it.containsKey(PARENT_CONVERSATION_ID_KEY) }?.let { return it }
-        fun receivedAt(message: Map<String, AttributeValue>) = message["updatedAt"]?.s().orEmpty()
-        var first: Map<String, AttributeValue>? = null
-        forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt")) { message ->
-            if (first.let { it == null || receivedAt(message) < receivedAt(it) }) first = message
-        }
-        return first?.let { message -> rows.firstOrNull { it[CUSTOMER_ID_KEY] == message[CUSTOMER_ID_KEY] } }
+        val author = firstAuthor(conversationId) ?: return null
+        return rows.firstOrNull { it[CUSTOMER_ID_KEY]?.s() == author }
+    }
+
+    /**
+     * The author of the message of [conversationId] that the server received first; null when it has none. Only the whole conversation
+     * tells: the index can miss the first message for a moment, and messages pushed at once get equal numbers. A link is enough to ask, so
+     * the answer is remembered for a while, and the read takes room in the readers' budget: outside a lease, in the share of everyone
+     * without an account.
+     */
+    private suspend fun firstAuthor(conversationId: String): String? {
+        val first = firstMessages.getOrLoad(conversationId) {
+            var first: FirstMessage? = null
+            forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt"), contentFor = ConversationReads.PUBLIC_CLIENT) { message ->
+                val receivedAt = message["updatedAt"]?.s().orEmpty()
+                if (first.let { it == null || receivedAt < it.receivedAt }) first = FirstMessage(message[CUSTOMER_ID_KEY]?.s().orEmpty(), receivedAt)
+            }
+            first
+        } ?: return null
+        // While it is this new, one received before it may still be on its way into the table.
+        if (first.receivedAt > Instant.now().minus(FIRST_MESSAGE_SETTLED).toString()) firstMessages.invalidate(conversationId)
+        return first.author
     }
 
     /**
@@ -2320,6 +2343,8 @@ class ConversationRepository(
         const val COPY_ATTEMPTS = 12
         /** What a build conversation's copy still gets once it is stored: its number in the sync. */
         const val COPY_NUMBER_BYTES = 32L
+        /** Longer than any write takes from its time to the table and to every replica of it. */
+        val FIRST_MESSAGE_SETTLED: Duration = Duration.ofMinutes(1)
         val LISTED_WITHIN = 3.seconds
         /** What one read capacity unit reads eventually consistent: two items of 4 KB. A consistent read gets half. */
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024

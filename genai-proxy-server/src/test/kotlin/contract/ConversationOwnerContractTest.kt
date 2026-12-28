@@ -54,6 +54,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -383,6 +386,65 @@ class ConversationOwnerContractTest {
         assertTrue(unlisted.isAnotherAccounts("CU-eve", chat))
         assertFalse(unlisted.isAnotherAccounts(ada, chat))
         assertFalse(unlisted.isAnotherAccounts("CU-eve", UUID.randomUUID().toString()))
+    }
+
+    /** Makes every message of [id] look [minutes] older than it is, in the order they were received. */
+    private fun age(id: String, minutes: Long) {
+        for (row in rows(MESSAGE_TABLE, id)) ddb.updateItem {
+            it.tableName(MESSAGE_TABLE).key(row.filterKeys { key -> key == "conversationId" || key == "messageId" }).updateExpression("SET updatedAt = :at")
+                .expressionAttributeValues(mapOf(":at" to s(Instant.parse(row.getValue("updatedAt").s()).minusSeconds(60 * minutes).toString())))
+        }
+    }
+
+    @Test
+    fun `whose a conversation with two rows is takes one read of it for many openings, on the share of everyone with a link`() = runBlocking<Unit> {
+        val id = adasChat(Space.CHAT, Outsider.PUBLIC_READER)
+        repeat(40) { conversations.createMessage(message(id, ada, "user", "more of it")) }
+        ownRow(id, "CU-eve", Space.CHAT)
+        age(id, minutes = 5)
+        val reads = ConversationReads(ConversationLimits(wait = 20.milliseconds))
+        val held = mutableListOf<Long>()
+        var rowsRead = 0
+        val counting = spyk(ddb) {
+            every { query(any<QueryRequest>()) } answers {
+                val asked = firstArg<QueryRequest>()
+                ddb.query(asked).also { if (asked.tableName() == MESSAGE_TABLE && asked.indexName() == null) { rowsRead += it.scannedCount(); held += reads.inUse } }
+            }
+        }
+        val opened = service(ConversationRepository(counting, logger, mockk(relaxed = true), sequence, reads))
+        val gotAll = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val crowd = launch { reads.leased(PUBLIC) { reads.current()!!.hold(reads.limits.clientBudgetBytes); gotAll.complete(Unit); done.await() } }
+        gotAll.await()
+        for (reader in listOf(PUBLIC, "CU-anyone")) assertEquals("SERVER_BUSY", code { opened.getConversationPage(id, reader, limit = 1) }, reader)
+        done.complete(Unit)
+        crowd.join()
+        assertEquals(0, rowsRead)
+
+        repeat(5) { assertEquals(ADAS_TITLE, opened.getConversationPage(id, PUBLIC, limit = 1).title) }
+        assertEquals(ShareRole.OWNER, opened.getConversationRole(id, ada))
+        assertEquals(43, rowsRead)
+        assertTrue(held.all { it >= ConversationReads.PAGE_HEAP_BYTES }, "$held")
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `whose a conversation is isn't remembered while its first message may still be on its way`() = runBlocking<Unit> {
+        val eve = "CU-eve"
+        val id = UUID.randomUUID().toString()
+        conversations.createConversation(Conversation(conversationId = id, customerId = ada, client = "REACT_APP"))
+        ownRow(id, eve, Space.CHAT)
+        assertEquals(eve, conversations.getConversationById(id)?.customerId)
+
+        // Ada's was sent before Eve's, and is stored after it.
+        val hers = message(id, ada, "user", ADAS_QUESTION)
+        conversations.createMessage(hers)
+        ddb.updateItem {
+            it.tableName(MESSAGE_TABLE).key(mapOf("conversationId" to s(id), "messageId" to s(hers.messageId))).updateExpression("SET updatedAt = :at")
+                .expressionAttributeValues(mapOf(":at" to s(Instant.now().minusSeconds(20).toString())))
+        }
+        assertEquals(ada, conversations.getConversationById(id)?.customerId)
+        assertTrue(conversations.isAnotherAccounts(eve, id))
     }
 
     @Test
