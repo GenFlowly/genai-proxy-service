@@ -105,8 +105,8 @@ class CreateCollectionsTest(CreateCollectionsTestCase):
     def test_a_collection_for_each_kind_that_is_indexed_and_none_for_notes(self):
         self.call({"modelType": "voyage", "modelName": "voyage-4-large"}, mock.MagicMock())
 
-        self.assertEqual([kind_of(name) for name in self.created],
-                         ["memory", "conversation", "instructions", "parts"])
+        # A part's rows go into the instructions collection.
+        self.assertEqual([kind_of(name) for name in self.created], ["memory", "conversation", "instructions"])
 
     def test_a_customers_own_cluster_keeps_the_request_dimension(self):
         response, body = self.call(
@@ -159,34 +159,34 @@ class FullDatabaseTest(CreateCollectionsTestCase):
         return response["statusCode"], body, warnings
 
     def test_it_says_so_with_a_code_and_names_the_kinds_without_room(self):
-        client, _ = self.database(held=("memory", "conversation", "instructions"), room=0)
+        client, _ = self.database(held=("memory", "conversation"), room=0)
         status, body, warnings = self.connect(client)
 
-        self.assertEqual((status, body["code"], body["no_room"]), (409, "VECTOR_DB_FULL", ["PART"]))
-        self.assertEqual(len(body["already_existed"]), 3)
-        self.assertEqual(warnings, ["No room in the vector database for the PART collection"])
+        self.assertEqual((status, body["code"], body["no_room"]), (409, "VECTOR_DB_FULL", ["INSTRUCTION"]))
+        self.assertEqual(len(body["already_existed"]), 2)
+        self.assertEqual(warnings, ["No room in the vector database for the INSTRUCTION collection"])
 
     def test_the_kinds_that_fit_are_made(self):
-        client, names = self.database(held=(), room=2)
+        client, names = self.database(held=(), room=1)
         status, body, warnings = self.connect(client)
 
-        self.assertEqual((status, body["no_room"]), (409, ["INSTRUCTION", "PART"]))
+        self.assertEqual((status, body["no_room"]), (409, ["CONVERSATION", "INSTRUCTION"]))
         self.assertEqual(body["created"], names)
-        self.assertEqual([kind_of(name) for name in names], ["memory", "conversation"])
+        self.assertEqual([kind_of(name) for name in names], ["memory"])
         self.assertEqual(len(warnings), 2)
 
     def test_a_kind_after_one_without_room_is_still_looked_for(self):
-        client, _ = self.database(held=("instructions", "parts"), room=0)
+        client, _ = self.database(held=("instructions",), room=0)
         status, body, _ = self.connect(client)
 
         self.assertEqual((status, body["no_room"]), (409, ["MEMORY", "CONVERSATION"]))
-        self.assertEqual([kind_of(name) for name in body["already_existed"]], ["instructions", "parts"])
+        self.assertEqual([kind_of(name) for name in body["already_existed"]], ["instructions"])
 
     def test_a_full_database_that_has_every_kind_is_fine(self):
-        client, _ = self.database(held=("memory", "conversation", "instructions", "parts"), room=0)
+        client, _ = self.database(held=("memory", "conversation", "instructions"), room=0)
         status, body, warnings = self.connect(client)
 
-        self.assertEqual((status, len(body["already_existed"]), warnings), (200, 4, []))
+        self.assertEqual((status, len(body["already_existed"]), warnings), (200, 3, []))
         client.create_collection.assert_not_called()
 
     def test_another_error_of_the_database_stays_an_error(self):

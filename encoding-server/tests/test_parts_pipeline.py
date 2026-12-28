@@ -1,7 +1,8 @@
 """PART through the pipeline: /encode-parts queues the part's keys only,
 parse-and-chunk plans from the Parts row, and the store step reloads the
-text, creates parts_{model} on its first write, replaces the part's earlier
-versions' chunks and stamps the indexed (partId, version) row."""
+text, stores it in the instructions collection, replaces the part's earlier
+versions' chunks there and in any parts_{model} collection, and stamps the
+indexed (partId, version) row."""
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from services import content_source  # noqa: E402
 from tests.test_content_source import FakeTables  # noqa: E402
 
 PART_TEXT = "Cite every claim with a source the reader can open"
+INSTRUCTIONS = "instructions_voyage_4_large"
 
 
 def word_chunks(text, encoder, chunking_type=None, chunking_technique=None, chunk_size=None, chunk_overlap=None):
@@ -30,38 +32,52 @@ def word_chunks(text, encoder, chunking_type=None, chunking_technique=None, chun
 
 
 class FakeMilvus:
-    """One collection's rows, with the delete filters the store step sends:
-    a batch's own ids, and a keyed item's chunks (of earlier versions)."""
+    """Collections of rows, with the delete filters the store step sends: a
+    batch's own ids, and a keyed item's chunks (of earlier versions). As in
+    Milvus, a filter's matches are deleted by their id, so another row with
+    the same one goes too."""
 
     _IDS = re.compile(r'^customer_id == "(?P<cid>[^"]+)" and \(id in \[(?P<ids>.*)\]\)$')
     _KEYED = re.compile(
-        r'^customer_id == "(?P<cid>[^"]+)" and \((?P<field>\w+) == "(?P<key>[^"]+)"(?: and version < (?P<version>\d+))?\)$'
+        r'^customer_id == "(?P<cid>[^"]+)" and \((?P<field>\w+) == "(?P<key>[^"]+)"'
+        r'(?: and version (?P<than><=?) (?P<version>\d+))?\)$'
     )
 
-    def __init__(self, rows=()):
-        self.rows = list(rows)
+    def __init__(self, rows=(), **collections):
+        self.collections = {INSTRUCTIONS: list(rows), **{name: list(held) for name, held in collections.items()}}
+        self.calls = []
+
+    @property
+    def rows(self):
+        return self.collections[INSTRUCTIONS]
+
+    def list_collections(self):
+        return list(self.collections)
 
     def has_collection(self, name):
-        return True
+        return name in self.collections
 
     def insert(self, collection_name, data):
-        self.rows.extend(data)
+        self.calls.append(("insert", collection_name))
+        self.collections[collection_name].extend(data)
         return {"insert_count": len(data)}
 
     def delete(self, collection_name, filter):
+        self.calls.append(("delete", collection_name))
         ids, keyed = self._IDS.match(filter), self._KEYED.match(filter)
         if ids:
-            gone = {i.strip().strip('"') for i in ids["ids"].split(",")}
-            keep = lambda r: not (r["customer_id"] == ids["cid"] and r["id"] in gone)  # noqa: E731
+            listed = {i.strip().strip('"') for i in ids["ids"].split(",")}
+            matches = lambda r: r["customer_id"] == ids["cid"] and r["id"] in listed  # noqa: E731
         elif keyed:
-            below = int(keyed["version"]) if keyed["version"] else None
-            keep = lambda r: not (r["customer_id"] == keyed["cid"] and r.get(keyed["field"]) == keyed["key"]  # noqa: E731
-                                  and (below is None or r["version"] < below))
+            top = None if keyed["version"] is None else int(keyed["version"]) - (keyed["than"] == "<")
+            matches = lambda r: (r["customer_id"] == keyed["cid"] and r.get(keyed["field"]) == keyed["key"]  # noqa: E731
+                                 and (top is None or r["version"] <= top))
         else:
             raise AssertionError(f"unexpected delete filter: {filter}")
-        before = len(self.rows)
-        self.rows = [r for r in self.rows if keep(r)]
-        return {"delete_count": before - len(self.rows)}
+        held = self.collections[collection_name]
+        gone = {(r["customer_id"], r["id"]) for r in held if matches(r)}
+        self.collections[collection_name] = [r for r in held if (r["customer_id"], r["id"]) not in gone]
+        return {"delete_count": len(held) - len(self.collections[collection_name])}
 
 
 class FakeDynamo:
@@ -170,15 +186,15 @@ class PartsPipelineTest(unittest.TestCase):
     def test_a_part_someone_else_made_plans_nothing(self):
         self.assertEqual(self._plan({**part_pointer(), "customer_id": "CU2"}), [])
 
-    def test_the_store_creates_the_parts_collection_on_its_first_write(self):
+    def test_a_first_write_creates_the_instructions_collection_and_never_one_for_parts(self):
         milvus = self._milvus(exists=False)
 
         summary = self._store(self._plan()[0], milvus)
 
         milvus.create_collection.assert_called_once_with(
-            collection_name="parts_voyage_4_large", schema="parts-schema", index_params="parts-index"
+            collection_name=INSTRUCTIONS, schema="parts-schema", index_params="parts-index"
         )
-        self.assertEqual(summary["collection"], "parts_voyage_4_large")
+        self.assertEqual(summary["collection"], INSTRUCTIONS)
         self.assertEqual(summary["inserted"], 11)
 
     def test_concurrent_batches_of_one_encode_keep_each_others_chunks(self):
@@ -188,8 +204,8 @@ class PartsPipelineTest(unittest.TestCase):
         long_text = " ".join(f"word{i}" for i in range(40))
         self.tables.put("Parts", {"partId": "PRT-1", "version": 4, "creator": "CU1", "name": "Citations",
                                   "text": long_text, "createdAt": "t4"})
-        stale = {"id": "PRT-1_0", "customer_id": "CU1", "part_key": "PRT-1", "version": 3, "note_value": "old"}
-        theirs = {"id": "PRT-1_0x", "customer_id": "CU2", "part_key": "PRT-1", "version": 1, "note_value": "x"}
+        stale = {"id": "part:PRT-1_0", "customer_id": "CU1", "part_key": "PRT-1", "version": 3, "note_value": "old"}
+        theirs = {"id": "part:PRT-1_0x", "customer_id": "CU2", "part_key": "PRT-1", "version": 1, "note_value": "x"}
         milvus = FakeMilvus([stale, theirs])
         first, second = self._plan(part_pointer(version=4))
 
@@ -197,7 +213,7 @@ class PartsPipelineTest(unittest.TestCase):
         self._store(second, milvus)
 
         mine = [r for r in milvus.rows if r["customer_id"] == "CU1"]
-        self.assertEqual(sorted(r["id"] for r in mine), sorted(f"PRT-1_{i}" for i in range(41)))
+        self.assertEqual(sorted(r["id"] for r in mine), sorted(f"part:PRT-1_{i}" for i in range(41)))
         self.assertEqual({r["version"] for r in mine}, {4})
         self.assertIn(theirs, milvus.rows)
 
@@ -212,7 +228,8 @@ class PartsPipelineTest(unittest.TestCase):
         inserted = milvus.insert.call_args.kwargs["data"]
         self.assertEqual({(r["part_key"], r["version"], r["customer_id"]) for r in inserted}, {("PRT-1", 3, "CU1")})
         self.assertEqual(inserted[0]["note_value"], "Citations")
-        self.assertEqual([r["id"] for r in inserted][:2], ["PRT-1_0", "PRT-1_1"])
+        self.assertEqual({r["instruction_key"] for r in inserted}, {""})
+        self.assertEqual([r["id"] for r in inserted][:2], ["part:PRT-1_0", "part:PRT-1_1"])
 
     def test_the_indexed_row_is_stamped_and_must_still_exist(self):
         ddb = mock.MagicMock()
@@ -230,7 +247,7 @@ class PartsPipelineTest(unittest.TestCase):
         state = MemoryRequestInternalState(data_type="PART", customer_id="CU1", client="part",
                                            raw_data={"part_id": "PRT-1", "version": 3})
         with mock.patch.dict(os.environ, {"PARTS_TABLE": "Parts-dev"}):
-            keyed_items.mark_synced(state, ["PRT-1_0"], dynamodb=ddb)
+            keyed_items.mark_synced(state, ["part:PRT-1_0"], dynamodb=ddb)
         self.assertEqual([c.kwargs["TableName"] for c in ddb.update_item.call_args_list], ["Parts-dev"])
 
     def test_a_part_deleted_while_its_chunks_were_stored_is_not_recreated_as_a_bare_row(self):
@@ -286,6 +303,84 @@ class PartsPipelineTest(unittest.TestCase):
                          ("Instructions", {"instructionId": {"S": "INS-1"}, "version": {"N": "2"}}))
         self.assertEqual(call.kwargs["ConditionExpression"], "attribute_exists(instructionId)")
 
+    # --- one collection for both -------------------------------------------------
+
+    @staticmethod
+    def _row(row_id, customer="CU1", version=1, **keys):
+        return {"id": row_id, "customer_id": customer, "version": version, "note_value": "earlier", **keys}
+
+    def _rows_of_both(self):
+        """An instruction and a part with the same id, X-1, of two customers."""
+        return [row for customer in ("CU1", "CU2") for row in (
+            self._row("X-1_0", customer, instruction_key="X-1"),
+            self._row("part:X-1_0", customer, instruction_key="", part_key="X-1"),
+        )]
+
+    @staticmethod
+    def _held(rows):
+        """(customer, what the row is, version) of each row."""
+        return sorted({(r["customer_id"], "part" if r.get("part_key") else "instruction", r["version"]) for r in rows})
+
+    def test_a_part_saved_again_leaves_the_instructions_and_another_customers_part_alone(self):
+        self.tables.put("Parts", {"partId": "X-1", "version": 2, "creator": "CU1", "name": "Citations",
+                                  "text": PART_TEXT, "createdAt": "t"})
+        milvus = FakeMilvus(self._rows_of_both())
+        pointer = {**part_pointer(), "raw_data": {"part_id": "X-1", "version": 2, "created_at": "t"}}
+
+        self._store(self._plan(pointer)[0], milvus)
+
+        self.assertEqual(self._held(milvus.rows), [
+            ("CU1", "instruction", 1), ("CU1", "part", 2), ("CU2", "instruction", 1), ("CU2", "part", 1)])
+
+    def test_an_instruction_saved_again_leaves_the_parts_alone(self):
+        self.tables.put("Instructions", {"instructionId": "X-1", "version": 2, "creator": "CU1", "name": "Coach",
+                                         "instructions": "Be kind and brief"})
+        old = [self._row("X-1_0", part_key="X-1")]
+        milvus = FakeMilvus(self._rows_of_both(), parts_voyage_4_large=old)
+        pointer = {**part_pointer(), "data_type": "INSTRUCTION",
+                   "raw_data": {"instruction_id": "X-1", "version": 2, "created_at": "t"}}
+
+        self._store(self._plan(pointer)[0], milvus)
+
+        self.assertEqual(self._held(milvus.rows), [
+            ("CU1", "instruction", 2), ("CU1", "part", 1), ("CU2", "instruction", 1), ("CU2", "part", 1)])
+        self.assertEqual(milvus.collections["parts_voyage_4_large"], old)
+        self.assertNotIn(("delete", "parts_voyage_4_large"), milvus.calls)
+
+    def test_a_part_saved_again_loses_its_rows_in_the_parts_collections_once_it_is_stored(self):
+        mine = [self._row("PRT-1_0", version=2, part_key="PRT-1"), self._row("PRT-1_1", version=3, part_key="PRT-1")]
+        kept = [self._row("PRT-1_0", version=4, part_key="PRT-1"), self._row("PRT-2_0", part_key="PRT-2"),
+                self._row("PRT-1_0", "CU2", part_key="PRT-1")]
+        memory = [self._row("MEM_0", part_key="PRT-1")]
+        milvus = FakeMilvus(parts_voyage_4_large=mine + kept[1:], parts_text_embedding_3_small=[mine[0]] + kept[1:],
+                            parts_voyage_3_5=kept, memory_voyage_4_large=memory)
+
+        self._store(self._plan()[0], milvus)
+
+        self.assertEqual(self._held(milvus.rows), [("CU1", "part", 3)])
+        self.assertEqual(milvus.collections["parts_voyage_4_large"], kept[1:])
+        self.assertEqual(milvus.collections["parts_text_embedding_3_small"], kept[1:])
+        self.assertEqual(milvus.collections["parts_voyage_3_5"], kept)
+        self.assertEqual(milvus.collections["memory_voyage_4_large"], memory)
+        first_cleanup = next(i for i, (_, name) in enumerate(milvus.calls) if name.startswith("parts_"))
+        self.assertIn(("insert", INSTRUCTIONS), milvus.calls[:first_cleanup])
+
+    def test_a_parts_collection_that_cannot_be_cleaned_up_does_not_fail_the_encode(self):
+        milvus, ddb = self._milvus(), mock.MagicMock()
+        milvus.list_collections.side_effect = RuntimeError("unavailable")
+
+        summary = self._store(self._plan()[0], milvus, ddb=ddb)
+
+        self.assertEqual(summary["inserted"], 11)
+        self.assertEqual(len([c for c in ddb.update_item.call_args_list if c.kwargs.get("TableName") == "Parts"]), 1)
+
+    def test_the_rows_just_stored_are_never_the_ones_cleaned_up(self):
+        # A library that still names a parts collection for a part.
+        milvus = FakeMilvus(parts_voyage_4_large=[])
+        with mock.patch.object(PartProcessor, "get_collection_name", return_value="parts_voyage_4_large"):
+            self._store(self._plan()[0], milvus)
+        self.assertEqual(len(milvus.collections["parts_voyage_4_large"]), 11)
+
 
 class StoreEmbeddingsPartTest(unittest.TestCase):
     """The Voyage batch store path keeps the same rules for a part."""
@@ -293,6 +388,7 @@ class StoreEmbeddingsPartTest(unittest.TestCase):
     def test_earlier_versions_go_first_and_the_row_is_stamped(self):
         milvus = mock.MagicMock()
         milvus.insert.return_value = {"insert_count": 1}
+        milvus.list_collections.return_value = [INSTRUCTIONS, "parts_voyage_4_large", "memory_voyage_4_large"]
         ddb = mock.MagicMock()
         event = {**part_pointer(version=4),
                  "raw_data": {"part_id": "PRT-1", "version": 4, "name": "Citations", "text": "x"},
@@ -303,10 +399,12 @@ class StoreEmbeddingsPartTest(unittest.TestCase):
                 mock.patch("boto3.client", return_value=ddb):
             store_embeddings_lambda.handler(event, None)
 
-        self.assertEqual([c[0] for c in milvus.mock_calls if c[0] in ("delete", "insert")], ["delete", "insert"])
-        self.assertEqual(milvus.delete.call_args.kwargs["filter"],
-                         customer_filter("CU1", 'part_key == "PRT-1" and version < 4'))
-        self.assertEqual(milvus.insert.call_args.kwargs["collection_name"], "parts_voyage_4_large")
+        self.assertEqual(
+            [(c[0], c.kwargs["collection_name"], c.kwargs.get("filter")) for c in milvus.mock_calls
+             if c[0] in ("delete", "insert")],
+            [("delete", INSTRUCTIONS, customer_filter("CU1", 'part_key == "PRT-1" and version < 4')),
+             ("insert", INSTRUCTIONS, None),
+             ("delete", "parts_voyage_4_large", customer_filter("CU1", 'part_key == "PRT-1" and version <= 4'))])
         self.assertEqual(ddb.update_item.call_args.kwargs["Key"], {"partId": {"S": "PRT-1"}, "version": {"N": "4"}})
 
 

@@ -10,7 +10,7 @@ from encoding_library.observability import count, set_request_id, setup_logging,
 from encoding_library.utils.model_registry import build_collection_description, resolve_model
 from encoding_library.utils.vector_db import ensure_collection, get_milvus_client
 
-from handlers.keyed_items import delete_prior_chunks, mark_synced
+from handlers.keyed_items import delete_from_parts_collections, delete_prior_chunks, mark_synced
 from handlers.vector_sync_pending import clear_pending
 from services.content_logging import default_log_level
 from services import vector_db_endpoints
@@ -78,6 +78,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         count("vector_store_chunks_total", result.get("insert_count", 0),
               data_type=memory_request_internal_state.data_type)
         logger.info(f"Inserted {result.get('insert_count', 0)} records into '{collection_name}'.")
+        delete_from_parts_collections(milvus_client, collection_name, memory_request_internal_state)
         clear_pending(customer_id, memory_request_internal_state.data_type, memory_request_internal_state.raw_data)
 
         if memory_request_internal_state.data_type == "NOTE":

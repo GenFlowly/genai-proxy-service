@@ -26,9 +26,9 @@ vector_db_endpoints.install()
 
 auth_service = None
 
-# The kinds of text that get a collection. A database without room for all of
-# them gets the first ones.
-COLLECTION_DATA_TYPES = ('MEMORY', 'CONVERSATION', 'INSTRUCTION', 'PART')
+# The kinds of text that get a collection; parts are stored in the
+# instructions' one. A database without room for all of them gets the first ones.
+COLLECTION_DATA_TYPES = ('MEMORY', 'CONVERSATION', 'INSTRUCTION')
 
 # The code of pymilvus's MilvusException for "exceeded the limit number of
 # collections": the database's plan or setting allows no more of them.

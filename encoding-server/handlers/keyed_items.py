@@ -3,6 +3,10 @@ Instructions and parts: types whose vectors hold only an item's latest
 version. Their chunks are grouped by a key field, and the (id, version) row
 in the item's source table is stamped once its vectors are stored, so the
 proxy's search keyword-matches only the versions that aren't.
+
+Both live in the instructions collections, told apart by their key fields
+(the library's PartProcessor), so a filter on one's key never matches the
+other's rows.
 """
 import logging
 import os
@@ -13,7 +17,7 @@ from botocore.exceptions import ClientError
 
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
 from encoding_library.observability import count
-from encoding_library.utils.vector_db import customer_filter, escape_filter_value
+from encoding_library.utils.vector_db import collection_data_type, customer_filter, escape_filter_value
 
 logger = logging.getLogger()
 
@@ -64,6 +68,27 @@ def delete_prior_chunks(milvus_client, collection_name: str, state: MemoryReques
         milvus_client.delete(collection_name=collection_name, filter=customer_filter(state.customer_id, match))
     except Exception as e:
         logger.warning(f"Failed to delete prior chunks of {state.data_type} {item_id}: {str(e)}")
+
+
+def delete_from_parts_collections(milvus_client, stored_in: str, state: MemoryRequestInternalState) -> None:
+    """Deletes a part's chunks, up to the version just stored in `stored_in`,
+    from the earlier parts_{model} collections, so a search finds the part
+    once. For after the insert: until then they are all a search has of it."""
+    keyed = _keyed(state)
+    if keyed is None or (state.data_type or "").upper() != "PART":
+        return
+    kind, item_id, version = keyed
+    if not item_id:
+        return
+    match = f'{kind.vector_key} == "{escape_filter_value(item_id)}"'
+    if version is not None:
+        match = f"{match} and version <= {version}"
+    try:
+        for name in milvus_client.list_collections():
+            if collection_data_type(name) == "parts" and name != stored_in:
+                milvus_client.delete(collection_name=name, filter=customer_filter(state.customer_id, match))
+    except Exception as e:
+        logger.warning(f"Failed to delete the chunks of {state.data_type} {item_id} in a parts collection: {str(e)}")
 
 
 def mark_synced(state: MemoryRequestInternalState, milvus_ids: Iterable[Any], dynamodb=None) -> None:
