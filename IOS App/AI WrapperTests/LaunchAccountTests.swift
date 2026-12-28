@@ -61,4 +61,26 @@ struct LaunchAccountTests {
             #expect(AppRouter(signedIn: auth.isAuth0Authenticated).isAppMenuOpen)
         }
     }
+
+    /// Launched before the device's first unlock, the app finds neither the session nor the account. The one the cache names
+    /// once it opens is of the last person, whoever signs in then (UA-865).
+    @Test func whoeverSignsInAfterTheLaunchTakesNoAccountFromTheCache() {
+        withCachedAccount(nil) {
+            let auth = store(EmptyVault())
+            CacheStore.shared.writeString("CU-LAUNCH", key: StorageSuffix.customerIdGlobal)
+            auth.isAuth0Authenticated = true
+            auth.restoreCachedAccount()
+            #expect(auth.customerId == nil)
+        }
+    }
+
+    @Test func theNextPersonTakesNoAccountFromTheCache() {
+        withCachedAccount(nil) {
+            let auth = store(SessionVault())
+            auth.auth0.clearSession()
+            CacheStore.shared.writeString("CU-LAUNCH", key: StorageSuffix.customerIdGlobal)
+            auth.restoreCachedAccount()
+            #expect(auth.customerId == nil)
+        }
+    }
 }

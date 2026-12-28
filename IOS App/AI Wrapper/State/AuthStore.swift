@@ -39,6 +39,8 @@ final class AuthStore: ObservableObject {
     @Published var aiDataConsentRequired = false
     @Published var aiDataConsentAt: String?
 
+    /// The session that the app was launched with; nil when nobody was signed in.
+    private let launchSession: Int?
     private var onboardRetryTask: Task<Void, Never>?
     private var onboardFailed = false
     /// `/instructions` carries each instruction's usage, draft and part boxes, `/onboard` only the
@@ -95,7 +97,9 @@ final class AuthStore: ObservableObject {
         if CommandLine.arguments.contains("--debug-expire-access-token") { auth0.debugExpireAccessToken() }
         if CommandLine.arguments.contains("--debug-break-refresh-token") { auth0.debugBreakRefreshToken() }
         #endif
-        isAuth0Authenticated = debugAuthed || auth0.hasSession
+        let isSignedIn = debugAuthed || auth0.hasSession
+        launchSession = isSignedIn ? auth0.sessionGeneration : nil
+        isAuth0Authenticated = isSignedIn
         APIClient.transport.changes.signedIn(as: customerId)
         if let customerId {
             loadCaches(customerId: customerId)
@@ -106,9 +110,10 @@ final class AuthStore: ObservableObject {
     }
 
     /// The cache's files were shut at launch, so the account's id and lists couldn't be read; they
-    /// are once the files open.
+    /// are once the files open. They are of the person the app was launched for: somebody who has
+    /// signed in since waits for the server to say who they are.
     func restoreCachedAccount() {
-        guard isAuth0Authenticated, customerId == nil,
+        guard isAuth0Authenticated, launchSession == session, customerId == nil,
               let cached = CacheStore.shared.readString(StorageSuffix.customerIdGlobal) else { return }
         customerId = cached
         loadCaches(customerId: cached)
