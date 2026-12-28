@@ -82,7 +82,7 @@ class BuildSyncSettingsTest {
         coEvery { it.getConversationRole(chat, cid) } returns ShareRole.OWNER
     }
     private val graphRepo = mockk<com.genflowly.repository.GraphRepository>(relaxed = true).also {
-        coEvery { it.listCustomerGraphRows(any()) } returns emptyList()
+        it.answersSync { emptyList() }
     }
     private val preferences = CodingPreferenceService(
         preferenceRepo, conversationService, conversations, projects, graphRepo, connectors = connectors, localServers = serverRepo,
@@ -162,6 +162,21 @@ class BuildSyncSettingsTest {
         push("connectors" to listOf(mcp("notion", "https://mcp.notion.com/mcp", at(20), tools = """[{"name":"search"},{"name":"fetch"}]""")))
         assertTrue("fetch" in tool("notion")!!.discoveredTools)
         assertEquals(at(20), tool("notion")!!.updatedAt)
+    }
+
+    @Test
+    fun `a pushed name longer than one can be is cut, and one stored before the limit is still answered whole`() = runBlocking {
+        val long = "Home NAS " + "x".repeat(20_000)
+        val row = mcp("nas", "https://nas.example/mcp", at(10)).replace("\"label\":\"Notion\"", "\"label\":\"$long\"")
+        assertEquals(emptyList(), push("connectors" to listOf(row)).codes())
+        assertEquals(long.take(ConnectorsService.MAX_LABEL_LENGTH), tool("nas")!!.label)
+        assertTrue(tool("nas")!!.description.length < 200)
+
+        tools.saveCustomerTool(cid, tool("nas")!!.copy(label = long), updatedAt = at(20))
+        val pulled = pull()["settings"]!!.jsonObject["connectors"]!!.jsonArray.single().jsonObject
+        assertEquals(long, pulled["label"]!!.jsonPrimitive.content)
+        // Refused outright, as on the page: a server's name has always had its limit.
+        assertEquals(listOf("localMcpServers:lms_${"a".repeat(32)}:LOCAL_MCP_SERVER_NAME_INVALID"), push("localMcpServers" to listOf(local("lms_${"a".repeat(32)}", long, at(10)))).codes())
     }
 
     @Test

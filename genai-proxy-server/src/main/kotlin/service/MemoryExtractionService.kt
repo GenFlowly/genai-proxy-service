@@ -176,7 +176,7 @@ class MemoryExtractionService(
         expectedResponses: Int?,
     ) {
         val settled = try {
-            conversationService.getTurnResponses(conversationId, turnMessageId)
+            conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
                 .firstOrNull { it.messageId != responseMessageId && it.learnedFactsJson != null }
         } catch (e: Exception) {
             null
@@ -303,7 +303,7 @@ class MemoryExtractionService(
     ) {
         // Nothing learned: every response of the turn gets the marker, except
         // ones a sibling already settled with real facts
-        suspend fun markNothingLearned() = settleTurn(conversationId, turnMessageId, responseMessageId, factsJson = null)
+        suspend fun markNothingLearned() = settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson = null)
         // Terminal skip: the outcome is settled — stop client polling and
         // drain the pending row so the reconciler never retries it.
         suspend fun terminalSkip(reason: String, detail: String = "") {
@@ -329,12 +329,12 @@ class MemoryExtractionService(
             // threshold. Per response (older callers): the chain from the
             // latest message, as before.
             val turnResponses = if (turnMessageId != null) {
-                conversationService.getTurnResponses(conversationId, turnMessageId)
+                conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
             } else emptyList()
             val threadHead = turnMessageId ?: conversationService.getLatestMessageId(conversationId)
             if (threadHead == null) { terminalSkip("empty"); return }
-            val thread = conversationService.getMessageThread(conversationId, threadHead)
-            if (thread.isEmpty()) { terminalSkip("empty"); return }
+            val thread = conversationService.getThreadTail(conversationId, threadHead, MAX_TRANSCRIPT_MESSAGES, MAX_MESSAGE_CHARS)
+            if (thread.size == 0) { terminalSkip("empty"); return }
             val messageCount = thread.size + (if (turnResponses.isEmpty()) 0 else 1)
             val processed = memoryRepository.getExtractionMark(customerId, conversationId)?.processed
             val newMessages = messageCount - (processed ?: 0)
@@ -393,8 +393,7 @@ class MemoryExtractionService(
 
             try {
                 Metrics.tracked("memory_extraction", "source" to SOURCE_CONVERSATION) {
-                    val recent = thread.takeLast(MAX_TRANSCRIPT_MESSAGES)
-                    val lines = recent.map { message ->
+                    val lines = thread.messages.map { message ->
                         val speaker = if (message.role == "assistant") "Assistant" else "User"
                         message to speaker
                     } + turnResponses.map { response ->
@@ -421,7 +420,7 @@ class MemoryExtractionService(
                     val factsJson = json.encodeToString(outcome.added.map {
                         LearnedFactView(it.memoryId, it.text, kind = it.kind.name, runId = outcome.runId)
                     })
-                    settleTurn(conversationId, turnMessageId, responseMessageId, factsJson)
+                    settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson)
                 }
                 memoryRepository.finalizeConversationExtraction(customerId, conversationId, messageCount)
                 deletePending(customerId, conversationId)
@@ -478,7 +477,7 @@ class MemoryExtractionService(
         responseMessageId: String?,
         turnMessageId: String? = null,
     ) {
-        settleTurn(conversationId, turnMessageId, responseMessageId, factsJson = null)
+        settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson = null)
         deletePending(customerId, conversationId)
     }
 
@@ -490,6 +489,7 @@ class MemoryExtractionService(
      * response that finished after the run shows the same list.
      */
     private suspend fun settleTurn(
+        customerId: String,
         conversationId: String,
         turnMessageId: String?,
         responseMessageId: String?,
@@ -497,7 +497,7 @@ class MemoryExtractionService(
     ) {
         val responses = if (turnMessageId != null) {
             try {
-                conversationService.getTurnResponses(conversationId, turnMessageId)
+                conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
             } catch (e: Exception) {
                 logger.warn("Could not list the responses of turn $turnMessageId: ${e.message}")
                 emptyList()
@@ -534,7 +534,7 @@ class MemoryExtractionService(
             if (!inFlight) return@repeat
             delay(OWNER_WAIT_INTERVAL_MS)
         }
-        settleTurn(conversationId, turnMessageId, responseMessageId, factsJson = null)
+        settleTurn(customerId, conversationId, turnMessageId, responseMessageId, factsJson = null)
     }
 
     private suspend fun writeLearnedFacts(conversationId: String, messageId: String, factsJson: String) {
@@ -590,18 +590,19 @@ class MemoryExtractionService(
         val sourceId = extractionSource.sourceId
         // Profile memories plus this project's: other projects' are siloed and
         // must neither be shown to the agent nor be editable from here.
-        val existing = memoryRepository.getMemories(customerId).mapNotNull { memory ->
+        val existing = MostRelated(content)
+        memoryRepository.memories(customerId).collect { memory ->
             val here = memory.placements.firstOrNull { it.projectId == null }
                 ?: projectId?.let { id -> memory.placements.firstOrNull { it.projectId == id } }
-                ?: return@mapNotNull null
-            memory to ExistingMemoryView(
+                ?: return@collect
+            existing.add(memory, ExistingMemoryView(
                 memory.memoryId, here.kind.name,
                 appliesIn = if (here.projectId == null) "profile" else "this project",
                 memory.category, memory.text
-            )
+            ))
         }
         val source = extractionSource.type.name.lowercase()
-        val shown = mostRelated(existing, content)
+        val shown = existing.shown()
         if (shown.size < existing.size) {
             Metrics.count("memory_extraction_existing_trimmed_total", 1.0, "source" to source)
             logger.info(
@@ -718,28 +719,38 @@ class MemoryExtractionService(
      * contradict), then the most recently changed or used. Every memory a
      * customer has can outgrow the model's context window (2,000 memories are
      * ~200k tokens), and a run only needs the ones related to what it reads.
+     * Given one at a time, it keeps no more than twice what it can show.
      */
-    private fun mostRelated(
-        existing: List<Pair<CustomerMemory, ExistingMemoryView>>,
-        content: String,
-    ): List<Pair<CustomerMemory, ExistingMemoryView>> {
-        val contentWords = significantWords(content)
-        val shared = existing.associate { (memory, _) ->
-            memory.memoryId to significantWords("${memory.text} ${memory.category.orEmpty()}").count { it in contentWords }
+    private inner class MostRelated(content: String) {
+        private inner class Entry(val memory: CustomerMemory, val view: ExistingMemoryView) {
+            val shared = significantWords("${memory.text} ${memory.category.orEmpty()}").count { it in contentWords }
+            val latest = maxOf(memory.updatedAt, memory.lastUsedAt.orEmpty())
         }
-        val ranked = existing.sortedWith(
-            compareByDescending<Pair<CustomerMemory, ExistingMemoryView>> { shared.getValue(it.first.memoryId) }
-                .thenByDescending { maxOf(it.first.updatedAt, it.first.lastUsedAt.orEmpty()) }
-        )
-        val shown = mutableListOf<Pair<CustomerMemory, ExistingMemoryView>>()
-        var chars = 2
-        for (entry in ranked) {
-            val entryChars = json.encodeToString(entry.second).length + 1
-            if (chars + entryChars > MAX_EXISTING_MEMORY_CHARS) break
-            shown += entry
-            chars += entryChars
+
+        private val contentWords = significantWords(content)
+        private var kept = mutableListOf<Entry>()
+        var size = 0
+            private set
+
+        fun add(memory: CustomerMemory, view: ExistingMemoryView) {
+            size++
+            kept += Entry(memory, view)
+            if (kept.size == 2 * MOST_EXISTING_MEMORIES) kept = ranked().take(MOST_EXISTING_MEMORIES).toMutableList()
         }
-        return shown
+
+        fun shown(): List<Pair<CustomerMemory, ExistingMemoryView>> {
+            val shown = mutableListOf<Pair<CustomerMemory, ExistingMemoryView>>()
+            var chars = 2
+            for (entry in ranked()) {
+                val entryChars = json.encodeToString(entry.view).length + 1
+                if (chars + entryChars > MAX_EXISTING_MEMORY_CHARS) break
+                shown += entry.memory to entry.view
+                chars += entryChars
+            }
+            return shown
+        }
+
+        private fun ranked() = kept.sortedWith(compareByDescending<Entry> { it.shared }.thenByDescending { it.latest })
     }
 
     private fun significantWords(text: String): Set<String> =
@@ -886,6 +897,8 @@ class MemoryExtractionService(
          * vendor's model.
          */
         internal const val MAX_EXISTING_MEMORY_CHARS = 60_000
+        /** More than ever fit: an entry's own keys and id take 60 characters. */
+        internal const val MOST_EXISTING_MEMORIES = MAX_EXISTING_MEMORY_CHARS / 60
         private val WORD = Regex("[\\p{L}\\p{N}]+")
         private val STOP_WORDS = setOf(
             "the", "and", "for", "are", "was", "were", "with", "that", "this", "from", "have", "has", "had",

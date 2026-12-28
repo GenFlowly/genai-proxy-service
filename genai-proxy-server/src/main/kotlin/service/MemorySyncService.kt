@@ -14,7 +14,10 @@ import com.genflowly.repository.MemoryOpKind
 import com.genflowly.repository.MemoryOpLog
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.MemorySnapshot
+import com.genflowly.repository.NumberedRows
 import java.time.Instant
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -68,12 +71,11 @@ class MemorySyncService(
         return outcomes
     }
 
-    /** The account's live memories as the CREATEs a Mac rebuilds them from. */
-    suspend fun history(customerId: String): List<MemoryOp> =
-        memories.getMemories(customerId).sortedWith(compareBy({ it.createdAt }, { it.memoryId })).map { MemoryOp.snapshot(it) }
+    /** The account's live memories as the CREATEs a Mac rebuilds them from, by the memory's id, after the memory [after]. */
+    fun history(customerId: String, after: String? = null): Flow<MemoryOp> = memories.memories(customerId, after).map { MemoryOp.snapshot(it) }
 
-    /** The operations numbered in ([since], [upper]]. */
-    suspend fun changes(customerId: String, since: Long, upper: Long): List<MemoryOp> = ops.changes(customerId, since, upper)
+    /** The operations numbered in ([since], [upper]], the lowest first ([NumberedRows.end]). */
+    suspend fun changes(customerId: String, since: Long, upper: Long): NumberedRows<MemoryOp> = ops.changes(customerId, since, upper)
 
     private suspend fun applyOne(customerId: String, op: MemoryOp): Outcome = when (op.op) {
         MemoryOpKind.CREATE -> create(customerId, op)

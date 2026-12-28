@@ -4,6 +4,7 @@ enum class MemoryMessage(override val english: String) : ServerMessage {
     MEMORY_MESSAGE_NOT_FOUND("Message not found"),
     MEMORY_LEARNED_FACTS_FETCH_FAILED("Failed to fetch learned facts"),
     MEMORY_LIST_FAILED("Failed to list memories"),
+    MEMORIES_TOO_LARGE("There are too many memories to list together. Delete ones you no longer need."),
     MEMORY_ADD_FAILED("Failed to add a memory"),
     MEMORY_DELETE_ALL_FAILED("Failed to delete memories"),
     MEMORY_READ_FAILED("Failed to read a memory"),

@@ -1,5 +1,6 @@
 package com.genflowly.activity
 
+import com.genflowly.service.opens
 import com.genflowly.activity.conversation.registerCreateConversationShareRoutes
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.Conversation
@@ -45,7 +46,7 @@ class ConversationShareRoutesTest {
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
         coEvery { it.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { it.isConversationArchived(conv, owner) } returns false
-        coEvery { it.getMessagesForConversation(conv) } returns emptyList()
+        it.opens(conv, emptyList())
     }
     private val shareRepo = mockk<ShareRepository>(relaxed = true).also {
         coEvery { it.getConversationShareRow(conv, any()) } returns null

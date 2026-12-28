@@ -11,7 +11,8 @@ app's sync (`/api/v1/sync/vectors*`) here with the account in X-Customer-Id.
   POST /vectors/delete   {model, itemIds, dataType?} → {deleted}
   POST /vectors/reembed  {model} → 202 with the run's status: the account's
       content re-chunked and re-embedded into the model's collections on the
-      account's own key, in the background (ports.cloud.reembed); 409
+      account's own key, in the background, chats only while the account
+      indexes them (ports.cloud.reembed); 409
       EMBEDDING_KEY_MISSING without a key.
   GET  /vectors/reembed  → the last run's status, or 204.
 

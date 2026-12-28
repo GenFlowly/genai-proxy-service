@@ -1,5 +1,7 @@
 package com.genflowly.activity.part
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondLeased
 import com.genflowly.Routes
 import com.genflowly.activity.search.respondSearchFailure
 import com.genflowly.messages.ConflictException
@@ -54,6 +56,7 @@ fun Route.registerPartRoutes(
     versioningService: VersioningService,
     instructionService: InstructionService,
     customerProfileService: CustomerProfileService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.CREATE_PART_DRAFT, {
@@ -92,7 +95,8 @@ fun Route.registerPartRoutes(
             tags("Parts")
             summary = "List parts"
             description = "The latest version of each part in `scope`: mine (the default), shared (shared with you " +
-                "by name), library (public) or all; newest first. Page with `cursor` and `limit` (at most 200)."
+                "by name), library (public, up to a limit) or all; newest first. Page with `cursor` and `limit` (at most " +
+                "200); a page of long parts holds fewer."
             request {
                 queryParameter<String>("scope") { required = false }
                 queryParameter<String>("cursor") { required = false }
@@ -105,7 +109,9 @@ fun Route.registerPartRoutes(
                 val scope = PartScope.fromQuery(raw)
                     ?: return@parts call.respondMessage(HttpStatusCode.BadRequest, PartMessage.PART_SCOPE_UNKNOWN, "scope" to raw)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: PartService.DEFAULT_PAGE
-                call.respond(partService.listParts(customerId, scope, call.request.queryParameters["cursor"], limit))
+                call.respondLeased(reads, customerId, PartListResponse.serializer()) {
+                    partService.listParts(customerId, scope, call.request.queryParameters["cursor"], limit)
+                }
             }
         }
 
@@ -142,7 +148,9 @@ fun Route.registerPartRoutes(
                     ?: return@parts call.respondMessage(HttpStatusCode.BadRequest, PartMessage.PART_SCOPE_UNKNOWN, "scope" to raw)
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: PartService.DEFAULT_PAGE
                 try {
-                    call.respond(partService.searchParts(customerId, scope, call.request.queryParameters["q"].orEmpty(), limit))
+                    call.respondLeased(reads, customerId, PartSearchResponse.serializer()) {
+                        partService.searchParts(customerId, scope, call.request.queryParameters["q"].orEmpty(), limit)
+                    }
                 } catch (e: Exception) {
                     if (!call.respondSearchFailure(e)) throw e
                 }

@@ -8,6 +8,8 @@ import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.HelperRepository
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.HelperService
+import com.genflowly.service.answersGraphs
+import com.genflowly.service.answersNodes
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
@@ -58,21 +60,15 @@ class HelperRoutesTest {
     private val agents = mutableMapOf<String, MutableMap<String, Pair<String, List<String>>>>()
     private var graphReadsFail = false
     private val graphRepo = mockk<GraphRepository>().also { repo ->
-        coEvery { repo.listCustomerGraphsOrThrow(any()) } coAnswers {
+        repo.answersGraphs { account ->
             if (graphReadsFail) throw RuntimeException("DynamoDB throttled the read")
-            repo.listCustomerGraphs(firstArg())
-        }
-        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } coAnswers {
-            if (graphReadsFail) throw RuntimeException("DynamoDB throttled the read")
-            repo.listCustomerGraphNodes(firstArg())
-        }
-        coEvery { repo.listCustomerGraphs(any()) } answers {
-            agents[firstArg()].orEmpty().map { (id, agent) ->
+            agents[account].orEmpty().map { (id, agent) ->
                 mapOf("graphId" to s(id), "name" to s(agent.first), "nodeIds" to AttributeValue.builder().l(s("N-$id")).build())
             }
         }
-        coEvery { repo.listCustomerGraphNodes(any()) } answers {
-            agents[firstArg()].orEmpty().map { (id, agent) ->
+        repo.answersNodes { account ->
+            if (graphReadsFail) throw RuntimeException("DynamoDB throttled the read")
+            agents[account].orEmpty().map { (id, agent) ->
                 mapOf("nodeId" to s("N-$id"), "config" to s(
                     """{"output_key":"generated_response","helperIds":[${agent.second.joinToString(",") { "\"$it\"" }}]}"""
                 ))

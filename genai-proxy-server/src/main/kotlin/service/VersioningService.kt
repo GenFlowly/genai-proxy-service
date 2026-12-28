@@ -86,8 +86,8 @@ interface VersionedAdapter {
         bearerToken: String? = null,
     ): Publication
 
-    /** The item as text for [customerId], for comparing versions. */
-    suspend fun render(customerId: String, snapshot: JsonElement): String
+    /** [snapshot], a version of an item of [ownerId]'s, as text for [customerId], for comparing versions. */
+    suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String): String
 
     /** What of [snapshot] a commit compares with the published copy to tell whether anything changed: all of it by default. */
     fun comparable(snapshot: JsonElement): JsonElement = snapshot
@@ -176,7 +176,7 @@ class VersioningService(
         return VersionDetailResponse(
             summary(row, usernames(listOf(row.authorId)), AuthorView(customerId, published.editable || admin)),
             snapshot,
-            adapter.render(customerId, snapshot),
+            adapter.render(customerId, snapshot, published.ownerId),
         )
     }
 

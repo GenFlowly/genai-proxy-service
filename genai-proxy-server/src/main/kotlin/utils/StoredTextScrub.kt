@@ -45,8 +45,8 @@ object StoredTextScrub {
     }
 
     /** [text], a stored JSON document, through [scrub]; a text that isn't JSON has its tokens masked. */
-    fun json(text: String, parse: (String) -> JsonElement, scrub: (JsonElement) -> JsonElement): String =
-        runCatching { scrub(parse(text)).toString() }.getOrElse { SecretRedaction.redactLog(text) ?: text }
+    fun json(text: String, scrub: (JsonElement) -> JsonElement): String =
+        StoredJson.rewritten(text, scrub) ?: SecretRedaction.redactLog(text) ?: text
 
     private fun isVendorError(code: JsonElement?): Boolean =
         (code as? JsonPrimitive)?.contentOrNull?.startsWith(VENDOR_ERROR_CODE_PREFIX) == true

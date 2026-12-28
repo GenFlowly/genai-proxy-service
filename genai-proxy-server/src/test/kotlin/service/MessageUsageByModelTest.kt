@@ -143,7 +143,7 @@ class MessageUsageByModelTest {
     @Test
     fun `the conversation carries each reply's split, the reply's totals as they were`() = runTest {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = author, client = "REACT_APP")
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns listOf(prompt(), reply())
+        conversationRepo.opens(conv, listOf(prompt(), reply()))
 
         val response = service.getConversationHistory(conv, author).promptAndResponseList.single().responses!!.single()
         assertEquals(expectedShares, response.usageByModel)

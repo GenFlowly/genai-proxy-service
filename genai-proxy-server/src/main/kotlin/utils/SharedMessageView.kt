@@ -4,7 +4,6 @@ import com.genflowly.models.AttachmentRef
 import com.genflowly.models.Message
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -46,7 +45,7 @@ object SharedMessageView {
         attachments = withoutKeys(message.attachments),
         toolCallsJson = null,
         toolResultsJson = null,
-        webSourcesJson = message.webSourcesJson?.let { redacted(it, SourceRedaction::redactSources) },
+        webSourcesJson = message.webSourcesJson?.let(::sourcesJson),
         systemPrompt = "",
         instructionId = null,
         instructionVersion = null,
@@ -63,6 +62,7 @@ object SharedMessageView {
         reasoningCostUsd = null,
         learnedFactsJson = null,
         activityJson = message.activityJson?.let(::activityJson),
+        errorJson = message.errorJson?.let(::errorJson),
         developerKeyId = null,
         platformKeyId = null,
         usageOnOtherKeys = null,
@@ -81,8 +81,11 @@ object SharedMessageView {
     }.getOrNull()
 
     /** A stored activity log as a non-author reads it, vendor text scrubbed and memories counted only; null when it isn't JSON. */
-    fun activityJson(raw: String): String? = redacted(raw) { MemoryRedaction.redactActivity(StoredTextScrub.activity(it)) }
+    fun activityJson(raw: String): String? = StoredJson.rewritten(raw) { MemoryRedaction.redactActivity(StoredTextScrub.activity(it)) }
 
-    private fun redacted(raw: String, redact: (JsonElement) -> JsonElement): String? =
-        runCatching { redact(json.parseToJsonElement(raw)).toString() }.getOrNull()
+    /** A reply's stored error as a non-author reads it, vendor text scrubbed; null when it isn't JSON. */
+    fun errorJson(raw: String): String? = StoredJson.rewritten(raw) { MemoryRedaction.withoutJob(StoredTextScrub.error(it), "params") }
+
+    /** A reply's stored sources as a non-author reads them; null when they aren't JSON. */
+    fun sourcesJson(raw: String): String? = StoredJson.rewritten(raw, SourceRedaction::redactSources)
 }

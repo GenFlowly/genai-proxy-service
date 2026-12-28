@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Workflow policy invariants (UA-694, UA-697, UA-716, UA-717, UA-722).
+"""Workflow policy invariants (UA-694, UA-697, UA-716, UA-717, UA-722): no AWS access key in any workflow, among others.
 
     python3 .github/scripts/workflow_policy_check.py [repo root]
 
@@ -113,6 +113,10 @@ def check_steps(name, where, steps, tainted, env_values):
         problems += [f"{label} {p}" for p in npm_problems(run, env_values)]
         if re.search(r"npm install -g [^\n]*\baws-cdk(?!@\d)", run) or re.search(r"npx (--yes )?wrangler@\d+(?!\.\d)", run):
             problems.append(f"{label} installs an unpinned CLI")
+        if str(step.get("uses", "")).startswith("aws-actions/configure-aws-credentials"):
+            given = step.get("with") or {}
+            if "aws-access-key-id" in given or "aws-secret-access-key" in given or not given.get("role-to-assume"):
+                problems.append(f"{label} logs in to AWS with an access key; use the stage's OIDC role (role-to-assume)")
     return problems
 
 

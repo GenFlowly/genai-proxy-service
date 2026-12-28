@@ -26,10 +26,16 @@ from items.secret_shapes import PLACEHOLDER_EXAMPLE, holds_plain_secret
 TABLE = "CustomerTools"
 CREDENTIALS = "CustomerToolCredentials"
 CONNECTOR_NAME = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
+MAX_LABEL = 64
 MAX_TOOLS = 500
 MAX_IMPORTED_OPERATIONS = 20
 MAX_TOOL_DESCRIPTION = 4_000
 AUTH_TYPE = "api_key"
+
+
+def short_label(label: str) -> str:
+    """ConnectorsService.shortLabel: the label cut to what a local MCP server's name may have. One stored before the limit is read as it is."""
+    return label.strip()[:MAX_LABEL].strip()
 
 
 def label_for(ref: str) -> str:
@@ -263,6 +269,8 @@ def connect_mcp(storage, account_id: str, body, device: Optional[dict] = None) -
     connector_id = explicit or available_id(storage, account_id, connector_name_from(label, server_url), server_url, "_")
     if not connector_id:
         raise Refused(400, "CONNECTOR_NAME_TAKEN", name=connector_name_from(label, server_url))
+    # The id is derived from the whole label, so one longer than the limit keeps the id it has.
+    label = short_label(label)
     credential_ref = body["credentialRef"].strip() if isinstance(body.get("credentialRef"), str) else ""
     stamp = common.now_iso()
     old = storage.get_item(account_id, TABLE, {"toolId": connector_id})

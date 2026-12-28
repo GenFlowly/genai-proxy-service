@@ -51,6 +51,7 @@ from langgraph.types import interrupt
 from activity.facts import report_call
 from encoding_library.observability import count, observe, redact
 from graph import approvals
+from graph.agent_names import agent_name_of
 from graph.ask_user_tool import ASK_USER_TOOL, UNAVAILABLE_TEXT, reply_text
 from graph.fs_tools import SCRATCH_TAGS
 from graph.lookup_pool import OUTCOME_DEDUPLICATED, OUTCOME_SHARED, lookup_pool
@@ -582,6 +583,8 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
         "subagents": config.get("subagents") or [],
         "library_only": bool(config.get("library_helpers_only")),
         "spawn": _spawn,
+        # Who a Mac-run server's dialog says asks.
+        "agent_name": agent_name_of(configs),
         # Consent flag for memory tools (search_memories): mirrors the
         # request's governance decision so the tool can refuse on paths where
         # it is bound without consent (notably subagents, whose state pins

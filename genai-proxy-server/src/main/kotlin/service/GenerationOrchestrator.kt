@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.utils.HeapWeight
 import com.genflowly.models.api.ResolvedCodingPreference
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -7,6 +9,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import com.genflowly.messages.TurnMessage
 import com.genflowly.models.AIVendor
+import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.models.ToolDefinition
 import com.genflowly.models.ToolResult
@@ -29,8 +32,12 @@ import com.genflowly.repository.GraphRepository
 import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.di.AppScope
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.GenerationMessage
+import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.PaygoMessage
+import com.genflowly.messages.errorResponse
 import com.genflowly.messages.requireInput
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -52,9 +59,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
@@ -97,6 +108,8 @@ class GenerationOrchestrator(
     private val contextSnapshots: ContextSnapshotService? = null,
     /** A test stack's ceiling on every model's thread budget (AppConfig.contextBudgetTokenCap). */
     private val contextBudgetTokenCap: Int? = null,
+    /** What the threads of running generations may take of this instance. */
+    private val reads: ConversationReads = ConversationReads(),
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -191,21 +204,15 @@ class GenerationOrchestrator(
         return true
     }
 
-    private suspend fun getThreadContext(
-        conversationId: String,
-        messageId: String
-    ): List<Message> {
-        return conversationService.getMessageThread(conversationId, messageId)
-    }
-
-    /** The thread one turn sends, and what the retrieval server is told of it. */
-    private data class TurnThread(val history: List<ConversationMessage>, val context: ContextWindowPayload?)
+    /** The thread one turn sends, what the retrieval server is told of it, and its share of the threads' budget, which whoever runs the turn closes. */
+    private class TurnThread(val history: List<ConversationMessage>, val context: ContextWindowPayload?, val hold: AutoCloseable)
 
     /**
      * The thread [message] sends to [vendor]'s [model]: whole while it fits
      * the context settings' share of the model's budget, else the latest
      * turns behind a pinned snapshot. Launches the fold of the branch's
-     * newest turns when one is due.
+     * newest turns when one is due. One that takes more than a customer's share of the threads' budget is
+     * refused (CONVERSATION_FULL): waiting would never make it fit.
      */
     private suspend fun turnThread(
         message: Message,
@@ -215,25 +222,28 @@ class GenerationOrchestrator(
         systemPrompt: String,
         settings: ContextSettings?,
     ): TurnThread {
-        val service = contextSnapshots
-        val window = if (service == null || settings == null || message.conversationId.isBlank()) {
-            ContextWindow(
-                if (message.previousMessageId.isNullOrBlank()) listOf(message)
-                else getThreadContext(message.conversationId, message.previousMessageId) + message
-            )
-        } else {
-            val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings)
-            service.buildWindow(message.conversationId, message.previousMessageId, message, settings, budget).also {
-                service.onTurnStarted(message.customerId, message.conversationId, message.previousMessageId, it, settings)
+        val service = contextSnapshots?.takeIf { settings != null && message.conversationId.isNotBlank() }
+        val budget = if (service != null) threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings) else null
+        val (sent, hold) = reads.readThread(message.customerId, { (_, _, weight) -> weight }) {
+            val window = reads.gather(message.customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
+                val keep: (Message) -> Unit = { gathering.take(HeapWeight.ofThread(listOf(it))) }
+                keep(message)
+                when {
+                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, budget, keep)
+                    message.previousMessageId.isNullOrBlank() -> ContextWindow(listOf(message))
+                    else -> ContextWindow(conversationService.getMessageThread(message.conversationId, message.previousMessageId, keep) + message)
+                }
             }
+            service?.onTurnStarted(message.customerId, message.conversationId, message.previousMessageId, window, settings!!)
+            window.pinned?.let { pinned ->
+                logger.info(
+                    "Thread of {} for {}/{}: snapshot of turns 1–{} + {} verbatim message(s)",
+                    message.conversationId, vendor, model, pinned.turn, window.messages.size
+                )
+            }
+            Triple(window.history(message.customerId), window.payload(message.conversationId), HeapWeight.ofThread(window.messages))
         }
-        window.pinned?.let { pinned ->
-            logger.info(
-                "Thread of {} for {}/{}: snapshot of turns 1–{} + {} verbatim message(s)",
-                message.conversationId, vendor, model, pinned.turn, window.messages.size
-            )
-        }
-        return TurnThread(window.history(message.customerId), window.payload(message.conversationId))
+        return TurnThread(sent.first, sent.second, hold)
     }
 
     /** B for [model]: its catalog window less the reply, the prompt and the snapshot (null when unknown). */
@@ -295,8 +305,8 @@ class GenerationOrchestrator(
      * which skips [processTextGenerateRequest] and [processTextGenerateStreamRequest]: the
      * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
      * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
-     * is the caller's or a System one; and a PAYGO FREE caller is within the caps. Throws what
-     * those flows throw, so the routes answer it the same way.
+     * is the caller's or a System one; a PAYGO FREE caller is within the caps; and the conversation
+     * takes another turn. Throws what those flows throw, so the routes answer it the same way.
      */
     suspend fun validateCallerInput(
         customerId: String,
@@ -306,12 +316,14 @@ class GenerationOrchestrator(
         toolResults: List<ToolResult>,
         responseSchema: kotlinx.serialization.json.JsonObject?,
         agentId: String?,
+        conversationId: String?,
     ) {
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
+        conversationId?.takeIf { it.isNotBlank() }?.let { conversationService.requireRoomForTurn(it, customerId) }
     }
 
     /**
@@ -382,9 +394,7 @@ class GenerationOrchestrator(
     }
 
     private suspend fun defaultGraphId(owner: String): String? =
-        graphRepository.listCustomerGraphs(owner)
-            .firstOrNull { it["isDefault"]?.bool() == true && it["deletedAt"] == null }
-            ?.get("graphId")?.s()
+        graphRepository.getDefaultCustomerGraph(owner)?.get("graphId")?.s()
 
     suspend fun processTextGenerateRequest(
         aiConfig: List<AIConfig>,
@@ -479,9 +489,10 @@ class GenerationOrchestrator(
         if (effectiveInstructionId.isNotBlank()) {
             instructionService.trackInstructionUsage(customerId, activeConversationId, effectiveInstructionId)
         }
-        val responseMessageList = coroutineScope {
+        // Each vendor ends on its own: one that is refused or fails leaves the others their paid runs.
+        val replies = coroutineScope {
             message.aiConfig.mapIndexed { index, aiConfig ->
-                async {
+                asyncResult {
                     fetchResponseFromAIVendor(
                         aiVendor = aiConfig.aiVendor,
                         model = aiConfig.model,
@@ -504,8 +515,38 @@ class GenerationOrchestrator(
             }.awaitAll()
         }
 
-        // Step 6 - Return message response list
-        return responseMessageList
+        if (replies.none { it.isSuccess }) throw replies.first().exceptionOrNull()!!
+        return replies.mapIndexed { index, reply -> reply.getOrElse { failedReply(message, message.aiConfig[index], it) } }
+    }
+
+    /** [block]'s outcome, its failure included; only the caller's own cancellation ends the siblings too. */
+    private fun <T> CoroutineScope.asyncResult(block: suspend () -> T): Deferred<Result<T>> = async {
+        try {
+            Result.success(block())
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(e)
+        }
+    }
+
+    /** What a vendor that failed beside others that answered returns: the error worded by the server, with no id since nothing was saved. */
+    private fun failedReply(message: Message, config: AIConfig, e: Throwable): Message {
+        val refusal = e as? HasServerMessage
+        if (refusal == null) logger.error("The {} reply of message {} failed", config.aiVendor, message.messageId, e.redactedForLog())
+        else logger.warn("The {} reply of message {} was refused: {}", config.aiVendor, message.messageId, refusal.serverMessage.name)
+        val error = errorResponse(refusal?.serverMessage ?: GeneralMessage.INTERNAL_ERROR, refusal?.params.orEmpty())
+        return Message(
+            messageId = "",
+            conversationId = message.conversationId,
+            customerId = message.customerId,
+            client = message.client,
+            role = "assistant",
+            text = error.error,
+            previousMessageId = message.messageId,
+            aiConfig = listOf(config),
+            systemPrompt = "",
+            errorJson = Json.encodeToString(ErrorResponse.serializer(), error),
+        )
     }
 
 
@@ -532,6 +573,7 @@ class GenerationOrchestrator(
         var key = chatKey ?: chatKeys.resolve(message.customerId, aiVendor, model)
         // Chosen before the call so the MEMORY node can log which reply used each memory.
         val responseMessageId = java.util.UUID.randomUUID().toString()
+        val entitlements = customerEntitlementService.getOrNull(message.customerId)
 
         val turnThread = turnThread(
             message, aiVendor, key.model,
@@ -540,8 +582,6 @@ class GenerationOrchestrator(
             contextSettings,
         )
         val conversationHistory = turnThread.history
-
-        val entitlements = customerEntitlementService.getOrNull(message.customerId)
 
         suspend fun generateOn(key: ChatKey) = retrievalService.retrieveAndGenerate(
             customerId = message.customerId,
@@ -577,18 +617,21 @@ class GenerationOrchestrator(
             contextWindow = turnThread.context
         )
 
-        var result = generateOn(key)
-        while (result.text == null && result.toolCallsJson == null) {
-            // A platform key the vendor refused or limited gives way to the vendor's next one.
-            val failure = chatKeys.failureOf(key, result.failure)
-            if (failure == KeyFailure.OTHER) break
-            val next = chatKeys.next(key, failure)
-            if (next == null) {
-                result = result.copy(errorMessage = PaygoMessage.NO_PLATFORM_KEY.text())
-                break
+        val result = turnThread.hold.use {
+            var answer = generateOn(key)
+            while (answer.text == null && answer.toolCallsJson == null) {
+                // A platform key the vendor refused or limited gives way to the vendor's next one.
+                val failure = chatKeys.failureOf(key, answer.failure)
+                if (failure == KeyFailure.OTHER) break
+                val next = chatKeys.next(key, failure)
+                if (next == null) {
+                    answer = answer.copy(errorMessage = PaygoMessage.NO_PLATFORM_KEY.text())
+                    break
+                }
+                key = next
+                answer = generateOn(key)
             }
-            key = next
-            result = generateOn(key)
+            answer
         }
 
         val turnCost = costCalculationService.turnCost(
@@ -826,9 +869,12 @@ class GenerationOrchestrator(
 
         val firstKey = chatKey ?: chatKeys.resolve(customerId, config.aiVendor, config.model, adminPanel)
         val llmProvider = config.aiVendor.toProviderString()
+        val entitlements = customerEntitlementService.getOrNull(customerId)
 
         // The thread the model sees (the message is already saved above): whole
-        // while it fits, else the latest turns behind a pinned snapshot.
+        // while it fits, else the latest turns behind a pinned snapshot. Its hold
+        // is closed as the generation ends, so nothing that can fail comes
+        // between here and its launch.
         val turnThread = turnThread(
             message, config.aiVendor, firstKey.model,
             modelCatalogService.resolveMaxTokens(config.aiVendor, firstKey.model, config.maxTokens, streaming = true),
@@ -851,7 +897,6 @@ class GenerationOrchestrator(
             response_message_id = responseMessageId,
             turn_started_at = turnStartedAt,
         )
-        val entitlements = customerEntitlementService.getOrNull(customerId)
 
         // Generation is DECOUPLED from the client connection: it runs on
         // appScope and pushes chunks through a buffered channel the HTTP
@@ -1259,6 +1304,7 @@ class GenerationOrchestrator(
         activeGenerations[responseMessageId] = activeGeneration
         clientGenerationId?.takeIf { it.isNotBlank() }?.let { activeGenerations[it] = activeGeneration }
         generationJob.invokeOnCompletion {
+            turnThread.hold.close()
             activeGenerations.remove(responseMessageId)
             clientGenerationId?.let { activeGenerations.remove(it) }
             activeRunIds.remove(responseMessageId)

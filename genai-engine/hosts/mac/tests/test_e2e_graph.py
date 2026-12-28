@@ -67,7 +67,8 @@ class GraphOnTheMacTest(_Durable):
         self.assertEqual(set(self.script.partitions), {"local"})
         self.assertEqual(self.script.jobs[question["job"]]["_partition"], "local")
         self.assertEqual(self.script.mcp_calls, [{"server": "files", "tool": "read_file",
-                                                  "arguments": {"purpose": "Read it", "path": "README.md"}}])
+                                                  "arguments": {"purpose": "Read it", "path": "README.md"},
+                                                  "agentName": "Code"}])
         job = self.script.jobs[question["job"]]
         self.assertEqual(job["runId"], run)
         self.assertEqual(job["nodeId"], "code")
@@ -94,6 +95,24 @@ class GraphOnTheMacTest(_Durable):
         end = self.done(run, timeout=60)
         self.assertEqual(end["event"]["status"], "error")
         self.assertEqual(end["event"]["code"], "CODING_AGENT_CLI_MISSING")
+
+    def test_a_run_past_its_coding_step_goes_on_after_a_crash_without_a_second_job(self):
+        self.script.answers["PLAN"] = "Add a greeting."
+        self.script.answers["FINAL"] = "The greeting is in."
+        self.script.hold["FINAL"] = 30.0
+        self.script.coding["default"] = [("finish", {"result": {"finalAnswer": "Added hello().", "exitStatus": 0}}, 0.2)]
+        run = self.turn("PLAN then crash", graph=GRAPH)
+        deadline = time.time() + 30
+        while not self.calls("FINAL") and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.calls("FINAL"), 1)
+        self.sidecar.kill9()
+        self.script.hold["FINAL"] = 0.1
+        self.sidecar.start()
+        end = self.done(run, timeout=60)
+        self.assertEqual((end["event"]["status"], end["event"]["generated_response"]), ("completed", "The greeting is in."))
+        self.assertEqual(len(self.script.jobs), 1, "the finished coding step isn't run again")
+        self.assertEqual((self.calls("PLAN"), self.calls("FINAL")), (1, 2))
 
 
 if __name__ == "__main__":

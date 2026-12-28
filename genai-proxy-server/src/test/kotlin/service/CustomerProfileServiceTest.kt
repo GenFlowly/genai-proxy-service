@@ -1,5 +1,9 @@
 package com.genflowly.service
 
+import kotlin.test.assertFailsWith
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.config.AppConfig
 import com.genflowly.repository.CustomerProfileRepository
 import io.mockk.coEvery
@@ -86,6 +90,22 @@ class CustomerProfileServiceTest {
 
     private fun stubBootstrapReads() {
         coEvery { profileRepo.getAIConfigPreferences("cust-1") } returns null
+    }
+
+    @Test
+    fun `a sign-in goes on without instructions too large to answer, or while the server is busy`() = runTest {
+        existingProfile("aiDataConsentVersion" to n(CURRENT_AI_DATA_CONSENT_VERSION))
+        stubBootstrapReads()
+        for (refusal in listOf(ListRefusedException(InstructionMessage.INSTRUCTIONS_TOO_LARGE), ConversationRefusedException.busy(2))) {
+            coEvery { instructionService.getLatestCustomerInstructions("cust-1") } throws refusal
+
+            val response = service.onboardAndBootstrap(sub, client, "John", null)
+
+            assertEquals("cust-1", response.customerId)
+            assertNull(response.customerInstructions, "null, so the app asks for its list; an empty list would say there are none")
+        }
+        coEvery { instructionService.getLatestCustomerInstructions("cust-1") } throws IllegalStateException("the table is gone")
+        assertFailsWith<IllegalStateException> { service.onboardAndBootstrap(sub, client, "John", null) }
     }
 
     @Test
@@ -177,3 +197,8 @@ class CustomerProfileServiceTest {
         coVerify(exactly = 0) { profileRepo.getAiDataConsent(any(), any()) }
     }
 }
+
+/** What POST /onboard does: signs the customer up or in, then answers their bootstrap state. */
+internal suspend fun CustomerProfileService.onboardAndBootstrap(
+    sub: String, client: String, displayName: String?, authHeader: String?, userInfo: suspend () -> com.genflowly.providers.Auth0UserInfo? = { null },
+) = bootstrap(onboardCustomer(sub, client, displayName, authHeader, userInfo), client)

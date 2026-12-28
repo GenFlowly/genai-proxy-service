@@ -8,9 +8,11 @@ import com.genflowly.GENERATION_NODE_TYPE
 import com.genflowly.LOOP_NODE_TYPE
 import com.genflowly.PARALLEL_NODE_TYPE
 import com.genflowly.TOOL_EXECUTOR_NODE_TYPE
+import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ALL_SERVER_MESSAGES
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.params
@@ -32,6 +34,7 @@ import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.UpsertHelperRequest
 import com.genflowly.models.api.ValidationIssue
 import com.genflowly.repository.InstructionRepository
+import com.genflowly.utils.HeapWeight
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -73,6 +76,10 @@ class AgentSpecService(
     private val helperService: HelperService,
     private val instructionRepository: InstructionRepository,
     private val instructionService: InstructionService,
+    /** Whose instructions an export carries: by default only the agent owner's own and System ones. */
+    private val readable: ReadableInstructions = ReadableInstructions(instructionRepository),
+    /** What an export, which carries the text of every instruction its steps use, is counted against. */
+    private val reads: ConversationReads = ConversationReads(),
 ) {
     private val configJson = Json { ignoreUnknownKeys = true }
 
@@ -81,20 +88,28 @@ class AgentSpecService(
     /** A spec, and the node each of its step ids stands for ("<step>#tools" for a step's tool loop). */
     class ExportedSpec(val spec: JsonObject, val stepIds: Map<String, String>)
 
+    // An export carries only instructions its agent's owner may read now: the caller's for their own agent
+    // or a draft, whose ids are whatever the request says, and System's for a System agent, which every
+    // customer's run of it reads too. Any other stays the id the step has, as one that doesn't exist does.
+
     /** The agent as a spec, without ids or account data. */
     suspend fun export(customerId: String, graphId: String): JsonObject =
         exportOf(customerId, graphService.getAgent(customerId, graphId)).spec
+
+    /** [export] for an answer that carries more than this agent: its [gathering] counts the texts. */
+    suspend fun export(customerId: String, graphId: String, gathering: ConversationReads.Gathering): JsonObject =
+        exportOf(customerId, graphService.getAgent(customerId, graphId), gathering).spec
 
     /** The saved agent as a spec, with the node each step id stands for. */
     suspend fun exportWithIds(customerId: String, graphId: String): ExportedSpec =
         exportOf(customerId, graphService.getAgent(customerId, graphId))
 
-    /** An editor's graph, saved or not, as a spec. */
     /** Every issue with the editor's agent, saved or not, and what each of its steps can read. Writes nothing. */
     suspend fun checkDraft(customerId: String, graph: EditorGraph): AgentValidationResponse =
         graphService.validationOfDraft(customerId, graph)
 
-    suspend fun specOf(customerId: String, graph: EditorGraph): ExportedSpec =
+    /** An editor's graph, saved or not, as a spec: a version of [ownerId]'s agent, or [customerId]'s draft. */
+    suspend fun specOf(customerId: String, graph: EditorGraph, ownerId: String = customerId): ExportedSpec =
         exportOf(
             customerId,
             AgentResponse(
@@ -111,10 +126,15 @@ class AgentSpecService(
                     graph.category?.let { c -> AgentCategory.entries.firstOrNull { it.name == c.uppercase() }?.name }
                         ?: AgentCategory.CONVERSATION.name,
                 ),
+                isSystem = ownerId == SYSTEM_GRAPH_OWNER,
             ),
         )
 
-    private suspend fun exportOf(customerId: String, agent: AgentResponse): ExportedSpec {
+    /** @throws ListRefusedException AGENT_EXPORT_TOO_LARGE when its instructions are more than one answer may take. */
+    private suspend fun exportOf(customerId: String, agent: AgentResponse): ExportedSpec =
+        reads.gather(customerId, tooLarge = { ListRefusedException(AgentMessage.AGENT_EXPORT_TOO_LARGE) }) { gathering -> exportOf(customerId, agent, gathering) }
+
+    private suspend fun exportOf(customerId: String, agent: AgentResponse, gathering: ConversationReads.Gathering): ExportedSpec {
         val nodes = agent.nodes
         val byId = nodes.associateBy { it.nodeId }
         val configs = nodes.associate { it.nodeId to objectOf(it.config) }
@@ -144,7 +164,7 @@ class AgentSpecService(
             val c = configs.getValue(id)
             c.string("instruction_id")?.let { it to c.int("instruction_version") }
         } + helpers.embedded.mapNotNull { h -> h.instructionId?.let { it to h.instructionVersion } }
-        val instructions = exportInstructions(instructionRefs)
+        val instructions = exportInstructions(if (agent.isSystem) SYSTEM_GRAPH_OWNER else customerId, instructionRefs, gathering)
 
         fun stepJson(id: String): JsonObject {
             val n = byId.getValue(id)
@@ -353,15 +373,19 @@ class AgentSpecService(
 
     private class ExportedInstructions(val specs: List<JsonObject>, val refs: Map<Pair<String, Int?>, String>)
 
-    /** Each (instruction, pinned version or latest) once. */
-    private suspend fun exportInstructions(refs: List<Pair<String, Int?>>): ExportedInstructions {
+    /** Each (instruction, pinned version or latest) [ownerId] may read, once. */
+    private suspend fun exportInstructions(
+        ownerId: String, refs: List<Pair<String, Int?>>, gathering: ConversationReads.Gathering,
+    ): ExportedInstructions {
+        val newest = refs.map { it.first }.distinct().associateWith { readable.head(ownerId, it)?.version }
         val ids = mutableMapOf<Pair<String, Int?>, String>()
         val byVersion = mutableMapOf<Pair<String, Int>, String>()
         val specs = mutableListOf<JsonObject>()
         refs.distinct().forEach { (id, pinned) ->
-            val version = pinned ?: instructionRepository.getLatestInstructionVersion(id) ?: return@forEach
+            val version = newest[id]?.let { pinned ?: it } ?: return@forEach
             byVersion[id to version]?.let { ids[id to pinned] = it; return@forEach }
             val instruction = instructionRepository.getInstruction(id, version) ?: return@forEach
+            gathering.take(HeapWeight.ofInstruction(instruction))
             val specId = freeId(slug(instruction.name, '-').ifEmpty { "instruction" }, byVersion.values.toSet(), '-')
             byVersion[id to version] = specId
             ids[id to pinned] = specId
@@ -594,13 +618,11 @@ class AgentSpecService(
 
     /** The account's (or a System) instruction with this name whose text, at some version, is the spec's. */
     private suspend fun matchingInstruction(customerId: String, si: SpecInstruction): ResolvedInstruction? {
-        val match = (instructionRepository.getInstructionsByCreator(customerId) + instructionRepository.getInstructionsByCreator(SYSTEM_GRAPH_OWNER))
-            .filter { it.name == si.name && it.instructions == si.text }
-            .maxWithOrNull(compareBy({ it.creator == customerId }, { it.version ?: 0 }))
+        val match = instructionRepository.findVersion(customerId, si.name, si.text)
+            ?: instructionRepository.findVersion(SYSTEM_GRAPH_OWNER, si.name, si.text)
             ?: return null
-        val version = match.version ?: 1
-        val latest = instructionRepository.getLatestInstructionVersion(match.id) ?: version
-        return ResolvedInstruction(match.id, version, latest)
+        val latest = instructionRepository.getLatestInstructionVersion(match.id) ?: match.version
+        return ResolvedInstruction(match.id, match.version, latest)
     }
 
     /** A step's config with the account's helper and instruction ids in place of the spec's. */

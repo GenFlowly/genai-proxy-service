@@ -1,12 +1,12 @@
 """
 Deletes what durable runs leave in Postgres once nothing can use it again.
 
-A run's LangGraph checkpoints exist only so a run that is still going can resume
-(after a crash or a wait for input). Its DBOS rows (input, output, cached LLM
-replies), run_events and the jobs of its Coding agent steps (coding_jobs: the
-prompt and the Mac app's result, diff included) serve recovery, status reads,
-reattach and the Mac app while it runs and briefly after; once it ends, the
-proxy has persisted the result. So:
+A run's LangGraph checkpoints exist only so a run that is still going can go on
+after a wait for input; a run that starts again empties them first (runs.py).
+Its DBOS rows (input, output, cached LLM replies), run_events and the jobs of
+its Coding agent steps (coding_jobs: the prompt and the Mac app's result, diff
+included) serve recovery, status reads, reattach and the Mac app while it runs
+and briefly after; once it ends, the proxy has persisted the result. So:
 
   * each workflow drops its own checkpoints the moment it ends
     (checkpoints_dropped_at_end),
@@ -55,8 +55,8 @@ async def delete_checkpoints(run_id: str) -> None:
 async def checkpoints_dropped_at_end(run_id: str):
     """Wrap a workflow body: drop the run's checkpoints when it returns, raises,
     or is cancelled. Any other BaseException (task cancelled by a shutdown or
-    redeploy, another executor owning the run) keeps them, because DBOS resumes
-    that run from its checkpoint."""
+    redeploy, another executor owning the run) keeps them: the run isn't over,
+    and another executor may be writing them."""
     try:
         yield
     except (Exception, DBOSWorkflowCancelledError):

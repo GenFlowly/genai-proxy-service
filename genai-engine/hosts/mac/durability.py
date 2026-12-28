@@ -88,19 +88,32 @@ def _same_runs_format(version) -> bool:
     return bool(version) and version.endswith(f"+runs{RUNS_FORMAT}")
 
 
+def _runs_no_replay_passes() -> set[str]:
+    """Runs whose recorded steps hold a DBOS.send. Engine 0.1.1 sent a coding
+    job's end from within the run, and a replay, which doesn't, ends in
+    DBOSUnexpectedStepError at that step."""
+    from hosts.mac import storage
+
+    return {row[0] for row in storage.database().conn().execute(
+        "SELECT DISTINCT workflow_uuid FROM operation_outputs WHERE function_name = 'DBOS.send'")}
+
+
 async def adopt_earlier_runs() -> dict:
     """After DBOS launches: a run an earlier engine left PENDING would never be
     recovered (DBOS takes only its own version's). One of the same runs format
-    is adopted onto this version through ports.durability, the cloud's own
-    adoption, keeping its run id. Any other is cancelled with its children,
-    and its stream ends with an engine_updated error."""
+    that a replay can pass is adopted onto this version through
+    ports.durability, the cloud's own adoption, keeping its run id. Any other
+    is cancelled with its children, and its stream ends with an engine_updated
+    error."""
     from dbos import DBOS
     from dbos._utils import GlobalParams
 
     from ports.durability import adopt_earlier_runs as adopt
 
-    adopted, refused = await asyncio.to_thread(adopt, application_version(), [GlobalParams.executor_id],
-                                               adoptable=_same_runs_format)
+    stuck = await asyncio.to_thread(_runs_no_replay_passes)
+    adopted, refused = await asyncio.to_thread(
+        adopt, application_version(), [GlobalParams.executor_id],
+        adoptable=lambda version, run_id: _same_runs_format(version) and run_id not in stuck)
     if not refused:
         return {"adopted": adopted, "cancelled": []}
     import run_events

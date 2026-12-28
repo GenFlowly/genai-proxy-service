@@ -29,6 +29,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -43,15 +44,17 @@ class VectorSyncRoutesTest {
 
     private val engine = mockk<EngineVectorsClient>()
     private val accountModel = mockk<AccountEmbeddingModelService>()
+    private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val voyage = AccountEmbeddingModel(EmbeddingVendor.VOYAGE, "voyage-4-large")
 
-    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200) {
+    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean = true) {
+        coEvery { profiles.indexesChats("CU-A") } returns indexChats
         install(ContentNegotiation) { json() }
         install(Authentication) {
             bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
             bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
         }
-        routing { registerVectorSyncRoutes(engine, accountModel, mockk<CustomerProfileService>(relaxed = true), maxRows) }
+        routing { registerVectorSyncRoutes(engine, accountModel, profiles, maxRows) }
     }
 
     private suspend fun HttpResponse.json() = Json.parseToJsonElement(bodyAsText()).jsonObject
@@ -94,6 +97,72 @@ class VectorSyncRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status)
         assertEquals("""{"upserted":2}""", response.bodyAsText())
         assertEquals(push(2), body.captured)
+    }
+
+    private fun row(dataType: String?, id: String) =
+        """{"id":"$id#0","itemId":"$id","chunk":0,${dataType?.let { "\"dataType\":\"$it\"," }.orEmpty()}"text":"text of $id","metadata":{},"vector":[0.1]}"""
+
+    private fun pushOf(vararg rows: String) =
+        """{"model":"voyage/voyage-4-large","modelRevision":null,"chunkParams":{"chunker":"paragraph-pack/v1"},"rows":[${rows.joinToString(",")}]}"""
+
+    @Test
+    fun `chats stay out of the vector DB unless the customer indexes them, the other kinds go (UA-793)`() {
+        testApplication {
+            setUp(indexChats = false)
+            coEvery { accountModel.resolve("CU-A") } returns voyage
+            val body = slot<String>()
+            coEvery { engine.upsert("CU-A", capture(body)) } returns EngineReply(200, """{"upserted":3}""")
+
+            val response = post("/api/v1/sync/vectors", pushOf(row("conversation", "M1"), row("memory", "MEM1"),
+                row("instructions", "I1"), row("conversation", "M2"), row("parts", "P1")))
+
+            assertEquals(HttpStatusCode.OK, response.status)
+            val sent = Json.parseToJsonElement(body.captured).jsonObject
+            assertEquals(listOf("MEM1", "I1", "P1"), sent["rows"]!!.jsonArray.map { it.jsonObject["itemId"]!!.jsonPrimitive.content })
+            assertEquals(Json.parseToJsonElement(pushOf()).jsonObject - "rows", sent - "rows")
+            assertTrue("text of M" !in body.captured.replace("text of MEM1", ""), body.captured)
+        }
+    }
+
+    @Test
+    fun `a push of chats alone never reaches the engine without the opt-in`() = testApplication {
+        setUp(indexChats = false)
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+
+        val response = post("/api/v1/sync/vectors", push(2))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("""{"upserted":0}""", response.bodyAsText())
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+    }
+
+    @Test
+    fun `a row of no known kind counts as a chat`() = testApplication {
+        setUp(indexChats = false)
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+
+        for (rows in listOf(row("conversation", "M1"), row("Conversation", "M1"), row("message", "M1"), row(null, "M1"), "7")) {
+            assertEquals("""{"upserted":0}""", post("/api/v1/sync/vectors", pushOf(rows)).bodyAsText(), rows)
+        }
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+    }
+
+    @Test
+    fun `a preference that can't be read is 503, so the Mac keeps the rows, and nothing leaves (UA-799)`() = testApplication {
+        setUp()
+        coEvery { profiles.indexesChats("CU-A") } throws IllegalStateException("throttled")
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        coEvery { engine.upsert("CU-A", any()) } returns EngineReply(200, """{"upserted":1}""")
+
+        for (rows in listOf(arrayOf(row("conversation", "M1")), arrayOf(row("memory", "MEM1"), row("conversation", "M1")))) {
+            val refused = post("/api/v1/sync/vectors", pushOf(*rows))
+            assertEquals(HttpStatusCode.ServiceUnavailable, refused.status)
+            assertEquals("DESKTOP_UNAVAILABLE", refused.code())
+            assertTrue("throttled" !in refused.bodyAsText())
+        }
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+
+        assertEquals(HttpStatusCode.OK, post("/api/v1/sync/vectors", pushOf(row("memory", "MEM1"))).status, "a push without chats needs no preference")
     }
 
     @Test

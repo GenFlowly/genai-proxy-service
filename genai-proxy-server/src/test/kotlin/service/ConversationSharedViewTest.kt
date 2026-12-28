@@ -73,11 +73,11 @@ class ConversationSharedViewTest {
     fun setUp() {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "Lab results"
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns listOf(
+        conversationRepo.opens(conv, listOf(
             user("u1", 1, owner, "INS-OWNER", null), reply("a1", 2, owner, "u1"),
             user("u2", 3, editor, "INS-EDITOR", "a1"), reply("a2", 4, editor, "u2"),
             user("u3", 5, editor, "INS-EDITOR", "a2"),
-        )
+        ))
         coEvery { conversationRepo.getPendingRuns(owner, conv) } returns listOf(PendingRun("a3", "run-1", "OPENAI", "gpt-4o"))
         coEvery { shareRepo.getConversationShare(conv, any()) } returns null
         coEvery { shareRepo.getConversationShare(conv, editor) } returns ShareRole.EDIT

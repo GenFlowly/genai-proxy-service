@@ -64,6 +64,7 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
+import kotlinx.coroutines.flow.toList
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -120,7 +121,6 @@ class BuildSyncServiceTest {
         }
     }
     private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
         coEvery { f.graphRepo.setGraphSyncClientId(any(), any()) } answers {
             f.graphs.computeIfPresent(firstArg()) { _, g -> g + ("syncClientId" to AttributeValue.builder().s(secondArg<String>()).build()) }
             Unit
@@ -216,7 +216,7 @@ class BuildSyncServiceTest {
     private fun agent(id: String, updatedAt: String, spec: String = codingSpec()) = """{"id":"$id","updatedAt":"$updatedAt","spec":$spec}"""
 
     private suspend fun row(id: String, owner: String = cid) = conversations.getConversationRow(owner, id)
-    private suspend fun sequences(conversationId: String) = conversations.getMessagesForConversation(conversationId).associate { it.messageId to it.sequence }
+    private suspend fun sequences(conversationId: String) = conversations.storedMessages(conversationId).associate { it.messageId to it.sequence }
     private fun JsonObject.ids(table: String) = this[table]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
     private fun JsonObject.rows(table: String) = this[table]!!.jsonArray.map { it.jsonObject }
     private fun JsonObject.field(name: String) = this[name]?.jsonPrimitive?.content
@@ -322,8 +322,8 @@ class BuildSyncServiceTest {
         // A 0.4.x pull carries no memory operations at all; the first pull that asks gets the whole state as CREATEs.
         assertNull(service.pull(cid, null, 50)["memoryOps"])
         val page = pullOps(null)
-        assertEquals(listOf("CREATE:${first.memoryId}:ADDED_BY_YOU", "CREATE:${second.memoryId}:ADDED_BY_YOU"), page.opSummary())
-        assertEquals("Likes tea." to "CORE", page.ops().first().let { it.field("text") to it.field("kind") })
+        assertEquals(listOf(first.memoryId, second.memoryId).sorted().map { "CREATE:$it:ADDED_BY_YOU" }, page.opSummary())
+        assertEquals("Likes tea." to "CORE", page.ops().single { it.field("target") == first.memoryId }.let { it.field("text") to it.field("kind") })
         assertEquals(emptyList(), pullOps(page.cursor()).ops())
 
         memoryService.editMemory(cid, first.memoryId, EditMemoryRequest("Likes green tea.", baseVersion = 1))
@@ -361,7 +361,7 @@ class BuildSyncServiceTest {
         assertTrue(memoryOps.applied(cid, opId(at(10))))
         purge.deleteCustomerPartition(cid, CUSTOMER_MEMORY_TABLE, MEMORY_ID_KEY)
         assertFalse(memoryOps.applied(cid, opId(at(10))))
-        assertEquals(emptyList(), memories.getMemories(cid))
+        assertEquals(emptyList(), memories.memories(cid).toList())
     }
 
     // ─── Usage: exactly once, additive ────────────────────────────────────────
@@ -532,7 +532,7 @@ class BuildSyncServiceTest {
     }
 
     @Test
-    fun `a cursor of another account is refused`() = runBlocking {
+    fun `a cursor of another account is refused`() = runBlocking<Unit> {
         service.push(cid, body("conversations" to listOf(conversation(c1, "One", at(1)), conversation(c2, "Two", at(2)))))
         val page = service.pull(cid, null, 1)
         assertTrue(page.hasMore())
@@ -665,7 +665,7 @@ class BuildSyncServiceTest {
         val stored = assertNotNull(row(c1))
         assertNotNull(stored[ARCHIVED_AT_KEY])
         assertNull(stored["title"])
-        assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
+        assertEquals(emptyList(), conversations.storedMessages(c1))
         assertNull(projects.getProject(cid, p1))
 
         service.push(cid, body("conversations" to listOf(conversation(c1, "Back?", at(60)))))
@@ -850,16 +850,16 @@ class BuildSyncServiceTest {
         assertEquals("finished", record.fields["status"]?.s())
         assertEquals("3", record.fields["lastSeq"]?.n())
         assertEquals("/Users/dev/website", record.fields["folder"]?.s())
-        assertEquals(3, audit.events(job).events.size)
-        assertEquals("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n", audit.diff(job))
+        assertEquals(3, audit.events(record).events.size)
+        assertEquals("--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n", audit.diff(record))
 
         // The same push again stores nothing twice; the next batch continues; a gap is refused with the number to resume from.
         assertEquals(emptyList(), service.push(cid, push).rejected)
-        assertEquals(3, audit.events(job).events.size)
+        assertEquals(3, audit.events(record).events.size)
         val gap = service.push(cid, body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(5)}]}""")))
         assertEquals(listOf(BuildSyncService.Rejected("jobs", job, com.genflowly.messages.DesktopMessage.DESKTOP_EVENTS_GAP, mapOf("jobId" to job, "expectedSeq" to "4"))), gap.rejected)
         assertEquals(emptyList(), service.push(cid, body("jobs" to listOf("""{"record":${jobRecord()},"events":[${event(3)},${event(4)}]}"""))).rejected)
-        assertEquals(4, audit.events(job).events.size)
+        assertEquals(4, audit.events(record).events.size)
         assertNull(audit.getJob("CU-grace", job))
 
         testApplication {
@@ -889,8 +889,8 @@ class BuildSyncServiceTest {
         val ended = audit.getJob(cid, job)!!
         assertEquals("finished", ended.fields["status"]?.s())
         assertEquals("Updated the expectation.", ended.fields["finalAnswer"]?.s())
-        assertEquals("diff", audit.diff(job))
-        assertEquals(2, audit.events(job).events.size)
+        assertEquals("diff", audit.diff(ended))
+        assertEquals(2, audit.events(ended).events.size)
     }
 
     // ─── The Chat space ───────────────────────────────────────────────────────
@@ -993,7 +993,7 @@ class BuildSyncServiceTest {
         assertEquals("build", row(c2)!![SPACE_KEY]?.s())
 
         // The messages read as the engine's: sequenced after their parent, the Mac's createdAt kept, the write stamped.
-        val stored = conversations.getMessagesForConversation(c1).sortedBy { it.sequence }
+        val stored = conversations.storedMessages(c1).sortedBy { it.sequence }
         assertEquals(listOf(m1 to 1, m2 to 2), stored.map { it.messageId to it.sequence })
         assertEquals(listOf("", m1), stored.map { it.previousMessageId })
         assertEquals(listOf("user", "assistant"), stored.map { it.role })
@@ -1071,7 +1071,7 @@ class BuildSyncServiceTest {
         assertEquals(setOf(c1, c2, c3.conversationId), pages.flatMap { it.ids("conversations") }.toSet())
         assertEquals("Two, renamed", pages.flatMap { it.rows("conversations") }.first { it.field("id") == c2 }.field("title"))
         assertEquals(setOf(prompt.messageId, reply.messageId, "Hello"), pages.flatMap { it.rows("messages") }.map { it.field("id") ?: "" }.toSet().let { ids ->
-            ids.map { id -> if (id == conversations.getMessagesForConversation(c3.conversationId).single().messageId) "Hello" else id }.toSet()
+            ids.map { id -> if (id == conversations.storedMessages(c3.conversationId).single().messageId) "Hello" else id }.toSet()
         })
 
         // Within the lag the rows come again; once the watermark has passed them, they don't.
@@ -1097,7 +1097,7 @@ class BuildSyncServiceTest {
         val result = service.push(cid, body("tombstones" to listOf(tombstone("conversations", c2, space = "chat")), "messages" to listOf(message(m3, c2, m2))))
         assertEquals(listOf(BuildSyncService.Rejected("messages", m3, SyncMessage.SYNC_UNKNOWN_CONVERSATION)), result.rejected)
         assertNotNull(row(c2)!![ARCHIVED_AT_KEY])
-        assertEquals(emptyList(), conversations.getMessagesForConversation(c2))
+        assertEquals(emptyList(), conversations.storedMessages(c2))
         assertNull(projects.getProject(cid, p1))
 
         val page = pullAll(cursor, 50)
@@ -1115,7 +1115,7 @@ class BuildSyncServiceTest {
         val reply = engineMessage(c1, "assistant", m1, sequence = 2)
         engineTurn(c1, reply)
         service.push(cid, body("messages" to listOf(message(m2, c1, m1, role = "assistant", text = "The Mac's answer"), message(m3, c1, m2))))
-        val stored = conversations.getMessagesForConversation(c1).sortedBy { it.sequence }
+        val stored = conversations.storedMessages(c1).sortedBy { it.sequence }
         assertEquals(listOf(m1, reply.messageId, m2, m3), stored.map { it.messageId })
         assertEquals(listOf(1, 2, 3, 4), stored.map { it.sequence })
         assertEquals(m1, stored[2].previousMessageId)
@@ -1188,13 +1188,12 @@ class BuildSyncServiceTest {
         // The account purge takes the row, its messages and the project partition; the audit purge every job.
         purge.deleteConversation(cid, c1)
         assertNull(row(c1))
-        assertEquals(emptyList(), conversations.getMessagesForConversation(c1))
+        assertEquals(emptyList(), conversations.storedMessages(c1))
         purge.deleteCustomerPartition(cid, CUSTOMER_PROJECTS_TABLE, PROJECT_ID_KEY)
-        assertEquals(emptyList(), projects.listProjectRows(cid))
+        assertEquals(emptyList(), projects.projectRows(cid, Space.BUILD).toList())
         assertEquals(1, audit.deleteAll(cid))
         assertNull(audit.getJob(cid, job))
-        assertEquals(emptyList(), audit.events(job).events)
-        assertEquals("", audit.diff(job))
+        assertEquals(0, ddb.scan { it.tableName(CODING_JOB_EVENTS_TABLE).consistentRead(true) }.count())
 
         // The content deletion keeps a row of either space as its tombstone, which the pull carries.
         val cursor = service.pull(cid, null, 50).cursor()

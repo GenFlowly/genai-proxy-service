@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as cdk from 'aws-cdk-lib';
-import { GITHUB_ACTIONS_IAM_USER } from '@genflowly/cdk-commons';
 import { ADMIN_AUDIT_LOG_TABLE, FLY_ACCESS_KEY_GENERATIONS, flyioSecretNames } from '../lib/flyio-iam-stack';
 import { buildStacks, flat, list, logicalIdOf, resourcesOfType, statements, STAGES_UNDER_TEST, toJson, walk } from './stacks';
 
@@ -87,7 +86,14 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.deepEqual(secretBearingOutputs(template), []);
     assert.deepEqual(secretBearingOutputs(bootstrapTemplate), []);
     assert.ok(Object.keys(template.Outputs).every((name) => !/SecretAccessKey/.test(name)));
-    assert.ok(Object.keys(bootstrapTemplate.Outputs).every((name) => !/SECRET/.test(name)));
+    assert.ok(Object.keys(bootstrapTemplate.Outputs ?? {}).every((name) => !/SECRET/.test(name)));
+  });
+
+  test(`${stage}: the bootstrap stack creates no IAM user or access key; GitHub Actions uses the OIDC roles (UA-694)`, () => {
+    assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::IAM::User'), []);
+    assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::IAM::AccessKey'), []);
+    assert.deepEqual(resourcesOfType(bootstrapTemplate, 'AWS::SecretsManager::Secret'), []);
+    assert.equal(resourcesOfType(bootstrapTemplate, 'AWS::IAM::RolePolicy').length, 1);
   });
 
   const secretOf = (name: string) => {
@@ -111,22 +117,12 @@ for (const stage of STAGES_UNDER_TEST) {
     assert.ok(names.proxyAwsAccessKey.includes(`-${stage}-`));
   });
 
-  test(`${stage}: only the GitHub deploy user may read the Fly secrets, by their exact ARNs (UA-678, UA-679)`, () => {
-    const names = flyioSecretNames(stage);
-    const secretRefs = [names.proxyAwsAccessKey, names.retrievalAwsAccessKey, names.engineServiceKey].map((n) => ({
-      Ref: secretOf(n)[0],
-    }));
+  test(`${stage}: no IAM user may read the Fly secrets; only the OIDC deploy role in GitHubOidcStack does (UA-678, UA-694)`, () => {
     const grants = statements(template).filter((s) =>
       list<string>(s.statement.Action).some((a) => a.startsWith('secretsmanager:'))
     );
-    assert.equal(grants.length, 1);
-    assert.deepEqual(grants[0].users, [GITHUB_ACTIONS_IAM_USER]);
-    assert.equal(grants[0].statement.Effect, 'Allow');
-    assert.deepEqual(list(grants[0].statement.Action), ['secretsmanager:GetSecretValue']);
-    assert.deepEqual(
-      list<any>(grants[0].statement.Resource).map((r) => JSON.stringify(r)).sort(),
-      secretRefs.map((r) => JSON.stringify(r)).sort()
-    );
+    assert.deepEqual(grants, []);
+    assert.equal(resourcesOfType(template, 'AWS::IAM::ManagedPolicy').filter(([id]) => id.startsWith('GitHubActions')).length, 0);
   });
 
   test(`${stage}: the engine service key is a generated 64-character secret with no punctuation, never in the template (UA-679)`, () => {
@@ -220,25 +216,20 @@ for (const stage of STAGES_UNDER_TEST) {
   };
   const names = flyioSecretNames(stage);
 
-  test(`${stage}: the keys printed in CI logs before UA-678 are superseded while they still work, so the apps never hold a deleted key (UA-678)`, () => {
-    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [0, 1]);
+  test(`${stage}: the keys printed in CI logs before UA-678 are gone, and the secrets carry generation 1 (UA-678)`, () => {
+    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [1]);
     const keys = keysOf(template);
-    assert.equal(keys.length, 4);
-    assert.ok(keys.every((k) => k.serial === undefined), 'no key is replaced in place');
-    const ids = keys.map((k) => k.id).sort();
-    assert.ok(ids.some((id) => /^FlyioUserAccessKey[0-9A-F]{8}$/.test(id)), 'the original proxy key keeps its logical id');
-    assert.ok(ids.some((id) => /^RetrievalServerAccessKey[0-9A-F]{8}$/.test(id)), 'the original retrieval key keeps its logical id');
+    assert.equal(keys.length, 2);
+    assert.ok(keys.every((k) => /G1/.test(k.id) && k.serial === undefined), JSON.stringify(keys));
     assert.match(secretKeyRef(template, names.proxyAwsAccessKey) ?? '', /^FlyioUserAccessKeyG1/);
     assert.match(secretKeyRef(template, names.retrievalAwsAccessKey) ?? '', /^RetrievalServerAccessKeyG1/);
   });
 
-  test(`${stage}: dropping generation 0 deletes only the old keys and leaves the secrets on the keys the apps already use (UA-678)`, () => {
-    const retired = toJson(buildStacks(stage, { accessKeyGenerations: [1] }).iam);
-    const keys = keysOf(retired);
-    assert.equal(keys.length, 2);
-    assert.ok(keys.every((k) => /G1/.test(k.id)));
-    assert.equal(secretKeyRef(retired, names.proxyAwsAccessKey), secretKeyRef(template, names.proxyAwsAccessKey));
-    assert.equal(secretKeyRef(retired, names.retrievalAwsAccessKey), secretKeyRef(template, names.retrievalAwsAccessKey));
+  test(`${stage}: dropping generation 0 leaves the secrets on the keys the apps already use (UA-678)`, () => {
+    const before = toJson(buildStacks(stage, { accessKeyGenerations: [0, 1] }).iam);
+    assert.equal(keysOf(before).length, 4);
+    assert.equal(secretKeyRef(template, names.proxyAwsAccessKey), secretKeyRef(before, names.proxyAwsAccessKey));
+    assert.equal(secretKeyRef(template, names.retrievalAwsAccessKey), secretKeyRef(before, names.retrievalAwsAccessKey));
   });
 
   test(`${stage}: a third key generation is refused, since IAM allows two keys per user (UA-678)`, () => {

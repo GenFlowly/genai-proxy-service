@@ -72,11 +72,44 @@ describe('https only', () => {
     expect((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].redirect).toBe('manual');
   });
 
-  it('refuses private, loopback, link-local and mapped addresses as Python does', () => {
-    for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '192.168.1.1', '0.0.0.0', '::1', 'fe80::1', 'fc00::1', '::ffff:10.0.0.1', '2002:7f00:1::1', '224.0.0.1', '240.0.0.1', '2001:db8::1']) {
-      expect(isPublicAddress(ip)).toBe(false);
-    }
-    for (const ip of ['93.184.216.34', '100.64.0.1', '192.0.0.9', '2606:4700::1111', '::ffff:93.184.216.34']) expect(isPublicAddress(ip)).toBe(true);
+  it('refuses private, loopback, link-local, special-purpose and mapped addresses as the cloud does', () => {
+    for (const ip of [
+      '10.1.2.3', '127.0.0.1', '169.254.169.254', '192.168.1.1', '0.0.0.0', '::1', 'fe80::1', 'fc00::1', '::ffff:10.0.0.1', '2002:7f00:1::1', '224.0.0.1', '240.0.0.1', '2001:db8::1',
+      '100.64.0.1', '192.0.0.9', '192.31.196.1', '192.52.193.1', '192.88.99.1', '192.175.48.1', 'fec0::1', '2001:20::1', '64:ff9b::a00:1', '2002:5db8:d822::1', '::ffff:93.184.216.34', '2606:4700::1111%en0',
+    ]) expect([ip, isPublicAddress(ip)]).toEqual([ip, false]);
+    for (const ip of ['93.184.216.34', '100.63.255.255', '100.128.0.0', '2606:4700::1111']) expect([ip, isPublicAddress(ip)]).toEqual([ip, true]);
+  });
+
+  it.each(['printer.local', 'metadata.google.internal.', 'intranet', 'engine.flycast'])('%s is refused without being resolved', async (host) => {
+    const fetch = jest.fn();
+    const lookup = jest.fn(publicDns);
+    expect(await previewSpec(`https://${host}/spec.json`, { fetch, lookup })).toMatchObject({ ok: false, code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', params: { host } });
+    const internal = row({ request: { method: 'GET', url: `https://${host}/items/{{args.id}}` } });
+    expect(await runOperation(internal, { id: '1' }, { token: SECRET }, { fetch, lookup })).toBe(`'get_item' could not be called: Host '${host}' resolves to a non-public address and cannot be called`);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // urlsplit takes the whole of `nas.corp.example\x.evil.example` for the host; fetch ends the host at the backslash.
+  it.each([
+    ['127.0.0.1', '127.0.0.1'],
+    ['nas.corp.example', 'nas.corp.example'],
+    ['printer.local', 'printer.local'],
+    ['0x7f.1', '127.0.0.1'],
+  ])('a backslash in the host does not move the request to %s unchecked', async (start, reached) => {
+    const fetch = jest.fn();
+    const lookup = async (host: string) => (host === 'nas.corp.example' ? ['10.0.0.5'] : ['93.184.216.34']);
+    const base = `https://${start}\\x.evil.example`;
+    expect(await previewSpec(`${base}/spec.json`, { fetch, lookup })).toMatchObject({ ok: false, code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', params: { host: reached } });
+    const moved = row({ request: { method: 'GET', url: `${base}/items/{{args.id}}`, headers: { Authorization: 'Bearer {{credential.token}}' } } });
+    expect(await runOperation(moved, { id: '1' }, { token: SECRET }, { fetch, lookup })).toBe(`'get_item' could not be called: Host '${reached}' resolves to a non-public address and cannot be called`);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([['b\u00fccher.example', 'xn--bcher-kva.example'], ['0x5d.0xb8.0xd8.0x22', '93.184.216.34'], ['API.example.com.', 'api.example.com.']])('%s, public under both readings, is reached as %s', async (host, reached) => {
+    const fetch = jest.fn(async () => new Response('{}'));
+    await previewSpec(`https://${host}/spec.json`, { fetch, lookup: publicDns });
+    expect(new URL((fetch.mock.calls[0] as unknown as [string])[0]).hostname).toBe(reached);
   });
 });
 

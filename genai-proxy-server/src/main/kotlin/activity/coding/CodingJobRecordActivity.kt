@@ -51,12 +51,12 @@ fun Route.registerCodingJobRecordRoutes(audit: CodingAuditRepository, customerPr
                 ?: return@get call.respondMessage(HttpStatusCode.NotFound, CodingMessage.CODING_JOB_NOT_FOUND, "jobId" to jobId)
             val after = call.request.queryParameters["after"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             val limit = call.request.queryParameters["limit"]?.toIntOrNull()?.coerceIn(1, MAX_EVENTS_PAGE) ?: MAX_EVENTS_PAGE
-            val page = audit.events(jobId, after, limit)
+            val page = audit.events(record, after, limit)
             val body = buildJsonObject {
                 put("job", buildJsonObject { record.fields.forEach { (key, value) -> put(key, value.toJson(key)) } })
                 put("events", buildJsonArray { page.events.forEach { add(Json.parseToJsonElement(it)) } })
                 put("nextAfter", page.nextAfter?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("mcpCalls", buildJsonArray { audit.mcpCalls(jobId).forEach { add(Json.parseToJsonElement(it)) } })
+                put("mcpCalls", buildJsonArray { audit.mcpCalls(record).forEach { add(Json.parseToJsonElement(it)) } })
             }
             call.respondText(body.toString(), ContentType.Application.Json)
         }
@@ -68,9 +68,9 @@ fun Route.registerCodingJobRecordRoutes(audit: CodingAuditRepository, customerPr
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val jobId = call.parameters["jobId"].orEmpty()
-            audit.getJob(customerId, jobId)
+            val record = audit.getJob(customerId, jobId)
                 ?: return@get call.respondMessage(HttpStatusCode.NotFound, CodingMessage.CODING_JOB_NOT_FOUND, "jobId" to jobId)
-            call.respondText(audit.diff(jobId), ContentType.Text.Plain)
+            call.respondText(audit.diff(record), ContentType.Text.Plain)
         }
     }
 }

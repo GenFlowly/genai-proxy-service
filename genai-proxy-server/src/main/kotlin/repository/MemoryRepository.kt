@@ -22,6 +22,8 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -362,13 +364,6 @@ class MemoryRepository(
         }
     }
 
-    /**
-     * Every memory of [customerId] whose history isn't in versions yet, for
-     * the one-time move of the old change logs.
-     */
-    suspend fun unversionedMemories(customerId: String): List<CustomerMemory> =
-        getMemories(customerId).filter { !it.versioned }
-
     /** The memory's old change log, oldest first: read only to move it into versions. */
     suspend fun getChanges(customerId: String, memoryId: String): List<MemoryChange> =
         withContext(Dispatchers.IO) {
@@ -451,28 +446,17 @@ class MemoryRepository(
         if (response.hasItem() && response.item().isNotEmpty()) itemToMemory(response.item()) else null
     }
 
-    suspend fun getMemories(customerId: String): List<CustomerMemory> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<Map<String, AttributeValue>>()
-        var exclusiveStartKey: Map<String, AttributeValue>? = null
-        do {
-            val builder = QueryRequest.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-                .keyConditionExpression("$CUSTOMER_ID_KEY = :cid AND begins_with($MEMORY_ID_KEY, :prefix)")
-                .expressionAttributeValues(
-                    mapOf(
-                        ":cid" to AttributeValue.builder().s(customerId).build(),
-                        ":prefix" to AttributeValue.builder().s(MEMORY_ITEM_PREFIX).build()
-                    )
-                )
-            if (!exclusiveStartKey.isNullOrEmpty()) {
-                builder.exclusiveStartKey(exclusiveStartKey)
-            }
-            val response = dynamoDbClient.query(builder.build())
-            items.addAll(response.items())
-            exclusiveStartKey = if (response.hasLastEvaluatedKey()) response.lastEvaluatedKey() else null
-        } while (!exclusiveStartKey.isNullOrEmpty())
-
-        items.mapNotNull { itemToMemory(it) }
+    /**
+     * The customer's memories in id order after [after] (null: from the first), a Query page (at most
+     * 1 MB) at a time. Nothing limits how many a customer has, so a reader that keeps them all counts them.
+     */
+    fun memories(customerId: String, after: String? = null): Flow<CustomerMemory> {
+        val request = QueryRequest.builder()
+            .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+            .keyConditionExpression("$CUSTOMER_ID_KEY = :cid AND begins_with($MEMORY_ID_KEY, :prefix)")
+            .expressionAttributeValues(mapOf(":cid" to s(customerId), ":prefix" to s(MEMORY_ITEM_PREFIX)))
+        after?.let { request.exclusiveStartKey(memoryKey(customerId, it)) }
+        return dynamoDbClient.queryPages(request.build()).transform { page -> page.items().forEach { item -> itemToMemory(item)?.let { emit(it) } } }
     }
 
     /**

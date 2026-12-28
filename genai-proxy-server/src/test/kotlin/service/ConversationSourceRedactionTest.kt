@@ -96,7 +96,7 @@ class ConversationSourceRedactionTest {
     private fun stubConversation(messages: List<Message>) {
         coEvery { conversationRepo.getConversationById(conv) } returns
             Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns messages
+        conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(any()) } returns null
@@ -108,16 +108,16 @@ class ConversationSourceRedactionTest {
     private fun JsonObject.str(key: String) = this[key]?.jsonPrimitive?.content
 
     private fun sources(resp: GenerateTextResponse): List<JsonObject> =
-        resp.webSources!!.jsonArray.map { it.jsonObject }
+        resp.webSources.asRead()!!.jsonArray.map { it.jsonObject }
 
     private fun calls(resp: GenerateTextResponse): List<JsonObject> =
-        resp.activity!!.jsonArray.map { it.jsonObject }
+        resp.activity.asRead()!!.jsonArray.map { it.jsonObject }
             .first { it.str("type") == "step.end" && it.str("kind") == "tools" }["calls"]!!.jsonArray
             .map { it.jsonObject }
 
     private fun assertAuthorView(resp: GenerateTextResponse) {
-        assertEquals(Json.parseToJsonElement(webSourcesJson), resp.webSources)
-        assertEquals(Json.parseToJsonElement(activityJson), resp.activity)
+        assertEquals(Json.parseToJsonElement(webSourcesJson), resp.webSources.asRead())
+        assertEquals(Json.parseToJsonElement(activityJson), resp.activity.asRead())
     }
 
     private fun assertKindsOnly(resp: GenerateTextResponse) {

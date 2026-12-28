@@ -1,7 +1,9 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.config.ConversationReads
 import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.MemoryMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.params
@@ -28,10 +30,16 @@ import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
+import com.genflowly.utils.HeapWeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.toSet
 import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
 
@@ -80,7 +88,9 @@ class MemoryService(
     private val purgeRepository: PurgeRepository,
     private val projectRepository: ProjectRepository,
     private val conversationService: ConversationService,
-    private val appScope: AppScope
+    private val appScope: AppScope,
+    /** What the list of memories is counted against. */
+    private val reads: ConversationReads = ConversationReads(),
 ) {
     private val logger = LoggerFactory.getLogger(MemoryService::class.java)
 
@@ -106,8 +116,12 @@ class MemoryService(
         MemorySettings.OFF
     }
 
+    /** @throws ListRefusedException MEMORIES_TOO_LARGE past what one answer may take. */
     suspend fun getMemories(customerId: String): GetMemoriesResponse =
-        GetMemoriesResponse(memories = memoryRepository.getMemories(customerId).sortedByDescending { it.updatedAt })
+        reads.gather(customerId, tooLarge = { ListRefusedException(MemoryMessage.MEMORIES_TOO_LARGE) }) { gathering ->
+            val memories = memoryRepository.memories(customerId).onEach { gathering.take(HeapWeight.ofMemory(it)) }.toList()
+            GetMemoriesResponse(memories = memories.sortedByDescending { it.updatedAt })
+        }
 
     suspend fun getMemory(customerId: String, memoryId: String): CustomerMemory =
         memoryRepository.getMemory(customerId, memoryId) ?: throw MemoryNotFoundException()
@@ -253,8 +267,7 @@ class MemoryService(
      * were deleted.
      */
     suspend fun deleteAllMemories(customerId: String): Int {
-        val memoryIds = memoryRepository.getMemories(customerId)
-            .map { it.memoryId }
+        val memoryIds = memoryRepository.memories(customerId).map { it.memoryId }.toList()
             .filter { memoryRepository.deleteMemory(customerId, it) }
         appScope.launch {
             try {
@@ -278,13 +291,14 @@ class MemoryService(
      * a memory left in no project is deleted.
      */
     suspend fun removeProject(customerId: String, projectId: String) {
-        memoryRepository.getMemories(customerId)
+        memoryRepository.memories(customerId)
             .filter { memory -> memory.placements.any { it.projectId == projectId } }
-            .forEach { memory ->
+            .map { it.memoryId }.toList()
+            .forEach { memoryId ->
                 try {
-                    deleteMemory(customerId, memory.memoryId, projectId)
+                    deleteMemory(customerId, memoryId, projectId)
                 } catch (e: MemoryConflictException) {
-                    deleteMemory(customerId, memory.memoryId, projectId)
+                    deleteMemory(customerId, memoryId, projectId)
                 } catch (e: MemoryNotFoundException) {
                     // Deleted meanwhile: nothing left to remove.
                 }
@@ -332,7 +346,7 @@ class MemoryService(
         val run = memoryRepository.getRun(customerId, runId) ?: throw MemoryNotFoundException()
         val change = MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)).lastOrNull { it.runId == runId }
         if (change == null && run.operations.none { it.memoryId == memoryId }) throw MemoryNotFoundException()
-        val existing = memoryRepository.getMemories(customerId).map { it.memoryId }.toSet()
+        val existing = memoryRepository.memories(customerId).map { it.memoryId }.toSet()
         val operations = run.operations.map { op ->
             if (op.op != "DELETE" && op.memoryId != null && op.memoryId !in existing) {
                 op.copy(text = null, reason = null, memoryDeleted = true)
@@ -413,7 +427,7 @@ class MemoryService(
         appScope.launch {
             conversationIds.forEach { conversationId ->
                 try {
-                    conversationService.removeLearnedFact(conversationId, memoryId)
+                    conversationService.removeLearnedFact(conversationId, memoryId, customerId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

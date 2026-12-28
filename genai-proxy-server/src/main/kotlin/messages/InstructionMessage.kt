@@ -15,4 +15,6 @@ enum class InstructionMessage(override val english: String) : ServerMessage {
     INSTRUCTION_HAS_PARTS("This instruction has parts, so it can only be saved with its blocks. Update the app to change it."),
     INSTRUCTION_NEW_PART_EMPTY("A new part needs a name and some text before you commit."),
     INSTRUCTION_PART_DUPLICATE("An instruction can hold each part only once."),
+    /** Past what the server lists at once ([com.genflowly.config.ConversationLimits.readHeapBytes]). */
+    INSTRUCTIONS_TOO_LARGE("Your instructions, with the ones shared with you, are too large to list together. Search for the one you need, or delete ones you no longer use."),
 }

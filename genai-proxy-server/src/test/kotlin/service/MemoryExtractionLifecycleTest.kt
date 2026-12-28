@@ -19,6 +19,10 @@ import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.PendingVectorType
 import com.genflowly.repository.VectorSyncPendingRepository
 import io.mockk.coEvery
+import io.mockk.every
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
@@ -90,10 +94,9 @@ class MemoryExtractionLifecycleTest {
         coEvery { memoryService.getMemorySettings("CU1") } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
         coEvery { conversationService.getLatestMessageId("CONV1") } returns "M-last"
-        coEvery { conversationService.getMessageThread("CONV1", "M-last") } returns
-            (1..threadSize).map { message(it) }
+        stubThread("M-last", (1..threadSize).map { message(it) })
         coEvery { memoryRepo.claimConversationExtraction("CU1", "CONV1", processed, threadSize) } returns true
-        coEvery { memoryRepo.getMemories("CU1") } returns emptyList()
+        every { memoryRepo.memories("CU1") } returns emptyFlow()
         coEvery { resolution.resolve(RequestType.MEMORY_EXTRACTION, "CU1") } returns agent
         coEvery { memoryRepo.createMemory(any(), any(), any(), any(), any(), any(), any()) } returns CustomerMemory(
             memoryId = "MEM#new", text = "Is named Alex.", kind = MemoryKind.EPISODIC,
@@ -325,7 +328,7 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `a conversation in a project learns into that project and never sees other projects`() = runTest {
         baseline(projectId = "PRJa")
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(
+        every { memoryRepo.memories("CU1") } returns flowOf(
             memory("MEM#profile", "Lives in Lisbon.", MemoryPlacement(null, MemoryKind.CORE)),
             memory("MEM#here", "Report due Dec 12.", MemoryPlacement("PRJa", MemoryKind.EPISODIC)),
             memory("MEM#other", "Secret launch plan.", MemoryPlacement("PRJb", MemoryKind.CORE)),
@@ -352,7 +355,7 @@ class MemoryExtractionLifecycleTest {
     fun `an update saves a new version of the memory as read, with its cause`() = runTest {
         baseline()
         val stored = memory("MEM#a", "Prefers concise answers.", MemoryPlacement(null, MemoryKind.CORE))
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(stored)
+        every { memoryRepo.memories("CU1") } answers { listOf(stored).asFlow() }
         coEvery { memoryRepo.updateMemoryText(any(), any(), any(), any()) } returns true
         executorReturns(
             """{"operations":[{"op":"UPDATE","memoryId":"MEM#a","text":"Prefers concise answers, conclusion first.","reason":"Adds an ordering preference","messageIndex":4}]}"""
@@ -372,7 +375,7 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `an update to a memory the agent can't see is ignored`() = runTest {
         baseline(projectId = "PRJa")
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(
+        every { memoryRepo.memories("CU1") } returns flowOf(
             memory("MEM#other", "Secret launch plan.", MemoryPlacement("PRJb", MemoryKind.CORE)),
         )
         executorReturns("""{"operations":[{"op":"UPDATE","memoryId":"MEM#other","text":"Changed."},{"op":"DELETE","memoryId":"MEM#other"}]}""")
@@ -398,15 +401,16 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `a customer with more memories than fit shows the agent the related ones, then the newest`() = runTest {
         baseline()
-        coEvery { conversationService.getMessageThread("CONV1", "M-last") } returns (1..6).map {
+        stubThread("M-last", (1..6).map {
             message(it).copy(text = if (it == 2) "I'm moving the proxy from Ktor 2 to Ktor 3 this week." else "msg $it")
-        }
+        })
         val related = CustomerMemory(
             memoryId = "MEM#ktor", text = "Maintains a Ktor proxy server written in Kotlin.", kind = MemoryKind.CORE,
             sourceType = MemorySourceType.CONVERSATION, createdAt = "2026-01-01T00:00:00Z",
             updatedAt = "2026-01-01T00:00:00Z", placements = listOf(MemoryPlacement(null, MemoryKind.CORE))
         )
-        coEvery { memoryRepo.getMemories("CU1") } returns manyMemories(2054) + related
+        // Among the later ones the first cut goes through, so only its words keep it.
+        every { memoryRepo.memories("CU1") } answers { manyMemories(2054).toMutableList().apply { add(1500, related) }.asFlow() }
         val variables = executorCapturing("""{"operations":[]}""")
 
         service.processDuePendingExtractions()
@@ -422,7 +426,7 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `a memory a trimmed run didn't show can't be changed by it`() = runTest {
         baseline()
-        coEvery { memoryRepo.getMemories("CU1") } returns manyMemories(2054)
+        every { memoryRepo.memories("CU1") } answers { manyMemories(2054).asFlow() }
         coEvery { memoryRepo.updateMemoryText(any(), any(), any(), any()) } returns true
         executorReturns(
             """{"operations":[{"op":"UPDATE","memoryId":"MEM#filler-1","text":"Changed."},""" +
@@ -438,7 +442,7 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `forgetting a shared project memory only removes it from this project`() = runTest {
         baseline(projectId = "PRJa")
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(
+        every { memoryRepo.memories("CU1") } returns flowOf(
             memory(
                 "MEM#shared", "Client renews in March.",
                 MemoryPlacement("PRJa", MemoryKind.CORE), MemoryPlacement("PRJb", MemoryKind.CORE)
@@ -478,17 +482,24 @@ class MemoryExtractionLifecycleTest {
         previousMessageId = previous, learnedFactsJson = facts
     )
 
+    /** The thread that ends at [head], as the service reads its end back. */
+    private fun stubThread(head: String, thread: List<Message>) {
+        coEvery { conversationService.getThreadTail("CONV1", head, any(), any()) } answers {
+            ConversationService.ThreadTail(thread.size, thread.takeLast(thirdArg()).map { it.copy(text = it.text.take(arg(3))) })
+        }
+    }
+
     private fun turnBaseline(processed: Int?, responses: List<Message>) {
         baseline(processed = processed)
         coEvery { memoryRepo.duePendingExtractions(any(), any()) } returns listOf(
             pending.copy(turnMessageId = "U5", responseMessageId = responses.first().messageId)
         )
-        coEvery { conversationService.getMessageThread("CONV1", "U5") } returns listOf(
+        stubThread("U5", listOf(
             turnMessage("U1", "user", "I build a multi-model AI workspace.", null),
             turnMessage("A2", "assistant", "Noted.", "U1", AIVendor.OPENAI),
             turnMessage("U5", "user", "We're a TypingMind alternative.", "A2"),
-        )
-        coEvery { conversationService.getTurnResponses("CONV1", "U5") } returns responses
+        ))
+        coEvery { conversationService.getTurnResponses("CONV1", "U5", any()) } returns responses
     }
 
     @Test

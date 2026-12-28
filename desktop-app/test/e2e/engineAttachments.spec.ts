@@ -18,6 +18,8 @@ import { hasWebBuild, identityOf, pageReady, UNREACHABLE_API, WEB_BUILD, WEB_BUI
 const KEY = `sk-e2e-${'a'.repeat(24)}`;
 /** A 1x1 PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+/** The attachments bucket's host for this run, in a domain that never exists. */
+const BUCKET = 'https://bucket.attachments.invalid';
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n');
 
 interface Probe {
@@ -77,7 +79,7 @@ test.describe('Attachments as This Mac through the engine sidecar (UA-622), CI m
     launched = await launchApp({
       userDataDir: profile,
       env: {
-        ...engine!, GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API,
+        ...engine!, GENFLOWLY_WEB_BUILD_DIR: WEB_BUILD, GENFLOWLY_API_ORIGIN: UNREACHABLE_API, GENFLOWLY_ATTACHMENT_UPLOAD_ORIGINS: BUCKET,
         GENFLOWLY_GATEWAY_OPENAI_URL: vendor.url, GENFLOWLY_TEST_GATEWAY_HTTP: '1', GENFLOWLY_TEST_VENDOR_KEYS: JSON.stringify({ 'llm:local/openai': KEY }),
       },
     });
@@ -119,15 +121,22 @@ test.describe('Attachments as This Mac through the engine sidecar (UA-622), CI m
     expect(path.extname(file)).toBe('.pdf');
     expect(fs.readFileSync(file)).toEqual(PDF);
 
-    // A presigned S3 PUT, as the signed-in page makes one without the engine, is refused by the page's CSP (connect-src 'self').
-    const s3 = await page.evaluate(async () => {
-      const violations: string[] = [];
-      document.addEventListener('securitypolicyviolation', (event) => violations.push(event.violatedDirective));
-      const outcome = await fetch('https://attachments-bucket.s3.amazonaws.com/customers/x/attachments/y', { method: 'PUT', body: 'x' }).then(() => 'sent', () => 'refused');
+    // The bucket's host is the one place outside the app the page's CSP lets an attachment's bytes go; anywhere else is refused before a request is made.
+    const policy = await page.evaluate(async () => (await fetch(location.href)).headers.get('content-security-policy'));
+    expect(policy?.split('; ').filter((directive) => directive.startsWith('connect-src'))).toEqual([`connect-src 'self' ${BUCKET}`]);
+    const elsewhere = [
+      'https://elsewhere.invalid', `${BUCKET}.elsewhere.invalid`, 'https://other-bucket.attachments.invalid', 'https://attachments.invalid', `${BUCKET}:8443`, BUCKET.replace('https:', 'http:'),
+    ].map((origin) => `${origin}/customers/x/attachments/y`);
+    const sent = await page.evaluate(async (urls) => {
+      const refused: { url: string; directive: string }[] = [];
+      document.addEventListener('securitypolicyviolation', (event) => refused.push({ url: event.blockedURI, directive: event.effectiveDirective }));
+      const outcomes = await Promise.all(urls.map((url) => fetch(url, { method: 'PUT', body: 'x' }).then(() => 'sent', () => 'refused')));
       await new Promise((resolve) => setTimeout(resolve, 100));
-      return { outcome, violations };
-    });
-    expect(s3).toEqual({ outcome: 'refused', violations: ['connect-src'] });
+      return { outcomes, refused };
+    }, elsewhere);
+    expect(sent.outcomes).toEqual(elsewhere.map(() => 'refused'));
+    expect(sent.refused.map(({ directive }) => directive)).toEqual(elsewhere.map(() => 'connect-src'));
+    expect(sent.refused.map(({ url }) => url).sort()).toEqual([...elsewhere].sort());
     fs.rmSync(profile, { recursive: true, force: true });
   });
 });

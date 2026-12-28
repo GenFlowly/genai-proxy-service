@@ -1,5 +1,9 @@
 package com.genflowly.activity.instruction
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondLeased
+import com.genflowly.messages.refusal
+import com.genflowly.messages.respondRefusal
 import com.genflowly.Routes
 import com.genflowly.config.PublicRoute
 import com.genflowly.messages.InstructionMessage
@@ -25,7 +29,8 @@ private const val MAX_LIMIT = 20
 @PublicRoute("Signed out, the recent instructions are the public (PUBLIC-shared) ones only.")
 fun Route.registerGetRecentInstructionsRoutes(
     instructionService: InstructionService,
-    customerProfileService: CustomerProfileService
+    customerProfileService: CustomerProfileService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0", "apiKey", optional = true) {
         get(Routes.GET_RECENT_INSTRUCTIONS, {
@@ -55,9 +60,11 @@ fun Route.registerGetRecentInstructionsRoutes(
                 val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_LIMIT)
                     .coerceIn(1, MAX_LIMIT)
 
-                val response = instructionService.getRecentlyUsedInstructions(customerId, limit)
-                call.respond(response)
+                call.respondLeased(reads, customerId, GetCustomerInstructionListResponse.serializer()) {
+                    instructionService.getRecentlyUsedInstructions(customerId, limit)
+                }
             } catch (e: Exception) {
+                e.refusal()?.let { return@get call.respondRefusal(it) }
                 logger.error("Error fetching recent instructions", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_RECENT_FETCH_FAILED)
             }

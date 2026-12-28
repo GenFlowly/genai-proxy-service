@@ -266,6 +266,7 @@ class ConnectorsService(
         requireInput(request.tools.isNotEmpty(), ConnectorMessage.CONNECTOR_MCP_NO_TOOLS_APPROVED)
 
         val label = request.label.trim().ifBlank { labelFor(serverUrl) }
+        val shown = shortLabel(label)
         // An explicit name is the caller's choice and keeps upsert semantics. A
         // DERIVED name is not a choice anyone made, so it must never overwrite
         // somebody else's connector: two labels can slug to the same thing, and
@@ -275,7 +276,7 @@ class ConnectorsService(
             name = explicitName.ifBlank {
                 availableName(customerId, toolNameFrom(label, serverUrl), serverUrl)
             },
-            description = request.description.trim().ifBlank { describedBy(label, serverUrl, request.tools.size) },
+            description = request.description.trim().ifBlank { describedBy(shown, serverUrl, request.tools.size) },
             serverUrl = serverUrl,
             credentialRef = request.credentialRef.trim(),
             headers = request.headers,
@@ -283,7 +284,7 @@ class ConnectorsService(
         )
         CustomerToolValidator.validate(draft)
 
-        val saved = persist(customerId, draft, label = request.label.trim())
+        val saved = persist(customerId, draft, label = shortLabel(request.label))
         logger.info {
             "Connected MCP server $serverUrl as '${saved.name}' with ${request.tools.size} approved tools " +
                 "for customer $customerId"
@@ -441,12 +442,12 @@ class ConnectorsService(
         requireInput(url.isNotBlank(), ConnectorMessage.CONNECTOR_MCP_CONNECT_URL_MISSING)
         requireNoCredentialValues(headers)
         requireInput(tools.isNotEmpty(), ConnectorMessage.CONNECTOR_MCP_NO_TOOLS_APPROVED)
-        val shown = label.trim().ifBlank { labelFor(url) }
-        val name = availableName(customerId, id.takeIf { NAME_SHAPE.matches(it) } ?: toolNameFrom(shown, url), url)
-        val draft = mcpDraft(name, describedBy(shown, url, tools.size), url, credentialRef.trim(), headers, tools)
+        val named = label.trim().ifBlank { labelFor(url) }
+        val name = availableName(customerId, id.takeIf { NAME_SHAPE.matches(it) } ?: toolNameFrom(named, url), url)
+        val draft = mcpDraft(name, describedBy(shortLabel(named), url, tools.size), url, credentialRef.trim(), headers, tools)
         CustomerToolValidator.validate(draft)
         val existing = customerToolsRepository.getCustomerTool(customerId, name)
-        if (existing == null || wins(updatedAt, existing.updatedAt)) persistSynced(customerId, draft, existing, label.trim(), updatedAt)
+        if (existing == null || wins(updatedAt, existing.updatedAt)) persistSynced(customerId, draft, existing, shortLabel(label), updatedAt)
         return name
     }
 
@@ -765,6 +766,16 @@ class ConnectorsService(
     }
 
     companion object {
+        /** The most characters of a connector's label that are kept, as many as a local MCP server's name has: it is shown wherever the connector is, the Mac app's dialogs among them. */
+        const val MAX_LABEL_LENGTH = 64
+
+        /** [label] cut to [MAX_LABEL_LENGTH] characters, never inside one. A label stored before the limit is read as it is. */
+        fun shortLabel(label: String): String {
+            val trimmed = label.trim()
+            if (trimmed.codePointCount(0, trimmed.length) <= MAX_LABEL_LENGTH) return trimmed
+            return trimmed.substring(0, trimmed.offsetByCodePoints(0, MAX_LABEL_LENGTH)).trim()
+        }
+
         /** The selection cap the UI states, enforced here so it is a rule, not a hint. */
         const val MAX_IMPORTED_OPERATIONS = 20
 

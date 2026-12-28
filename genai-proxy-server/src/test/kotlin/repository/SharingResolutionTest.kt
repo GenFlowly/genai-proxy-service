@@ -1,8 +1,11 @@
 package com.genflowly.repository
 
+import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants
 import com.genflowly.models.ShareRole
 import com.genflowly.service.SharedUsersResolver
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -101,6 +104,23 @@ class SharingResolutionTest {
     }
 
     @Test
+    fun `a role comes from the caller's own share, else the public link, and nobody else's share is read for it`() = runTest {
+        val shares = mockk<ShareRepository>()
+        val resolver = SharedUsersResolver(shares, mockk())
+        val rows = mutableMapOf("cust-2" to ShareRole.EDIT)
+        coEvery { shares.getEntityShare("inst-1", any()) } answers { rows[secondArg()] }
+
+        assertEquals(ShareRole.EDIT, resolver.roleOn("inst-1", "cust-2"))
+        assertEquals(null, resolver.roleOn("inst-1", "cust-3"))
+        assertEquals(null, resolver.roleOn("inst-1", "PUBLIC"))
+        // An old PUBLIC row stored as EDIT is read-only.
+        rows["PUBLIC"] = ShareRole.EDIT
+        assertEquals(ShareRole.VIEW, resolver.roleOn("inst-1", "cust-3"))
+        assertEquals(ShareRole.VIEW, resolver.roleOn("inst-1", "PUBLIC"))
+        coVerify(exactly = 0) { shares.getSharesForEntity(any()) }
+    }
+
+    @Test
     fun `a shared user's picture shows only when Auth0's userinfo gave it`() = runTest {
         stubQueries(
             shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,
@@ -142,23 +162,19 @@ class SharingResolutionTest {
     }
 
     @Test
-    fun `shared entity ids include role pairs with VIEW default and optional prefix filter`() = runTest {
+    fun `items shared with someone carry their role, VIEW by default, and who shared them`() = runTest {
         stubQueries(
             shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,
             shareRows = listOf(
                 shareRow("cust-1", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-a", role = "EDIT"),
                 shareRow("cust-1", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-b", role = null),
-                shareRow("cust-1", DynamoDBConstants.INSTRUCTION_ID_KEY, "note-c", role = "VIEW")
             ),
             profiles = emptyMap()
         )
 
-        val all = shareRepository.getSharedEntityIdsForCustomer("cust-1")
-        assertEquals(listOf("inst-a" to ShareRole.EDIT, "inst-b" to ShareRole.VIEW, "note-c" to ShareRole.VIEW), all)
+        val shared = shareRepository.itemsSharedWith("cust-1", "inst-").toList()
 
-        val onlyInst = shareRepository.getSharedEntityIdsForCustomer("cust-1", prefix = "inst-")
-        assertTrue(onlyInst.all { it.first.startsWith("inst-") })
-        assertEquals(2, onlyInst.size)
+        assertEquals(listOf("inst-a" to ShareRole.EDIT, "inst-b" to ShareRole.VIEW), shared.map { it.id to it.role })
     }
 
     @Test

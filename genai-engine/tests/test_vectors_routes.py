@@ -2,6 +2,7 @@
 the upsert and delete routes, a collection's metadata, the refusals, and the
 background re-embed, all against a fake Milvus client. No vendor or cluster
 is reached. Run with `python -m unittest tests.test_vectors_routes`."""
+import functools
 import json
 import unittest
 from types import SimpleNamespace
@@ -254,7 +255,8 @@ class ReembedTest(_Routes):
         self.milvus.collections[old]["rows"]["theirs"] = {"id": "theirs", "customer_id": "cust-2", "note_value": "not ours",
                                                            "conversation_key": "C9", "message_key": "M9"}
         embedder = self.Embedder()
-        status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors, embedder_for=lambda c, m: embedder, runner=lambda fn: fn())
+        status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors, embedder_for=lambda c, m: embedder, runner=lambda fn: fn(),
+                               chats_indexed=lambda account: account == CUSTOMER)
 
         self.assertEqual((status["state"], status["items"], status["collections"]), ("done", 2, 1))
         new = self.milvus.collections["conversation_voyage_4_large"]
@@ -296,6 +298,114 @@ class ReembedTest(_Routes):
         self.assertEqual(first.status_code, 202)
         self.assertEqual((first.json()["state"], second.json()["state"]), ("running", "running"))
         self.assertEqual(first.json()["startedAt"], second.json()["startedAt"])
+
+
+class ReembedChatsTest(_Routes):
+    """UA-800: a run never touches chats unless the account turned "Index my chats" on, whatever started it."""
+
+    OLD_CHATS = "conversation_text_embedding_3_small"
+    OLD_MEMORIES = "memory_text_embedding_3_small"
+
+    def setUp(self):
+        super().setUp()
+        self.embedder = ReembedTest.Embedder()
+        self.milvus.collections[self.OLD_CHATS] = {"description": None, "fields": [], "rows": {
+            "M1_0": {"id": "M1_0", "customer_id": CUSTOMER, "note_value": "a private chat", "conversation_key": "C1", "message_key": "M1"}}}
+        self.milvus.collections[self.OLD_MEMORIES] = {"description": None, "fields": [], "rows": {
+            "MEM#1_0": {"id": "MEM#1_0", "customer_id": CUSTOMER, "note_value": "likes jazz", "memory_key": "MEM#1"}}}
+        self.reads = []
+
+    def preferences(self, item=None, error=None):
+        """CustomerPreferences as the run reads it: `item` for the account, or `error` raised."""
+        def get_item(**kwargs):
+            self.reads.append(kwargs)
+            if error:
+                raise error
+            return {"Item": item} if item is not None else {}
+
+        table = SimpleNamespace(get_item=get_item)
+        ddb = SimpleNamespace(Table=lambda name: table if name == "CustomerPreferences" else self.fail(name))
+        return patch("graph.credentials._shared_clients", lambda: (ddb, None))
+
+    def assert_chats_untouched_and_memories_moved(self):
+        self.assertEqual(self.embedder.texts, ["likes jazz"])
+        self.assertEqual(sorted(self.milvus.collections[self.OLD_CHATS]["rows"]), ["M1_0"])
+        self.assertNotIn("conversation_voyage_4_large", self.milvus.collections)
+        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["MEM#1#0"])
+
+    def running_inline(self):
+        """The routes' own runs, at once and on a fake embedder; everything else is the real one."""
+        run = functools.partial(reembed.start, embedder_for=lambda c, m: self.embedder, runner=lambda fn: fn())
+        return patch.object(reembed, "start", run)
+
+    def test_a_key_change_leaves_chats_out_unless_the_preference_is_on(self):
+        for item in (None, {}, {"indexChats": False}, {"indexChats": None}, {"indexChats": "true"}):
+            with self.subTest(item=item):
+                self.setUp()
+                with self.preferences(item), self.running_inline(), patch.object(reembed, "account_embedder", lambda c, m: self.embedder):
+                    response = self.post("/vectors/reembed", {"model": MODEL})
+                self.assertEqual((response.status_code, response.json()["state"]), (202, "done"))
+                self.assert_chats_untouched_and_memories_moved()
+        self.assertEqual(self.reads, [{"Key": {"customerId": CUSTOMER}, "ProjectionExpression": "indexChats", "ConsistentRead": True}])
+
+    def test_a_stale_collection_met_by_a_push_leaves_chats_out_too(self):
+        self.upsert([row("part:P1#0", "P1", "parts", "tone")])
+        with self.preferences({"indexChats": False}), self.running_inline():
+            response = self.upsert([row("part:P2#0", "P2", "parts", "style")], chunkParams={**chunker.PARAMS, "chunk_chars": 999})
+        self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
+        self.assert_chats_untouched_and_memories_moved()
+
+    def test_a_preference_that_cannot_be_read_leaves_chats_out_and_the_run_is_not_done(self):
+        with self.preferences(error=RuntimeError("throttled")), self.running_inline(), patch.object(reembed.time, "sleep") as sleep:
+            status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
+        self.assertEqual((status["state"], status["error"], status["items"], status["collections"]), ("failed", "CHAT_PREFERENCE_UNREADABLE", 1, 1))
+        self.assertIsNotNone(status["finishedAt"])
+        self.assertEqual((len(self.reads), sleep.call_count), (3, 2))
+        self.assert_chats_untouched_and_memories_moved()
+
+    def test_a_preference_read_at_the_second_try_moves_the_chats(self):
+        reads = iter([RuntimeError("throttled")])
+
+        def get_item(**kwargs):
+            error = next(reads, None)
+            if error:
+                raise error
+            return {"Item": {"indexChats": True}}
+
+        ddb = SimpleNamespace(Table=lambda name: SimpleNamespace(get_item=get_item))
+        with patch("graph.credentials._shared_clients", lambda: (ddb, None)), self.running_inline(), patch.object(reembed.time, "sleep"):
+            status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
+        self.assertEqual((status["state"], status["items"]), ("done", 2))
+        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), ["M1#0"])
+
+    def test_turned_off_after_the_last_chat_moved_the_old_vectors_stay(self):
+        self.upsert([row("M1#0", "M1", "conversation", "a private chat")])
+        with self.running_inline():
+            reembed.start(CUSTOMER, MODEL, vectors=self.vectors, chats_indexed=lambda account: False)
+        self.assertEqual(sorted(self.milvus.collections[self.OLD_CHATS]["rows"]), ["M1_0"])
+
+    def test_turned_off_in_the_middle_the_run_stops_before_the_next_chat_and_deletes_nothing(self):
+        for i in (2, 3):
+            self.milvus.collections[self.OLD_CHATS]["rows"][f"M{i}_0"] = {
+                "id": f"M{i}_0", "customer_id": CUSTOMER, "note_value": f"chat {i}", "conversation_key": "C1", "message_key": f"M{i}"}
+        embedded = self.embedder.texts
+
+        def on_until_the_second_chat(account_id):
+            return sum(text != "likes jazz" for text in embedded) < 2
+
+        with self.running_inline():
+            status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors, chats_indexed=on_until_the_second_chat)
+        self.assertEqual((status["state"], status["items"]), ("done", 3))
+        self.assertEqual(len([t for t in embedded if t != "likes jazz"]), 2)
+        self.assertEqual(len(self.milvus.collections[self.OLD_CHATS]["rows"]), 3)
+        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["MEM#1#0"])
+
+    def test_chats_move_once_the_account_indexes_them(self):
+        with self.preferences({"indexChats": True}), self.running_inline():
+            reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
+        self.assertEqual(sorted(self.embedder.texts), ["a private chat", "likes jazz"])
+        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), ["M1#0"])
+        self.assertEqual(self.milvus.collections[self.OLD_CHATS]["rows"], {})
 
 
 class DescriptionTest(unittest.TestCase):

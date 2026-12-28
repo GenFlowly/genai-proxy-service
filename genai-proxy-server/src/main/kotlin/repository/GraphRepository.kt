@@ -31,6 +31,8 @@ import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.notFound
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -192,29 +194,22 @@ class GraphRepository(
         }
     }
 
-    suspend fun listCustomerGraphNodes(customerId: String): List<Map<String, AttributeValue>> =
-        withContext(Dispatchers.IO) {
-            try {
-                dynamoDbClient.query(
-                    QueryRequest.builder()
-                        .tableName(CUSTOMER_GRAPH_NODES_TABLE)
-                        .indexName(CUSTOMER_GRAPH_NODES_GSI_KEY)
-                        .keyConditionExpression("#cid = :cid")
-                        .filterExpression("attribute_not_exists(#da)")
-                        .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
-                        .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
-                        .build()
-                ).items()
-            } catch (e: Exception) {
-                logger.error("Failed to list graph nodes for customer $customerId", e)
-                emptyList()
-            }
-        }
+    /** The customer's live nodes that aren't deleted, as [graphPages] reads their graphs. */
+    fun nodePages(customerId: String, vararg only: String): Flow<List<Map<String, AttributeValue>>> =
+        livePages(CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_GRAPH_NODES_GSI_KEY, customerId, only.toList())
 
+    /**
+     * The live rows of [nodeIds] with only their id, their owner and their type, read by key and
+     * consistently as [getCustomerGraphNodes] reads them whole. An id no node can have is left out.
+     */
+    suspend fun nodeTypes(nodeIds: Collection<String>): List<Map<String, AttributeValue>> =
+        liveRows(CUSTOMER_GRAPH_NODES_TABLE, NODE_ID_KEY, nodeIds, listOf(CUSTOMER_ID_KEY, NODE_TYPE_KEY)).filterNot { it.containsKey(DELETED_AT_KEY) }
+
+    /** Every saved version of a node, newest first: a Query on the table key (PK nodeId, SK version); empty when the read fails. */
     suspend fun getCustomerGraphNodeVersions(nodeId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.query(
+                dynamoDbClient.queryAll(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPH_NODES_TABLE)
                         .keyConditionExpression("#nid = :nid AND #v > :zero")
@@ -225,7 +220,7 @@ class GraphRepository(
                         ))
                         .scanIndexForward(false)
                         .build()
-                ).items()
+                )
             } catch (e: Exception) {
                 logger.error("Failed to get versions for graph node $nodeId", e)
                 emptyList()
@@ -533,54 +528,64 @@ class GraphRepository(
         }
     }
 
-    suspend fun listCustomerGraphs(customerId: String): List<Map<String, AttributeValue>> =
+    /**
+     * The customer's live (v=0) graphs that aren't deleted, a page of [CUSTOMER_GRAPHS_GSI_KEY] (at
+     * most 1 MB of whole rows) at a time, oldest first, with [only] these attributes or, without any
+     * named, whole. A failed read throws, so nobody takes some of them for all.
+     */
+    fun graphPages(customerId: String, vararg only: String): Flow<List<Map<String, AttributeValue>>> =
+        livePages(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId, only.toList())
+
+    /** Every graph of the customer, deleted ones too, as the sync finds them: its id, its number, when it was deleted and the Mac's own id of it. */
+    fun syncedGraphPages(customerId: String): Flow<List<Map<String, AttributeValue>>> = livePages(
+        CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId,
+        listOf(GRAPH_ID_KEY, DynamoDBConstants.SYNC_SEQ_KEY, DELETED_AT_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY), deletedToo = true,
+    )
+
+    /** The rows of those of [graphIds] that are [customerId]'s, deleted ones too, without their edges and layout, read consistently. */
+    suspend fun graphHeads(customerId: String, graphIds: Collection<String>): List<Map<String, AttributeValue>> = liveRows(
+        CUSTOMER_GRAPHS_TABLE, GRAPH_ID_KEY, graphIds,
+        listOf(CUSTOMER_ID_KEY, GRAPH_CATEGORY_KEY, GRAPH_NODE_IDS_KEY, DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY, "createdAt", "updatedAt"),
+    ).filter { it[CUSTOMER_ID_KEY]?.s() == customerId }
+
+    private fun livePages(
+        table: String, index: String, customerId: String, only: List<String>, deletedToo: Boolean = false,
+    ): Flow<List<Map<String, AttributeValue>>> {
+        val aliases = only.withIndex().associate { (i, name) -> "#p$i" to name }
+        val request = QueryRequest.builder().tableName(table).indexName(index)
+            .keyConditionExpression("#cid = :cid")
+            .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY) + (if (deletedToo) emptyMap() else mapOf("#da" to DELETED_AT_KEY)) + aliases)
+            .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+        if (!deletedToo) request.filterExpression("attribute_not_exists(#da)")
+        if (aliases.isNotEmpty()) request.projectionExpression(aliases.keys.joinToString())
+        return dynamoDbClient.queryPages(request.build()).map { it.items() }
+    }
+
+    /** The live (v=0) rows of [ids], deleted ones included, with [only] these attributes, their key and when they were deleted. */
+    private suspend fun liveRows(table: String, idKey: String, ids: Collection<String>, only: List<String>): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
-            try {
-                dynamoDbClient.query(
-                    QueryRequest.builder()
-                        .tableName(CUSTOMER_GRAPHS_TABLE)
-                        .indexName(CUSTOMER_GRAPHS_GSI_KEY)
-                        .keyConditionExpression("#cid = :cid")
-                        .filterExpression("attribute_not_exists(#da)")
-                        .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
-                        .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
-                        .build()
-                ).items()
-            } catch (e: Exception) {
-                logger.error("Failed to list graphs for customer $customerId", e)
-                emptyList()
-            }
+            val aliases = (listOf(idKey, DELETED_AT_KEY) + only).withIndex().associate { (i, name) -> "#p$i" to name }
+            dynamoDbClient.batchGetWithRetry(
+                table,
+                ids.filter { it.isNotBlank() && it.length <= MAX_ID_CHARS }.distinct().map { id ->
+                    mapOf(idKey to AttributeValue.builder().s(id).build(), VERSION_KEY to AttributeValue.builder().n("0").build())
+                },
+                projectionExpression = aliases.keys.joinToString(),
+                expressionAttributeNames = aliases,
+                consistentRead = true,
+            )
         }
 
     /**
-     * [listCustomerGraphs] and [listCustomerGraphNodes] for a check that must
-     * fail closed: every page is read, and a failed read throws instead of
-     * reading as "none".
+     * The customer's default graph that is not deleted, the oldest when several
+     * say they are: a Query on [CUSTOMER_GRAPHS_GSI_KEY] (PK customerId, SK
+     * createdAt), which holds live (v=0) rows only. Null when there is none, or
+     * when the read fails.
      */
-    suspend fun listCustomerGraphsOrThrow(customerId: String): List<Map<String, AttributeValue>> =
-        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPHS_GSI_KEY, customerId) }
-
-    suspend fun listCustomerGraphNodesOrThrow(customerId: String): List<Map<String, AttributeValue>> =
-        withContext(Dispatchers.IO) { liveItemsOf(CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_GRAPH_NODES_GSI_KEY, customerId) }
-
-    private fun liveItemsOf(table: String, index: String, customerId: String): List<Map<String, AttributeValue>> =
-        dynamoDbClient.queryPaginator(
-            QueryRequest.builder()
-                .tableName(table)
-                .indexName(index)
-                .keyConditionExpression("#cid = :cid")
-                .filterExpression("attribute_not_exists(#da)")
-                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#da" to DELETED_AT_KEY))
-                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
-                .build()
-        ).items().toList()
-
     suspend fun getDefaultCustomerGraph(customerId: String): Map<String, AttributeValue>? =
         withContext(Dispatchers.IO) {
             try {
-                // Sparse GSI: only v=0 items have customerId, so all results are current-state.
-                // Scan up to 20 to find one with isDefault=true (most customers have very few graphs).
-                dynamoDbClient.query(
+                dynamoDbClient.queryFirst(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPHS_TABLE)
                         .indexName(CUSTOMER_GRAPHS_GSI_KEY)
@@ -595,9 +600,9 @@ class GraphRepository(
                             ":cid" to AttributeValue.builder().s(customerId).build(),
                             ":true" to AttributeValue.builder().bool(true).build(),
                         ))
-                        .limit(20)
-                        .build()
-                ).items().firstOrNull()
+                        .build(),
+                    count = 1
+                ).firstOrNull()
             } catch (e: Exception) {
                 logger.error("Failed to get default graph for customer $customerId", e)
                 null
@@ -659,19 +664,6 @@ class GraphRepository(
                 .build()
         ).build()
 
-    /** The customer's live (v=0) graph rows, deleted ones included, as stored. */
-    suspend fun listCustomerGraphRows(customerId: String): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
-        dynamoDbClient.queryPaginator(
-            QueryRequest.builder()
-                .tableName(CUSTOMER_GRAPHS_TABLE)
-                .indexName(CUSTOMER_GRAPHS_GSI_KEY)
-                .keyConditionExpression("#cid = :cid")
-                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
-                .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
-                .build()
-        ).items().toList()
-    }
-
     /** Marks a live (v=0) System graph as imported from the bundled template [file]. */
     suspend fun setGraphTemplate(graphId: String, file: String) = withContext(Dispatchers.IO) {
         dynamoDbClient.updateItem(
@@ -727,10 +719,11 @@ class GraphRepository(
         logger.info("Transferred node $nodeId ownership to $newOwner")
     }
 
+    /** Every saved version of a graph, newest first: a Query on the table key (PK graphId, SK version); empty when the read fails. */
     suspend fun getCustomerGraphVersions(graphId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.query(
+                dynamoDbClient.queryAll(
                     QueryRequest.builder()
                         .tableName(CUSTOMER_GRAPHS_TABLE)
                         .keyConditionExpression("#gid = :gid AND #v > :zero")
@@ -741,7 +734,7 @@ class GraphRepository(
                         ))
                         .scanIndexForward(false)
                         .build()
-                ).items()
+                )
             } catch (e: Exception) {
                 logger.error("Failed to get versions for graph $graphId", e)
                 emptyList()
@@ -796,4 +789,9 @@ class GraphRepository(
             logger.info("Rolled back graph $graphId to v$toVersion (new snapshot v$latestVersion)")
             updatedCurrent
         }
+
+    private companion object {
+        /** Longer than any id made here; a caller's own text can stand where an id is expected. */
+        const val MAX_ID_CHARS = 128
+    }
 }

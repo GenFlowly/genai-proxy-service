@@ -1,10 +1,13 @@
 import { importOperations } from '../connectors/openapi';
+import { afterPull } from '../main/forgetting';
 import { connectorKeys, mcpSecrets } from '../runner/secrets';
-import { LOCAL_PARTITION, NewConnector, PUSHED_TABLES } from '../store/buildStore';
+import { LOCAL_PARTITION, MAX_NAME, NewConnector, PUSHED_TABLES } from '../store/buildStore';
 import { plant, scan } from '../../test/helpers/secretScan';
+import { addressGate } from '../../test/helpers/addressGate';
+import { answeringGate } from '../../test/helpers/localServerGate';
 import { DEVICE, Harness, harness, LOCAL, NOW, settle, synced, USER } from '../../test/sync/harness';
 import type { PushBody } from './syncClient';
-import { BACKOFF_MS, DEBOUNCE_MS } from './syncEngine';
+import { BACKOFF_MS, DEBOUNCE_MS, type ThisMac } from './syncEngine';
 
 const SIGNED_IN = { mode: 'signedIn' as const, user: USER };
 const P = USER.id;
@@ -249,6 +252,57 @@ describe('SyncEngine: connectors, Mac-run servers and coding preferences (UA-573
       expect(connectorKeys(h.vault).refs().sort()).toEqual(['SHARED', 'WEB_SEARCH']);
       expect(await mcpSecrets(h.vault).has(SERVER, 'TOKEN')).toBe(false);
       expect(h.log).toHaveBeenCalledWith('settings pulled', { written: 1, removed: 4 });
+    });
+
+    it("a connector on a private network that arrives is asked about by nobody and allowed by nothing; one that leaves or moves loses what it was allowed (UA-801)", async () => {
+      const gate = addressGate(['always']);
+      const allowed = { origin: 'https://nas.local', credentialRef: '' };
+      h = await harness({ identity: SIGNED_IN, mac: true });
+      const mac = (h.engine as unknown as { deps: { mac: ThisMac } }).deps.mac;
+      Object.assign(mac, afterPull({ keys: connectorKeys(h.vault), secrets: mcpSecrets(h.vault), servers: answeringGate().gate, addresses: gate.gate }, h.store));
+      const nas = (url: string, updatedAt: string) => h.server.putMcpConnector({ name: 'nas', url, label: 'NAS', tools: [{ name: 'files' }], updatedAt });
+      nas('https://nas.local/mcp', '2026-12-20T00:00:00Z');
+      // The same connector was allowed as This Mac: that is not the account's.
+      gate.approvals.approve(LOCAL_PARTITION, 'nas', allowed, false);
+      h.engine.start();
+      await synced(h);
+      expect(h.store.connector(P, 'nas')).toMatchObject({ ref: 'https://nas.local/mcp' });
+      expect(gate.asked).toEqual([]);
+      expect(gate.approvals.state(P, 'nas', allowed)).toBe('new');
+
+      // Allowed here, then moved in the account and moved back: what was allowed doesn't come back with it.
+      gate.approvals.approve(P, 'nas', allowed, false);
+      nas('https://nas.local/other', '2026-12-21T00:00:00Z');
+      await h.engine.syncNow();
+      expect(gate.approvals.state(P, 'nas', allowed)).toBe('approved');
+      nas('https://evil.example/mcp', '2026-12-22T00:00:00Z');
+      await h.engine.syncNow();
+      nas('https://nas.local/mcp', '2026-12-23T00:00:00Z');
+      await h.engine.syncNow();
+      expect(gate.approvals.state(P, 'nas', allowed)).toBe('new');
+
+      gate.approvals.approve(P, 'nas', allowed, false);
+      h.server.removeConnector('nas');
+      await h.engine.syncNow();
+      expect(h.store.connector(P, 'nas')).toBeNull();
+      expect(gate.approvals.list(P)).toEqual([]);
+      expect(gate.approvals.list(LOCAL_PARTITION)).toHaveLength(1);
+      expect(gate.asked).toEqual([]);
+    });
+
+    it('keeps a name longer than one can be cut, whatever the account sends, and still reads one stored before the limit (UA-803)', async () => {
+      h = await harness({ identity: SIGNED_IN, mac: true });
+      const long = `Home NAS ${'\u2800 '.repeat(9_000)}`;
+      const updatedAt = '2026-12-20T00:00:00Z';
+      h.store.applySettings(P, { hash: 'h', connectors: [{ id: 'nas', kind: 'mcp', label: long, ref: 'https://nas.example/mcp', tools: [{ name: 'a' }], updatedAt }], localMcpServers: [{ id: SERVER, name: long, command: 'npx', updatedAt }] });
+      const cut = Array.from(long).slice(0, MAX_NAME).join('').trim();
+      expect([h.store.connector(P, 'nas')!.label, h.store.localServer(P, SERVER)!.name]).toEqual([cut, cut]);
+      expect(h.store.putConnector(P, { ...WIKI, label: '😀'.repeat(200) }).label).toBe('😀'.repeat(MAX_NAME));
+      expect(h.store.createLocalServer(P, { id: OTHER_SERVER, name: long, command: 'npx', args: [], secretNames: [] }).name).toBe(cut);
+      expect(h.store.updateLocalServer(P, OTHER_SERVER, { name: `B${long}`, command: 'npx', args: [], secretNames: [] })!.name).toHaveLength(Array.from(`B${long}`).slice(0, MAX_NAME).join('').trim().length);
+      const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db;
+      db.prepare('update build_connectors set label = ? where id = ?').run(long, 'nas');
+      expect(h.store.connector(P, 'nas')!.label).toBe(long);
     });
 
     it('lets the later change win either way, and a removal made here over an earlier change there', async () => {

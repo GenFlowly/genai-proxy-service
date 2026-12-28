@@ -1,0 +1,683 @@
+package com.genflowly.service
+
+import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
+import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.DynamoDBConstants.CONVERSATION_SYNC_GSI_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_MEMORY_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
+import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
+import com.genflowly.DynamoDBConstants.MEMORY_ITEM_PREFIX
+import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
+import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
+import com.genflowly.DynamoDBConstants.VERSION_KEY
+import com.genflowly.config.ConversationLimits
+import com.genflowly.config.ConversationReads
+import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.SyncMessage
+import com.genflowly.models.Conversation
+import com.genflowly.models.Instruction
+import com.genflowly.models.Message
+import com.genflowly.models.Part
+import com.genflowly.models.PartBlock
+import com.genflowly.models.ShareRole
+import com.genflowly.models.Space
+import com.genflowly.models.SyncKind
+import com.genflowly.models.api.MemoryChangeType
+import com.genflowly.models.api.MemoryKind
+import com.genflowly.models.api.MemoryPlacement
+import com.genflowly.models.api.MemorySourceType
+import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.CodingAuditRepository
+import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.MemoryChangeCause
+import com.genflowly.repository.MemoryOp
+import com.genflowly.repository.MemoryOpLog
+import com.genflowly.repository.MemoryRepository
+import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SyncChangeRepository
+import com.genflowly.utils.HeapWeight
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.spyk
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mu.KotlinLogging
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.Update
+
+/** What a Mac's pull carries beside the conversations, when there is more of it than one page holds. */
+@Tag("contract")
+class SyncPagesTest {
+    private val mib = 1024L * 1024
+    private val limits = ConversationLimits(readHeapBytes = 16 * mib, pullPageHeapBytes = 1 * mib, pullPageReadBytes = 4 * mib)
+    /** What another instance writes just after the counter, or the listing by number, was next read. */
+    @Volatile private var afterCounter: (suspend () -> Unit)? = null
+    @Volatile private var afterListing: (suspend () -> Unit)? = null
+    private val queries = ConcurrentLinkedQueue<QueryRequest>()
+    private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+        val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
+        when (val request = args?.firstOrNull()) {
+            is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
+            is QueryRequest -> {
+                queries += request
+                if (request.indexName() == CONVERSATION_SYNC_GSI_KEY) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
+            }
+        }
+        answer
+    } as DynamoDbClient
+    private val logger = KotlinLogging.logger("SyncPagesTest")
+    private val reads = ConversationReads(limits)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val feed = SyncChangeRepository(ddb, sequence, logger)
+    private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, reads)
+    private val projects = ProjectRepository(ddb, logger, sequence)
+    private val graphs = GraphRepository(ddb, logger)
+    private val lists = ItemLists(ddb, reads)
+    private val memoryOps = MemoryOpLog(ddb, sequence, logger)
+    private val memories = MemoryRepository(ddb, logger, lists.versions, ops = memoryOps)
+    private val agents = GraphService(graphs, lists.instructionRepository, mockk(relaxed = true), mockk(relaxed = true), reads = reads)
+    private val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = reads)
+    private var now: Instant = Instant.now()
+    private val memorySync = spyk(MemorySyncService(memories, mockk(), memoryOps))
+    private val sync = BuildSyncService(
+        conversations, projects, mockk(), mockk(), graphs, agents, specs, sequence, CodingAuditRepository(ddb, logger), clock = { now },
+        parts = lists.parts, instructions = lists.instructions, syncChanges = feed, memorySync = memorySync,
+    )
+
+    private val ada = "CU-ada"
+    private val bob = "CU-bob"
+    private val large = 200_000
+
+    @BeforeEach
+    fun setUp() {
+        ItemLists.recreateTables()
+        DynamoDbLocal.recreate(
+            CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
+            CUSTOMER_MEMORY_TABLE, CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_AGENT_USAGE_TABLE,
+        )
+    }
+
+    // ─── What an account has ──────────────────────────────────────────────────
+
+    private suspend fun instruction(id: String, owner: String = ada, version: Int = 1, size: Int = large, blocks: List<String> = emptyList()) {
+        lists.instructionRepository.saveInstruction(
+            Instruction(id, owner, "Name of $id", "$version" + "x".repeat(size), version, blocks = blocks.map { PartBlock(it) }.ifEmpty { null })
+        )
+        feed.mark(listOf(owner), "instructions", id)
+    }
+
+    private suspend fun part(id: String, owner: String = ada, version: Int = 1, size: Int = large) {
+        lists.versions.transact(listOf(lists.partRepository.versionPut(Part(id, owner, "Name of $id", "$version" + "x".repeat(size), version))), "part")
+        feed.mark(listOf(owner), "parts", id)
+    }
+
+    private suspend fun agent(id: String, owner: String = ada, size: Int = large, type: String = "CODING_AGENT", instruction: String? = null) {
+        val config = """{"prompt":"${"p".repeat(size)}"${instruction?.let { ",\"instruction_id\":\"$it\"" }.orEmpty()}}"""
+        graphs.createCustomerGraphNode(owner, "NOD-$id", type, "Step", config)
+        graphs.createCustomerGraph(owner, id, "Agent $id", isDefault = false, nodeIds = listOf("NOD-$id"), edges = """{"edges":[]}""", entryPoint = "NOD-$id", category = "CODE")
+        touchAgent(id, owner)
+    }
+
+    private suspend fun touchAgent(id: String, owner: String = ada) = sequence.allocate(owner) { seq ->
+        listOf(TransactWriteItem.builder().update(
+            Update.builder().tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf(GRAPH_ID_KEY to AttributeValue.fromS(id), VERSION_KEY to AttributeValue.fromN("0")))
+                .updateExpression("SET #s = :s").expressionAttributeNames(mapOf("#s" to SYNC_SEQ_KEY))
+                .expressionAttributeValues(mapOf(":s" to AttributeValue.fromN("$seq"))).build()
+        ).build())
+    }
+
+    private suspend fun memory(n: Int, owner: String = ada, text: String = "Fact $n ".padEnd(480, 'x')) = memories.createMemory(
+        owner, text, listOf(MemoryPlacement(null, MemoryKind.CORE)), null, MemorySourceType.USER, null, MemoryChangeCause(MemoryChangeType.ADDED_BY_YOU),
+        memoryId = "$MEMORY_ITEM_PREFIX%05d".format(n),
+    )
+
+    private suspend fun conversation(id: String, space: Space = Space.BUILD, size: Int = 1_000) {
+        conversations.createConversation(Conversation(conversationId = id, customerId = ada, client = "MAC_APP", space = space))
+        conversations.createMessage(
+            Message(messageId = "$id-m", conversationId = id, text = "y".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = 0,
+                systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, createdAt = Instant.now().toString()), preserveCreatedAt = true,
+        )
+        conversations.recordBuildMessages(ada, id, listOf("$id-m"))
+    }
+
+    /** Another message in [conversation], as a turn stores it: written, then numbered. */
+    private suspend fun say(conversation: String, id: String, size: Int = 50) {
+        conversations.createMessage(
+            Message(messageId = id, conversationId = conversation, text = "z".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = 1,
+                systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, createdAt = Instant.now().toString()), preserveCreatedAt = true,
+        )
+        conversations.recordBuildMessages(ada, conversation, listOf(id))
+    }
+
+    /** A change of every kind the feed carries, to what [seedForChanges] left. */
+    private suspend fun changeOneOfEach() {
+        say("conv-two", "two-2")
+        projects.renameProject(ada, "PRJ-kept", "Renamed")
+        part("PRT-1", version = 2, size = 10)
+        instruction("INS-1", version = 2, size = 10)
+        agent("GRP-late", size = 10)
+        memory(1)
+        assertTrue(conversations.tombstoneBuildConversation(ada, "conv-gone", Instant.now().toString()))
+        assertTrue(projects.tombstoneBuildProject(ada, "PRJ-gone", Instant.now().toString()))
+    }
+
+    private suspend fun seedForChanges() {
+        for (id in listOf("one", "two", "gone")) conversation("conv-$id")
+        for (id in listOf("PRJ-kept", "PRJ-gone")) projects.upsertSyncedProject(ada, id, "Name", Instant.now().toString(), Instant.now().toString())
+        part("PRT-1", size = 10); instruction("INS-1", size = 10)
+    }
+
+    private fun assertHasOneOfEach(mac: Mac) {
+        assertTrue("two-2" in mac.ids("messages"), "message")
+        assertEquals("Renamed", mac.held.getValue("projects" to "PRJ-kept").field("name"))
+        assertEquals(listOf("2", "2"), listOf("parts" to "PRT-1", "instructions" to "INS-1").map { mac.held.getValue(it).field("version") })
+        assertEquals(listOf("GRP-late"), mac.ids("agents"))
+        assertEquals(listOf("${MEMORY_ITEM_PREFIX}00001"), mac.ids("memoryOps"))
+        assertEquals(setOf("conversations" to "conv-gone", "projects" to "PRJ-gone"), mac.gone)
+    }
+
+    // ─── A Mac ────────────────────────────────────────────────────────────────
+
+    private fun JsonObject.rows(table: String) = this[table]?.jsonArray.orEmpty().map { it.jsonObject }
+    private fun JsonObject.field(name: String) = this[name]!!.jsonPrimitive.content
+
+    /** What a Mac holds: each table's rows by id, the last one that came, and how often each came. */
+    private class Mac {
+        val held = linkedMapOf<Pair<String, String>, JsonObject>()
+        val came = mutableMapOf<Pair<String, String>, Int>()
+        val gone = mutableSetOf<Pair<String, String>>()
+        val pages = mutableListOf<JsonObject>()
+        fun ids(table: String) = held.keys.filter { it.first == table }.map { it.second }
+    }
+
+    private suspend fun page(cursor: String?, kinds: Set<SyncKind> = emptySet(), limit: Int = 200): JsonObject =
+        reads.leased("mac") { sync.pull(ada, cursor, limit, spaces = setOf(Space.BUILD, Space.CHAT), kinds = kinds) }.also { assertEquals(0L, reads.inUse) }
+
+    /** Every page from [since], as an installed Mac pulls: on from each cursor until there is no more. */
+    private suspend fun pullAll(since: String? = null, kinds: Set<SyncKind> = emptySet(), limit: Int = 200, mac: Mac = Mac(), between: suspend (Int) -> Unit = {}): Pair<Mac, String> {
+        var cursor = since
+        while (true) {
+            val page = page(cursor, kinds, limit)
+            mac.pages += page
+            assertTrue(page.toString().length < 2 * mib, "a page of ${page.toString().length}")
+            for (table in listOf("projects", "agents", "parts", "instructions", "conversations", "messages")) page.rows(table).forEach { row ->
+                val key = table to row.field("id")
+                mac.held[key] = row
+                mac.came.merge(key, 1, Int::plus)
+            }
+            page.rows("memoryOps").forEach { op -> val key = "memoryOps" to op.field("target"); mac.held[key] = op; mac.came.merge(key, 1, Int::plus) }
+            page.rows("tombstones").forEach { mac.gone += it.field("table") to it.field("id") }
+            val before = cursor
+            cursor = page.field("cursor")
+            if (!page.field("hasMore").toBoolean()) return mac to cursor
+            assertNotEquals(before, cursor, "a page that doesn't move the cursor would come for ever")
+            assertTrue(mac.pages.size < 100, "still pulling")
+            between(mac.pages.size)
+        }
+    }
+
+    private fun String.fields(): Map<String, String> = Json.decodeFromString(String(Base64.getUrlDecoder().decode(this)))
+    private fun Map<String, String>.cursor(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(JsonObject(mapValues { JsonPrimitive(it.value) }).toString().toByteArray())
+
+    @Test
+    fun `a large account's first pull is as many pages as it takes, everything once and nothing of anyone else's`() = runBlocking<Unit> {
+        repeat(9) { instruction("INS-$it"); part("PRT-$it") }
+        repeat(4) { agent("GRP-$it") }
+        agent("GRP-chat", type = "RESPONSE_GENERATOR")
+        val named = List(3) { projects.createProject(ada, "P$it", Space.BUILD).projectId } + projects.createProject(ada, "Chat", Space.CHAT).projectId
+        conversation("conv-build"); conversation("conv-chat", Space.CHAT)
+        instruction("INS-bob", bob); part("PRT-bob", bob); agent("GRP-bob", bob); projects.createProject(bob, "Theirs", Space.BUILD)
+        // Shared by name: comes too, and says it is only to be read.
+        part("PRT-shared", bob, size = 10); lists.shares.shareEntityWithCustomer("PRT-shared", ada, bob, ShareRole.VIEW)
+
+        val (mac, cursor) = pullAll()
+
+        assertTrue(mac.pages.size in 8..30, "${mac.pages.size} pages")
+        assertEquals(List(9) { "INS-$it" }, mac.ids("instructions"))
+        assertEquals((List(9) { "PRT-$it" } + "PRT-shared").toSet(), mac.ids("parts").toSet())
+        assertEquals("VIEW", mac.held.getValue("parts" to "PRT-shared").field("role"))
+        assertEquals(List(4) { "GRP-$it" }, mac.ids("agents"))
+        assertEquals(named.toSet(), mac.ids("projects").toSet())
+        assertEquals(setOf("conv-build", "conv-chat"), mac.ids("conversations").toSet())
+        assertEquals(setOf(1), mac.came.values.toSet(), "each once: ${mac.came.filterValues { it > 1 }}")
+        assertEquals(emptyMap(), pullAll(cursor).first.held.filterKeys { it.first !in setOf("conversations", "messages") && it.second != named.last() })
+    }
+
+    @Test
+    fun `a small account's first pull is one page, as before`() = runBlocking<Unit> {
+        instruction("INS-1", size = 100); part("PRT-1", size = 100); agent("GRP-1", size = 100)
+        projects.createProject(ada, "P", Space.BUILD); projects.createProject(ada, "C", Space.CHAT)
+        conversation("conv-build"); conversation("conv-chat", Space.CHAT)
+
+        val (mac, _) = pullAll()
+
+        assertEquals(1, mac.pages.size)
+        assertEquals(mapOf("projects" to 2, "agents" to 1, "parts" to 1, "instructions" to 1, "conversations" to 2, "messages" to 2), mac.held.keys.groupingBy { it.first }.eachCount())
+    }
+
+    @Test
+    fun `what changes while the history is read comes with the pull after it`() = runBlocking<Unit> {
+        repeat(9) { instruction("INS-$it"); part("PRT-$it") }
+
+        val (mac, cursor) = pullAll { pages ->
+            if (pages == 6) {
+                part("PRT-0", version = 2, size = 10)
+                part("PRT-00new", size = 10)
+                instruction("INS-0", version = 2, size = 10)
+                lists.instructionRepository.deleteInstruction("INS-1"); feed.mark(listOf(ada), "instructions", "INS-1")
+            }
+        }
+
+        assertTrue(mac.pages.size > 7, "${mac.pages.size} pages")
+        pullAll(cursor, mac = mac)
+
+        assertEquals(listOf("2", "1", "2"), listOf("parts" to "PRT-0", "parts" to "PRT-00new", "instructions" to "INS-0").map { mac.held.getValue(it).field("version") })
+        assertTrue("instructions" to "INS-1" in mac.gone)
+    }
+
+    @Test
+    fun `a later pull carries every change in the order of its numbers, whatever page it falls on`() = runBlocking<Unit> {
+        repeat(6) { instruction("INS-$it", size = 10); part("PRT-$it", size = 10); agent("GRP-$it", size = 10) }
+        val (_, cursor) = pullAll()
+
+        // Numbered in turn: a page that ends at one of them must not take the later ones for sent.
+        repeat(6) {
+            instruction("INS-$it", version = 2)
+            conversation("conv-$it", size = 150_000)
+            part("PRT-$it", version = 2)
+            touchAgent("GRP-$it")
+            projects.createProject(ada, "P$it", Space.BUILD)
+        }
+        val (mac, last) = pullAll(cursor)
+
+        assertTrue(mac.pages.size > 3, "${mac.pages.size} pages")
+        assertEquals(mapOf("projects" to 6, "agents" to 6, "parts" to 6, "instructions" to 6, "conversations" to 6, "messages" to 6), mac.held.keys.groupingBy { it.first }.eachCount())
+        assertEquals(setOf(1), mac.came.filterKeys { it.first != "conversations" }.values.toSet())
+        assertEquals(setOf("2"), (mac.held.filterKeys { it.first == "parts" || it.first == "instructions" }).values.map { it.field("version") }.toSet())
+        assertEquals(emptyMap(), pullAll(last).first.held)
+    }
+
+    @Test
+    fun `more changes than one pull looks at come over the next ones, each once`() = runBlocking<Unit> {
+        val (_, cursor) = pullAll()
+        repeat(520) { feed.mark(listOf(ada), "parts", "PRT-gone-%03d".format(it)) }
+        projects.createProject(ada, "Last", Space.BUILD)
+
+        val (mac, _) = pullAll(cursor)
+
+        assertEquals(520, mac.gone.size)
+        assertEquals(1, mac.ids("projects").size)
+        assertTrue(mac.pages.size in 2..3, "${mac.pages.size} pages")
+    }
+
+    @Test
+    fun `what is written between the listing and the reading of its rows comes with the next pull`() = runBlocking<Unit> {
+        val kinds = setOf(SyncKind.MEMORY_OPS)
+        seedForChanges()
+        val (mac, cursor) = pullAll(kinds = kinds)
+        say("conv-one", "one-2")
+        // Read after all of these, conv-one's row is numbered past every one of them.
+        afterListing = { changeOneOfEach(); say("conv-one", "one-3") }
+
+        val (_, next) = pullAll(cursor, kinds, mac = mac)
+        assertEquals(null, afterListing)
+        pullAll(next, kinds, mac = mac)
+
+        assertHasOneOfEach(mac)
+        assertTrue(mac.ids("messages").containsAll(listOf("one-2", "one-3")), "${mac.ids("messages")}")
+    }
+
+    @Test
+    fun `what is written again after the counter was read brings what it was first written with`() = runBlocking<Unit> {
+        val kinds = setOf(SyncKind.MEMORY_OPS)
+        seedForChanges()
+        val (mac, cursor) = pullAll(kinds = kinds)
+        changeOneOfEach()
+        // The conversation last: the feed goes no further than the counter did, or it would pass the others.
+        afterCounter = {
+            projects.renameProject(ada, "PRJ-kept", "Named again")
+            part("PRT-1", version = 3, size = 10)
+            touchAgent("GRP-late")
+            say("conv-two", "two-3")
+        }
+
+        val (_, next) = pullAll(cursor, kinds, mac = mac)
+        assertEquals(null, afterCounter)
+        val (_, last) = pullAll(next, kinds, mac = mac)
+
+        assertTrue(mac.ids("messages").containsAll(listOf("two-2", "two-3")), "${mac.ids("messages")}")
+        assertEquals("Named again", mac.held.getValue("projects" to "PRJ-kept").field("name"))
+        assertEquals("3", mac.held.getValue("parts" to "PRT-1").field("version"))
+        assertEquals(listOf("GRP-late"), mac.ids("agents"))
+        assertEquals(setOf("conversations" to "conv-gone", "projects" to "PRJ-gone"), mac.gone)
+        assertEquals(emptyMap(), pullAll(last, kinds).first.held)
+    }
+
+    @Test
+    fun `at the end of a full listing the feed stands where the last row was listed`() = runBlocking<Unit> {
+        val kinds = setOf(SyncKind.MEMORY_OPS)
+        seedForChanges()
+        val (mac, cursor) = pullAll(kinds = kinds)
+        say("conv-one", "one-2")
+        changeOneOfEach()
+        afterListing = { say("conv-one", "one-3") }
+
+        val (_, next) = pullAll(cursor, kinds, limit = 1, mac = mac)
+        assertEquals(null, afterListing)
+        pullAll(next, kinds, limit = 1, mac = mac)
+
+        assertHasOneOfEach(mac)
+        assertTrue(mac.ids("messages").containsAll(listOf("one-2", "one-3")), "${mac.ids("messages")}")
+    }
+
+    @Test
+    fun `conversations written again after the counter was read come with their earlier messages, however many listings they take`() = runBlocking<Unit> {
+        val all = List(4) { "conv-$it" }
+        all.forEach { conversation(it) }
+        val (mac, cursor) = pullAll()
+        all.forEach { say(it, "$it-2") }
+        afterCounter = { part("PRT-between", size = 10); all.forEach { say(it, "$it-3") } }
+
+        val (_, next) = pullAll(cursor, limit = 1, mac = mac)
+        pullAll(next, limit = 1, mac = mac)
+
+        assertEquals(all.flatMap { listOf("$it-m", "$it-2", "$it-3") }.toSet(), mac.ids("messages").toSet())
+        assertEquals(listOf("PRT-between"), mac.ids("parts"))
+    }
+
+    @Test
+    fun `a conversation numbered past what one pull looks at keeps its earlier messages`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (mac, cursor) = pullAll()
+        say("conv-1", "early")
+        repeat(520) { feed.mark(listOf(ada), "parts", "PRT-gone-%03d".format(it)) }
+        say("conv-1", "late")
+
+        pullAll(cursor, mac = mac)
+
+        assertEquals(setOf("conv-1-m", "early", "late"), mac.ids("messages").toSet())
+        assertEquals(520, mac.gone.size)
+        assertEquals(1, mac.came.getValue("messages" to "early"))
+    }
+
+    @Test
+    fun `nothing is lost to a Mac that pulls while others write`() = runBlocking<Unit> {
+        val all = List(4) { "conv-$it" }
+        all.forEach { conversation(it) }
+        val (mac, first) = pullAll()
+        val stored = ConcurrentHashMap.newKeySet<String>()
+        val writers = all.map { id ->
+            launch(Dispatchers.Default) {
+                repeat(25) { n ->
+                    say(id, "$id-n$n"); stored += "$id-n$n"
+                    if (n % 8 == 0) stored += projects.createProject(ada, "P", Space.BUILD).projectId
+                }
+            }
+        }
+        var cursor = first
+        var limit = 0
+        while (writers.any { it.isActive }) { mac.pages.clear(); cursor = pullAll(cursor, limit = 1 + limit++ % 5, mac = mac).second }
+        repeat(2) { mac.pages.clear(); cursor = pullAll(cursor, mac = mac).second }
+
+        assertEquals(emptySet(), stored - mac.ids("messages").toSet() - mac.ids("projects").toSet())
+    }
+
+    @Test
+    fun `the messages of a Build conversation are read as they are, not as a replica may still have them`() = runBlocking<Unit> {
+        conversation("conv-build"); conversation("conv-chat", Space.CHAT)
+        fun consistent(id: String) = queries.filter { it.tableName() == MESSAGE_TABLE && it.expressionAttributeValues()[":cid"]?.s() == id }.map { it.consistentRead() }.toSet()
+
+        val (_, cursor) = pullAll()
+        assertEquals(listOf(setOf(true), setOf(false)), listOf(consistent("conv-build"), consistent("conv-chat")))
+        queries.clear()
+        say("conv-build", "more")
+        pullAll(cursor)
+        assertEquals(setOf(true), consistent("conv-build"))
+    }
+
+    @Test
+    fun `a pull holds what its messages take`() = runBlocking<Unit> {
+        conversation("conv-1", size = 300_000)
+        reads.leased("mac") {
+            assertEquals(1, sync.pull(ada, null, 200).rows("messages").size)
+            assertTrue(reads.inUse > 300_000, "${reads.inUse} bytes held")
+        }
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
+    fun `memories come over as many pages as they take, and those changed meanwhile come after`() = runBlocking<Unit> {
+        val kinds = setOf(SyncKind.MEMORY_OPS)
+        repeat(900) { memory(it) }
+        repeat(3) { memory(50_000 + it, bob, "Theirs") }
+
+        val (mac, cursor) = pullAll(kinds = kinds) { pages -> if (pages == 1) memory(-1) }
+
+        assertTrue(mac.pages.size > 1, "${mac.pages.size} pages")
+        assertEquals(List(900) { "$MEMORY_ITEM_PREFIX%05d".format(it) }, mac.ids("memoryOps"))
+        assertEquals(setOf(1), mac.came.values.toSet())
+        // Its id sorts before the ones already sent: only its number brings it.
+        val (later, last) = pullAll(cursor, kinds)
+        assertEquals(listOf("$MEMORY_ITEM_PREFIX%05d".format(-1)), later.ids("memoryOps"))
+        assertEquals(emptyList(), pullAll(last, kinds).first.ids("memoryOps"))
+    }
+
+    @Test
+    fun `a Mac that asks for its memories later gets the changes made while they came over`() = runBlocking<Unit> {
+        val kinds = setOf(SyncKind.MEMORY_OPS)
+        repeat(900) { memory(it) }
+        val (_, before) = pullAll()
+
+        // The feed is up to date here: were it to move on with the memories, it would pass the new one's number.
+        val (mac, cursor) = pullAll(before, kinds) { pages -> if (pages == 1) memory(-1) }
+
+        assertTrue(mac.pages.size > 1, "${mac.pages.size} pages")
+        assertEquals(1, (mac.ids("memoryOps") + pullAll(cursor, kinds).first.ids("memoryOps")).count { it == "$MEMORY_ITEM_PREFIX%05d".format(-1) })
+    }
+
+    @Test
+    fun `what an export took is given back before the next one`() = runBlocking<Unit> {
+        instruction("INS-1", size = 60_000)
+        repeat(5) { agent("GRP-$it", size = 10, instruction = "INS-1") }
+
+        reads.leased("mac") {
+            val page = sync.pull(ada, null, 200)
+            assertEquals(5, page.rows("agents").size)
+            val beside = reads.inUse - HeapWeight.ofJson(page)
+            assertTrue(beside < 20_000, "$beside bytes held beside the page")
+        }
+    }
+
+    @Test
+    fun `a memory made just after the memories were read comes with the next pull`() = runBlocking<Unit> {
+        val kinds = setOf(SyncKind.MEMORY_OPS)
+        memory(1)
+        val (_, before) = pullAll()
+        every { memorySync.history(any(), any()) } answers { (callOriginal() as Flow<*>).onCompletion { memory(2) }.map { it as MemoryOp } }
+
+        val (first, cursor) = pullAll(before, kinds)
+
+        assertEquals(listOf("${MEMORY_ITEM_PREFIX}00001"), first.ids("memoryOps").take(1))
+        assertEquals(listOf("${MEMORY_ITEM_PREFIX}00002"), first.ids("memoryOps").drop(1) + pullAll(cursor, kinds).first.ids("memoryOps"))
+    }
+
+    @Test
+    fun `an agent's row is found by its owner alone`() = runBlocking<Unit> {
+        agent("GRP-1", size = 10)
+        assertEquals(1, graphs.graphHeads(ada, listOf("GRP-1", "GRP-none")).size)
+        assertEquals(emptyList(), graphs.graphHeads(bob, listOf("GRP-1")))
+        assertEquals(emptyList(), graphs.syncedGraphPages(bob).toList().flatten())
+    }
+
+    @Test
+    fun `a cursor from before items were paged goes on where it stood`() = runBlocking<Unit> {
+        instruction("INS-1", size = 10); part("PRT-1", size = 10)
+        repeat(3) { conversation("conv-$it") }
+        val chatProject = projects.createProject(ada, "C", Space.CHAT).projectId
+
+        // Its first page carried the items: the rest of the listing, and no item again.
+        val first = page(null, limit = 1)
+        val old = first.field("cursor").fields() - "items"
+        assertEquals(first.field("cursor").fields(), old, "nothing left of the items, nothing to say of them")
+        val (rest, _) = pullAll(old.cursor(), limit = 1)
+        assertEquals(3, rest.ids("conversations").toSet().size + first.rows("conversations").size)
+        assertEquals(emptyList(), rest.ids("instructions") + rest.ids("parts"))
+
+        // One that stood before the Chat history had its projects still to come.
+        val chat = mapOf("phase" to "chat", "seq" to "${sequence.current(ada)}")
+        assertEquals(listOf(chatProject), pullAll(chat.cursor()).first.ids("projects"))
+    }
+
+    @Test
+    fun `an instruction brings the parts it places, a page of them at most, and its text has them all`() = runBlocking<Unit> {
+        repeat(9) { part("PRT-lib-$it", bob); lists.shares.shareEntityWithCustomer("PRT-lib-$it", "PUBLIC", bob, ShareRole.VIEW) }
+        instruction("INS-1", size = 10, blocks = List(9) { "PRT-lib-$it" })
+
+        val (mac, _) = pullAll()
+
+        assertTrue(mac.ids("parts").size in 1..6, "${mac.ids("parts").size} parts")
+        assertEquals(1, mac.ids("instructions").size)
+    }
+
+    @Test
+    fun `an agent too large to export stays out, and the pull goes on`() = runBlocking<Unit> {
+        repeat(3) { instruction("INS-huge-$it", size = 390_000) }
+        graphs.createCustomerGraphNode(ada, "NOD-a", "CODING_AGENT", "A", """{"instruction_id":"INS-huge-0"}""")
+        graphs.createCustomerGraphNode(ada, "NOD-b", "CODING_AGENT", "B", """{"instruction_id":"INS-huge-1"}""")
+        graphs.createCustomerGraphNode(ada, "NOD-c", "CODING_AGENT", "C", """{"instruction_id":"INS-huge-2"}""")
+        graphs.createCustomerGraph(ada, "GRP-huge", "Huge", isDefault = false, nodeIds = listOf("NOD-a", "NOD-b", "NOD-c"), edges = """{"edges":[]}""", entryPoint = "NOD-a", category = "CODE")
+        agent("GRP-ok", size = 10)
+        val tight = ConversationReads(limits.copy(readHeapBytes = 4 * mib))
+        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = tight)
+        val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, tight), projects, mockk(), mockk(), graphs, agents, specs, sequence)
+
+        val page = tight.leased("mac") { sync.pull(ada, null, 200) }
+
+        assertEquals(listOf("GRP-ok"), page.rows("agents").map { it.field("id") })
+        assertEquals(0L, tight.inUse)
+    }
+
+    @Test
+    fun `an agent has the same room on a page that has grown large`() = runBlocking<Unit> {
+        val roomy = ConversationReads(limits.copy(pullPageHeapBytes = 14 * mib))
+        val ids = List(14) { i -> "GRP-%02d".format(i).also { instruction("INS-$i", size = 390_000); agent(it, size = 10, instruction = "INS-$i") } }
+        val specs = AgentSpecService(agents, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = roomy)
+        val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, roomy), projects, mockk(), mockk(), graphs, agents, specs, sequence)
+
+        val page = roomy.leased("mac") { sync.pull(ada, null, 200).also { assertTrue(roomy.inUse > roomy.limits.readHeapBytes / 2, "${roomy.inUse}") } }
+
+        assertEquals(ids, page.rows("agents").map { it.field("id") })
+        assertEquals(0L, roomy.inUse)
+    }
+
+    @Test
+    fun `a pull waits for its account's share like any other read`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val busy = ConversationReads(limits.copy(wait = 20.milliseconds))
+        val sync = BuildSyncService(ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, busy), projects, mockk(), mockk(), graphs, agents, specs, sequence)
+        val held = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val another = launch { busy.leased(ada) { busy.current()!!.hold(limits.clientBudgetBytes); held.complete(Unit); done.await() } }
+        held.await()
+        assertEquals(GeneralMessage.SERVER_BUSY, assertFailsWith<ConversationRefusedException> { sync.pull(ada, null, 200) }.serverMessage)
+        assertEquals(emptyList(), sync.pull(bob, null, 200).rows("messages"))
+        done.complete(Unit)
+        another.join()
+        assertEquals(1, sync.pull(ada, null, 200).rows("messages").size)
+    }
+
+    @Test
+    fun `a pull with nothing new holds one page of the reads' budget`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (_, cursor) = pullAll()
+        reads.leased("mac") {
+            assertEquals(emptyList(), sync.pull(ada, cursor, 200).rows("conversations"))
+            assertTrue(reads.inUse <= ConversationReads.PAGE_HEAP_BYTES, "${reads.inUse}")
+        }
+    }
+
+    @Test
+    fun `a cursor that isn't one of ours is refused`() = runBlocking<Unit> {
+        val good = page(null).field("cursor").fields()
+        for ((field, value) in listOf("memAt" to "PENDING#x", "memAt" to MEMORY_ITEM_PREFIX + "x".repeat(200), "items" to "SHARES:x", "items" to "PART:" + "x".repeat(200))) {
+            val e = assertFailsWith<InvalidInputException>("$field=$value") { page((good + (field to value)).cursor()) }
+            assertEquals(SyncMessage.SYNC_CURSOR_INVALID, e.serverMessage)
+        }
+    }
+
+    @Test
+    fun `Chat projects that changed come after the changed conversations, however many pages those take`() = runBlocking<Unit> {
+        val project = projects.createProject(ada, "Old name", Space.CHAT).projectId
+        now = Instant.now()
+        val (_, cursor) = pullAll()
+        repeat(5) { conversation("conv-$it", Space.CHAT, size = 300_000) }
+
+        now = Instant.now().plusSeconds(120)
+        val (mac, last) = pullAll(cursor) { pages -> if (pages == 1) projects.renameProject(ada, project, "New name") }
+
+        assertTrue(mac.pages.size > 1, "${mac.pages.size} pages")
+        assertEquals("New name", mac.held.getValue("projects" to project).field("name"))
+        assertEquals(emptyList(), pullAll(last).first.ids("projects"))
+    }
+
+    @Test
+    fun `a Chat project renamed while the others come over comes with the next pull`() = runBlocking<Unit> {
+        now = Instant.now()
+        val (_, cursor) = pullAll()
+        val all = List(5) { "PRJ-$it" }
+        all.forEach { projects.upsertSyncedProject(ada, it, "n".repeat(350_000), now.toString(), now.toString(), Space.CHAT) }
+
+        now = Instant.now()
+        val (mac, next) = pullAll(cursor) { pages ->
+            if (pages == 1) {
+                projects.renameProject(ada, "PRJ-0", "Renamed")
+                now = now.plusSeconds(600)
+            }
+        }
+        assertTrue(mac.pages.size > 1, "${mac.pages.size} pages")
+        assertEquals(all, mac.ids("projects"))
+        pullAll(next, mac = mac)
+
+        assertEquals("Renamed", mac.held.getValue("projects" to "PRJ-0").field("name"))
+    }
+}

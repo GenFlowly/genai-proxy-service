@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage
 
 import graph.nodes.llm_node as llm_node_module
 import graph.subagent as subagent_module
+from graph.agent_names import AGENT_NAME_KEY, agent_name_of
 from graph.subagent import GENERAL_PROFILE, run_subagent
 from graph_tools.base import UNAVAILABLE_TOOLS_KEY
 
@@ -88,6 +89,14 @@ class RunSubagentTests(unittest.IsolatedAsyncioTestCase):
         child_state = loop.call_args.args[0]
         self.assertEqual(child_state["scratch"], {"fs_namespace": "shared-ns", UNAVAILABLE_TOOLS_KEY: refused})
         self.assertEqual(out[UNAVAILABLE_TOOLS_KEY], refused)
+
+    async def test_a_child_asks_in_the_name_of_the_agent_that_started_it(self):
+        for configs, name in (({"tools": {AGENT_NAME_KEY: "Site fixer"}}, "Site fixer"), ({"tools": {}}, None)):
+            with patch.object(llm_node_module, "_build_llm_and_structured", return_value=(_RecorderLLM(), None)), \
+                    patch.object(llm_node_module, "credentials_for", return_value={}), \
+                    patch("graph.subagent._run_child_loop", wraps=subagent_module._run_child_loop) as loop:
+                await run_subagent({**_parent_state(), "node_configs": configs}, GENERAL_PROFILE, "x", 1)
+            self.assertEqual(agent_name_of(loop.call_args.args[0]["node_configs"]), name)
 
     async def test_a_child_with_no_refusals_reports_none(self):
         out, _ = await self._run(GENERAL_PROFILE)

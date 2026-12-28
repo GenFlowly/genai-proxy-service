@@ -19,13 +19,15 @@ import kotlinx.serialization.json.JsonObject
  * recipient, a PUBLIC-link visitor, a logged-out reader) learns how many
  * memories were applied, from the memory step's `counts`, and nothing else;
  * a step's prompt keeps its sources (`inputs`, `history`), not its text.
- * The tool calls' knowledge sources go the same way (see [SourceRedaction]).
+ * The tool calls' knowledge sources go the same way (see [SourceRedaction]),
+ * and so does the id of a coding step's job, whose record is its account's alone.
  */
 object MemoryRedaction {
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private val STEP_PROMPT_TEXT = setOf("prompt", "chars")
+    private const val JOB = "job"
 
     /** Redacts a persisted activity log (the parsed Message.activityJson) for a non-author viewer. */
     fun redactActivity(events: JsonElement): JsonElement =
@@ -41,9 +43,16 @@ object MemoryRedaction {
         return redactEvent(event).toString()
     }
 
+    /** [element] without the coding job it names, itself or in its [params]. */
+    fun withoutJob(element: JsonElement, params: String): JsonElement {
+        if (element !is JsonObject) return element
+        val named = (element[params] as? JsonObject)?.let { mapOf(params to JsonObject(it - JOB)) }.orEmpty()
+        return JsonObject(element - JOB + named)
+    }
+
     private fun redactEvent(event: JsonElement): JsonElement {
         if (event !is JsonObject) return event
-        var out = JsonObject(event - "developer")
+        var out = withoutJob(JsonObject(event - "developer"), "error_params") as JsonObject
         if (isMemoryEnd(out)) out = JsonObject(out - "memories")
         when (out.string("type")) {
             "step.prompt" -> out = JsonObject(out - STEP_PROMPT_TEXT)

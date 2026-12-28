@@ -39,6 +39,7 @@ class InstructionShareRoleTest {
         coEvery { instructionRepo.getInstruction(ins, 1) } returns Instruction(id = ins, creator = owner, name = "Helper", instructions = "be helpful", version = 1)
         coEvery { shareRepo.getShareRowsForEntity(ins) } answers { shares.toList() }
         coEvery { shareRepo.getSharesForEntity(ins) } answers { shares.map { it.sharedWith to it.role } }
+        resolver.answersRoles { shares.map { it.sharedWith to it.role } }
         coEvery { resolver.getUsersWithSharedEntity(ins) } answers {
             shares.map { CustomerProfile(customerId = it.sharedWith, sub = "", client = "", role = it.role) }
         }

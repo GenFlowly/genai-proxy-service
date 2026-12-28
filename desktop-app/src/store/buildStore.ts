@@ -1656,7 +1656,7 @@ export class BuildStore {
     const now = this.stamp();
     const id = input.id ?? this.newId();
     this.db.prepare(`insert into build_local_mcp_servers (id, account_id, name, command, args_json, secret_names_json, ask_before_agent_use, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, partition, input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), askColumn(input.askBeforeAgentUse), now, now);
+      .run(id, partition, shortName(input.name), input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), askColumn(input.askBeforeAgentUse), now, now);
     this.touched(partition);
     return this.localServer(partition, id)!;
   }
@@ -1683,7 +1683,7 @@ export class BuildStore {
     this.db.prepare(`update build_local_mcp_servers set name = ?, command = ?, args_json = ?, secret_names_json = ?, tools_json = ?, tools_reported_at = ?,
       ask_before_agent_use = coalesce(?, ask_before_agent_use), updated_at = ?, pending_sync = 1
       where account_id = ? and id = ?`)
-      .run(input.name, input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), sameProgram ? JSON.stringify(old.tools) : '[]', sameProgram ? old.toolsReportedAt : null,
+      .run(shortName(input.name), input.command, JSON.stringify(input.args), JSON.stringify(input.secretNames), sameProgram ? JSON.stringify(old.tools) : '[]', sameProgram ? old.toolsReportedAt : null,
         askColumn(input.askBeforeAgentUse), this.stamp(), partition, id);
     this.touched(partition);
     return this.localServer(partition, id);
@@ -1720,7 +1720,7 @@ export class BuildStore {
         headers_json = excluded.headers_json, tools_json = excluded.tools_json, operations_json = excluded.operations_json,
         created_at = case when build_connectors.deleted_at is null then build_connectors.created_at else excluded.created_at end,
         updated_at = excluded.updated_at, deleted_at = null, pending_sync = 1`)
-      .run(input.id, partition, input.kind, input.label, input.ref, input.credentialRef, JSON.stringify(input.headers ?? {}), JSON.stringify(input.tools ?? []),
+      .run(input.id, partition, input.kind, shortName(input.label), input.ref, input.credentialRef, JSON.stringify(input.headers ?? {}), JSON.stringify(input.tools ?? []),
         JSON.stringify(input.operations ?? []), now, now);
     this.touched(partition);
     return this.connector(partition, input.id)!;
@@ -2584,7 +2584,7 @@ export class BuildStore {
           on conflict(account_id, id) do update set kind = excluded.kind, label = excluded.label, ref = excluded.ref, credential_ref = excluded.credential_ref, headers_json = excluded.headers_json,
             tools_json = excluded.tools_json, operations_json = excluded.operations_json, created_at = excluded.created_at, updated_at = excluded.updated_at, deleted_at = null,
             pending_sync = 0, in_cloud = excluded.in_cloud, sync_refused = null`)
-          .run(c.id, partition, c.kind, typeof c.label === 'string' && c.label ? c.label : c.ref, c.ref, credentialRef,
+          .run(c.id, partition, c.kind, shortName(typeof c.label === 'string' && c.label ? c.label : c.ref), c.ref, credentialRef,
             JSON.stringify(c.kind === 'mcp' ? stringsOf(c.headers) : {}), JSON.stringify(c.kind === 'mcp' ? connectorToolsOf(c.tools) : []),
             JSON.stringify(c.kind === 'openapi' ? operationRowsOf(c.operations, c.ref, credentialRef) : []), createdAt, c.updatedAt, inCloud);
         out.written++;
@@ -2614,7 +2614,7 @@ export class BuildStore {
           on conflict(id) do update set name = excluded.name, command = excluded.command, args_json = excluded.args_json, secret_names_json = excluded.secret_names_json,
             tools_json = excluded.tools_json, tools_reported_at = excluded.tools_reported_at, macs_json = excluded.macs_json, created_at = excluded.created_at,
             updated_at = excluded.updated_at, deleted_at = null, pending_sync = 0, sync_refused = null`)
-          .run(server.id, partition, server.name, server.command, JSON.stringify(textsOf(server.args)), JSON.stringify(textsOf(server.secretNames)), JSON.stringify(tools),
+          .run(server.id, partition, shortName(server.name), server.command, JSON.stringify(textsOf(server.args)), JSON.stringify(textsOf(server.secretNames)), JSON.stringify(tools),
             typeof server.toolsReportedAt === 'string' ? server.toolsReportedAt : null, macs, createdAt, server.updatedAt);
         out.written++;
       }
@@ -2675,6 +2675,12 @@ export function isAfter(a: string, b: string): boolean {
   return Number.isFinite(left) && Number.isFinite(right) ? left > right : a > b;
 }
 
+/** The most characters of a connector's or a local server's name that are kept (LocalMcpServerService's limit). One stored before it is read as it is. */
+export const MAX_NAME = 64;
+const shortName = (name: string): string => {
+  const characters = Array.from(name.trim());
+  return characters.length <= MAX_NAME ? name : characters.slice(0, MAX_NAME).join('').trim();
+};
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const listOf = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);

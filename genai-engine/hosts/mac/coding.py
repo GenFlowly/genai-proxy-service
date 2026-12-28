@@ -17,6 +17,7 @@ run's activity, its questions into awaiting_input and its end into the run's
 resume message, exactly as the cloud's runner routes do.
 """
 import asyncio
+import contextvars
 import json
 import logging
 import time
@@ -265,7 +266,9 @@ async def _notify_run(run_id: str, message: dict) -> None:
 def _watch(job_id: str) -> None:
     task = _watchers.get(job_id)
     if task is None or task.done():
-        _watchers[job_id] = asyncio.create_task(_watcher(job_id), name=f"coding-job-{job_id}")
+        # In a context of its own: a task made in the run's workflow is part of it for DBOS, which would
+        # number the job's end (_notify_run) among the run's steps, and no replay makes that step again.
+        _watchers[job_id] = asyncio.create_task(_watcher(job_id), name=f"coding-job-{job_id}", context=contextvars.Context())
 
 
 async def resume_watchers() -> None:

@@ -1,5 +1,6 @@
 package com.genflowly.repository
 
+import com.genflowly.utils.mapConcurrently
 import com.genflowly.DynamoDBConstants
 import com.genflowly.config.AppConfig
 import com.genflowly.messages.AccountMessage
@@ -616,7 +617,16 @@ class CustomerProfileRepository(
             dynamoDbClient.getItem(request).item().takeIf { it.isNotEmpty() }
         }
 
-    /** Up to [MAX_SEARCH_RESULTS] discoverable users; [excludeCustomerIds] are dropped before their profiles are read. */
+    /**
+     * Up to [MAX_SEARCH_RESULTS] discoverable users whose username starts with
+     * [usernamePrefix], in username order; [excludeCustomerIds] are dropped
+     * before their profiles are read. A Query on [DynamoDBConstants.USERNAME_RECORD_TYPE_GSI]
+     * (PK recordType, SK username), which doesn't know who is discoverable (few
+     * are: it is off until a user turns it on), so it is read on, up to
+     * [MAX_SEARCH_PAGES] pages, until enough are found. A page's profiles are
+     * read at once: they are found by customerId, an index, which a
+     * BatchGetItem can't read.
+     */
     suspend fun searchByUsername(
         usernamePrefix: String,
         excludeCustomerIds: Set<String> = emptySet()
@@ -629,31 +639,38 @@ class CustomerProfileRepository(
                 ":type" to AttributeValue.builder().s("USER").build(),
                 ":prefix" to AttributeValue.builder().s(usernamePrefix).build()
             ))
-            .limit(SEARCH_SCAN_LIMIT)
+            .limit(SEARCH_PAGE_SIZE)
             .build()
 
-        val response = dynamoDbClient.query(queryReq)
         val results = mutableListOf<com.genflowly.models.api.SearchCustomerResponse>()
+        var start: Map<String, AttributeValue>? = null
+        var pages = 0
+        do {
+            val response = dynamoDbClient.query(queryReq.toBuilder().apply { start?.let { exclusiveStartKey(it) } }.build())
+            val candidates = response.items().mapNotNull { item ->
+                val customerId = item["customerId"]?.s()?.takeIf { it !in excludeCustomerIds } ?: return@mapNotNull null
+                item["username"]?.s()?.let { username -> username to customerId }
+            }
+            val profiles = candidates.mapConcurrently(SEARCH_PAGE_SIZE) { (_, customerId) -> getCustomerProfileByCustomerId(customerId) }
+            for ((candidate, profileItem) in candidates.zip(profiles)) {
+                if (results.size == MAX_SEARCH_RESULTS) break
+                val username = candidate.first
+                if (profileItem == null) continue
+                val isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false
+                if (!isDiscoverable) continue
 
-        for (item in response.items()) {
-            if (results.size == MAX_SEARCH_RESULTS) break
-            val customerId = item["customerId"]?.s() ?: continue
-            if (customerId in excludeCustomerIds) continue
-            val username = item["username"]?.s() ?: continue
-
-            val profileItem = getCustomerProfileByCustomerId(customerId) ?: continue
-            val isDiscoverable = profileItem["isDiscoverable"]?.bool() ?: false
-            if (!isDiscoverable) continue
-
-            results.add(
-                com.genflowly.models.api.SearchCustomerResponse(
-                    customerId = profileItem["customerId"]?.s() ?: "",
-                    name = profileItem["name"]?.s(),
-                    username = username,
-                    picture = shownPicture(profileItem)
+                results.add(
+                    com.genflowly.models.api.SearchCustomerResponse(
+                        customerId = profileItem["customerId"]?.s() ?: "",
+                        name = profileItem["name"]?.s(),
+                        username = username,
+                        picture = shownPicture(profileItem)
+                    )
                 )
-            )
-        }
+            }
+            start = response.nextKey()
+            pages++
+        } while (results.size < MAX_SEARCH_RESULTS && start != null && pages < MAX_SEARCH_PAGES)
 
         results
     }
@@ -675,12 +692,11 @@ class CustomerProfileRepository(
                 )
                 .build()
 
-            val response = dynamoDbClient.query(request)
             // A sub can hold one profile per app (client sort key). Sub-only
             // resolution is a legacy fallback — prefer the web-app profile so an
             // additionally-created ADMIN_PANEL row (which sorts first) can't
             // hijack web-app requests.
-            val items = response.items()
+            val items = dynamoDbClient.queryAll(request)
             return@withContext items.firstOrNull { it[CLIENT_SORT_KEY]?.s() == "REACT_APP" }
                 ?: items.firstOrNull()
         }
@@ -894,6 +910,23 @@ class CustomerProfileRepository(
                 throw EmbeddingModelLockedException(chosenEmbeddingModel(e.item().orEmpty()))
             }
         }
+
+    /**
+     * Whether the customer turned chat indexing on: GetItem on the table key (PK customerId),
+     * projected to that attribute and read consistently, since it decides what leaves for their
+     * vector database. Throws when it can't be read: that is not an answer.
+     */
+    suspend fun indexesChats(customerId: String): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CUSTOMER_PREFERENCES_TABLE)
+                .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
+                .projectionExpression("#ic")
+                .expressionAttributeNames(mapOf("#ic" to INDEX_CHATS))
+                .consistentRead(true)
+                .build()
+        ).item()?.get(INDEX_CHATS)?.bool() == true
+    }
 
     suspend fun getAIConfigPreferences(customerId: String): AIConfigPreferences? =
         withContext(Dispatchers.IO) {
@@ -1418,8 +1451,9 @@ class CustomerProfileRepository(
          */
         fun emailLowerOf(email: String?): String? =
             email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= MAX_EMAIL_LENGTH }
-        // Read past the limit so hits dropped as blocked or undiscoverable don't empty the results.
-        private const val SEARCH_SCAN_LIMIT = 10
+        private const val SEARCH_PAGE_SIZE = 10
+        // Each username read costs a profile read, so a prefix many undiscoverable users share stops here.
+        private const val MAX_SEARCH_PAGES = 10
         private const val VENDOR_ALLOWLIST_ITEM_ID = "SYSTEM#VENDOR_ALLOWLIST"
         private const val MEMORY_LEARN_FROM_CHATS = "memoryLearnFromChats"
         private const val MEMORY_LEARN_FROM_NOTES = "memoryLearnFromNotes"

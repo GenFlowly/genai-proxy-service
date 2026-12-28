@@ -10,12 +10,15 @@ import { PERMISSION_LEVELS, type McpStdioServer } from '../../adapters/types';
 import { HeldConnectors } from '../../connectors/held';
 import { BuildStore } from '../../store/buildStore';
 import { plant, scan } from '../../../test/helpers/secretScan';
+import { addressGate } from '../../../test/helpers/addressGate';
 import { answeringGate } from '../../../test/helpers/localServerGate';
+import { NAS, NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../../test/helpers/privateServer';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
 import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
 import { importOperations, previewSpec } from '../../connectors/openapi';
 import { fakeFetch, lookup } from '../../../test/connectors/fakeNetwork';
+import { ConnectorAddressGate } from './addressApproval';
 import { leftOutText, McpHost, McpHostOptions } from './host';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -169,6 +172,248 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     expect(sent.map((r) => r.url)).toEqual(['https://petstore.swagger.io/v2/pets/7']);
     expect(t.recorded).toEqual([expect.objectContaining({ connector: imported.connectorId, tool: 'find_pet_by_id', status: 'used' })]);
     expect(scan(decoys, { captures: { servers: JSON.stringify(host.servers), recorded: JSON.stringify(t.recorded), log: JSON.stringify(t.log.mock.calls) } })).toEqual([]);
+  });
+});
+
+describe('a connector on a private network, in a coding run (UA-801)', () => {
+  const decoys = plant('nas key');
+  let nas: PrivateMcp;
+  let t: ReturnType<typeof setup>;
+  const hosts: McpHost[] = [];
+  const clients: Client[] = [];
+  let dropping = false;
+  /** While `stalling`, the server takes a request and never answers; its connections are in `stalled` until they close. */
+  let stalling = false;
+  const stalled = new Set<object>();
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 300 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(check()).toBe(true);
+  };
+  beforeEach(async () => {
+    dropping = false;
+    stalling = false;
+    nas = await startPrivateMcp({ token: decoys.token, intercept: (req) => {
+      if (dropping) req.socket.destroy();
+      if (stalling) {
+        const { socket } = req;
+        stalled.add(socket);
+        socket.on('close', () => stalled.delete(socket));
+      }
+      return dropping || stalling;
+    } });
+  });
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
+    await Promise.all(hosts.splice(0).map((h) => h.close()));
+    await nas.close();
+    t.cleanup();
+  });
+
+  /** The Mac has the connector and its key; `gate` answers for the person. */
+  async function withNas(gate: ReturnType<typeof addressGate> | null, ref = nas.url) {
+    t = setup({ servers: [{ kind: 'connector', id: 'nas', name: 'NAS' }] });
+    t.options.connectors = { held: t.options.connectors!.held, partition: 'local', remote: nas.remote, ...(gate && { addressGate: gate.gate }) };
+    t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref, credentialRef: 'NAS_KEY', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: '' }] });
+    await t.keys.set('NAS_KEY', { token: decoys.token });
+  }
+  const start = async () => {
+    const host = await McpHost.start(t.options);
+    hosts.push(host);
+    return host;
+  };
+  const call = async (host: McpHost, text: string) => {
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    const result = await cli.callTool({ name: 'echo', arguments: { text } });
+    return [result.isError === true, textOf(result)];
+  };
+  const leftOut = (address: string) => ({
+    name: 'NAS', reason: "its address wasn't allowed on this Mac",
+    message: { code: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', params: { name: 'NAS', address }, text: `NAS is left out of this run: ${address} leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.` },
+  });
+
+  it('is put to the person before the run starts; allowed always, it works and is asked about no more', async () => {
+    const gate = addressGate(['always', 'deny']);
+    await withNas(gate);
+    const host = await start();
+    expect(gate.asked).toEqual([{ name: 'NAS', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, internalName: true, changed: false, purpose: 'run' }]);
+    expect(nas.headers).toEqual([]);
+    expect(await call(host, 'hello')).toEqual([false, 'hello']);
+    expect(await call(await start(), 'again')).toEqual([false, 'again']);
+    expect(gate.asked).toHaveLength(1);
+    expect(new Set(nas.dialed)).toEqual(new Set([NAS_ADDRESS]));
+  });
+
+  it.each([['the person denies it', ['deny' as const], true], ['nobody is at this Mac', ['always' as const], false]])('when %s it is left out, says how to allow it, and gets no request and no key', async (_when, answers, attended) => {
+    const gate = addressGate(answers, attended);
+    await withNas(gate);
+    const host = await start();
+    expect(host.servers).toEqual([]);
+    expect(host.skipped).toEqual([leftOut(nas.origin)]);
+    expect(gate.asked).toHaveLength(attended ? 1 : 0);
+    expect([nas.dialed, nas.headers]).toEqual([[], []]);
+    expect(gate.approvals.list('local')).toEqual([]);
+  });
+
+  it('without a gate it is never reached', async () => {
+    await withNas(null);
+    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('allowed once, it is asked about at most once in the run, a dropped connection included, and again in the next run', async () => {
+    const gate = addressGate(['once', 'deny']);
+    await withNas(gate);
+    const host = await start();
+    expect(await call(host, 'one')).toEqual([false, 'one']);
+    dropping = true;
+    expect(await call(host, 'lost')).toEqual([true, "The call to echo didn't go through (MCP_UNREACHABLE)."]);
+    dropping = false;
+    expect(await call(host, 'two')).toEqual([false, 'two']);
+    expect(gate.asked).toHaveLength(1);
+    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
+    expect(gate.asked).toHaveLength(2);
+  });
+
+  it('a run that stops, or its host closing, closes its dialog and refuses no other run', async () => {
+    const gate = addressGate(['once']);
+    await withNas(gate);
+    const signals: AbortSignal[] = [];
+    const answers: ((answer: 'once') => void)[] = [];
+    const slow = new ConnectorAddressGate({ approvals: gate.approvals, log: () => undefined, ask: (_request, signal) => new Promise((resolve) => { signals.push(signal); answers.push(resolve); }) });
+    t.options.connectors!.addressGate = slow;
+    const stopped = new AbortController();
+    const first = McpHost.start({ ...t.options, signal: stopped.signal });
+    const second = start();
+    await until(() => answers.length === 1);
+    stopped.abort();
+    const left = await first;
+    hosts.push(left);
+    expect([left.servers, signals[0].aborted]).toEqual([[], true]);
+    await until(() => answers.length === 2);
+    answers[1]('once');
+    expect(await call(await second, 'mine')).toEqual([false, 'mine']);
+  });
+
+  it('closing the host ends a call to a server that stalls', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate);
+    const host = await start();
+    stalling = true;
+    const calling = call(host, 'x').catch(() => 'gone');
+    await until(() => stalled.size > 0);
+    await host.close();
+    await calling;
+    await until(() => stalled.size === 0);
+  });
+
+  it('opens nothing after an approval that came when the host had closed', async () => {
+    await withNas(null);
+    const waiting: ((allowed: boolean) => void)[] = [];
+    let first = true;
+    // Allowed as the run starts through a proxy app; the name then leads into the network, which is asked about anew.
+    t.options.connectors!.addressGate = { allow: () => (first ? Promise.resolve(!(first = false)) : new Promise((resolve) => waiting.push(resolve))) };
+    nas.resolvesTo(['198.18.0.5']);
+    const host = await start();
+    nas.resolvesTo([NAS_ADDRESS]);
+    const calling = call(host, 'x').catch(() => 'gone');
+    await until(() => waiting.length === 1);
+    await host.close();
+    waiting[0](true);
+    await calling;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('says in no log line where the server is, whatever went wrong there', async () => {
+    const lines: string[] = [];
+    const gate = addressGate(['always']);
+    await withNas(gate);
+    t.options.log = (event, fields) => void lines.push(`${event} ${JSON.stringify(fields ?? {})}`);
+    const host = await start();
+    await call(host, 'x');
+    dropping = true;
+    await call(host, 'lost');
+    dropping = false;
+    nas.resolvesTo(['169.254.169.254']);
+    await call(host, 'y');
+    await call(host, 'z');
+    await start();
+    expect(lines.length).toBeGreaterThan(3);
+    expect(lines.join('\n')).not.toMatch(/arpa|192\.168|169\.254|https|NAS_KEY/);
+  });
+
+  it('asks again when the address changed since, saying so, and what was allowed before is gone', async () => {
+    const gate = addressGate(['always', 'deny']);
+    await withNas(gate);
+    await start();
+    const moved = nas.url.replace('/mcp', '/other');
+    t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref: moved, credentialRef: 'NAS_KEY', headers: {}, tools: [{ name: 'echo', description: '' }] });
+    await start();
+    // Another path on the same server is the same address.
+    expect(gate.asked).toHaveLength(1);
+    t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref: `https://${NAS}:1/mcp`, credentialRef: 'NAS_KEY', headers: {}, tools: [{ name: 'echo', description: '' }] });
+    expect((await start()).skipped).toEqual([leftOut(`https://${NAS}:1`)]);
+    expect(gate.asked[1]).toMatchObject({ origin: `https://${NAS}:1`, changed: true });
+    expect(gate.approvals.list('local')).toEqual([]);
+  });
+
+  it('checks each new connection again: a name that leads elsewhere by then is not followed there', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate);
+    const host = await start();
+    nas.resolvesTo(['169.254.169.254']);
+    expect(await call(host, 'x')).toEqual([true, `The call to echo didn't go through: Host '${NAS}' resolves to a non-public address and cannot be called`]);
+    expect(t.recorded).toEqual([expect.objectContaining({ status: 'failed', code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC' })]);
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('behind a proxy app that answers every name with an address of its own, it is asked about once and works on, each run at the address given then', async () => {
+    const gate = addressGate(['always', 'deny']);
+    await withNas(gate);
+    nas.resolvesTo(['198.18.0.5']);
+    expect(await call(await start(), 'one')).toEqual([false, 'one']);
+    expect(gate.asked).toEqual([expect.objectContaining({ origin: nas.origin, addresses: ['198.18.0.5'], viaProxy: true })]);
+    expect(new Set(nas.dialed)).toEqual(new Set(['198.18.0.5']));
+    nas.dialed.length = 0;
+    nas.resolvesTo(['198.18.7.9']);
+    expect(await call(await start(), 'two')).toEqual([false, 'two']);
+    expect(new Set(nas.dialed)).toEqual(new Set(['198.18.7.9']));
+    expect(gate.asked).toHaveLength(1);
+    // The proxy off and the name on the person's own network: that was not what they allowed.
+    nas.resolvesTo([NAS_ADDRESS]);
+    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
+    expect(gate.asked[1]).toMatchObject({ addresses: [NAS_ADDRESS], viaProxy: false, internalName: true, changed: true });
+  });
+
+  it('allowed once through a proxy app, a run asks again when the name then leads into the network', async () => {
+    const gate = addressGate(['once', 'deny']);
+    await withNas(gate);
+    nas.resolvesTo(['198.18.0.5']);
+    const host = await start();
+    nas.resolvesTo([NAS_ADDRESS]);
+    expect((await call(host, 'x'))[0]).toBe(true);
+    expect(gate.asked.map((a) => a.viaProxy)).toEqual([true, false]);
+    expect(nas.dialed).toEqual([]);
+  });
+
+  it('one that leads to an address no connector may use is left out and nobody is asked, allowed before or not', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate, 'https://127.0.0.1:8443/mcp');
+    gate.approvals.approve('local', 'nas', { origin: 'https://127.0.0.1:8443', credentialRef: 'NAS_KEY' }, false);
+    expect((await start()).skipped).toEqual([expect.objectContaining({
+      message: { code: 'CONNECTOR_LEFT_OUT_REFUSED', params: { name: 'NAS', address: 'https://127.0.0.1:8443' }, text: 'NAS is left out of this run: https://127.0.0.1:8443 leads to an address a connector on this Mac may not use.' },
+    })]);
+    expect(gate.asked).toEqual([]);
+  });
+
+  it('a server that is away when the run starts is not left out: its calls say so', async () => {
+    const gate = addressGate(['always']);
+    await withNas(gate, 'https://away.home.arpa/mcp');
+    const host = await start();
+    expect(host.skipped).toEqual([]);
+    expect(await call(host, 'x')).toEqual([true, "The call to echo didn't go through: Could not resolve host 'away.home.arpa'"]);
+    expect(gate.asked).toEqual([]);
   });
 });
 

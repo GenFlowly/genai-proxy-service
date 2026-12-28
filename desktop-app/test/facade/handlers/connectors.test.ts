@@ -6,6 +6,8 @@ import type { Handler, HostIdentity } from '../../../src/facade/types';
 import { SEALING_ALGORITHM, sealingAad, vectorDbAad, vendorKeyAad } from '../../../src/connectors/sealing';
 import { connectorKeys, mcpSecrets, MemoryVault } from '../../../src/runner/secrets';
 import { fakeFetch, lookup } from '../../connectors/fakeNetwork';
+import { addressGate } from '../../helpers/addressGate';
+import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../helpers/privateServer';
 import { plant, scan } from '../../helpers/secretScan';
 import { call, fakeRequest, FakeRequestInit, tempStore } from './fakeRequest';
 
@@ -197,6 +199,58 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(await send('connectors.mcpConnect', { body: { serverUrl: remote.url, tools: [] } })).toMatchObject({ status: 400, body: { code: 'CONNECTOR_MCP_NO_TOOLS_APPROVED' } });
       expect(await send('connectors.mcpConnect', { body: { serverUrl: 'http://wiki.example/mcp', tools: [{ name: 'a' }] } })).toMatchObject({ status: 400, body: { code: 'UNSAFE_REQUEST_NOT_HTTPS' } });
       expect(t.store.connectors('local')).toEqual([]);
+    });
+  });
+
+  describe('an MCP server on a private network, as This Mac (UA-801)', () => {
+    let nas: PrivateMcp;
+    const decoys = plant('nas key');
+    beforeEach(async () => {
+      nas = await startPrivateMcp({ token: decoys.token });
+      await connectorKeys(vault).set('NAS_KEY', { token: decoys.token });
+    });
+    afterEach(async () => nas.close());
+    const discover = () => send('connectors.mcpDiscover', { body: { serverUrl: nas.url, credentialRef: 'NAS_KEY', headers: MCP_AUTH } });
+    const connect = (label = 'NAS') => send('connectors.mcpConnect', { body: { serverUrl: nas.url, label, credentialRef: 'NAS_KEY', headers: MCP_AUTH, tools: [{ name: 'echo' }] } });
+
+    it('asks the person adding it; allowed always, the connector they add may use it and the next one may not', async () => {
+      const gate = addressGate(['always']);
+      handlers = build({ remote: nas.remote, addressGate: gate.gate });
+      expect(await discover()).toMatchObject({ status: 200, body: { ok: true, tool_count: 4 } });
+      expect(gate.asked).toEqual([{ name: 'nas.home.arpa', origin: nas.origin, addresses: [NAS_ADDRESS], credentialRef: 'NAS_KEY', viaProxy: false, internalName: true, changed: false, purpose: 'connect' }]);
+      expect(gate.approvals.list('local')).toEqual([]);
+      const added = (await connect()).body as { connector: { id: string } };
+      expect(gate.approvals.list('local')).toEqual([expect.objectContaining({ connectorId: added.connector.id, address: nas.origin })]);
+      // Removing it takes the approval too.
+      expect((await send('connectors.delete', { method: 'DELETE' }, { id: added.connector.id })).status).toBe(200);
+      expect(gate.approvals.list('local')).toEqual([]);
+      await connect('Copy');
+      expect(gate.approvals.list('local')).toEqual([]);
+    });
+
+    it('allowed once, it is found now, and the connector is asked about when it is used', async () => {
+      const gate = addressGate(['once']);
+      handlers = build({ remote: nas.remote, addressGate: gate.gate });
+      expect((await discover()).body).toMatchObject({ ok: true });
+      await connect();
+      expect(gate.approvals.list('local')).toEqual([]);
+    });
+
+    it.each([['denied', true], ['with nobody at this Mac', false], ['in an app with no gate', null]])('%s, nothing is sent there and the page gets the reason', async (_when, attended) => {
+      handlers = build({ remote: nas.remote, ...(attended !== null && { addressGate: addressGate(['deny'], attended).gate }) });
+      expect(await discover()).toMatchObject({ status: 200, body: {
+        ok: false, code: 'CONNECTOR_ADDRESS_NOT_ALLOWED', params: { address: nas.origin },
+        error: `${nas.origin} leads to a private address and wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`,
+      } });
+      expect([nas.dialed, nas.headers]).toEqual([[], []]);
+    });
+
+    it('an address no connector may use is refused unasked', async () => {
+      const gate = addressGate(['always']);
+      handlers = build({ remote: nas.remote, addressGate: gate.gate });
+      nas.resolvesTo(['127.0.0.1']);
+      expect(await discover()).toMatchObject({ body: { ok: false, code: 'UNSAFE_REQUEST_HOST_NOT_PUBLIC', params: { host: 'nas.home.arpa' }, error: "Host 'nas.home.arpa' resolves to a non-public address and cannot be called" } });
+      expect(gate.asked).toEqual([]);
     });
   });
 

@@ -55,6 +55,8 @@ sealed class LocalEventsResult {
  * chunks, and every connector call the job made through the MCP bridge. The activity log keeps only excerpts, and the live buffer is cleared after the run.
  *
  * Every read carries the account, so another account (or a shared chat's viewer) finds nothing.
+ * Accounts may have jobs by the same id: what CodingJobEvents holds is kept per account and job
+ * ([itemsId]), never found or written by the job id alone.
  */
 class CodingAuditRepository(
     private val dynamoDbClient: DynamoDbClient,
@@ -70,6 +72,7 @@ class CodingAuditRepository(
         val item = buildMap {
             put(CUSTOMER_ID_KEY, s(customerId))
             put(CODING_JOB_ID_KEY, s(jobId))
+            put(OWN_ITEMS, bool(true))
             put("runnerId", s(runnerId))
             put("status", s(RUNNING))
             put("claimedAt", s(now().toString()))
@@ -132,16 +135,17 @@ class CodingAuditRepository(
     suspend fun putEvents(customerId: String, runnerId: String, jobId: String, events: List<JsonObject>): Int? = withContext(Dispatchers.IO) {
         val job = dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                .projectionExpression("runnerId").consistentRead(true).build()
+                .projectionExpression("runnerId, $OWN_ITEMS").consistentRead(true).build()
         ).item()
         if (job.isNullOrEmpty() || job["runnerId"]?.s() != runnerId) return@withContext null
+        val itemsId = itemsId(customerId, jobId, job)
         var stored = 0
         for (event in events) {
             val seq = (event["seq"] as? JsonPrimitive)?.intOrNull ?: continue
             try {
                 dynamoDbClient.putItem(
                     PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                        .item(eventKey(jobId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
+                        .item(eventKey(itemsId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
                         .conditionExpression("attribute_not_exists(#k)")
                         .expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY))
                         .build()
@@ -173,14 +177,17 @@ class CodingAuditRepository(
         }
         code?.let { set("errorCode", s(it)) }
         params?.let { set("errorParams", s(it.toString())) }
+        val job = itemsMark(customerId, jobId)
+        val itemsId = itemsId(customerId, jobId, job)
+        if (itemsId != jobId) set(OWN_ITEMS, bool(true))
         var diffChunks = 0
         if (result != null) {
             result.str("finalAnswer")?.let { set("finalAnswer", s(it)) }
             (result["exitStatus"] as? JsonPrimitive)?.intOrNull?.let { set("exitStatus", n(it)) }
             for (key in listOf("usage", "git", "filesChanged")) result[key]?.let { set(key, s(it.toString())) }
-            (result["diffTruncated"] as? JsonPrimitive)?.content?.let { set("diffTruncated", AttributeValue.builder().bool(it == "true").build()) }
+            (result["diffTruncated"] as? JsonPrimitive)?.content?.let { set("diffTruncated", bool(it == "true")) }
             val diff = result.str("diff").orEmpty()
-            diffChunks = putDiff(jobId, diff)
+            diffChunks = putDiff(itemsId, diff)
             set("diffBytes", n(diff.toByteArray(Charsets.UTF_8).size))
             set("diffChunks", n(diffChunks))
         }
@@ -205,7 +212,7 @@ class CodingAuditRepository(
      * The record of a job that ran on the Mac without the server (source "mac"), as the Mac
      * pushes it: written once under the account, with no claim before it; a jobId already
      * present changes nothing (false). The record's own fields are kept as they come, apart from
-     * the keys, the source and the event count, which the server owns.
+     * the ones the server sets itself ([SERVER_OWNED]).
      */
     suspend fun putLocalJob(customerId: String, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
         val jobId = record.str("jobId") ?: return@withContext false
@@ -217,13 +224,14 @@ class CodingAuditRepository(
                 }
                 when {
                     value.isString -> value.content.takeIf { it.isNotBlank() }?.let { put(key, s(it)) }
-                    value.booleanOrNull != null -> put(key, AttributeValue.builder().bool(value.boolean).build())
+                    value.booleanOrNull != null -> put(key, bool(value.boolean))
                     value.longOrNull != null -> put(key, AttributeValue.builder().n(value.content).build())
                     value.doubleOrNull != null -> put(key, AttributeValue.builder().n(value.content).build())
                 }
             }
             put(CUSTOMER_ID_KEY, s(customerId))
             put(CODING_JOB_ID_KEY, s(jobId))
+            put(OWN_ITEMS, bool(true))
             put("source", s(SOURCE_MAC))
             put("lastSeq", n(0))
             if (record.str("status") == null) put("status", s(RUNNING))
@@ -255,9 +263,10 @@ class CodingAuditRepository(
     suspend fun putLocalEvents(customerId: String, jobId: String, events: List<JsonObject>): LocalEventsResult = withContext(Dispatchers.IO) {
         val job = dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                .projectionExpression("#s, lastSeq").expressionAttributeNames(mapOf("#s" to "source")).consistentRead(true).build()
+                .projectionExpression("#s, lastSeq, $OWN_ITEMS").expressionAttributeNames(mapOf("#s" to "source")).consistentRead(true).build()
         ).item()
         if (job.isNullOrEmpty() || job["source"]?.s() != SOURCE_MAC) return@withContext LocalEventsResult.NotFound
+        val itemsId = itemsId(customerId, jobId, job)
         val lastSeq = job["lastSeq"]?.n()?.toIntOrNull() ?: 0
         val seqs = events.mapNotNull { (it["seq"] as? JsonPrimitive)?.intOrNull }.sorted()
         if (seqs.isEmpty()) return@withContext LocalEventsResult.Stored(0)
@@ -274,7 +283,7 @@ class CodingAuditRepository(
             try {
                 dynamoDbClient.putItem(
                     PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                        .item(eventKey(jobId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
+                        .item(eventKey(itemsId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
                         .conditionExpression("attribute_not_exists(#k)")
                         .expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY))
                         .build()
@@ -284,13 +293,14 @@ class CodingAuditRepository(
             }
         }
         val newLast = seqs.last()
+        val own = itemsId != jobId
         if (newLast > lastSeq) {
             try {
                 dynamoDbClient.updateItem(
                     UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                        .updateExpression("SET lastSeq = :l")
+                        .updateExpression(if (own) "SET lastSeq = :l, $OWN_ITEMS = :own" else "SET lastSeq = :l")
                         .conditionExpression("attribute_not_exists(lastSeq) OR lastSeq < :l")
-                        .expressionAttributeValues(mapOf(":l" to n(newLast)))
+                        .expressionAttributeValues(mapOf(":l" to n(newLast)) + if (own) mapOf(":own" to bool(true)) else emptyMap())
                         .build()
                 )
             } catch (_: ConditionalCheckFailedException) {
@@ -305,7 +315,7 @@ class CodingAuditRepository(
      */
     suspend fun putLocalDiff(customerId: String, jobId: String, chunks: List<String>): Boolean = withContext(Dispatchers.IO) {
         val diff = chunks.joinToString("")
-        try {
+        val job = try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
                     .updateExpression("SET diffBytes = :b, diffChunks = :c")
@@ -315,24 +325,25 @@ class CodingAuditRepository(
                         ":b" to n(diff.toByteArray(Charsets.UTF_8).size), ":c" to n(if (diff.isEmpty()) 0 else (diff.toByteArray(Charsets.UTF_8).size + DIFF_CHUNK_BYTES - 1) / DIFF_CHUNK_BYTES),
                         ":mac" to s(SOURCE_MAC),
                     ))
+                    .returnValues(ReturnValue.ALL_NEW)
                     .build()
-            )
+            ).attributes()
         } catch (_: ConditionalCheckFailedException) {
             return@withContext false
         }
-        putDiff(jobId, diff)
+        putDiff(itemsId(customerId, jobId, job), diff)
         true
     }
 
     /** Stores the diff in chunks under the item limit; how many. */
-    internal fun putDiff(jobId: String, diff: String): Int {
+    private fun putDiff(itemsId: String, diff: String): Int {
         val bytes = diff.toByteArray(Charsets.UTF_8)
         if (bytes.isEmpty()) return 0
         val chunks = (bytes.indices step DIFF_CHUNK_BYTES).map { bytes.copyOfRange(it, minOf(it + DIFF_CHUNK_BYTES, bytes.size)) }
         chunks.forEachIndexed { i, chunk ->
             dynamoDbClient.putItem(
                 PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                    .item(mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(DIFF_PREFIX + i.toString().padStart(4, '0')),
+                    .item(mapOf(CODING_JOB_ID_KEY to s(itemsId), CODING_ITEM_KEY to s(DIFF_PREFIX + i.toString().padStart(4, '0')),
                         "data" to AttributeValue.builder().b(SdkBytes.fromByteArray(chunk)).build()))
                     .build()
             )
@@ -345,12 +356,13 @@ class CodingAuditRepository(
      * is on the job's item, so two calls at once can't both take the last one.
      */
     suspend fun reserveMcpCall(customerId: String, jobId: String, max: Int): Int? = withContext(Dispatchers.IO) {
+        val own = itemsId(customerId, jobId, itemsMark(customerId, jobId)) != jobId
         try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                    .updateExpression("ADD mcpCalls :one")
+                    .updateExpression(if (own) "SET $OWN_ITEMS = :own ADD mcpCalls :one" else "ADD mcpCalls :one")
                     .conditionExpression("attribute_not_exists(mcpCalls) OR mcpCalls < :max")
-                    .expressionAttributeValues(mapOf(":one" to n(1), ":max" to n(max)))
+                    .expressionAttributeValues(mapOf(":one" to n(1), ":max" to n(max)) + if (own) mapOf(":own" to bool(true)) else emptyMap())
                     .returnValues(ReturnValue.UPDATED_NEW)
                     .build()
             ).attributes()["mcpCalls"]?.n()?.toInt()
@@ -360,25 +372,26 @@ class CodingAuditRepository(
     }
 
     /** Keeps connector call [call] as it stands: written before the call is made, and again with how it went. */
-    suspend fun putMcpCall(jobId: String, call: Int, record: JsonObject): Unit = withContext(Dispatchers.IO) {
+    suspend fun putMcpCall(customerId: String, jobId: String, call: Int, record: JsonObject): Unit = withContext(Dispatchers.IO) {
+        val itemsId = itemsId(customerId, jobId, itemsMark(customerId, jobId))
         dynamoDbClient.putItem(
             PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                .item(mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(MCP_CALL_PREFIX + call.toString().padStart(4, '0')),
+                .item(mapOf(CODING_JOB_ID_KEY to s(itemsId), CODING_ITEM_KEY to s(MCP_CALL_PREFIX + call.toString().padStart(4, '0')),
                     "call" to n(call), "record" to s(record.toString())))
                 .build()
         )
         Unit
     }
 
-    /** The job's connector calls, in the order they were made. */
-    suspend fun mcpCalls(jobId: String): List<String> = withContext(Dispatchers.IO) {
+    /** The connector calls of [job], in the order they were made. */
+    suspend fun mcpCalls(job: CodingJobRecord): List<String> = withContext(Dispatchers.IO) {
         val calls = mutableListOf<String>()
         var startKey: Map<String, AttributeValue>? = null
         do {
             val builder = QueryRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
                 .keyConditionExpression("#j = :j AND begins_with(#k, :m)")
                 .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#k" to CODING_ITEM_KEY))
-                .expressionAttributeValues(mapOf(":j" to s(jobId), ":m" to s(MCP_CALL_PREFIX)))
+                .expressionAttributeValues(mapOf(":j" to s(itemsId(job)), ":m" to s(MCP_CALL_PREFIX)))
             if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
             val page = dynamoDbClient.query(builder.build())
             page.items().forEach { calls.add(it.getValue("record").s()) }
@@ -395,15 +408,15 @@ class CodingAuditRepository(
         if (item.isNullOrEmpty()) null else CodingJobRecord(item)
     }
 
-    /** Up to [limit] events after sequence number [after], oldest first, as the runner sent them. */
-    suspend fun events(jobId: String, after: Int = 0, limit: Int = 500): CodingEventPage = withContext(Dispatchers.IO) {
+    /** Up to [limit] events of [job] after sequence number [after], oldest first, as the runner sent them. */
+    suspend fun events(job: CodingJobRecord, after: Int = 0, limit: Int = 500): CodingEventPage = withContext(Dispatchers.IO) {
         val events = mutableListOf<Pair<Int, String>>()
         var startKey: Map<String, AttributeValue>? = null
         do {
             val builder = QueryRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
                 .keyConditionExpression("#j = :j AND #k BETWEEN :from AND :to")
                 .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#k" to CODING_ITEM_KEY))
-                .expressionAttributeValues(mapOf(":j" to s(jobId), ":from" to eventKey(jobId, after + 1).getValue(CODING_ITEM_KEY), ":to" to s("$EVENT_PREFIX~")))
+                .expressionAttributeValues(mapOf(":j" to s(itemsId(job)), ":from" to eventKey(itemsId(job), after + 1).getValue(CODING_ITEM_KEY), ":to" to s("$EVENT_PREFIX~")))
                 .limit(limit - events.size)
             if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
             val page = dynamoDbClient.query(builder.build())
@@ -413,15 +426,15 @@ class CodingAuditRepository(
         CodingEventPage(events.map { it.second }, if (events.size >= limit) events.last().first else null)
     }
 
-    /** The job's diff, byte for byte as the runner sent it ("" when it sent none). */
-    suspend fun diff(jobId: String): String = withContext(Dispatchers.IO) {
+    /** The diff of [job], byte for byte as the runner sent it ("" when it sent none). */
+    suspend fun diff(job: CodingJobRecord): String = withContext(Dispatchers.IO) {
         val out = java.io.ByteArrayOutputStream()
         var startKey: Map<String, AttributeValue>? = null
         do {
             val builder = QueryRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
                 .keyConditionExpression("#j = :j AND begins_with(#k, :d)")
                 .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#k" to CODING_ITEM_KEY))
-                .expressionAttributeValues(mapOf(":j" to s(jobId), ":d" to s(DIFF_PREFIX)))
+                .expressionAttributeValues(mapOf(":j" to s(itemsId(job)), ":d" to s(DIFF_PREFIX)))
             if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
             val page = dynamoDbClient.query(builder.build())
             page.items().forEach { out.write(it.getValue("data").b().asByteArray()) }
@@ -430,15 +443,16 @@ class CodingAuditRepository(
         out.toString(Charsets.UTF_8)
     }
 
-    /** Deletes the job and every event and diff chunk of it; true when there was a job. */
+    /** Deletes the account's job with its events, diff and connector calls; true when there was a job. */
     suspend fun deleteJob(customerId: String, jobId: String): Boolean = withContext(Dispatchers.IO) {
+        val itemsId = itemsId(customerId, jobId, itemsMark(customerId, jobId))
         val keys = mutableListOf<Map<String, AttributeValue>>()
         var startKey: Map<String, AttributeValue>? = null
         do {
             val builder = QueryRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
                 .keyConditionExpression("#j = :j")
                 .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#k" to CODING_ITEM_KEY))
-                .expressionAttributeValues(mapOf(":j" to s(jobId)))
+                .expressionAttributeValues(mapOf(":j" to s(itemsId)))
                 .projectionExpression("#j, #k")
             if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
             val page = dynamoDbClient.query(builder.build())
@@ -521,21 +535,46 @@ class CodingAuditRepository(
 
     private fun jobKey(customerId: String, jobId: String) = mapOf(CUSTOMER_ID_KEY to s(customerId), CODING_JOB_ID_KEY to s(jobId))
 
-    private fun eventKey(jobId: String, seq: Int) =
-        mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(EVENT_PREFIX + seq.toString().padStart(10, '0')))
+    /**
+     * The CodingJobEvents key of the job's events, diff and connector calls: the account's own.
+     * Only a job stored without [OWN_ITEMS] has them by the bare job id. A job id holds no "#", so
+     * one account's key is never another's, nor a bare id. [job] is the account's row, empty when
+     * it has none yet.
+     */
+    private fun itemsId(customerId: String, jobId: String, job: Map<String, AttributeValue>): String =
+        if (job.isEmpty() || job[OWN_ITEMS]?.bool() == true) "$customerId#$jobId" else jobId
+
+    private fun itemsId(job: CodingJobRecord): String =
+        itemsId(job.fields.getValue(CUSTOMER_ID_KEY).s(), job.fields.getValue(CODING_JOB_ID_KEY).s(), job.fields)
+
+    /**
+     * What [itemsId] needs of the account's row; empty when it has no job by that id. A write that can
+     * create the row (the row may be deleted meanwhile) sets [OWN_ITEMS] on it, unless the job has its
+     * items by the bare id.
+     */
+    private fun itemsMark(customerId: String, jobId: String): Map<String, AttributeValue> = dynamoDbClient.getItem(
+        GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+            .projectionExpression("$CODING_JOB_ID_KEY, $OWN_ITEMS").consistentRead(true).build()
+    ).item().orEmpty()
+
+    private fun eventKey(itemsId: String, seq: Int) =
+        mapOf(CODING_JOB_ID_KEY to s(itemsId), CODING_ITEM_KEY to s(EVENT_PREFIX + seq.toString().padStart(10, '0')))
 
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
     private fun s(value: String) = AttributeValue.builder().s(value).build()
     private fun n(value: Int) = AttributeValue.builder().n(value.toString()).build()
+    private fun bool(value: Boolean) = AttributeValue.builder().bool(value).build()
 
     companion object {
         const val RUNNING = "running"
         /** The source of a job the Mac ran without the server, mirrored by the Build sync. */
         const val SOURCE_MAC = "mac"
+        /** Marks a job whose events, diff and connector calls are kept under the account's own key. */
+        const val OWN_ITEMS = "ownItems"
         /** Record fields the server sets itself on a mirrored job. */
-        private val SERVER_OWNED = setOf(CUSTOMER_ID_KEY, CODING_JOB_ID_KEY, "source", "lastSeq", "mcpCalls", "diffBytes", "diffChunks")
+        private val SERVER_OWNED = setOf(CUSTOMER_ID_KEY, CODING_JOB_ID_KEY, OWN_ITEMS, "source", "lastSeq", "mcpCalls", "diffBytes", "diffChunks")
         const val EVENT_PREFIX = "e#"
         const val DIFF_PREFIX = "diff#"
         const val MCP_CALL_PREFIX = "mcp#"

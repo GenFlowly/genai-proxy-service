@@ -155,9 +155,7 @@ async def resume_finalizers() -> int:
     for turn in pending:
         if turn.run_id in turns._finalizers:
             continue
-        task = asyncio.create_task(turns.finalize(_store(), turn), name=f"finalize-{turn.run_id}")
-        turns._finalizers[turn.run_id] = task
-        task.add_done_callback(lambda _t, rid=turn.run_id: turns._finalizers.pop(rid, None))
+        turns.finalize_in_background(_store(), turn)
         _awake_after(turn.run_id)
     return len(pending)
 

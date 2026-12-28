@@ -215,8 +215,8 @@ class ContentReportService(
     private suspend fun snapshot(entityType: ReportedEntityType, entityId: String, ownerId: String, messageId: String?): Snapshot =
         when (entityType) {
             ReportedEntityType.CONVERSATION -> {
-                val messages = conversationRepository.getMessagesForConversation(entityId).sortedBy { it.sequence }
-                val reported = messageId?.let { id -> messages.firstOrNull { it.messageId == id } } ?: messages.lastOrNull()
+                val reported = messageId?.let { conversationRepository.getMessage(entityId, it) }
+                    ?: conversationRepository.getExtent(entityId).latestMessageId?.let { conversationRepository.getMessage(entityId, it) }
                 Snapshot(
                     conversationRepository.getConversationTitle(entityId, ownerId),
                     reported?.let { excerpt("${it.role}: ${it.text}") }.orEmpty()

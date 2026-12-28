@@ -8,6 +8,7 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.requireInput
 import com.genflowly.models.VersionedType
+import com.genflowly.models.api.DraftInfo
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,11 +81,15 @@ class EntityVersionRepository(
         ).item().isNullOrEmpty()
     }
 
-    /** Versions newest first, without their snapshots: [limit] of them, below [before] when given. */
+    /**
+     * Versions newest first, without their snapshots: [limit] of them, below
+     * [before] when given, fewer only when the item has no more. A Query on the
+     * table key (PK entityKey, SK versionKey).
+     */
     suspend fun listVersions(type: VersionedType, id: String, before: Int?, limit: Int): List<VersionRow> =
         withContext(Dispatchers.IO) {
             val upper = before?.let { versionKey(it - 1) } ?: "V#9999999999"
-            dynamoDbClient.query(
+            dynamoDbClient.queryFirst(
                 QueryRequest.builder()
                     .tableName(ENTITY_VERSIONS_TABLE)
                     .keyConditionExpression("#k = :k AND #v BETWEEN :lo AND :hi")
@@ -100,9 +105,9 @@ class EntityVersionRepository(
                     )
                     .projectionExpression("#k, #v, #c, #n, #a, #t, #r, #m, #d")
                     .scanIndexForward(false)
-                    .limit(limit)
-                    .build()
-            ).items().map(::versionRow)
+                    .build(),
+                limit
+            ).map(::versionRow)
         }
 
     /** Every version of an item with its snapshot, oldest first, read consistently. */
@@ -127,24 +132,28 @@ class EntityVersionRepository(
                 .indexName(ENTITY_VERSIONS_GSI)
                 .keyConditionExpression("#c = :c AND begins_with(#k, :p)")
                 .filterExpression("#v = :d")
+                .projectionExpression("#k")
                 .expressionAttributeNames(mapOf("#c" to CUSTOMER_ID_KEY, "#k" to ENTITY_KEY, "#v" to ENTITY_VERSION_KEY))
                 .expressionAttributeValues(mapOf(":c" to s(customerId), ":p" to s(prefix), ":d" to s(draftKey(customerId))))
                 .build()
         ).items().mapNotNull { it[ENTITY_KEY]?.s()?.removePrefix(prefix) }.toList()
     }
 
-    /** [customerId]'s drafts of the [type] items [ids], by item id, read in batches. */
-    suspend fun getDrafts(type: VersionedType, ids: Collection<String>, customerId: String): Map<String, DraftRow> {
-        if (ids.isEmpty()) return emptyMap()
+    /** When and on which version each draft [customerId] keeps of a [type] item stands, by item id, without what it holds. */
+    suspend fun draftInfos(type: VersionedType, customerId: String): Map<String, DraftInfo> {
+        val ids = draftIdsOf(customerId, type).distinct()
         val prefix = "${type.name}#"
         return withContext(Dispatchers.IO) {
-            dynamoDbClient.batchGetWithRetry(ENTITY_VERSIONS_TABLE, ids.distinct().map { key(type, it, draftKey(customerId)) }, consistentRead = true)
-        }.mapNotNull { item -> item[ENTITY_KEY]?.s()?.removePrefix(prefix)?.let { it to draftRow(item) } }.toMap()
+            dynamoDbClient.batchGetWithRetry(
+                ENTITY_VERSIONS_TABLE, ids.map { key(type, it, draftKey(customerId)) }, consistentRead = true,
+                projectionExpression = "#k, #b, #u", expressionAttributeNames = mapOf("#k" to ENTITY_KEY, "#b" to BASE_VERSION, "#u" to UPDATED_AT),
+            )
+        }.mapNotNull { item -> item[ENTITY_KEY]?.s()?.removePrefix(prefix)?.let { id -> id to draftRow(item).let { DraftInfo(it.baseVersion, it.updatedAt) } } }.toMap()
     }
 
-    suspend fun getDraft(type: VersionedType, id: String, customerId: String): DraftRow? = withContext(Dispatchers.IO) {
+    suspend fun getDraft(type: VersionedType, id: String, customerId: String, consistent: Boolean = false): DraftRow? = withContext(Dispatchers.IO) {
         dynamoDbClient.getItem(
-            GetItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId))).build()
+            GetItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(type, id, draftKey(customerId))).consistentRead(consistent).build()
         ).item()?.takeIf { it.isNotEmpty() }?.let(::draftRow)
     }
 

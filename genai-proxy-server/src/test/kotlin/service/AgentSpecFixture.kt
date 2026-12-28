@@ -105,14 +105,10 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.deleteCustomerGraphNode(any()) } answers {
             nodes.values.forEach { list -> list.removeAll { it["nodeId"]?.s() == firstArg<String>() } }
         }
-        coEvery { repo.listCustomerGraphs(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-        coEvery { repo.listCustomerGraphNodes(any()) } answers { nodes[firstArg()].orEmpty().toList() }
-        coEvery { repo.getCustomerGraphNodes(any()) } answers {
-            val ids = firstArg<Collection<String>>().toSet()
-            nodes.values.flatten().filter { it["nodeId"]?.s() in ids && !it.containsKey("deletedAt") }
-        }
-        coEvery { repo.listCustomerGraphsOrThrow(any()) } answers { graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } answers { nodes[firstArg()].orEmpty().toList() }
+        repo.answersGraphs { owner -> graphs.values.filter { it["customerId"]?.s() == owner } }
+        repo.answersNodes { owner -> nodes[owner].orEmpty().toList() }
+        repo.answersNodesById { nodes }
+        repo.answersSync { graphs.values }
     }
 
     private fun graphItem(
@@ -147,7 +143,7 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.getInstruction(any(), any()) } answers {
             instructions.firstOrNull { it.id == firstArg<String>() && it.version == secondArg<Int>() }
         }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { instructions.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { instructions }
     }
 
     val instructionService = mockk<InstructionService>().also { svc ->
@@ -166,14 +162,15 @@ class AgentSpecFixture(customerTools: CustomerToolsRepository? = null, instructi
         coEvery { repo.listMapEntries(any()) } returns emptyList()
     }
 
-    val helperService = HelperService(helperRepo, graphRepo, instructionRepo, instructionAccess)
+    private val readable = ReadableInstructions(instructionRepo, instructionAccess)
+    val helperService = HelperService(helperRepo, graphRepo, instructionRepo, readable)
     /** Commits apply to [graphs] and [nodes], and count as writes. */
     val versionStore = FakeVersionStore(graphs, nodes, onCommit = { writes++ })
 
     val testRuns = mockk<com.genflowly.repository.AgentTestRunRepository>(relaxed = true)
     val graphService = GraphService(graphRepo, instructionRepo, mapRepo, mockk(relaxed = true), helperService,
-        customerToolsRepository = customerTools, versions = versionStore.repo, testRuns = testRuns, instructionAccess = instructionAccess)
-    val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService)
+        customerToolsRepository = customerTools, versions = versionStore.repo, testRuns = testRuns, readable = readable)
+    val specService = AgentSpecService(graphService, helperService, instructionRepo, instructionService, readable)
 
     /** Puts a helper straight into an account's library. */
     fun addHelper(owner: String, helper: Helper) {

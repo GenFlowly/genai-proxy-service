@@ -35,9 +35,7 @@ class DeveloperKeyWritesTest {
     private val nodes = mutableMapOf<String, List<String>>()
     private val shared = mutableSetOf<String>()
     private val graphs = mockk<GraphRepository>(relaxed = true).also { repo ->
-        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } answers {
-            nodes[firstArg()].orEmpty().map { mapOf(NODE_TYPE_KEY to AttributeValue.builder().s(it).build()) }
-        }
+        repo.answersNodes { owner -> nodes[owner].orEmpty().map { mapOf(NODE_TYPE_KEY to AttributeValue.builder().s(it).build()) } }
     }
     private val shares = mockk<ShareRepository>().also { repo ->
         coEvery { repo.getSharesForEntity(any()) } answers { if (firstArg<String>() in shared) listOf("CU2" to ShareRole.EDIT) else emptyList() }
@@ -128,8 +126,7 @@ class DeveloperKeyWritesTest {
     @Test
     fun `a key can't delete an instruction while the account has a Coding agent`() = runTest {
         val repo = mockk<InstructionRepository>(relaxed = true).also {
-            coEvery { it.getLatestInstructionVersion("INS-MINE") } returns 1
-            coEvery { it.getInstruction("INS-MINE", 1) } returns Instruction(id = "INS-MINE", creator = "CU1", name = "n", instructions = "t", version = 1)
+            it.answersFrom { listOf(Instruction(id = "INS-MINE", creator = "CU1", name = "n", instructions = "t", version = 1)) }
         }
         val service = InstructionService(
             repo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),

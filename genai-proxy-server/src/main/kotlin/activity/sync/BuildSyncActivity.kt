@@ -2,6 +2,8 @@ package com.genflowly.activity.sync
 
 import com.genflowly.Routes
 import com.genflowly.activity.desktop.desktopRunnerRoutes
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondHeld
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
@@ -43,6 +45,7 @@ fun Route.registerBuildSyncRoutes(
     sync: BuildSyncService,
     customerProfileService: CustomerProfileService,
     releases: DesktopReleaseService? = null,
+    reads: ConversationReads = ConversationReads(),
 ) {
     desktopRunnerRoutes(releases) {
         post(Routes.SYNC_BUILD, {
@@ -59,7 +62,7 @@ fun Route.registerBuildSyncRoutes(
                 "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
                 "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
                 "clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
-                "after their parent; tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
+                "after their parent (SYNC_CONVERSATION_FULL once their conversation has reached its maximum length); tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
                 "audit record. Connectors ({id, kind: mcp|openapi, label, ref, credentialRef, headers, tools | operations, " +
                 "updatedAt}), local MCP servers ({id: lms_…, name, command, args, secretNames, tools, toolsReportedAt, updatedAt}) " +
                 "and coding preferences ({scope, id, level, mcpServers, updatedAt}; tombstone id {scope}#{id}) go last, " +
@@ -93,7 +96,8 @@ fun Route.registerBuildSyncRoutes(
             tags("Sync")
             summary = "Pull the account's changes"
             description = "Everything of the account's Build and Chat spaces changed after ?since (a cursor from a push or a pull; none " +
-                "reads the whole history: Build's, then Chat's), at most ?limit conversations a page and space with their messages: " +
+                "reads the whole history: Build's, then Chat's), at most ?limit conversations a page and space with as many of their " +
+                "messages as one page holds (a long conversation comes over several pages, its row on each): " +
                 "{ cursor, hasMore, conversations[], messages[], projects[], pins[], tombstones[{table, id, space, deletedAt}], each with " +
                 "space: build | chat, agents[{id, clientId, updatedAt, spec}], parts[] and instructions[] ({id, clientId, name, version, " +
                 "role, creatorName, updatedAt, snapshot}) }. ?spaces=build,chat asks for the Chat space too (absent or build: the " +
@@ -114,18 +118,21 @@ fun Route.registerBuildSyncRoutes(
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-            val page = try {
+            try {
                 val spaces = call.request.queryParameters["spaces"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
                     ?.map { Space.parse(it) }?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf(Space.BUILD)
-                sync.pull(
-                    customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]),
-                    settingsHash = call.request.queryParameters["settingsHash"], spaces = spaces,
-                    kinds = SyncKind.parse(call.request.queryParameters["kinds"]),
-                )
+                reads.leased(customerId) {
+                    call.respondHeld(JsonObject.serializer()) {
+                        sync.pull(
+                            customerId, call.request.queryParameters["since"], PageCursor.limit(call.request.queryParameters["limit"]),
+                            settingsHash = call.request.queryParameters["settingsHash"], spaces = spaces,
+                            kinds = SyncKind.parse(call.request.queryParameters["kinds"]),
+                        )
+                    }
+                }
             } catch (e: InvalidInputException) {
-                return@get call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
+                call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
             }
-            call.respondText(page.toString(), ContentType.Application.Json)
         }
     }
 }

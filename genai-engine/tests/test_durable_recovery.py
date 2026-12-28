@@ -17,11 +17,13 @@ Run with `python -m unittest tests.test_durable_recovery`.
 import os
 import pathlib
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 
 CHILD = pathlib.Path(__file__).resolve().parent / "durable_child.py"
 
@@ -39,23 +41,28 @@ class DurableRecoveryTest(unittest.TestCase):
         except FileNotFoundError:
             return []
 
+    def _recorded(self) -> set[str]:
+        """The steps whose result DBOS has: only those replay after a kill."""
+        with closing(sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)) as db:
+            return {name for (name,) in db.execute("SELECT function_name FROM operation_outputs")}
+
     def _env(self):
         env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "ENGINE_RELEASE")}
         env["PYTHONUNBUFFERED"] = "1"
         return env
 
-    def _start_and_kill(self, release: str, mode: str, until: tuple[str, ...]):
+    def _start_and_kill(self, release: str, mode: str, until: tuple[str, ...], recorded: tuple[str, ...] = ()):
         child = subprocess.Popen(
             [sys.executable, str(CHILD), self.db, release, mode, self.log],
             env=self._env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
             deadline = time.monotonic() + 60
-            while not set(until) <= set(self._lines()):
+            while not (set(until) <= set(self._lines()) and (not recorded or set(recorded) <= self._recorded())):
                 if child.poll() is not None:
                     self.fail(f"the run's process exited early ({child.returncode})")
                 if time.monotonic() > deadline:
-                    self.fail(f"the run never reached {until!r}: {self._lines()}")
+                    self.fail(f"the run never reached {(*until, *recorded)!r}: {self._lines()}")
                 time.sleep(0.05)
         finally:
             child.send_signal(signal.SIGKILL)
@@ -82,7 +89,8 @@ class DurableRecoveryTest(unittest.TestCase):
 
     def test_killed_mid_call_only_the_unfinished_call_runs_again(self):
         # The calls run side by side: kill once the first has finished and the second is mid-call.
-        self._start_and_kill("v1", "start-slow", until=("charge:done", "write_file:start"))
+        # A call's result is recorded after its side effect; killed in between, it rightly runs again.
+        self._start_and_kill("v1", "start-slow", until=("charge:done", "write_file:start"), recorded=("tool_call:charge",))
         self.assertEqual(self._recover("v1"), "STATUS SUCCESS v1")
 
         lines = self._lines()

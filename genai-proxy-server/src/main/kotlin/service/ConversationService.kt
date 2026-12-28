@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.HasServerMessage
@@ -27,9 +28,9 @@ import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.ReadStamp
 import com.genflowly.repository.TouchResult
-import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.SharedMessageView
-import com.genflowly.utils.SourceRedaction
+import com.genflowly.utils.StoredJson
 import com.genflowly.utils.StoredTextScrub
 import org.slf4j.LoggerFactory
 
@@ -270,8 +271,7 @@ class ConversationService(
             )
         }
 
-        val messages = conversationRepository.getMessagesForConversation(conversationId)
-            .sortedBy { it.sequence }
+        val messages = openedMessages(conversationId, customerId).sortedBy { it.sequence }
 
         val pairs = mutableListOf<PromptAndResponse>()
         // Author profiles, one lookup per distinct author (owner + share
@@ -299,13 +299,6 @@ class ConversationService(
                     if (nextMsg.role == "assistant") {
                         val config = nextMsg.aiConfig.firstOrNull()
                         val vendor = config?.aiVendor?.name
-                        // Memory privacy: the activity log's memory step and the learned
-                        // facts carry the turn author's actual memory texts
-                        // (assistant messages inherit the author's customerId).
-                        // Only that author gets the contents; every other viewer —
-                        // owner reading a recipient's turn, share recipients,
-                        // PUBLIC/logged-out — gets counts only. The reply's knowledge
-                        // sources (its own and its tool calls') follow the same rule.
                         val viewerIsAuthor = nextMsg.customerId == customerId
                         responses.add(
                             GenerateTextResponse(
@@ -323,19 +316,10 @@ class ConversationService(
                                 reasoningCostUsd = nextMsg.reasoningCostUsd.takeIf { viewerIsAuthor },
                                 usageByModel = nextMsg.costShares().takeIf { viewerIsAuthor },
                                 stopReason = nextMsg.stopReason,
-                                // Rows from before replies were scrubbed at write time can hold a vendor's words (UA-514).
-                                error = nextMsg.errorJson?.let {
-                                    runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                }?.let(StoredTextScrub::error),
-                                activity = nextMsg.activityJson?.let {
-                                    runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                }?.let(StoredTextScrub::activity)?.let { if (viewerIsAuthor) it else MemoryRedaction.redactActivity(it) },
-                                learnedFacts = if (viewerIsAuthor) nextMsg.learnedFactsJson?.let {
-                                    runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                } else null,
-                                webSources = nextMsg.webSourcesJson?.let {
-                                    runCatching { webSourcesJsonParser.parseToJsonElement(it) }.getOrNull()
-                                }?.let { if (viewerIsAuthor) it else SourceRedaction.redactSources(it) },
+                                error = nextMsg.errorJson?.let(StoredJson::verbatim),
+                                activity = nextMsg.activityJson?.let(StoredJson::verbatim),
+                                learnedFacts = nextMsg.learnedFactsJson?.let(StoredJson::verbatim),
+                                webSources = nextMsg.webSourcesJson?.let(StoredJson::verbatim),
                                 generatedAttachments = if (viewerIsAuthor) nextMsg.attachments else SharedMessageView.withoutKeys(nextMsg.attachments)
                             )
                         )
@@ -479,7 +463,8 @@ class ConversationService(
      * places the new conversation in that project, which must be in [space]
      * too (PROJECT_NOT_IN_CONVERSATION_SPACE).
      * [prompt] from someone the conversation is shared with goes through the
-     * content filter, since the owner and other recipients will see it.
+     * content filter, since the owner and other recipients will see it. A
+     * conversation that takes no more ([requireRoom]) is refused.
      */
     suspend fun resolveWritableConversationId(
         customerId: String,
@@ -512,10 +497,7 @@ class ConversationService(
         val conversation = conversationRepository.getConversationById(conversationId)
         val role = conversation?.let { roleOn(conversationId, it, customerId) }
         if (conversation == null || role == null || !role.canEdit) {
-            throw ConversationAccessDeniedException(
-                ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
-                params("customerId" to customerId, "conversationId" to conversationId)
-            )
+            throw writeForbidden(customerId, conversationId)
         }
         requireInput(conversation.space == space, ConversationMessage.AGENT_NOT_IN_CONVERSATION_SPACE)
         if (role == ShareRole.EDIT && prompt != null) {
@@ -524,8 +506,64 @@ class ConversationService(
                 throw ContentBlockedException(ModerationMessage.MESSAGE_CONTENT_BLOCKED)
             }
         }
+        requireRoom(conversationId)
         return conversationId
     }
+
+    /**
+     * Every message as [viewer] may read it, counted as it is read: refused (CONVERSATION_TOO_LARGE)
+     * once they take more than one answer may.
+     */
+    private suspend fun openedMessages(conversationId: String, viewer: String): List<Message> {
+        val reads = conversationRepository.reads
+        if (reads.knownTooLarge.get(conversationId) != null) throw ConversationRefusedException.tooLarge()
+        return reads.gather(viewer, tooLarge = { reads.knownTooLarge.put(conversationId, true); ConversationRefusedException.tooLarge() }) { gathering ->
+            buildList {
+                conversationRepository.messagesToOpen(conversationId).collect { stored ->
+                    val message = opened(stored, viewerIsAuthor = stored.customerId == viewer)
+                    gathering.take(HeapWeight.ofOpened(message))
+                    add(message)
+                }
+            }
+        }
+    }
+
+    /**
+     * [message] with its logs as its reader may see them, still text. The activity log's memory step and the learned facts
+     * carry the turn author's actual memory texts (assistant messages inherit the author's
+     * customerId), so every other viewer (the owner reading a recipient's turn, share recipients,
+     * PUBLIC) gets counts only; the reply's knowledge sources, its own and its tool calls', follow
+     * the same rule. Rows from before replies were scrubbed at write time can hold a vendor's
+     * words (UA-514), so even the author reads them through the scrub.
+     */
+    private fun opened(message: Message, viewerIsAuthor: Boolean): Message = message.copy(
+        errorJson = message.errorJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it, StoredTextScrub::error) else SharedMessageView.errorJson(it) },
+        activityJson = message.activityJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it, StoredTextScrub::activity) else SharedMessageView.activityJson(it) },
+        learnedFactsJson = message.learnedFactsJson?.takeIf { viewerIsAuthor }?.let { StoredJson.rewritten(it) { fact -> fact } },
+        webSourcesJson = message.webSourcesJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it) { source -> source } else SharedMessageView.sourcesJson(it) },
+    )
+
+    /** Refuses a turn (CONVERSATION_FULL) in a conversation that could no longer be opened after it. */
+    private suspend fun requireRoom(conversationId: String) {
+        if (conversationRepository.getExtent(conversationId).storedBytes > conversationRepository.reads.limits.turnBytes) {
+            throw ConversationRefusedException.full()
+        }
+    }
+
+    /**
+     * [requireRoom] for a turn the engine runs and stores itself, refused (CONVERSATION_WRITE_FORBIDDEN) in
+     * another account's conversation that [customerId] may not write to. Any other is left to the engine,
+     * which takes it only from the account that has its row.
+     */
+    suspend fun requireRoomForTurn(conversationId: String, customerId: String) {
+        if (getConversationRole(conversationId, customerId)?.canEdit == true) return requireRoom(conversationId)
+        if (conversationRepository.isAnotherAccounts(customerId, conversationId)) throw writeForbidden(customerId, conversationId)
+    }
+
+    private fun writeForbidden(customerId: String, conversationId: String) = ConversationAccessDeniedException(
+        ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
+        params("customerId" to customerId, "conversationId" to conversationId)
+    )
 
     /**
      * The project the conversation is in, when [customerId] owns it. Null for
@@ -539,25 +577,23 @@ class ConversationService(
 
     /**
      * The assistant responses that answer [turnMessageId] (one per vendor,
-     * plus regenerations), oldest first.
+     * plus regenerations), oldest first, without their activity logs, tool
+     * calls and sources, read on [customerId]'s share.
      */
-    suspend fun getTurnResponses(conversationId: String, turnMessageId: String): List<Message> =
-        conversationRepository.getMessagesForConversation(conversationId)
-            .filter { it.role == "assistant" && it.previousMessageId == turnMessageId }
-            .sortedBy { it.sequence ?: 0 }
+    suspend fun getTurnResponses(conversationId: String, turnMessageId: String, customerId: String): List<Message> =
+        conversationRepository.getTurnResponses(conversationId, turnMessageId, customerId).sortedBy { it.sequence ?: 0 }
 
     /**
      * Takes [memoryId] out of every learned-facts list in the conversation, so
      * a deleted memory doesn't come back under its reply. Returns how many
-     * messages changed.
+     * messages changed. Read on [customerId]'s share.
      */
-    suspend fun removeLearnedFact(conversationId: String, memoryId: String): Int {
+    suspend fun removeLearnedFact(conversationId: String, memoryId: String, customerId: String): Int {
         var changed = 0
-        conversationRepository.getMessagesForConversation(conversationId)
-            .filter { it.learnedFactsJson?.contains(memoryId) == true }
-            .forEach { message ->
+        conversationRepository.getLearnedFactsNaming(conversationId, memoryId, customerId)
+            .forEach { (messageId, factsJson) ->
                 val facts = runCatching {
-                    webSourcesJsonParser.parseToJsonElement(message.learnedFactsJson!!) as? kotlinx.serialization.json.JsonArray
+                    webSourcesJsonParser.parseToJsonElement(factsJson) as? kotlinx.serialization.json.JsonArray
                 }.getOrNull() ?: return@forEach
                 val kept = facts.filterNot {
                     (it as? kotlinx.serialization.json.JsonObject)?.get("memoryId")
@@ -565,7 +601,7 @@ class ConversationService(
                 }
                 if (kept.size != facts.size) {
                     conversationRepository.setMessageLearnedFacts(
-                        conversationId, message.messageId, kotlinx.serialization.json.JsonArray(kept).toString()
+                        conversationId, messageId, kotlinx.serialization.json.JsonArray(kept).toString()
                     )
                     changed++
                 }
@@ -609,22 +645,47 @@ class ConversationService(
         )
     }
 
+    /** The thread that ends at [messageId], oldest first, as a model reads it (`getThreadMessage`); [keep] hears of each message as it is read. */
     suspend fun getMessageThread(
         conversationId: String,
-        messageId: String
+        messageId: String,
+        keep: (Message) -> Unit = {},
     ): List<Message> {
         val messages = mutableListOf<Message>()
-        var currentMessage = getMessage(conversationId, messageId)
-
-        while (currentMessage != null) {
-            messages.add(currentMessage)
-            val prevId = currentMessage.previousMessageId
-            currentMessage = if (!prevId.isNullOrBlank()) {
-                getMessage(conversationId, prevId)
-            } else null
+        var next: String? = messageId
+        while (!next.isNullOrBlank()) {
+            val message = conversationRepository.getThreadMessage(conversationId, next) ?: break
+            keep(message)
+            messages += message
+            next = message.previousMessageId
         }
 
         return messages.reversed()
+    }
+
+    /** The end of a thread: how many messages it has, and the last few with only the start of their text. */
+    class ThreadTail(val size: Int, val messages: List<Message>)
+
+    /**
+     * The thread that ends at [messageId], read back one message at a time: all are counted, the
+     * last [keep] kept with [maxChars] of text and without logs, tools and sources.
+     */
+    suspend fun getThreadTail(conversationId: String, messageId: String, keep: Int, maxChars: Int): ThreadTail {
+        var size = 0
+        val newestFirst = mutableListOf<Message>()
+        var next: String? = messageId
+        while (!next.isNullOrBlank()) {
+            val message = getMessage(conversationId, next) ?: break
+            size++
+            if (newestFirst.size < keep) {
+                newestFirst += message.copy(
+                    text = message.text.take(maxChars), systemPrompt = "", attachments = emptyList(),
+                    toolCallsJson = null, toolResultsJson = null, webSourcesJson = null, activityJson = null, errorJson = null,
+                )
+            }
+            next = message.previousMessageId
+        }
+        return ThreadTail(size, newestFirst.reversed())
     }
 
     suspend fun addMessageInConversation(
@@ -687,17 +748,14 @@ class ConversationService(
             // relative order is undefined (DDB scan order, not insertion
             // order), so "latest wins" display logic needs an unambiguous
             // sequence: always bump past whatever's newest in the conversation too.
-            val latestSequence = conversationRepository.getMessagesForConversation(message.conversationId)
-                .maxOfOrNull { it.sequence ?: 0 } ?: 0
+            val latestSequence = conversationRepository.getExtent(message.conversationId).latestSequence
             message.sequence = maxOf(previousMessage.sequence?.plus(1) ?: 1, latestSequence + 1)
         }
         return message
     }
 
-    suspend fun getLatestMessageId(conversationId: String): String? {
-        val messages = conversationRepository.getMessagesForConversation(conversationId)
-        return messages.maxByOrNull { it.sequence ?: 0 }?.messageId
-    }
+    suspend fun getLatestMessageId(conversationId: String): String? =
+        conversationRepository.getExtent(conversationId).latestMessageId
 
     /**
      * Returns the user message of the turn currently being generated, if the
@@ -712,8 +770,7 @@ class ConversationService(
         attachmentIds: List<String> = emptyList(),
         toolResultsJson: String? = null
     ): Message? {
-        val messages = conversationRepository.getMessagesForConversation(conversationId)
-        val latest = messages.maxByOrNull { it.sequence ?: 0 } ?: return null
+        val latest = getLatestMessageId(conversationId)?.let { getMessage(conversationId, it) } ?: return null
         return latest.takeIf {
             it.role == "user" && it.text == promptText &&
                     it.attachments.map { a -> a.attachmentId } == attachmentIds &&

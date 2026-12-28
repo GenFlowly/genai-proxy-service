@@ -42,9 +42,11 @@ import com.genflowly.models.GenerationNodeConfig
 import com.genflowly.models.GraphNodeTypes
 import com.genflowly.models.NodeModelPreference
 import com.genflowly.SYSTEM_SCOPE
+import com.genflowly.config.ConversationReads
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.InvalidInputException
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
 import com.genflowly.messages.requireInput
@@ -60,6 +62,9 @@ import com.genflowly.models.api.NewAgentNode
 import com.genflowly.models.api.GetCustomerAgentsResponse
 import com.genflowly.models.api.UpdateAgentNodePatch
 import com.genflowly.models.api.UpdateAgentRequest
+import com.genflowly.utils.HeapWeight
+import com.genflowly.utils.PARALLEL_READS
+import com.genflowly.utils.mapConcurrently
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -69,14 +74,22 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import mu.KotlinLogging
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.count
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.transform
+import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 private val logger = KotlinLogging.logger {}
 
 /** How long a copy of the System agents is kept at most, even while their version stands. */
 private const val SYSTEM_AGENTS_MAX_AGE_NANOS = 60_000_000_000L
+
+/** What the instruction names of one agent's own view may take; no name anyone reads comes near it. */
+private const val ONE_AGENT_NAMES_BYTES = 1024L * 1024
 
 /** Thrown when a non-admin tries to edit a System-owned agent in place (→ HTTP 403). */
 class SystemAgentEditForbiddenException(graphId: String) :
@@ -100,8 +113,10 @@ class GraphService(
     private val testRuns: com.genflowly.repository.AgentTestRunRepository? = null,
     /** Numbers every Code agent commit and deletion for the Mac app's Build sync; null numbers nothing. */
     private val buildSync: com.genflowly.repository.BuildSyncSequenceRepository? = null,
-    /** Whether a customer may read an instruction someone else created; null lets a step name only its owner's own and System instructions. */
-    private val instructionAccess: InstructionAccess? = null,
+    /** What a step may name, and the names a step shows: by default only its owner's own and System instructions. */
+    private val readable: ReadableInstructions = ReadableInstructions(instructionRepository),
+    /** What a list of agents is counted against. */
+    private val reads: ConversationReads = ConversationReads(),
 ) {
 
     /** The System agents with their steps, as read at [readAt] (System.nanoTime) under the System agents [version]. */
@@ -157,19 +172,13 @@ class GraphService(
             req.thinkingLevel == null || req.thinkingLevel in setOf("none", "low", "medium", "high"),
             AgentMessage.AGENT_THINKING_LEVEL_INVALID
         )
-        val instructionVersion = req.instructionVersion
-            ?: instructionRepository.getLatestInstructionVersion(req.instructionId)
+        val instruction = readable.head(customerId, req.instructionId)
+        val instructionVersion = req.instructionVersion ?: instruction?.version
             ?: invalidInput(AgentMessage.AGENT_INSTRUCTION_NOT_FOUND, "instructionId" to req.instructionId)
-        val instruction = instructionRepository.getInstruction(req.instructionId, instructionVersion)
         requireInput(
-            instruction != null,
+            instruction != null && instructionRepository.getInstruction(req.instructionId, instructionVersion) != null,
             AgentMessage.AGENT_INSTRUCTION_VERSION_NOT_FOUND,
             "instructionId" to req.instructionId, "version" to instructionVersion
-        )
-        requireInput(
-            mayReference(customerId, checkNotNull(instruction)),
-            AgentMessage.AGENT_INSTRUCTION_NOT_FOUND,
-            "instructionId" to req.instructionId
         )
 
         val nodeConfig = GenerationNodeConfig(
@@ -212,9 +221,7 @@ class GraphService(
     /** The published System default graph, hydrated, or null when unpublished. */
     suspend fun getSystemDefaultAgentOrNull(): AgentResponse? {
         val item = graphRepository.getDefaultCustomerGraph(SYSTEM_GRAPH_OWNER) ?: return null
-        val systemNodes = graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        return agentResponseFrom(item, systemNodes, isSystem = true)
+        return agentResponseFrom(item, nodesOf(item), isSystem = true)
     }
 
     /**
@@ -262,9 +269,7 @@ class GraphService(
 
         val item = graphRepository.getCustomerGraph(graphId)
             ?: throw IllegalStateException("Seeded graph $graphId not readable after creation.")
-        val nodeById = graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        return agentResponseFrom(item, nodeById, isSystem = true)
+        return agentResponseFrom(item, nodesOf(item), isSystem = true)
     }
 
     /**
@@ -349,9 +354,7 @@ class GraphService(
         }
         bumpAgentsVersion(customerId)
 
-        val nodeById = graphRepository.listCustomerGraphNodes(customerId)
-            .associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        return agentResponseFrom(forked, nodeById, isSystem = false)
+        return agentResponseFrom(forked, nodesOf(forked), isSystem = false)
     }
 
     /**
@@ -401,18 +404,26 @@ class GraphService(
 
     /**
      * Returns all of the customer's graphs, each with its nodes fully hydrated,
-     * then the System agents. The customer's graphs, their nodes and their
-     * usage are read together, alongside the System agents (see [systemAgents]).
+     * then the System agents (see [systemAgents]). There is no limit on how
+     * many agents a customer makes, so the list counts what it gathers.
+     * @throws ListRefusedException AGENTS_TOO_LARGE past what one answer may take.
      */
-    suspend fun getCustomerAgents(customerId: String): GetCustomerAgentsResponse = coroutineScope {
-        val graphsRead = async { graphRepository.listCustomerGraphs(customerId) }
-        val nodesRead = async { graphRepository.listCustomerGraphNodes(customerId) }
-        val usageRead = async { usageOf(customerId) }
-        val systemRead = async { systemAgents() }
-        val graphs = graphsRead.await()
-        val nodeById = nodesRead.await().associateBy { it[NODE_ID_KEY]?.s() ?: "" }
-        val usage = usageRead.await()
-        val system = systemRead.await()
+    suspend fun getCustomerAgents(customerId: String): GetCustomerAgentsResponse {
+        val (usage, system) = coroutineScope {
+            val usageRead = async { usageOf(customerId) }
+            val systemRead = async { systemAgents() }
+            usageRead.await() to systemRead.await()
+        }
+        return reads.gather(customerId, tooLarge = { ListRefusedException(AgentMessage.AGENTS_TOO_LARGE) }) { gathering ->
+            (system.graphs + system.nodeById.values).forEach { gathering.take(HeapWeight.ofRow(it)) }
+            agentsOf(customerId, system, usage, gathering)
+        }
+    }
+
+    private suspend fun agentsOf(
+        customerId: String, system: SystemAgents, usage: Map<String, GraphRepository.AgentUsage>, gathering: ConversationReads.Gathering,
+    ): GetCustomerAgentsResponse {
+        val (graphs, nodeById) = ownRows(customerId, gathering)
 
         // An agent saved before categories existed takes its category from the
         // request-agent map; every agent saved since carries its own.
@@ -429,7 +440,9 @@ class GraphService(
         fun stepConfigs(graphItems: List<Map<String, AttributeValue>>, nodes: Map<String, Map<String, AttributeValue>>) =
             graphItems.flatMap { it[GRAPH_NODE_IDS_KEY]?.l().orEmpty() }
                 .mapNotNull { nodes[it.s()]?.get(NODE_CONFIG_KEY)?.s() }
-        val names = instructionNames(stepConfigs(graphs, nodeById) + stepConfigs(system.graphs, system.nodeById))
+        val counted = { bytes: Long -> gathering.take(bytes); true }
+        val names = instructionNames(customerId, stepConfigs(graphs, nodeById), counted)
+        val systemNames = instructionNames(SYSTEM_GRAPH_OWNER, stepConfigs(system.graphs, system.nodeById), counted)
 
         val ownAgents = graphs.map { graphItem ->
             agentResponseFrom(graphItem, nodeById, isSystem = false, requestTypeByGraphId, usage, names)
@@ -443,7 +456,7 @@ class GraphService(
         val agents = mutableListOf<AgentResponse>()
         system.graphs.forEach { graphItem ->
             val isDefaultGraph = graphItem[GRAPH_IS_DEFAULT_KEY]?.bool() ?: false
-            val response = agentResponseFrom(graphItem, system.nodeById, isSystem = true, requestTypeByGraphId, usage, names)
+            val response = agentResponseFrom(graphItem, system.nodeById, isSystem = true, requestTypeByGraphId, usage, systemNames)
             if (isDefaultGraph) agents.add(0, response) else agents.add(response)
         }
         // Own agents go after the System default but before the System
@@ -452,7 +465,21 @@ class GraphService(
         agents.addAll(insertAt, ownAgents)
 
         logger.info { "Fetched ${agents.size} agent(s) for customer $customerId" }
-        GetCustomerAgentsResponse(agents = agents)
+        return GetCustomerAgentsResponse(agents = agents)
+    }
+
+    /** The customer's own graphs, and their steps by id, a page at a time; neither when they can't be read. */
+    private suspend fun ownRows(
+        customerId: String, gathering: ConversationReads.Gathering,
+    ): Pair<List<Map<String, AttributeValue>>, Map<String, Map<String, AttributeValue>>> = try {
+        suspend fun counted(pages: Flow<List<Map<String, AttributeValue>>>) = buildList {
+            pages.collect { page -> page.forEach { row -> gathering.take(HeapWeight.ofRow(row)); add(row) } }
+        }
+        val graphs = counted(graphRepository.graphPages(customerId))
+        graphs to counted(graphRepository.nodePages(customerId)).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
+    } catch (e: SdkException) {
+        logger.error(e) { "Could not read the agents of customer $customerId; listing without them" }
+        emptyList<Map<String, AttributeValue>>() to emptyMap()
     }
 
     /**
@@ -471,8 +498,8 @@ class GraphService(
         }
         val read = try {
             coroutineScope {
-                val graphs = async { graphRepository.listCustomerGraphsOrThrow(SYSTEM_GRAPH_OWNER) }
-                val nodes = async { graphRepository.listCustomerGraphNodesOrThrow(SYSTEM_GRAPH_OWNER) }
+                val graphs = async { graphRepository.graphPages(SYSTEM_GRAPH_OWNER).toList().flatten() }
+                val nodes = async { graphRepository.nodePages(SYSTEM_GRAPH_OWNER).toList().flatten() }
                 SystemAgents(version ?: -1, now, graphs.await(), nodes.await().associateBy { it[NODE_ID_KEY]?.s() ?: "" })
             }
         } catch (e: Exception) {
@@ -592,17 +619,9 @@ class GraphService(
     }
 
     /** The stored type of each of these nodes the customer, or else System, owns. */
-    suspend fun storedNodeTypes(customerId: String, nodeIds: Collection<String>): Map<String, String> {
-        val wanted = nodeIds.toSet()
-        if (wanted.isEmpty()) return emptyMap()
-        fun typesOf(nodes: List<Map<String, AttributeValue>>) = nodes.mapNotNull { node ->
-            val id = node[NODE_ID_KEY]?.s()?.takeIf { it in wanted } ?: return@mapNotNull null
-            node[NODE_TYPE_KEY]?.s()?.let { id to it }
-        }.toMap()
-        val own = typesOf(graphRepository.listCustomerGraphNodes(customerId))
-        if (own.keys.containsAll(wanted) || customerId == SYSTEM_GRAPH_OWNER) return own
-        return typesOf(graphRepository.listCustomerGraphNodes(SYSTEM_GRAPH_OWNER)) + own
-    }
+    suspend fun storedNodeTypes(customerId: String, nodeIds: Collection<String>): Map<String, String> =
+        graphRepository.nodeTypes(nodeIds).filter { it[CUSTOMER_ID_KEY]?.s().let { owner -> owner == customerId || owner == SYSTEM_GRAPH_OWNER } }
+            .mapNotNull { node -> node[NODE_ID_KEY]?.s()?.let { id -> node[NODE_TYPE_KEY]?.s()?.let { id to it } } }.toMap()
 
     /** Marks a System agent as the template seeded from [file], which agent lists badge, and tells clients. */
     suspend fun markTemplate(graphId: String, file: String) {
@@ -694,8 +713,10 @@ class GraphService(
         mayEditSystemAgent: suspend () -> Boolean,
     ): AgentResponse {
         val currentGraph = graphRepository.getCustomerGraph(graphId)
-            ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
-        val owner = currentGraph["customerId"]?.s()
+        val owner = currentGraph?.get("customerId")?.s()
+        if (currentGraph == null || (owner != customerId && owner != SYSTEM_GRAPH_OWNER)) {
+            notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
+        }
 
         // System agents are read-only for customers; deriving an editable copy
         // happens only through the explicit [forkAgent] flow.
@@ -706,7 +727,6 @@ class GraphService(
             return applyAgentUpdate(currentGraph, SYSTEM_GRAPH_OWNER, graphId, req.copy(isDefault = null), isSystem = true, authorId = customerId)
         }
 
-        requireInput(owner == customerId, AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to graphId)
         return applyAgentUpdate(currentGraph, customerId, graphId, req, isSystem = false, authorId = customerId)
     }
 
@@ -868,7 +888,7 @@ class GraphService(
         }
 
         if (validate) {
-            val isOnlyGraph = isDefaultChanged && (isSystem || graphRepository.listCustomerGraphs(ownerId).size == 1)
+            val isOnlyGraph = isDefaultChanged && (isSystem || hasOneGraph(ownerId))
             GraphValidationService.validateAgentUpdate(
                 nodeIds          = nodeIds,
                 nodeTypeById     = typeById,
@@ -989,6 +1009,9 @@ class GraphService(
         layout = req.layout,
     )
 
+    private suspend fun hasOneGraph(ownerId: String): Boolean =
+        graphRepository.graphPages(ownerId, GRAPH_ID_KEY).transform { page -> page.forEach { emit(it) } }.take(2).count() == 1
+
     /** The agent a commit just wrote, as the API answers it. */
     private suspend fun committedAgent(ownerId: String, graphId: String, isSystem: Boolean): AgentResponse {
         val item = graphRepository.getCustomerGraph(graphId)
@@ -1085,36 +1108,24 @@ class GraphService(
     /**
      * The instruction a step names must exist, and a customer's agent may
      * name only an instruction its owner can read: their own, a System one,
-     * or one shared with them ([InstructionAccess]). One they can't read
-     * answers as not found, so a step can't probe for ids. A reference the
+     * or one shared with them ([ReadableInstructions]). One they can't read
+     * answers as one that doesn't exist, so a step can't probe for ids. A reference the
      * step already had ([kept]: unchanged by this edit, such as a forked
      * System agent's) and the System agents' own steps, which only admins
      * edit, need it to exist only.
      */
     private suspend fun requireInstructionReadable(ownerId: String, nodeId: String, instructionId: String, pinnedVersion: Int?, kept: Boolean) {
-        val version = pinnedVersion
-            ?: instructionRepository.getLatestInstructionVersion(instructionId)
+        val instruction =
+            if (kept || ownerId == SYSTEM_GRAPH_OWNER) instructionRepository.head(instructionId) else readable.head(ownerId, instructionId)
+        val version = pinnedVersion ?: instruction?.version
             ?: invalidInput(AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND, "nodeId" to nodeId, "instructionId" to instructionId)
-        val instruction = instructionRepository.getInstruction(instructionId, version)
         requireInput(
-            instruction != null,
+            instruction != null && instructionRepository.getInstruction(instructionId, version) != null,
             AgentMessage.AGENT_NODE_INSTRUCTION_VERSION_NOT_FOUND,
             "nodeId" to nodeId, "instructionId" to instructionId, "version" to version
         )
-        if (kept || ownerId == SYSTEM_GRAPH_OWNER) return
-        requireInput(
-            mayReference(ownerId, checkNotNull(instruction)),
-            AgentMessage.AGENT_NODE_INSTRUCTION_NOT_FOUND,
-            "nodeId" to nodeId, "instructionId" to instructionId
-        )
     }
 
-    /** Whether [ownerId]'s agent may name [instruction]: their own, a System one, or one [instructionAccess] says they can read. */
-    private suspend fun mayReference(ownerId: String, instruction: com.genflowly.models.Instruction): Boolean =
-        instruction.creator == ownerId || instruction.creator == SYSTEM_GRAPH_OWNER ||
-            instructionAccess?.canRead(ownerId, instruction) == true
-
-    /** Display name of the instruction referenced by a node config, or null. */
     /** The instruction a step's config names: its id, and its pinned version (null = the latest). */
     private data class InstructionRef(val id: String, val version: Int?)
 
@@ -1127,18 +1138,28 @@ class GraphService(
         null
     }
 
-    /** The names of the instructions [configs] name: each distinct instruction is read once, all of them together. */
-    private suspend fun instructionNames(configs: List<String>): Map<InstructionRef, String?> = coroutineScope {
-        configs.mapNotNull(::instructionRefOf).distinct().map { ref ->
-            async {
-                ref to try {
-                    val version = ref.version ?: instructionRepository.getLatestInstructionVersion(ref.id)
-                    version?.let { instructionRepository.getInstruction(ref.id, it)?.name }
-                } catch (e: Exception) {
-                    null
-                }
+    /**
+     * The names of the instructions that [configs], steps of [ownerId]'s agents, name, each read once and
+     * without its text; none for one [ownerId] may not read, such as one no longer shared with them. A
+     * name can be as long as a text, and every step that names the instruction shows it: [room] counts it,
+     * and the names it has no room for are left out.
+     */
+    private suspend fun instructionNames(ownerId: String, configs: List<String>, room: (Long) -> Boolean): Map<InstructionRef, String?> {
+        val steps = configs.mapNotNull(::instructionRefOf).groupingBy { it }.eachCount()
+        val names = HashMap<InstructionRef, String?>()
+        for (refs in steps.keys.chunked(PARALLEL_READS)) {
+            for ((ref, name) in refs.mapConcurrently(PARALLEL_READS) { it to nameOf(ownerId, it) }) {
+                if (name != null && !room(HeapWeight.ofText(name, parsed = false, copies = steps.getValue(ref)))) return names
+                names[ref] = name
             }
-        }.awaitAll().toMap()
+        }
+        return names
+    }
+
+    private suspend fun nameOf(ownerId: String, ref: InstructionRef): String? = try {
+        readable.name(ownerId, ref.id, ref.version)
+    } catch (e: SdkException) {
+        null
     }
 
     /** The customer's use of their agents, by graphId. Display only: a failed read shows none. */
@@ -1164,8 +1185,11 @@ class GraphService(
         names: Map<InstructionRef, String?>? = null,
     ): AgentResponse {
         val nodeIds = graphItem[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
-        val instructionNamesByRef = names
-            ?: instructionNames(nodeIds.mapNotNull { nodeById[it]?.get(NODE_CONFIG_KEY)?.s() })
+        val instructionNamesByRef = names ?: run {
+            var left = ONE_AGENT_NAMES_BYTES
+            val ownerId = graphItem["customerId"]?.s().orEmpty()
+            instructionNames(ownerId, nodeIds.mapNotNull { nodeById[it]?.get(NODE_CONFIG_KEY)?.s() }) { bytes -> left -= bytes; left >= 0 }
+        }
         val hydratedNodes = nodeIds.mapNotNull { nid ->
             nodeById[nid]?.let { nodeItem ->
                 val config = nodeItem[NODE_CONFIG_KEY]?.s() ?: "{}"

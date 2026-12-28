@@ -6,6 +6,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { authHeaders, newToken } from '../../src/engine/auth';
+import { ConnectorCallError } from '../../src/connectors/mcpRemote';
 import { ConnectorTarget, namespaceFor, operationOrigins, targetUrl, VendorGateway, VENDORS, vendorBases } from '../../src/engine/gateway';
 import { CodingPort, EngineHost, McpPort, vendorRoute } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
@@ -112,7 +113,7 @@ describe('the vendor gateway (UA-607)', () => {
     keys.set('llm:local/google', KEY);
     seen.length = 0;
     lines.length = 0;
-    connector = { base: new URL(`http://127.0.0.1:${port}/mcp`), origins: [`http://127.0.0.1:${port}`], headers: { 'x-mcp-auth': CONNECTOR_KEY }, credentials: { token: CONNECTOR_KEY } };
+    connector = { base: new URL(`http://127.0.0.1:${port}/mcp`), origins: [`http://127.0.0.1:${port}`], headers: { 'x-mcp-auth': CONNECTOR_KEY }, credentials: { token: CONNECTOR_KEY }, reach: async () => ['127.0.0.1'] };
   });
 
   afterAll(async () => {
@@ -276,8 +277,28 @@ describe('the vendor gateway (UA-607)', () => {
     expect(lines.join('\n')).not.toContain(CONNECTOR_KEY);
   });
 
+  it("a connector's call opens only to the addresses that were checked, and none is made when it may not be reached (UA-801)", async () => {
+    connector!.base = new URL(`http://localhost:${port}/mcp`);
+    connector!.origins = [connector!.base.origin];
+    const reached: string[] = [];
+    connector!.reach = async (origin) => {
+      reached.push(origin.origin);
+      return ['::1'];
+    };
+    // Nothing listens on ::1 there: with the name looked up again the call would have found 127.0.0.1.
+    expect(JSON.parse((await call('GET', '/vendor/connector:notion/x')).body.toString()).code).toBe('VENDOR_UNREACHABLE');
+    connector!.reach = async () => ['127.0.0.1'];
+    expect((await call('GET', '/vendor/connector:notion/x')).status).toBe(200);
+    expect(reached).toEqual([`http://localhost:${port}`]);
+    seen.length = 0;
+    connector!.reach = async () => { throw new ConnectorCallError('CONNECTOR_ADDRESS_NOT_ALLOWED', { address: 'https://nas.local' }); };
+    const refused = await call('GET', '/vendor/connector:notion/x');
+    expect([refused.status, JSON.parse(refused.body.toString()).code]).toEqual([403, 'CONNECTOR_ADDRESS_NOT_ALLOWED']);
+    expect(seen).toEqual([]);
+  });
+
   it("keeps a connector's auth header that names a credential, filled in, and drops one that names none", async () => {
-    connector = { base: new URL(`http://127.0.0.1:${port}/api`), origins: [`http://127.0.0.1:${port}`], headers: {}, credentials: { token: CONNECTOR_KEY } };
+    connector = { base: new URL(`http://127.0.0.1:${port}/api`), origins: [`http://127.0.0.1:${port}`], headers: {}, credentials: { token: CONNECTOR_KEY }, reach: async () => ['127.0.0.1'] };
     await call('GET', '/vendor/connector:notion/items', undefined, { authorization: 'Bearer {{credential.token}}', 'x-api-key': 'typed-by-the-sidecar', cookie: 'a=b' });
     expect(seen[0].headers.authorization).toBe(`Bearer ${CONNECTOR_KEY}`);
     expect(seen[0].headers['x-api-key']).toBeUndefined();

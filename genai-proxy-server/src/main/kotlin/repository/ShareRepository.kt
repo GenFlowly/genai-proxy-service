@@ -5,6 +5,8 @@ import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.models.ShareRole
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -18,6 +20,9 @@ data class ReceivedShare(val entityId: String, val sharedBy: String?)
 
 /** One share of an item: who it is shared with, as what, and who added it (null on rows from before that was recorded). */
 data class ShareRow(val sharedWith: String, val role: ShareRole, val sharedBy: String?)
+
+/** An item shared with someone: as what, by whom (null on rows from before that was recorded) and when. */
+data class SharedItem(val id: String, val role: ShareRole, val sharedBy: String?, val sharedAt: String)
 
 /**
  * Data access for the SharedInstructions (generic entity shares) and
@@ -71,21 +76,37 @@ class ShareRepository(
         }
     }
 
-    suspend fun getSharedEntityIdsForCustomer(customerId: String, prefix: String? = null): List<Pair<String, ShareRole>> = withContext(Dispatchers.IO) {
+    /**
+     * Every entity shared with [customerId] (PUBLIC is one here) whose id starts with [prefix], a page
+     * of them read at a time: a Query on the table key.
+     */
+    fun itemsSharedWith(customerId: String, prefix: String): Flow<SharedItem> = flow {
         val request = QueryRequest.builder()
             .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
-            .keyConditionExpression("${DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY} = :cid")
+            .keyConditionExpression("#c = :c AND begins_with(#id, :p)")
+            .projectionExpression("#id, #r, #b, #at")
+            .expressionAttributeNames(
+                mapOf(
+                    "#c" to DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY, "#id" to INSTRUCTION_ID_KEY, "#r" to DynamoDBConstants.ENTITY_ROLE_KEY,
+                    "#b" to DynamoDBConstants.SHARED_BY_CUSTOMER_ID_KEY, "#at" to "createdAt",
+                )
+            )
             .expressionAttributeValues(
-                mapOf(":cid" to AttributeValue.builder().s(customerId).build())
+                mapOf(":c" to AttributeValue.builder().s(customerId).build(), ":p" to AttributeValue.builder().s(prefix).build())
             )
             .build()
-
-        val response = dynamoDbClient.query(request)
-        response.items().mapNotNull { item ->
-            val id = item[INSTRUCTION_ID_KEY]?.s()
-            val role = ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
-            if (id != null) id to role else null
-        }.filter { prefix == null || it.first.startsWith(prefix) }
+        dynamoDbClient.queryPages(request).collect { page ->
+            page.items().forEach { item ->
+                emit(
+                    SharedItem(
+                        id = item[INSTRUCTION_ID_KEY]?.s() ?: return@forEach,
+                        role = ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s()),
+                        sharedBy = item[DynamoDBConstants.SHARED_BY_CUSTOMER_ID_KEY]?.s(),
+                        sharedAt = item["createdAt"]?.s().orEmpty(),
+                    )
+                )
+            }
+        }
     }
 
     /** Every entity share [customerId] has received, with who shared it. */
@@ -108,6 +129,21 @@ class ShareRepository(
         }.toList()
     }
 
+    /** [customerId]'s own share of an entity, or null; PUBLIC is a customer id here like any other. Read consistently: a share that ended is gone at once. */
+    suspend fun getEntityShare(entityId: String, customerId: String): ShareRole? = withContext(Dispatchers.IO) {
+        val item = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
+                .key(mapOf(
+                    DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    INSTRUCTION_ID_KEY to AttributeValue.builder().s(entityId).build()
+                ))
+                .consistentRead(true)
+                .build()
+        ).item()
+        if (item.isNullOrEmpty()) null else ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+    }
+
     /** Raw (sharedWithCustomerId, role) pairs for an entity, role defaulting to VIEW. */
     suspend fun getSharesForEntity(entityId: String): List<Pair<String, ShareRole>> = withContext(Dispatchers.IO) {
         val request = QueryRequest.builder()
@@ -119,7 +155,7 @@ class ShareRepository(
             )
             .build()
 
-        dynamoDbClient.query(request).items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val customerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null
             customerId to ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
         }
@@ -187,6 +223,7 @@ class ShareRepository(
         }
     }
 
+    /** Deletes every share of the conversation, read by a Query on the conversation GSI before the first delete. */
     suspend fun unshareAllConversationWithCustomer(
         conversationId: String
     ) = withContext(Dispatchers.IO) {
@@ -200,9 +237,7 @@ class ShareRepository(
                 )
                 .build()
 
-            val response = dynamoDbClient.query(request)
-
-            response.items().forEach { item ->
+            dynamoDbClient.queryAll(request).forEach { item ->
                 val sharedWithCustomerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s()
                 if (sharedWithCustomerId != null) {
                     unshareConversationWithCustomer(conversationId, sharedWithCustomerId)
@@ -228,8 +263,7 @@ class ShareRepository(
             )
             .build()
 
-        val response = dynamoDbClient.query(request)
-        response.items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val id = item[CONVERSATION_ID_KEY]?.s()
             if (id != null) id to conversationRoleOf(item) else null
         }
@@ -290,7 +324,7 @@ class ShareRepository(
             )
             .build()
 
-        dynamoDbClient.query(request).items().mapNotNull { item ->
+        dynamoDbClient.queryAll(request).mapNotNull { item ->
             val customerId = item[DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY]?.s() ?: return@mapNotNull null
             customerId to conversationRoleOf(item)
         }

@@ -400,6 +400,24 @@ class ConnectorsImportTest {
     }
 
     @Test
+    fun `a name longer than one can be is cut, never inside a character, and keeps the id the whole one gives`() = runTest {
+        val service = serviceReturning(discoverResponse)
+        coEvery { repository.getCustomerTool(any(), any()) } returns null
+        val long = "Home NAS " + "\u2800 ".repeat(9_000)
+
+        val result = service.connectMcp("cust-1", connectRequest(long, "https://mcp.deepwiki.com/mcp"))
+        assertEquals(long.take(ConnectorsService.MAX_LABEL_LENGTH).trim(), result.tool.label)
+        assertEquals("home_nas", result.tool.name)
+        assertTrue(result.tool.description.length < 200, result.tool.description)
+
+        assertEquals("\uD83D\uDE00".repeat(64), ConnectorsService.shortLabel(" " + "\uD83D\uDE00".repeat(65)))
+        assertEquals("a".repeat(64), ConnectorsService.shortLabel("a".repeat(64)))
+        // The id comes from the whole label, so a connector named before the limit is found again.
+        val words = "a ".repeat(20) + "b".repeat(80)
+        assertEquals(("a_".repeat(20) + "b".repeat(80)).take(64), service.connectMcp("cust-1", connectRequest(words, "https://mcp.deepwiki.com/mcp")).tool.name)
+    }
+
+    @Test
     fun `a connection saved without a name is named by its host`() = runTest {
         val service = serviceReturning(discoverResponse)
         coEvery { repository.getCustomerTool(any(), any()) } returns null

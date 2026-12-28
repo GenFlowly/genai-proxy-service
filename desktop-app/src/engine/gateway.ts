@@ -1,7 +1,11 @@
 import http from 'http';
 import https from 'https';
 import type net from 'net';
+import type { Readable } from 'stream';
+import { ADDRESS_DENIED, ConnectorCallError, MAX_ANSWER_BYTES } from '../connectors/mcpRemote';
+import { pinnedLookup, readAnswer } from '../connectors/pinned';
 import type { LogFields } from '../runner/log';
+import { deniedText } from '../runner/mcp-bridge/questions';
 import { type CredentialMap, STAGED_KEY_SUFFIX } from '../runner/secrets';
 import { GATEWAY_CODES } from './contract';
 
@@ -81,6 +85,8 @@ export interface ConnectorTarget {
   headers: Record<string, string>;
   /** Its credentials, for `{{credential.x}}` the sidecar leaves in a header or the query. */
   credentials: CredentialMap;
+  /** The checked addresses a call to one of its origins may use, looked up now; throws a ConnectorCallError when it may not be reached (UA-801). The person isn't asked for a `caller` that no longer waits. */
+  reach(origin: URL, caller?: AbortSignal): Promise<readonly string[]>;
 }
 
 export interface GatewayOptions {
@@ -94,6 +100,8 @@ export interface GatewayOptions {
   ca?: string | Buffer;
   /** http to 127.0.0.1 allowed (unpackaged tests); a release is https only. */
   allowLoopbackHttp?: boolean;
+  /** Tests only: where a connection to a connector's checked address really goes. */
+  dial?: (address: string) => string;
   timeoutMs?: number;
 }
 
@@ -127,7 +135,8 @@ const UPGRADE_TIMEOUT_MS = 30_000;
 const MAX_ERROR_BODY = 256 * 1024;
 
 class GatewayError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  /** `words`: the refusal for whoever called, where the code alone doesn't say what to do. */
+  constructor(readonly status: number, readonly code: string, readonly words?: string) {
     super(code);
   }
 }
@@ -164,6 +173,8 @@ interface Routed {
   headers: Record<string, string>;
   secrets: string[];
   namespace: KeyNamespace | 'connector';
+  /** A connector's: the only addresses the call may connect to. A vendor's host is ours to name. */
+  addresses?: readonly string[];
 }
 
 /**
@@ -202,15 +213,19 @@ export class VendorGateway {
   /** `/vendor/...` on the host socket. */
   async handle(req: http.IncomingMessage, res: http.ServerResponse, partition: string, vendor: string, rest: string, query: string): Promise<void> {
     const started = Date.now();
+    const left = new AbortController();
+    res.once('close', () => left.abort());
     let routed: Routed;
     try {
-      routed = await this.route(req, partition, vendor, rest, query);
+      routed = await this.route(req, partition, vendor, rest, query, left.signal);
     } catch (error) {
       this.refuse(res, vendor, req.method ?? '', error, started);
       req.resume();
       return;
     }
-    const { url, headers, secrets } = routed;
+    // Finding the key, or the person's answer to a question, can take longer than the sidecar waits: a call nobody waits for isn't made.
+    if (left.signal.aborted) return;
+    const { url, headers, secrets, addresses } = routed;
     let sent = 0;
     let received = 0;
     req.on('data', (chunk: Buffer) => { sent += chunk.length; });
@@ -218,21 +233,35 @@ export class VendorGateway {
     const upstream = transport.request(url, {
       method: req.method,
       headers,
-      ...(url.protocol === 'https:' && { agent: this.agent }),
+      // A connector's call has a connection of its own: a pooled one may lead to an address that was checked for another connector.
+      ...(addresses ? { agent: false, lookup: pinnedLookup(addresses, this.options.dial), ...(this.options.ca && { ca: this.options.ca }) } : url.protocol === 'https:' && { agent: this.agent }),
       timeout: this.options.timeoutMs ?? 10 * 60_000,
     }, (answer) => {
       const status = answer.statusCode ?? 502;
       const outHeaders = this.answerHeaders(answer.headers);
+      let body: Readable = answer;
+      if (addresses) {
+        // A connector's server is not one of ours to trust: its answer has a size limit, compressed or not.
+        try {
+          const read = readAnswer(answer, MAX_ANSWER_BYTES);
+          body = read.body;
+          if (read.decoded) for (const name of ['content-encoding', 'content-length']) delete outHeaders[name];
+        } catch (error) {
+          answer.destroy();
+          this.refuse(res, vendor, req.method ?? '', error, started);
+          return;
+        }
+      }
       const done = () => this.logCall(routed, req.method ?? '', status, started, sent, received);
       if (status >= 400) {
         const chunks: Buffer[] = [];
         let size = 0;
-        answer.on('data', (chunk: Buffer) => {
+        body.on('data', (chunk: Buffer) => {
           received += chunk.length;
           size += chunk.length;
           if (size <= MAX_ERROR_BODY) chunks.push(chunk);
         });
-        answer.on('end', () => {
+        body.on('end', () => {
           const text = size <= MAX_ERROR_BODY ? scrubbed(Buffer.concat(chunks).toString('utf8'), secrets) : JSON.stringify({ error: { message: 'The vendor\'s error was too long to pass on.' } });
           delete outHeaders['content-length'];
           delete outHeaders['content-encoding'];
@@ -240,15 +269,15 @@ export class VendorGateway {
           res.end(text);
           done();
         });
-        answer.on('error', () => res.destroy());
+        body.on('error', () => res.destroy());
         return;
       }
       res.writeHead(status, outHeaders);
       res.flushHeaders();
-      answer.on('data', (chunk: Buffer) => { received += chunk.length; });
-      answer.pipe(res);
-      answer.on('end', done);
-      answer.on('error', () => res.destroy());
+      body.on('data', (chunk: Buffer) => { received += chunk.length; });
+      body.pipe(res);
+      body.on('end', done);
+      body.on('error', () => res.destroy());
     });
     upstream.on('timeout', () => upstream.destroy(new Error('the vendor timed out')));
     upstream.on('error', (error: NodeJS.ErrnoException) => {
@@ -327,7 +356,7 @@ export class VendorGateway {
   }
 
   /** The call for `partition`, the one the sidecar's request names (X-Engine-Partition), never whoever the app is now. */
-  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string): Promise<Routed> {
+  private async route(req: http.IncomingMessage, partition: string, vendor: string, rest: string, query: string, caller?: AbortSignal): Promise<Routed> {
     const connectorCall = vendor.startsWith('connector:');
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(req.headers)) {
@@ -347,13 +376,17 @@ export class VendorGateway {
       if (origin && !connector.origins.includes(origin)) throw new GatewayError(403, GATEWAY_CODES.VENDOR_NOT_ALLOWED);
       const base = origin ? new URL(origin) : connector.base;
       this.checkScheme(base);
+      const addresses = await connector.reach(base, caller).catch((error: unknown) => {
+        if (!(error instanceof ConnectorCallError)) throw error;
+        throw new GatewayError(403, error.code, error.code === ADDRESS_DENIED ? deniedText(error.params.address, new Date(error.params.until)) : undefined);
+      });
       const url = targetUrl(base, rest, query ? `?${fillCredentials(query.replace(/^\?/, ''), connector.credentials)}` : '');
       for (const [name, value] of Object.entries(headers)) headers[name] = fillCredentials(value, connector.credentials);
       for (const [name, value] of Object.entries(connector.headers)) headers[name.toLowerCase()] = value;
       headers.host = url.host;
       const secrets = Object.values(connector.credentials).filter((v) => v.length >= 8);
       for (const secret of secrets) this.seen.add(secret);
-      return { vendor, url, headers, secrets, namespace: 'connector' };
+      return { vendor, url, headers, secrets, namespace: 'connector', addresses };
     }
     const spec = VENDORS[vendor];
     const base = this.bases[vendor];
@@ -401,7 +434,7 @@ export class VendorGateway {
       return;
     }
     res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: code, code }));
+    res.end(JSON.stringify({ error: code, code, ...(error instanceof GatewayError && error.words && { message: error.words }) }));
   }
 
   private logCall(routed: Routed, method: string, status: number, started: number, sent: number, received: number, code?: string): void {

@@ -24,10 +24,14 @@ import software.amazon.awssdk.services.dynamodb.model.Update
  * written; two writers taking the same number cancel each other (a failed
  * condition, or DynamoDB's TransactionConflict when both transactions are in
  * flight at once) and each one that lost tries the next after a jittered
- * wait, so writers that collided don't collide again in step. The pull reads [current] before the index, so a write
- * that lands after the read waits for the next pull. The sync index is
- * eventually consistent: a row the index hasn't caught up with when the
- * pull reads it, within the number it read, is the one case the pull misses.
+ * wait, so writers that collided don't collide again in step. The pull reads [current] before
+ * anything else and never moves past it, so what is written after that read comes with the next
+ * pull at the latest. Projects, parts, instructions, memory operations and messages are read
+ * consistently. Conversations and agents are found through an index, which DynamoDB updates a
+ * moment after the table. One the index still has at an older number is harmless when that number
+ * is new to the pull: the row and its messages come as they are by then. One it doesn't show after
+ * the pull's cursor at all is passed over: it comes when it is next written, a conversation then
+ * without the messages numbered up to the cursor. This is the one case the pull misses.
  */
 class BuildSyncSequenceRepository(
     private val dynamoDbClient: DynamoDbClient,

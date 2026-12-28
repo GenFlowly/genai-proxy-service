@@ -55,13 +55,14 @@ class InstructionListTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
         coEvery { repo.getInstructionUsages(any()) } answers { if (firstArg<String>() == owner) usage else emptyMap() }
     }
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { id -> parts.shares[id].orEmpty().toList() }
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
@@ -233,8 +234,9 @@ class InstructionListTest {
             assertEquals("bo", tone.creatorName)
             assertEquals("Be kind.", tone.text)
         }
-        coVerify(exactly = 1) { parts.repo.getLatestMany(match { it.toSet() == setOf("PRT-a", "PRT-b") }, any()) }
+        coVerify(exactly = 1) { parts.repo.heads(match { it.toSet() == setOf("PRT-a", "PRT-b") }) }
         coVerify(exactly = 0) { parts.repo.getLatest(any(), any()) }
+        coVerify(exactly = 0) { parts.repo.getLatestHead(any()) }
         coVerify(exactly = 1) { parts.shareRepo.getSharesForEntity("PRT-a") }
         coVerify(exactly = 1) { parts.shareRepo.getSharesForEntity("PRT-b") }
         coVerify(exactly = 1) { profiles.getCustomerProfileByCustomerId(sharee) }

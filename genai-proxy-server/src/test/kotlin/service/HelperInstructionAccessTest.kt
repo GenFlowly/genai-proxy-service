@@ -17,7 +17,7 @@ import kotlin.test.assertFailsWith
 class HelperInstructionAccessTest {
 
     private val shared = mutableSetOf<String>()
-    private val f = AgentSpecFixture(instructionAccess = InstructionAccess { _, instruction -> instruction.id in shared })
+    private val f = AgentSpecFixture(instructionAccess = InstructionAccess { _, instructionId, _ -> instructionId in shared })
     private val helpers get() = f.helperService
 
     init {

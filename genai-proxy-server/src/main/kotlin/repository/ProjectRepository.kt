@@ -13,6 +13,8 @@ import com.genflowly.models.api.Project
 import com.genflowly.models.generateProjectId
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -67,25 +69,17 @@ class ProjectRepository(
         Project(projectId = projectId, name = name, createdAt = now, updatedAt = now, space = space)
     }
 
+    /** Every project of the customer: a Query on the table key (PK customerId). */
     suspend fun getProjects(customerId: String): List<Project> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<Map<String, AttributeValue>>()
-        var exclusiveStartKey: Map<String, AttributeValue>? = null
-        do {
-            val builder = QueryRequest.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
-                .keyConditionExpression("$CUSTOMER_ID_KEY = :cid")
-                .expressionAttributeValues(
-                    mapOf(":cid" to AttributeValue.builder().s(customerId).build())
-                )
-            if (!exclusiveStartKey.isNullOrEmpty()) {
-                builder.exclusiveStartKey(exclusiveStartKey)
-            }
-            val response = dynamoDbClient.query(builder.build())
-            items.addAll(response.items())
-            exclusiveStartKey = if (response.hasLastEvaluatedKey()) response.lastEvaluatedKey() else null
-        } while (!exclusiveStartKey.isNullOrEmpty())
+        val request = QueryRequest.builder()
+            .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+            .keyConditionExpression("$CUSTOMER_ID_KEY = :cid")
+            .expressionAttributeValues(
+                mapOf(":cid" to AttributeValue.builder().s(customerId).build())
+            )
+            .build()
 
-        items.mapNotNull { itemToProject(it) }
+        dynamoDbClient.queryAll(request).mapNotNull { itemToProject(it) }
     }
 
     /**
@@ -289,18 +283,20 @@ class ProjectRepository(
             )
         } != null
 
-    /** Every project row of the customer in [space], tombstones included, as stored. */
-    suspend fun listProjectRows(customerId: String, space: Space = Space.BUILD): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
-        dynamoDbClient.queryPaginator(
-            QueryRequest.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
-                .keyConditionExpression("#cid = :cid")
-                .filterExpression(if (space == Space.BUILD) "#sp = :build" else "attribute_not_exists(#sp) OR #sp <> :build")
-                .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#sp" to SPACE_KEY))
-                .expressionAttributeValues(mapOf(":cid" to s(customerId), ":build" to s(Space.BUILD.wire)))
-                .consistentRead(true)
-                .build()
-        ).items().toList()
+    /**
+     * Every project row of the customer in [space], tombstones included, as stored: in id order after
+     * [after] (null: from the first), a Query page (at most 1 MB) at a time.
+     */
+    fun projectRows(customerId: String, space: Space, after: String? = null): Flow<Map<String, AttributeValue>> {
+        val request = QueryRequest.builder()
+            .tableName(DynamoDBConstants.CUSTOMER_PROJECTS_TABLE)
+            .keyConditionExpression("#cid = :cid")
+            .filterExpression(if (space == Space.BUILD) "#sp = :build" else "attribute_not_exists(#sp) OR #sp <> :build")
+            .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY, "#sp" to SPACE_KEY))
+            .expressionAttributeValues(mapOf(":cid" to s(customerId), ":build" to s(Space.BUILD.wire)))
+            .consistentRead(true)
+        after?.let { request.exclusiveStartKey(mapOf(CUSTOMER_ID_KEY to s(customerId), PROJECT_ID_KEY to s(it))) }
+        return dynamoDbClient.queryPages(request.build()).transform { page -> page.items().forEach { emit(it) } }
     }
 
     private fun Update.asItem(): TransactWriteItem = TransactWriteItem.builder().update(this).build()

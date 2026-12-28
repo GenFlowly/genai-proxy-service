@@ -66,4 +66,17 @@ class ShareRepositoryContractTest {
         assertEquals(listOf(ShareRow("CU-B", ShareRole.EDIT, "CU-A")), shares.getShareRowsForEntity("INS-1"))
         assertEquals(emptyList(), shares.getShareRowsForEntity("INS-2"))
     }
+
+    @Test
+    fun `an entity share is only found for whom it was shared with, and gone once it ends`() = runTest {
+        shares.shareEntityWithCustomer("INS-1", "CU-B", "CU-A", ShareRole.EDIT)
+        shares.shareEntityWithCustomer("INS-1", "PUBLIC", "CU-A", ShareRole.VIEW)
+
+        assertEquals(ShareRole.EDIT, shares.getEntityShare("INS-1", "CU-B"))
+        assertEquals(ShareRole.VIEW, shares.getEntityShare("INS-1", "PUBLIC"))
+        assertNull(shares.getEntityShare("INS-1", "CU-D"))
+        assertNull(shares.getEntityShare("INS-2", "CU-B"))
+        shares.unshareEntityWithCustomer("INS-1", "CU-B")
+        assertNull(shares.getEntityShare("INS-1", "CU-B"))
+    }
 }

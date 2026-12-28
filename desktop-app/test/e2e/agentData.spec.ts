@@ -4,7 +4,7 @@ import path from 'path';
 import { FakeHome, layClaudeCodeHome } from '../agent-data/fakeHomes';
 import { FakeServer } from '../fake-server/fakeServer';
 import { NOT_CONFIRMED } from '../../src/main/bridge';
-import { closeApp, launchApp, LaunchedApp, LIVE, screenshotOnFailure, windowTitled } from './app';
+import { closeApp, launchApp, LaunchedApp, LIVE, refuse, screenshotOnFailure, windowTitled } from './app';
 
 /** A call of the Settings bridge, made by the page as our web app makes it. */
 function bridge(page: Page, call: string, ...args: unknown[]): Promise<unknown> {
@@ -79,7 +79,7 @@ test.describe('the agent data folder, CI mode', () => {
     const confirm = await windowTitled(launched.app, "Move Claude Code's originals to the Trash?");
     await expect(confirm.getByTestId('confirm-details')).toContainText(plan.goes[0].path);
     if (process.env.E2E_SHOT_DIR) await confirm.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, 'ua719-1-remove-originals-confirm.png') });
-    await confirm.getByRole('link', { name: 'Cancel' }).click();
+    await refuse(confirm, 'Cancel');
     await expect(removing).rejects.toThrow(NOT_CONFIRMED);
     for (const file of plan.goes) expect(fs.existsSync(file.path)).toBe(true);
 

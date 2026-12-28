@@ -25,20 +25,14 @@ class HelperRepository(
 ) {
 
     suspend fun listHelpers(ownerId: String): List<Helper> = withContext(Dispatchers.IO) {
-        val items = mutableListOf<Map<String, AttributeValue>>()
-        var startKey: Map<String, AttributeValue>? = null
-        do {
-            val builder = QueryRequest.builder()
+        dynamoDbClient.queryAll(
+            QueryRequest.builder()
                 .tableName(CUSTOMER_HELPERS_TABLE)
                 .keyConditionExpression("#c = :c")
                 .expressionAttributeNames(mapOf("#c" to CUSTOMER_ID_KEY))
                 .expressionAttributeValues(mapOf(":c" to s(ownerId)))
-            if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
-            val response = dynamoDbClient.query(builder.build())
-            items.addAll(response.items())
-            startKey = if (response.hasLastEvaluatedKey()) response.lastEvaluatedKey() else null
-        } while (!startKey.isNullOrEmpty())
-        items.mapNotNull { itemToHelper(it) }
+                .build()
+        ).mapNotNull { itemToHelper(it) }
     }
 
     suspend fun getHelper(ownerId: String, helperId: String): Helper? = withContext(Dispatchers.IO) {

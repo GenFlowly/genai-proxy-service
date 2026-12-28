@@ -61,7 +61,7 @@ class VersioningServiceTest {
                 this@VersioningServiceTest.published += snapshot.jsonObject.getValue("text").let { (it as JsonPrimitive).content }
             })
 
-        override suspend fun render(customerId: String, snapshot: JsonElement) =
+        override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String) =
             (snapshot.jsonObject.getValue("text") as JsonPrimitive).content
 
         override suspend fun publishedForSystem(id: String): Published? =

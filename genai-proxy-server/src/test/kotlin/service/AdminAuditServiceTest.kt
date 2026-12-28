@@ -63,7 +63,7 @@ class AdminAuditServiceTest {
     }
 
     @Test
-    fun `a write that fails or can't start is swallowed`() = runBlocking {
+    fun `a write that fails or can't start is swallowed`() = runBlocking<Unit> {
         val repo = mockk<AdminAuditLogRepository>()
         coEvery { repo.put(any(), any()) } throws IllegalStateException("ddb down")
         val entry = AdminAuditEntry("CU-1", "t", "r", "/x", "POST", status = 200, outcome = "ok")

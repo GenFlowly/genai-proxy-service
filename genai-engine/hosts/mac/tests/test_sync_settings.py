@@ -298,6 +298,17 @@ class Pull(SettingsTest):
         self.assertEqual(h.sink.keys, [{"account": P, "removedKeys": ["LINEAR", "WEB_SEARCH"], "removedServers": [{"id": SERVER_ID, "secretNames": ["TOKEN"]}]}])
         self.assertTrue(any("sync settings pulled written=1 removed=4" in line for line in logs.output))
 
+    async def test_a_pulled_name_longer_than_one_can_be_is_cut_as_it_is_kept(self):
+        from hosts.mac.sync import settings
+
+        h = SettingsHarness(self)
+        long = "Home NAS " + "\u2800 " * 9000
+        settings._apply_connector(h.storage, h.state, P, {"id": "nas", "kind": "mcp", "label": long, "ref": "https://nas.example/mcp", "tools": [{"name": "a"}], "updatedAt": "2026-12-20T00:00:00Z"})
+        settings._apply_server(h.storage, h.state, P, {"id": SERVER_ID, "name": long, "command": "npx", "updatedAt": "2026-12-20T00:00:00Z"})
+        row = h.storage.get_item(P, "CustomerTools", {"toolId": "nas"})
+        self.assertEqual((row["label"], len(row["description"]) < 200), (long[:64].strip(), True))
+        self.assertEqual(h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["name"], long[:64].strip())
+
     async def test_lets_the_later_change_win_either_way_and_a_removal_made_here_over_an_earlier_change_there(self):
         from items import connectors
 

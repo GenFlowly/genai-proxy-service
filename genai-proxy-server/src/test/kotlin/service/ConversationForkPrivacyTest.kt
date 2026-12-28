@@ -73,9 +73,9 @@ class ConversationForkPrivacyTest {
     fun setUp() {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns ConversationAttributes(title = "Diabetes plan")
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns listOf(
+        conversationRepo.stores(conv, listOf(
             prompt("u1", owner, 1, null), reply("a1", owner, 2, "u1"), prompt("u2", reader, 3, "a1"), reply("a2", reader, 4, "u2"),
-        )
+        ))
         coEvery { conversationRepo.createForkedConversation(any(), any(), any(), any()) } returns "2026-12-25T00:00:00Z"
         coEvery { conversationRepo.createMessage(capture(copies), any()) } just Runs
         coEvery { conversationService.getConversationRole(conv, reader) } returns ShareRole.VIEW

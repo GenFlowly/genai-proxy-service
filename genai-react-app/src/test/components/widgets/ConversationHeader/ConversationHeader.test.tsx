@@ -171,6 +171,18 @@ describe('ConversationHeader', () => {
         expect(screen.queryByTestId('conversation-share-button')).not.toBeInTheDocument()
     })
 
+    test('a conversation that did not open is not called untitled, and offers nothing to do with it', () => {
+        mockUseConversation.mockReturnValue({
+            conversationId: '123', conversationTitle: null, conversationRole: 'VIEW', openFailure: { message: 'Too long', canRetry: false },
+        })
+
+        render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
+
+        expect(screen.getByTestId('sub-bar-title')).toHaveTextContent("Couldn't open this chat")
+        expect(screen.queryByTestId('conversation-share-button')).not.toBeInTheDocument()
+        expect(mockModeration).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+    })
+
     test('opens share modal and saves successfully', async () => {
         mockUseConversation.mockReturnValue({
             conversationId: '123',

@@ -47,6 +47,7 @@ class InstructionVersionsTest {
     private val owner = "CU1"
     private val editor = "CU2"
     private val viewer = "CU3"
+    private val stranger = "CU4"
     private val ins = "INS-1"
 
     /** Instructions rows by (id, version). */
@@ -72,11 +73,12 @@ class InstructionVersionsTest {
         }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listInstructionVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
     }
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { listOf(editor to ShareRole.EDIT, viewer to ShareRole.VIEW) }
         coEvery { it.getUsersWithSharedEntity(any()) } returns listOf(
             CustomerProfile(customerId = editor, sub = "", client = "", role = ShareRole.EDIT),
             CustomerProfile(customerId = viewer, sub = "", client = "", role = ShareRole.VIEW),
@@ -200,6 +202,39 @@ class InstructionVersionsTest {
         val forked = store.versions.single { it.first == "INSTRUCTION#${copy.id}" }.second
         assertEquals("FORKED" to mapOf("forkedFrom" to ins, "forkedFromVersion" to "1"), forked.reason to forked.details)
         assertEquals(viewer, rows.getValue(copy.id to 1).creator)
+    }
+
+    @Test
+    fun `a stranger saving over an instruction's id gets what saving over no instruction gives`() = runTest {
+        rows[ins to 1] = Instruction(ins, owner, "Their plan", "one", version = 1, icon = "lock", color = "red", tags = listOf("hiv"), category = "Health")
+        suspend fun savedOver(id: String): Instruction {
+            val made = service.createInstructionWithGeneratedPersona(stranger, null, "Be brief.", id)
+            val row = store.versions.single { it.first == "INSTRUCTION#${made.id}" }.second
+            assertEquals("CREATED" to emptyMap(), row.reason to row.details, id)
+            assertTrue(made.id != id, made.id)
+            return rows.getValue(made.id to 1)
+        }
+
+        val overTheirs = savedOver(ins)
+
+        assertEquals(listOf("Be brief.", null, null, null, null), overTheirs.run { listOf(name, icon, color, tags, category) })
+        assertEquals(savedOver("INS-nowhere").copy(id = ""), overTheirs.copy(id = ""))
+        assertEquals("Their plan", service.createInstructionWithGeneratedPersona(viewer, null, "Mine now.", ins).name)
+    }
+
+    @Test
+    fun `whom an instruction is shared with and deleting it answer a stranger as if it didn't exist`() = runTest {
+        seed("one")
+        for (id in listOf(ins, "INS-nowhere")) {
+            assertEquals(emptyList(), service.getSharedUsersForInstruction(stranger, id), id)
+            service.deleteInstruction(stranger, id)
+        }
+        coVerify(exactly = 0) { instructionRepo.deleteInstruction(any()) }
+        coVerify(exactly = 0) { purge.scrubReportsOn(any()) }
+        assertEquals(1, rows.size)
+
+        assertEquals(listOf(editor, viewer), service.getSharedUsersForInstruction(owner, ins).map { it.customerId })
+        assertFailsWith<InstructionForbiddenException> { service.getSharedUsersForInstruction(viewer, ins) }
     }
 
     @Test

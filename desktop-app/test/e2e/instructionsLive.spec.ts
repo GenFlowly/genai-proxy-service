@@ -6,7 +6,7 @@ import path from 'path';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
-import { closeApp, launchApp, LaunchedApp, screenshot, screenshotOnFailure, windowPresence, windowTitled } from './app';
+import { closeApp, launchApp, LaunchedApp, pressRun, screenshot, screenshotOnFailure, windowPresence, windowTitled } from './app';
 import { contractProblems, facadeCalls, hasWebBuild, identityOf, launchLog, pageReady, recordFrames, rows, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
@@ -146,7 +146,7 @@ routes:
       const dialog = await windowTitled(app(), agent.dialog, 60_000);
       const choice = dialog.locator('input[name=level][value=read]');
       if (await choice.count()) await choice.check();
-      await dialog.getByRole('button', { name: 'Run' }).click();
+      await pressRun(dialog);
       const all = await turnFrames(page(), RUN_MS);
       expect(contractProblems(all)).toEqual([]);
       expect(all.at(-1)).toMatchObject({ t: 'done', status: 'ok' });

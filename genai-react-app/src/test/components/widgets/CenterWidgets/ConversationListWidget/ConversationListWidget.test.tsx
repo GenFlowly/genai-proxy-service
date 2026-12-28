@@ -280,6 +280,36 @@ describe('ConversationListWidget', () => {
         })
     })
 
+    describe('a conversation that did not open', () => {
+        const refused = (openFailure: unknown, loadConversation = jest.fn()) => {
+            mockConversation.mockReturnValue({
+                conversationId: 'c-9', conversationBlockList: [], conversationRole: 'VIEW', openFailure, loadConversation,
+            })
+            renderWidget('/chat')
+        }
+
+        test("too long: the server's message alone, with no composer and nothing to press", () => {
+            refused({ message: 'This chat is too long to open here.', canRetry: false })
+
+            expect(screen.getByTestId('conversation-not-opened')).toHaveTextContent(/^This chat is too long to open here\.$/)
+            expect(screen.queryByRole('button')).not.toBeInTheDocument()
+            expect(screen.queryByTestId('widget')).not.toBeInTheDocument()
+        })
+
+        test('the server is busy: Try again opens the same chat, once a press', async () => {
+            let done = () => {}
+            const load = jest.fn(() => new Promise<void>(resolve => { done = resolve }))
+            refused({ message: 'The server is busy.', canRetry: true }, load)
+
+            fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+            expect(load).toHaveBeenCalledWith('c-9')
+            expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled()
+
+            await act(async () => { done() })
+            expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+        })
+    })
+
     describe('a build conversation outside the Mac app', () => {
         // The server message's text comes with its code (CONVERSATION_OPENS_IN_MAC_APP);
         // added here only while this tree doesn't carry it yet

@@ -81,12 +81,13 @@ class BuildSyncItemsTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
     }
     private val resolver = mockk<SharedUsersResolver>().also {
+        it.answersRoles { id -> parts.shares[id].orEmpty().toList() }
         coEvery { it.getUsersWithSharedEntity(any()) } answers {
             parts.shares[firstArg()].orEmpty().map { (id, role) -> CustomerProfile(customerId = id, sub = "", client = "", role = role) }
         }
@@ -109,9 +110,7 @@ class BuildSyncItemsTest {
         store.repo, parts = partService, followers = followers.repo, healer = RenderHealer { cascade.heal(it) }, syncChanges = feed,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(partService, cascade = { cascade })))
-    private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-    }
+    private val f = AgentSpecFixture()
     private val sync = BuildSyncService(
         conversations, projects, mockk(relaxed = true), mockk(relaxed = true), f.graphRepo, f.graphService, f.specService, sequence, audit,
         parts = partService, instructions = instructions, versioning = versioning, syncChanges = feed,
@@ -280,6 +279,50 @@ class BuildSyncItemsTest {
     }
 
     @Test
+    fun `a part the caller can't see is refused as one the server doesn't have, the instruction's owner seeing it or not`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        val noPart = "PRT-44444444-4444-4444-8444-444444444444"
+        val shared = "INS-33333333-3333-4333-8333-333333333333"
+        parts.seed(theirPart, other, "Private", "Bo's private text.")
+        rows[shared to 1] = Instruction(shared, other, "Shared", "Hello.", version = 1, createdAt = at(0))
+        parts.share(shared, cid, ShareRole.EDIT)
+        fun pushed(id: String, partId: String) = push(
+            "instructions" to listOf(instruction(id, """[{"type":"part","partId":"$partId","version":7}]""", at(10))),
+        )
+
+        for (id in listOf(shared, macInstruction)) {
+            val refused = listOf(theirPart, noPart).map { partId ->
+                val result = pushed(id, partId)
+                assertEquals(emptyList(), result.clamped)
+                result.rejected.map { Triple(it.table, it.code, it.params - "partId") }
+            }
+            assertEquals(listOf(Triple("instructions", SyncMessage.SYNC_UNKNOWN_PART, mapOf("id" to id))), refused[0])
+            assertEquals(refused[1], refused[0])
+        }
+        assertEquals(listOf(shared to 1), rows.keys.toList())
+        assertEquals("Hello.", latest(shared).instructions)
+    }
+
+    @Test
+    fun `an instruction keeps a part its author can no longer see while the box stays as it is`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        parts.seed(theirPart, other, "Style", "Be kind.")
+        parts.share(theirPart, cid, ShareRole.VIEW)
+        val mine = push("instructions" to listOf(instruction(macInstruction, """[{"type":"part","partId":"$theirPart","version":1}]""", at(10))))
+            .instructionIds.getValue(macInstruction)
+        parts.shares.remove(theirPart)
+        val later = Instant.now().plusSeconds(60).toString()
+
+        val kept = push("instructions" to listOf(instruction(mine, """[{"type":"text","text":"New line."},{"type":"part","partId":"$theirPart","version":1}]""", later)))
+        assertEquals(emptyList(), kept.rejected)
+        assertEquals("New line.\n\nBe kind.", latest(mine).instructions)
+
+        val moved = push("instructions" to listOf(instruction(mine, """[{"type":"part","partId":"$theirPart","version":null}]""", Instant.now().plusSeconds(120).toString())))
+        assertEquals(listOf(SyncMessage.SYNC_UNKNOWN_PART), moved.rejected.map { it.code })
+        assertEquals("New line.\n\nBe kind.", latest(mine).instructions)
+    }
+
+    @Test
     fun `the pull answers what the account keeps with roles, the parts its instructions place, and after a cursor only what changed`() = runBlocking {
         parts.seed("PRT-33333333-3333-4333-8333-333333333333", other, "Shared", "Shared text.")
         parts.share("PRT-33333333-3333-4333-8333-333333333333", cid, ShareRole.EDIT)
@@ -326,7 +369,7 @@ class BuildSyncItemsTest {
         )
         val instructionId = first.instructionIds.getValue(macInstruction)
 
-        val stored = runBlocking { conversations.getMessagesForConversation(macConversation) }.single()
+        val stored = runBlocking { conversations.storedMessages(macConversation) }.single()
         assertEquals(instructionId to "1", stored.instructionId to stored.instructionVersion)
         coVerify { instructionRepo.markInstructionUsageSeenIfNew(cid, macConversation, instructionId) }
         assertEquals(instructionId, runBlocking { audit.getLocalJob(cid, "job_sync_1") }!!.fields["instructionId"]?.s())
@@ -342,8 +385,8 @@ class BuildSyncItemsTest {
         assertEquals(emptyList(), deleted.rejected)
         assertNull(parts.latestOf(partId))
         assertTrue(rows.isEmpty())
-        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isNotEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isNotEmpty())
         EntityVersionRepository(ddb, logger).deleteAllOf(cid)
-        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isEmpty())
     }
 }

@@ -81,6 +81,15 @@ lists them. When one is annotated, change its row to `@PublicRoute` in the same 
   `ConversationRepository.getConversationRow(customerId, conversationId)`). A lookup by
   another key (`getConversationById`) is followed by the access check in the service before any
   side effect.
+- An instruction read by an id that a request or a stored item names goes through
+  `ReadableInstructions`: one the customer can't read is answered as one that doesn't exist, after
+  the same reads. Give the two one answer in every other lookup by id as well.
+- Messages are read whole only inside `ConversationReads.leased`, and answered with `respondHeld`
+  (`development.md`, "Conversation limits"): one conversation can be larger than the heap.
+  A stored log goes through `StoredJson`, never parsed whole, and a read is charged to its caller.
+- A list of items with texts (instructions, parts, agents) reads heads first, counts what it keeps
+  with `ConversationReads.gather` and answers with `respondLeased` (`development.md`, "Item lists").
+  A cache of texts is a `TextCache`, capped by bytes.
 - Every new route, repository method or share path gets a negative test: another customer gets
   403/404. Copy `src/test/kotlin/activity/GenerationWriteAccessRoutesTest.kt` (routes) or
   `src/test/kotlin/contract/*ContractTest.kt` (DynamoDB Local).

@@ -159,6 +159,18 @@ class ConnectorsTest(_Store):
         self.assertEqual(self.mcp(label="x", url="https://notes.example/mcp", name="team_notes")["connector"]["id"], "team_notes")
         self.assertEqual(self.mcp(label="", url="https://www.docs.example/mcp")["connector"]["label"], "docs.example")
 
+    def test_a_long_label_is_cut_and_the_connector_keeps_the_id_the_whole_one_gives(self):
+        long = "Home NAS " + "x" * 300
+        made = self.mcp(label=long)["connector"]
+        self.assertEqual(made["label"], long[:64])
+        self.assertEqual(made["id"], connectors.connector_name_from(long, ""))
+        self.assertNotIn("x" * 100, self.store.get_item(ME, connectors.TABLE, {"toolId": made["id"]})["description"])
+        self.assertEqual(self.mcp(label=" 日" * 100, url="https://other.example/mcp")["connector"]["label"], ("日" + " 日" * 99)[:64].strip())
+        # A row from before the limit is listed as it is.
+        row = self.store.get_item(ME, connectors.TABLE, {"toolId": made["id"]})
+        self.store.put_item(ME, connectors.TABLE, {**row, "label": long})
+        self.assertIn(long, [c["label"] for c in connectors.listing(self.store, ME, DEVICE)["connectors"]])
+
     def test_another_server_deriving_the_same_name_gets_a_suffix_and_reconnecting_reuses_the_row(self):
         self.mcp(label="Linear", url="https://a.example/sse")
         self.assertEqual(self.mcp(label="Linear", url="https://b.example/sse")["connector"]["id"], "linear_2")

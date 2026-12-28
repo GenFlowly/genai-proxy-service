@@ -9,6 +9,7 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.utils.MemoryRedaction
+import com.genflowly.utils.SharedMessageView
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -81,7 +82,7 @@ class ConversationMemoryRedactionTest {
     private fun stubConversation(messages: List<Message>) {
         coEvery { conversationRepo.getConversationById(conv) } returns
             Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns messages
+        conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(any()) } returns null
@@ -91,7 +92,7 @@ class ConversationMemoryRedactionTest {
         service.getConversationHistory(conv, viewer).promptAndResponseList[0].responses!![0]
 
     private fun events(resp: com.genflowly.models.GenerateTextResponse): List<JsonObject> =
-        resp.activity!!.jsonArray.map { it.jsonObject }
+        resp.activity.asRead()!!.jsonArray.map { it.jsonObject }
 
     private fun JsonObject.str(key: String) = this[key]?.jsonPrimitive?.content
 
@@ -170,6 +171,34 @@ class ConversationMemoryRedactionTest {
 
         assertCountsOnly(fetchResponseAs(owner))
         assertAuthorView(fetchResponseAs("cust-editor"))
+    }
+
+    @Test
+    fun `the job a coding step ran is named to its author alone, however the step ended`() = runTest {
+        val failed = """{"error":"It ran past its limit","code":"CODING_AGENT_TIME_LIMIT","params":{"minutes":"5","job":"job_1"}}"""
+        val log = """
+            [{"v":2,"at":1,"type":"step.end","id":"c1:1","kind":"coding","node":"c1","name":"Code","job":"job_1","agent":"CODEX","response":"done"},
+             {"v":2,"at":2,"type":"step.end","id":"c1:2","kind":"coding","node":"c1","name":"Code","error":"It ran past its limit",
+              "error_code":"CODING_AGENT_TIME_LIMIT","error_params":{"minutes":"5","job":"job_1"}}]
+        """.trimIndent()
+        val reply = assistantMsg("a1", 2, prev = "u1").copy(activityJson = log, errorJson = failed)
+        stubConversation(listOf(userMsg("u1", 1), reply))
+        coEvery { shareRepo.getConversationShare(conv, "cust-viewer") } returns ShareRole.VIEW
+
+        val own = fetchResponseAs(owner)
+        assertEquals("job_1", events(own)[0].str("job"))
+        assertEquals("job_1", events(own)[1].getValue("error_params").jsonObject.str("job"))
+        assertEquals("job_1", own.error.asRead()!!.jsonObject.getValue("params").jsonObject.str("job"))
+
+        val viewed = fetchResponseAs("cust-viewer")
+        val copy = SharedMessageView.forkCopy(reply)
+        for (shown in listOf(viewed.activity.asRead(), viewed.error.asRead(), copy.activityJson, copy.errorJson)) {
+            assertNotNull(shown)
+            assertFalse("job" in shown.toString(), shown.toString())
+        }
+        assertEquals("done", events(viewed)[0].str("response"))
+        assertEquals("""{"minutes":"5"}""", events(viewed)[1].getValue("error_params").toString())
+        assertEquals("""{"minutes":"5"}""", viewed.error.asRead()!!.jsonObject.getValue("params").toString())
     }
 
     @Test
