@@ -27,6 +27,24 @@ _RATE_FIELDS = {
 }
 
 
+# What DynamoDB takes as one item, less what a prompt's row gets when it is saved and later: its times and number,
+# a snapshot's mark, the message it was forked from.
+_LARGEST_PROMPT_BYTES = 400 * 1024 - 4 * 1024
+
+
+def _stored_bytes(value) -> int:
+    """What DynamoDB counts [value] as, never less: names and strings in UTF-8."""
+    if isinstance(value, str):
+        return len(value.encode("utf-8", "surrogatepass"))
+    if isinstance(value, bool) or value is None:
+        return 1
+    if isinstance(value, dict):
+        return 3 + sum(1 + _stored_bytes(k) + _stored_bytes(v) for k, v in value.items())
+    if isinstance(value, (list, tuple, set)):
+        return 3 + sum(1 + _stored_bytes(v) for v in value)
+    return 21
+
+
 def _dynamo(value):
     """Floats as Decimal, as boto3's resource layer needs them."""
     if isinstance(value, bool):
@@ -103,6 +121,9 @@ class DynamoTurnStore:
             if not last:
                 return items
             kwargs["ExclusiveStartKey"] = last
+
+    def has_room_for(self, item):
+        return _stored_bytes(item) <= _LARGEST_PROMPT_BYTES
 
     def put_message(self, account_id, item):
         stamp = now_iso()

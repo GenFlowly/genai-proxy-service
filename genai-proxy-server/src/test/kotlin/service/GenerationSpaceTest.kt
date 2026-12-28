@@ -14,6 +14,7 @@ import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.GraphRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -65,6 +66,7 @@ class GenerationSpaceTest {
         coEvery { memoryService.getMemorySettings(cust) } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
         coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
+        every { conversationService.requireStorable(any(), any()) } returns Unit
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any(), any()) } answers {
             asked += arg<Space>(5)
             throw Stop()

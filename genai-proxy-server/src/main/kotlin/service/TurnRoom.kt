@@ -13,8 +13,6 @@ private const val COMPARED_BYTES = 8L * 1024 * 1024
 private const val SMALLEST_ROW_BYTES = 512
 /** How much of a conversation is read through for it, replies and all, on every page and outline. */
 private const val COMPARED_READ_BYTES = 16L * 1024 * 1024
-/** The most a message takes in the table. */
-private const val LARGEST_ROW_BYTES = 400L * 1024
 
 /** How long a prompt is, and what tells its text from others. */
 private class Print(text: String) {

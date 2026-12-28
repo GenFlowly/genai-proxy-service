@@ -281,7 +281,7 @@ export async function generateTextStream(
             reason = (reason || '').trim();
             const coded = typeof code === 'string' ? code : undefined;
             // Written for the person who sent it, so it needs no status code.
-            const asWritten = code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || paygoRefusal || isHostRefusal({ code: coded });
+            const asWritten = code === 'CONTENT_BLOCKED' || code === 'MESSAGE_CONTENT_BLOCKED' || code === 'GENERATION_MESSAGE_TOO_LONG' || paygoRefusal || isHostRefusal({ code: coded });
             if (asWritten && reason) throw new ServerMessageError(reason, response.status, coded, params);
             throw new ServerMessageError(
                 reason

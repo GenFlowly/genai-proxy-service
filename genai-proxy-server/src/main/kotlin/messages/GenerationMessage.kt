@@ -41,5 +41,7 @@ enum class GenerationMessage(override val english: String) : ServerMessage {
     GENERATION_CONTEXT_SNAPSHOT_SIZE_INVALID("Snapshot size must be one of {choices}."),
     GENERATION_CONTEXT_REBUILD_EVERY_INVALID("Rebuild every must be between {min} and {max} snapshots."),
     GENERATION_CONTEXT_SNAPSHOT_MODEL_NO_KEY("The snapshot model needs a {vendor} key. Add one, or pick a model from a vendor you have a key for."),
+    /** More than one row of the Message table holds, with the instruction, tool results and files stored beside the text. */
+    GENERATION_MESSAGE_TOO_LONG("This message is too long. Shorten it, or attach the text as a file."),
     GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL("This message is too long for {model} to read at once. Shorten it or attach less."),
 }

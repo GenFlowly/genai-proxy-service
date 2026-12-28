@@ -2830,6 +2830,7 @@
 "serverMessages.GENERATION_CONTEXT_SNAPSHOT_SIZE_INVALID" = "Snapshot size must be one of {{choices}}.";
 "serverMessages.GENERATION_CONTEXT_REBUILD_EVERY_INVALID" = "Rebuild every must be between {{min}} and {{max}} snapshots.";
 "serverMessages.GENERATION_CONTEXT_SNAPSHOT_MODEL_NO_KEY" = "The snapshot model needs a {{vendor}} key. Add one, or pick a model from a vendor you have a key for.";
+"serverMessages.GENERATION_MESSAGE_TOO_LONG" = "This message is too long. Shorten it, or attach the text as a file.";
 "serverMessages.GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL" = "This message is too long for {{model}} to read at once. Shorten it or attach less.";
 "serverMessages.GENERATION_AGENT_NOT_FOUND" = "Agent '{{agentId}}' not found.";
 "serverMessages.GENERATION_SCHEMA_WITH_TOOLS" = "responseSchema and tools are mutually exclusive — structured output reserves the vendor's tool channel";

@@ -76,6 +76,10 @@ private const val PAGE_BYTES = 1024L * 1024
 
 /** Messages read by id at a time: each may be 400 KB, and together they fit [ConversationReads.PAGE_HEAP_BYTES]. */
 internal const val READ_BATCH = 10
+/** The most a message takes in the table. */
+internal const val LARGEST_ROW_BYTES = 400L * 1024
+/** What a prompt leaves free of it for what its row gets later: its place in the conversation, times, a snapshot's mark, the message it was forked from. */
+private const val ROW_RESERVE_BYTES = 4L * 1024
 
 private const val PREVIEW_CHARS = 120
 /** The most prompts an outline reads by id, [READ_BATCH] a request. */
@@ -903,10 +907,19 @@ class ConversationService(
             ThreadTail(thread.size, last.asReversed().mapNotNull { kept[it] })
         }
 
+    /**
+     * Refuses a prompt (GENERATION_MESSAGE_TOO_LONG) that takes more than a row of the table with everything stored beside it. Asked
+     * before its conversation is made, so a refused first message leaves none behind.
+     */
+    fun requireStorable(prompt: Message, reserve: Long = ROW_RESERVE_BYTES) =
+        requireInput(conversationRepository.storedBytes(prompt) <= LARGEST_ROW_BYTES - reserve, GenerationMessage.GENERATION_MESSAGE_TOO_LONG)
+
     /** Stores [message] as the conversation's newest. A prompt that repeats the newest turn's joins it, and is refused (CONVERSATION_TURN_FULL) when that takes no more. */
     suspend fun addMessageInConversation(
         message: Message
     ): String {
+        // One that was let in has the ids of its place in the conversation since, which are part of what it left free.
+        if (message.role == MessageHead.USER) requireStorable(message, reserve = ROW_RESERVE_BYTES / 2)
         val owner = ownerOf(message.conversationId, message.customerId)
         val updateSequenceMessage = numbered(message, owner)
         conversationRepository.createMessage(updateSequenceMessage)

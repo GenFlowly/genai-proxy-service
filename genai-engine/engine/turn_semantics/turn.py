@@ -80,6 +80,9 @@ class TurnStore(Protocol):
 
     def conversation_messages(self, account_id: str, conversation_id: str) -> list[dict]: ...
 
+    def has_room_for(self, item: dict) -> bool:
+        """Whether the store takes [item], a message's row, as one row."""
+
     def put_message(self, account_id: str, item: dict) -> None: ...
 
     def touch_conversation(self, account_id: str, conversation_id: str, vendors: set[str], replied: bool) -> None: ...
@@ -117,6 +120,9 @@ class PortTurnStore:
 
     def conversation_messages(self, account_id, conversation_id):
         return self.storage.conversation_messages(account_id, conversation_id)
+
+    def has_room_for(self, item):
+        return True
 
     def put_message(self, account_id, item):
         stamp = now_iso()
@@ -323,6 +329,11 @@ def _record_agent_use(account_id: str, agent_id: str) -> None:
         logger.warning("The use of agent %s was not counted", agent_id, exc_info=True)
 
 
+def _require_storable(store: TurnStore, message: dict) -> None:
+    if not store.has_room_for(rows.message_item(message)):
+        raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LONG")
+
+
 async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, *,
                 run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None) -> Turn:
     import runs
@@ -339,13 +350,27 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     test_run = bool(body.get("testRun"))
     max_in, model_max_out = _model_window(vendor, model)
     max_tokens = ai_config.get("maxTokens") or min(model_max_out or _DEFAULT_MAX_TOKENS, 16_000)
+    conversation_id = body.get("conversationId") or ""
+    draft = {
+        "messageId": "", "conversationId": conversation_id, "customerId": account, "client": client,
+        "role": "user", "text": text, "systemPrompt": "", "previousMessageId": body.get("selectedResponseId") or None,
+        "aiConfig": [{"aiVendor": vendor, "model": model, **({"maxTokens": ai_config["maxTokens"]} if ai_config.get("maxTokens") else {}),
+                      **({"thinkingLevel": ai_config["thinkingLevel"]} if ai_config.get("thinkingLevel") else {})}],
+        "instructionId": str(prompt.get("instructionId") or "") or None,
+        "instructionVersion": str(prompt.get("instructionVersion") or "") or None,
+        "attachments": attachments,
+        "toolResultsJson": json.dumps(tool_results, separators=(",", ":")) if tool_results else None,
+    }
+    # Before a new conversation is made, so a refused first message leaves none behind; a
+    # regenerated reply stores no prompt.
+    if not test_run and not body.get("regenerateMessageId"):
+        _require_storable(store, draft)
     if text or tool_results:
         fits = context.budget(max_in, max_tokens, "", 0, _budget_cap())
         if fits is not None and context.measurable(text, json.dumps(tool_results) if tool_results else None,
                                                    sum(1 for a in attachments if context._kind(a["mediaType"]) == "image")) > fits:
             raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL", model=model)
 
-    conversation_id = body.get("conversationId") or ""
     project_id = body.get("projectId") or None
     if test_run:
         conversation_id = ""
@@ -390,17 +415,10 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     latest_sequence = max((int(m.get("sequence") or 0) for m in messages), default=0)
     parent = by_id.get(previous) if previous else None
     sequence = max(int(parent.get("sequence") or 0) + 1, latest_sequence + 1) if parent else 0
-    user_message = {
-        "messageId": message_id, "conversationId": conversation_id, "customerId": account, "client": client,
-        "role": "user", "text": text, "systemPrompt": "", "previousMessageId": previous,
-        "aiConfig": [{"aiVendor": vendor, "model": model, **({"maxTokens": ai_config["maxTokens"]} if ai_config.get("maxTokens") else {}),
-                      **({"thinkingLevel": ai_config["thinkingLevel"]} if ai_config.get("thinkingLevel") else {})}],
-        "instructionId": str(prompt.get("instructionId") or "") or None,
-        "instructionVersion": str(prompt.get("instructionVersion") or "") or None,
-        "attachments": attachments, "sequence": sequence,
-        "toolResultsJson": json.dumps(tool_results, separators=(",", ":")) if tool_results else None,
-    }
+    user_message = {**draft, "messageId": message_id, "conversationId": conversation_id, "previousMessageId": previous, "sequence": sequence}
     if not test_run and existing_user is None and message_id not in by_id:
+        if body.get("regenerateMessageId"):
+            _require_storable(store, user_message)
         await asyncio.to_thread(store.put_message, account, rows.message_item(user_message))
 
     window = context.build(previous, user_message, context.Settings(),

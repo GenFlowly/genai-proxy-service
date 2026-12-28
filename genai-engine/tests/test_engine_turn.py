@@ -191,6 +191,34 @@ class EngineTurnTest(EngineTurnCase):
         self.assertEqual((refused.exception.status, refused.exception.code), (403, "CONVERSATION_WRITE_FORBIDDEN"))
         self.assertEqual(self.started, [])
 
+    async def test_a_prompt_the_store_has_no_row_for_is_refused_before_anything_is_written(self):
+        seen = []
+
+        class FullStore(turns.PortTurnStore):
+            def has_room_for(self, item):
+                seen.append(item)
+                return False
+
+        request = body("a long text", toolResults=[{"toolCallId": "call-1", "name": "t", "content": "a long result"}])
+        with self.assertRaises(turns.TurnRefused) as refused:
+            await turns.start(FullStore(self.storage), turns.Identity("cust-1"), request, request["aiConfig"])
+        self.assertEqual((refused.exception.status, refused.exception.code), (400, "GENERATION_MESSAGE_TOO_LONG"))
+        self.assertEqual((self.storage.rows, self.started), ({}, []))
+        self.assertEqual(seen[0]["text"], "a long text")
+        self.assertIn("a long result", seen[0]["toolResultsJson"])
+
+    async def test_a_regenerated_reply_stores_no_prompt_so_its_size_doesnt_matter(self):
+        first = await self._turn(body("hi"), [{"status": "completed", "run_id": "r1", "generated_response": "Hi"}], "r1")
+
+        class FullStore(turns.PortTurnStore):
+            def has_room_for(self, item):
+                return False
+
+        self.store = FullStore(self.storage)
+        again = await self._turn(body("hi", first.conversation_id, regenerateMessageId=first.message_id),
+                                 [{"status": "completed", "run_id": "r2", "generated_response": "Hey"}], "r2")
+        self.assertEqual(again.message_id, first.message_id)
+
     async def test_the_request_checks(self):
         cases = [({**body("hi"), "aiConfig": {"model": "m"}}, "GENERATION_NO_AI_VENDOR"),
                  ({**body("hi"), "testRun": True}, "GENERATION_TEST_RUN_NEEDS_AGENT"),

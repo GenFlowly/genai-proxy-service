@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.flow
 /** Turns over real conversations: the engine is a mock that takes [runMs] to answer and keeps nothing; [sent] hears of each thread it gets. Without [snapshots] a thread is always sent whole. */
 fun orchestratorOver(
     service: ConversationService, conversations: ConversationRepository, reads: ConversationReads, runMs: Long, snapshots: Boolean = true,
+    instructions: InstructionService = mockk(relaxed = true),
     sent: (List<ConversationMessage>) -> Unit = {},
 ): GenerationOrchestrator {
     fun threadIn(args: List<Any?>) = args.filterIsInstance<List<*>>().firstOrNull { it.firstOrNull() is ConversationMessage }.orEmpty().filterIsInstance<ConversationMessage>()
@@ -47,7 +48,7 @@ fun orchestratorOver(
         coEvery { resolveMaxTokens(any(), any(), any(), any()) } returns 4_000
     }
     return GenerationOrchestrator(
-        mockk { coEvery { hasCustomerApiKey(any(), any()) } returns true }, mockk(relaxed = true), service, retrieval, GenerationRequestValidator(mockk()), catalog,
+        mockk { coEvery { hasCustomerApiKey(any(), any()) } returns true }, instructions, service, retrieval, GenerationRequestValidator(mockk()), catalog,
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), AppScope(), runs, mockk(relaxed = true), entitlementServiceWith(),
         contextSnapshots = ContextSnapshotService(
             mockk(relaxed = true) { coEvery { get(any(), any()) } returns null; coEvery { claimPending(any(), any(), any(), any()) } returns false },

@@ -68,6 +68,19 @@ class CloudTurnStoreTest(unittest.TestCase):
             self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
         self.tables["Message"].put_item.assert_called_once()
 
+    def test_a_prompt_has_room_while_its_whole_row_fits_an_item_with_what_it_gets_later(self):
+        def row(**fields):
+            return {"conversationId": "c", "messageId": "", "customerId": "cust-1", "text": "", "sequence": 0,
+                    "aiConfig": [{"aiVendor": "OPENAI", "model": "x", "maxTokens": 100}], **fields}
+
+        most = 396 * 1024 - turn_store._stored_bytes(row())
+        self.assertTrue(self.store.has_room_for(row(text="a" * most)))
+        self.assertFalse(self.store.has_room_for(row(text="a" * (most + 1))))
+        # Every field counts, and text counts in UTF-8.
+        self.assertFalse(self.store.has_room_for(row(text="a" * (most // 2), toolResultsJson="b" * (most // 2 + 1))))
+        self.assertTrue(self.store.has_room_for(row(text="é" * (most // 2))))
+        self.assertFalse(self.store.has_room_for(row(text="é" * (most // 2 + 1))))
+
     def test_pending_runs_and_vendors_change_atomically(self):
         self.store.add_pending_run("cust-1", "c", "entry")
         self.store.remove_pending_run("cust-1", "c", "entry")

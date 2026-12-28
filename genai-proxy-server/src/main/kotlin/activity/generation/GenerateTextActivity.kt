@@ -71,7 +71,7 @@ fun Route.registerGenerateTextRoutes(
                     body<BatchGenerateTextResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Malformed request body or empty aiConfig list"
+                    description = "Malformed request body, empty aiConfig list, or a message that takes more than can be stored (GENERATION_MESSAGE_TOO_LONG)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {

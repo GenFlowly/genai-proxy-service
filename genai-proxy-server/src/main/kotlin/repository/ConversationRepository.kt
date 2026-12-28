@@ -1363,6 +1363,9 @@ class ConversationRepository(
     suspend fun getMessagesToLearn(conversationId: String, messageIds: List<String>): List<Message> =
         rowsById(conversationId, messageIds, LEARNED_ATTRIBUTES, consistent = true).rows.mapNotNull { itemToMessage(it + NO_SYSTEM_PROMPT) }
 
+    /** The bytes [message] will take in the table. */
+    fun storedBytes(message: Message): Long = messageItem(message, preserveCreatedAt = false).storedBytes()
+
     /** The bytes [messageIds] take in the table, as DynamoDB counts what it reads of them. */
     suspend fun getStoredBytes(conversationId: String, messageIds: List<String>): Long =
         rowsById(conversationId, messageIds, listOf("messageId"), consistent = true).readBytes

@@ -250,6 +250,24 @@ describe('generateTextStreamService', () => {
         )).rejects.toThrow(/^This can't be posted because it contains language that breaks our content rules\.$/);
     });
 
+    test('generateTextStream says what to do with a message that is too long, without a status code', async () => {
+        mockFetchWithRetry.mockResolvedValue({
+            ok: false,
+            status: 400,
+            statusText: 'Bad Request',
+            text: jest.fn().mockResolvedValue('{"error":"Too long.","code":"GENERATION_MESSAGE_TOO_LONG"}')
+        });
+
+        await expect(generateTextStream(
+            mockToken,
+            mockGenerateTextStreamRequest as GenerateTextStreamRequest,
+            jest.fn()
+        )).rejects.toMatchObject({
+            message: 'This message is too long. Shorten it, or attach the text as a file.',
+            code: 'GENERATION_MESSAGE_TOO_LONG',
+        });
+    });
+
     test('generateTextStream shows a FREE limit as written, with the reset in local time, and remembers it', async () => {
         const resetsAt = '2026-12-17T00:00:00Z';
         mockFetchWithRetry.mockResolvedValue({

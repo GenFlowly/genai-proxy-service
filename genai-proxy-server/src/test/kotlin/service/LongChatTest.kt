@@ -22,6 +22,7 @@ import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
+import com.genflowly.models.ToolResult
 import com.genflowly.models.ShareRole
 import com.genflowly.models.retrieval.ConversationMessage as ThreadMessage
 import com.genflowly.repository.BuildSyncSequenceRepository
@@ -32,6 +33,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.NEWEST_MESSAGES
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
@@ -84,6 +86,8 @@ class LongChatTest {
     private val openai = listOf(AIConfig(AIVendor.OPENAI, "m"))
     private val small = ConversationLimits(messages = 100, readHeapBytes = 3_200_000)
 
+    private val instructions = mockk<InstructionService>(relaxed = true)
+
     private inner class Instance(client: DynamoDbClient = ddb, limits: ConversationLimits = ConversationLimits()) {
         val reads = ConversationReads(limits)
         val conversations = ConversationRepository(client, logger, mockk(relaxed = true), sequence, reads)
@@ -98,7 +102,7 @@ class LongChatTest {
             conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, sequence, CodingAuditRepository(ddb, logger),
         )
         val threads = CopyOnWriteArrayList<List<ThreadMessage>>()
-        val orchestrator = orchestratorOver(service, conversations, reads, runMs = 0, snapshots = false) { threads += it }
+        val orchestrator = orchestratorOver(service, conversations, reads, runMs = 0, snapshots = false, instructions = instructions) { threads += it }
 
         suspend fun turn(chat: String, after: String?, customer: String = ada, prompt: String = "And then?") =
             orchestrator.processTextGenerateRequest(openai, "", "", prompt, chat, after, "REACT_APP", customer).single()
@@ -392,6 +396,71 @@ class LongChatTest {
         List(8) { i -> async { instance.service.addMessageInConversation(message("c", "m$i", "assistant", "answer $i", "c-p29")) } }.awaitAll()
         val numbers = numbersOf("c").filterKeys { it.startsWith("m") }
         assertTrue(numbers.size == 8 && numbers.values.all { it in 60..67 }, "$numbers")
+    }
+
+    // ─── A message too long for its row (UA-868) ──────────────────────────────
+
+    private fun tooLong(what: String, block: suspend () -> Unit) {
+        val e = assertFailsWith<InvalidInputException>(what) { runBlocking { block() } }
+        assertEquals(GenerationMessage.GENERATION_MESSAGE_TOO_LONG, e.serverMessage, what)
+    }
+
+    /** Asks for a first message, or one in [chat], on both ways a reply is made. */
+    private fun Instance.asks(prompt: String, chat: String? = null, instructionId: String = "", results: List<ToolResult> = emptyList(), regenerate: String? = null): Map<String, suspend () -> Unit> = mapOf(
+        "streamed" to {
+            orchestrator.processTextGenerateStreamRequest(openai, instructionId, "1", prompt, chat, null, "REACT_APP", ada, toolResults = results, regenerateMessageId = regenerate).flow.toList()
+        },
+        "at once" to { orchestrator.processTextGenerateRequest(openai, instructionId, "1", prompt, chat, null, "REACT_APP", ada, toolResults = results) },
+    )
+
+    @Test
+    fun `a message too long for its row is refused before anything is made, and leaves no empty chat`() = runBlocking<Unit> {
+        val instance = Instance()
+        chat("c", 2)
+        val before = numbersOf("c")
+        for ((way, ask) in instance.asks("x".repeat(400 * 1024)) + instance.asks("é".repeat(200 * 1024)).mapKeys { "${it.key}, two bytes a character" } +
+            instance.asks("x".repeat(400 * 1024), chat = "c").mapKeys { "${it.key}, in a chat" }) tooLong(way) { ask() }
+        assertEquals(listOf("c"), instance.conversations.getConversationsByCustomerPaginated(ada, pageSize = 10).conversations.map { it.conversationId })
+        assertEquals(before, numbersOf("c"))
+        assertEquals(emptyList(), instance.threads.toList(), "nor is a model asked")
+        tooLong("whoever saves it") { instance.service.addMessageInConversation(message("c", "new", "user", "x".repeat(400 * 1024), "c-r1")) }
+    }
+
+    @Test
+    fun `what is stored beside the text counts too`() = runBlocking<Unit> {
+        val persona = "p".repeat(150 * 1024)
+        coEvery { instructions.getInstructionVersion(ada, "INS-1", 1) } returns mockk(relaxed = true) { every { instruction } returns persona; every { id } returns "INS-1"; every { version } returns 1 }
+        val instance = Instance()
+        val text = "x".repeat(250 * 1024)
+        for ((way, ask) in instance.asks(text, instructionId = "INS-1")) tooLong("$way, with a persona") { ask() }
+        for ((way, ask) in instance.asks("", results = listOf(ToolResult("call", "y".repeat(400 * 1024))))) tooLong("$way, a tool's answer") { ask() }
+        assertEquals(emptyList(), instance.conversations.getConversationsByCustomerPaginated(ada, pageSize = 10).conversations)
+        for (ask in instance.asks(text).values) ask()
+        assertEquals(2, instance.conversations.getConversationsByCustomerPaginated(ada, pageSize = 10).conversations.size)
+    }
+
+    private suspend fun Instance.newestPrompt(chat: String) = conversations.storedMessages(chat).filter { it.role == "user" }.maxBy { it.sequence!! }
+
+    @Test
+    fun `the longest message that isn't refused can be stored, and asked again`() = runBlocking<Unit> {
+        val instance = Instance()
+        // How many digits its times have differs.
+        val empty = instance.conversations.storedBytes(message("c", UUID.randomUUID().toString(), "user", "", null).copy(aiConfig = openai))
+        val most = (396 * 1024 - empty).toInt() - 20
+        chat("c", 1)
+        for ((way, ask) in instance.asks("x".repeat(most), chat = "c")) {
+            ask()
+            assertEquals(most, instance.newestPrompt("c").text.length, way)
+        }
+        val long = instance.newestPrompt("c").messageId
+        for ((way, ask) in instance.asks("x".repeat(most + 40), chat = "c")) tooLong(way) { ask() }
+        // What a first message gets with its new chat doesn't refuse it once the chat is there.
+        for (ask in instance.asks("x".repeat(most)).values) ask()
+        val chats = instance.conversations.getConversationsByCustomerPaginated(ada, pageSize = 10).conversations.map { it.conversationId } - "c"
+        assertEquals(2, chats.size)
+        for (chat in chats) assertEquals(most, instance.conversations.storedMessages(chat).single { it.role == "user" }.text.length)
+        // A regenerated reply stores no prompt again.
+        instance.asks("x".repeat(400 * 1024), chat = "c", regenerate = long).getValue("streamed")()
     }
 
     // ─── Whose messages ───────────────────────────────────────────────────────

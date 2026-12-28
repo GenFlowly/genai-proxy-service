@@ -84,7 +84,7 @@ fun Route.registerGenerateTextStreamRoutes(
                     header<String>(ResponseHeaders.AI_VENDOR) { description = "AI vendor that served the request" }
                 }
                 code(HttpStatusCode.BadRequest) {
-                    description = "Malformed request body"
+                    description = "Malformed request body, or a message that takes more than can be stored (GENERATION_MESSAGE_TOO_LONG)"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Forbidden) {

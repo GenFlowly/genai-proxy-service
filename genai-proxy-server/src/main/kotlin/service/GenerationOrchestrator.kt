@@ -454,6 +454,23 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
         val contextSettings = contextSnapshots?.settingsOf(customerId)
+        // The prompt as it will be stored, but for its place in the conversation.
+        val draft = Message(
+            conversationId = conversationId.orEmpty(),
+            customerId = customerId,
+            client = client,
+            role = "user",
+            text = userRequestRawPrompt,
+            attachments = attachments,
+            toolResultsJson = toolResults.toResultsJson(),
+            previousMessageId = selectedResponseId,
+            aiConfig = aiConfig,
+            systemPrompt = systemPrompt,
+            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
+            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
+            developerKeyId = developerKeyId
+        )
+        conversationService.requireStorable(draft)
         aiConfig.forEachIndexed { index, config ->
             val model = keys[index].model
             requireMessageFits(
@@ -479,21 +496,7 @@ class GenerationOrchestrator(
         }
 
         // Step 2 - Create message object (retrieval-server handles RAG during generation)
-        val message = Message(
-            conversationId = activeConversationId,
-            customerId = customerId,
-            client = client,
-            role = "user",
-            text = userRequestRawPrompt,
-            attachments = attachments,
-            toolResultsJson = toolResults.toResultsJson(),
-            previousMessageId = actualPreviousMessageId,
-            aiConfig = aiConfig,
-            systemPrompt = systemPrompt,
-            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
-            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
-            developerKeyId = developerKeyId
-        )
+        val message = draft.copy(conversationId = activeConversationId, previousMessageId = actualPreviousMessageId)
 
         // Step 4 - Add message request to conversation
         conversationService.addMessageInConversation(message)
@@ -773,6 +776,24 @@ class GenerationOrchestrator(
         val effectiveInstructionId = instructionResp?.id ?: ""
         val effectiveInstructionVersion = instructionResp?.version?.toString() ?: ""
         val contextSettings = if (testRun) null else contextSnapshots?.settingsOf(customerId)
+        // The prompt as it will be stored, but for its place in the conversation.
+        val draft = Message(
+            conversationId = conversationId.orEmpty(),
+            customerId = customerId,
+            client = client,
+            role = "user",
+            text = userRequestRawPrompt,
+            attachments = attachments,
+            toolResultsJson = toolResults.toResultsJson(),
+            previousMessageId = selectedResponseId,
+            aiConfig = aiConfig,
+            systemPrompt = systemPrompt,
+            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
+            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
+            developerKeyId = developerKeyId
+        )
+        // A test run and a regenerated reply store no prompt.
+        if (!testRun && regenerateMessageId.isNullOrBlank()) conversationService.requireStorable(draft)
         aiConfig.firstOrNull()?.let { config ->
             val model = chatKey?.model ?: config.model
             requireMessageFits(
@@ -843,22 +864,7 @@ class GenerationOrchestrator(
                 attachments.map { it.attachmentId }, toolResults.map { it.toolCallId },
             )
 
-        val message = Message(
-            messageId = deterministicId,
-            conversationId = activeConversationId,
-            customerId = customerId,
-            client = client,
-            role = "user",
-            text = userRequestRawPrompt,
-            attachments = attachments,
-            toolResultsJson = toolResults.toResultsJson(),
-            previousMessageId = actualPreviousMessageId,
-            aiConfig = aiConfig,
-            systemPrompt = systemPrompt,
-            instructionId = effectiveInstructionId.takeIf { it.isNotBlank() },
-            instructionVersion = effectiveInstructionVersion.takeIf { it.isNotBlank() },
-            developerKeyId = developerKeyId
-        )
+        val message = draft.copy(messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId)
 
         // Step 3 - Add message request to conversation (skip when a parallel
         // vendor stream already persisted this turn's user message)
