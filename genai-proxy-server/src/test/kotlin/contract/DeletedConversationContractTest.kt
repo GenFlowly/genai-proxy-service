@@ -175,8 +175,14 @@ class DeletedConversationContractTest {
 
             assertEquals(TouchResult.NO_ROW, conversations.touchConversation(ada, id, setOf("OPENAI")))
             assertFalse(conversations.addPendingRun(ada, id, PendingRun("m", "run", "OPENAI", "model")))
-            conversations.updateConversationTitle(ada, id, "What it was about")
+            conversations.updateConversationTitle(id, ada, "What it was about")
             assertEquals(left, row(id))
+
+            conversations.updateConversationTitle("never-$id", ada, "A title")
+            assertEquals(emptyMap(), row("never-$id"))
+            conversation("live-$id", space)
+            conversations.updateConversationTitle("live-$id", ada, "A title")
+            assertEquals("A title", row("live-$id").getValue("title").s())
         }
     }
 
