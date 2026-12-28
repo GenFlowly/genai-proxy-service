@@ -68,12 +68,64 @@ struct SignedInReadingTests {
         chat.session.failures = outOfTries
         await chat.store.loadConversation("a")
         #expect(chat.server.tokens.isEmpty)
-        #expect(chat.store.openFailure == .init(conversationId: "a", revealMessageId: nil, reason: L("connectivity.noInternet")))
+        #expect(chat.store.openFailure == .init(conversationId: "a", revealMessageId: nil, reason: "Your sign-in couldn't be checked. Check your connection and try again."))
         #expect(chat.toasts.toasts.isEmpty)
 
         await chat.store.retryOpen()
         #expect(chat.server.tokens == ["token"])
         #expect(chat.store.conversationId == "a")
+    }
+
+    @Test func theOpenChatLoadedAgainWithoutATokenStays() async {
+        let chat = await opened()
+        chat.store.editorPrompt = "Still writing"
+        let shown = chat.store.blocks
+        chat.session.failures = outOfTries
+        await chat.store.loadConversation("a")
+        #expect(chat.server.tokens == ["token"])
+        #expect(chat.store.openFailure == nil)
+        #expect(chat.store.blocks.map(\.conversationBlockId) == shown.map(\.conversationBlockId))
+        #expect(chat.store.older?.turns == 35)
+        #expect(chat.store.editorPrompt == "Still writing")
+    }
+
+    /// Whatever the sign-in service answers, unless it says that the session is over. A page's own
+    /// refusals have the same statuses and mean something else.
+    @Test(arguments: [404, 413, 500]) func aRefusedTokenIsNotARefusedPage(status: Int) async {
+        let chat = await opened()
+        chat.session.failures = Array(repeating: APIError(status: status, message: "sign-in"), count: 4)
+        await chat.store.loadOlderTurns()
+        #expect(chat.waits == ConversationStore.olderRetryDelays)
+        #expect(chat.server.tokens == ["token"])
+        #expect(chat.store.olderState == .failed)
+        #expect(chat.store.olderRefusal == nil)
+        #expect(chat.turnIds == chat.names("a", 36...60))
+    }
+
+    @Test func aTokenRequestThatHungIsNotRepeated() async {
+        let chat = await opened()
+        chat.store.tokenRetryWindow = .zero
+        chat.session.failures = [URLError(.timedOut)]
+        await chat.store.loadOlderTurns()
+        #expect(chat.waits.isEmpty)
+        #expect(chat.store.olderState == .failed)
+        #expect(chat.server.tokens == ["token"])
+    }
+
+    @Test func anAnswerToARunIsSentWithATokenOrNotAtAll() async {
+        let chat = await opened()
+        var sent: [String] = []
+        chat.store.sendRunAnswer = { token, _, _, _ in sent.append(token); return true }
+        chat.store.awaitingInputs["a-r60"] = AwaitingInput(frame: ["type": "approval", "request_id": "q", "run_id": "run"])
+        chat.session.failures = [TestSession.offline]
+        #expect(await chat.store.submitRunAnswer(messageId: "a-r60", answer: ["decision": "approve"]) == false)
+        #expect(sent.isEmpty)
+        #expect(chat.toasts.toasts.map(\.message) == [L("conversation.approval.notSent")])
+        #expect(chat.store.awaitingInputs["a-r60"] != nil)
+
+        #expect(await chat.store.submitRunAnswer(messageId: "a-r60", answer: ["decision": "approve"]))
+        #expect(sent == ["token"])
+        #expect(chat.store.awaitingInputs.isEmpty)
     }
 
     @Test func anotherChatPressedMeanwhileEndsTheWaitForTheToken() async {
@@ -228,6 +280,19 @@ struct PagedChatSendingTests {
         #expect(chat.turnIds == ["a-p59", "a-p60"])
     }
 
+    /// As the card made for a run that the server lists without a reply.
+    @Test func aReplyThatDoesNotNameItsPromptIsStillThatTurns() async throws {
+        let (chat, stream) = await opened(["a": 60], pageSize: 1)
+        let block = try #require(chat.store.lastResponseBlockId)
+        chat.store.updateBlock(block) { $0.responseMessages[0].previousMessageId = nil }
+        let again = Task { await chat.store.generateResponsesStream(blockId: block, vendorToRegenerate: .openai) }
+        await settle { stream.sent.count == 1 }
+        try #require(stream.sent.count == 1)
+        #expect(stream.sent[0].request.regenerateMessageId == "a-p60")
+        stream.sent[0].end.resume(throwing: TestSession.offline)
+        await again.value
+    }
+
     /// The same for a turn sent from here, whose prompt only its reply names.
     @Test func regeneratingATurnSentFromHereIsStillThatTurn() async throws {
         let (chat, stream) = await opened(["a": 60])
@@ -258,9 +323,11 @@ struct PagedChatSendingTests {
         chat.server.isHolding = true
         let other = Task { await chat.store.loadConversation("b") }
         await settle { chat.server.asked.last?.chat == "b" }
-        await chat.store.loadConversation("a")
+        let back = Task { await chat.store.loadConversation("a") }
+        try await Task.sleep(for: .milliseconds(50))
         chat.server.release()
         await other.value
+        await back.value
         #expect(chat.store.conversationId == "a")
 
         stream.sent[0].onMetadata(StreamMetadata(conversationId: "a", messageId: "p-new", responseMessageId: "r-new"))
@@ -340,6 +407,7 @@ struct PagedChatSendingTests {
         for _ in 0..<100 where stream.sent.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         try #require(stream.sent.count == 2)
         #expect(stream.sent[1].request.conversationId == "new")
+        #expect(chat.store.streamTasks.isEmpty, "not a reply of the chat on screen")
         stream.sent[1].onMetadata(StreamMetadata(conversationId: "new", messageId: "p-1", responseMessageId: "r-2"))
         for sent in stream.sent { sent.end.resume(throwing: CancellationError()) }
         await sending.value

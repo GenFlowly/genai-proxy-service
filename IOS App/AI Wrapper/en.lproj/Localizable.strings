@@ -2028,6 +2028,7 @@
 "conversation.olderTurns.loading" = "Loading earlier messages";
 "conversation.olderTurns.failed" = "Couldn't load earlier messages.";
 "conversation.openFailure.title" = "Couldn't open this chat";
+"conversation.openFailure.noToken" = "Your sign-in couldn't be checked. Check your connection and try again.";
 "conversation.openFailure.retry" = "Try again";
 "sidebar.tokenCounter.title" = "Tokens";
 "sidebar.tokenCounter.promptEstimated" = "Prompt, estimated";

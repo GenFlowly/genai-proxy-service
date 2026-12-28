@@ -71,6 +71,9 @@ final class ConversationStore: ObservableObject {
     private var wasCursorRefused = false
     /// A failed older page is asked for again after these delays, then waits for "Try again".
     static let olderRetryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+    /// A token request can hang for longer than all these pauses: none is tried again after this.
+    /// Replaced in tests.
+    var tokenRetryWindow: Duration = .seconds(15)
 
     /// One page of a chat: its newest turns, or the ones before the cursor. Replaced in tests.
     var fetchPage: (_ token: String, _ conversationId: String, _ cursor: String?) async throws -> GetConversationResult = { token, id, cursor in
@@ -85,6 +88,10 @@ final class ConversationStore: ObservableObject {
     /// Sends a turn to one model and streams its reply. Replaced in tests.
     var streamTurn: (_ token: String, _ request: GenerateTextStreamRequest, _ onMetadata: @escaping (StreamMetadata) -> Void, _ callbacks: StreamCallbacks) async throws -> Void = { token, request, onMetadata, callbacks in
         try await GenerateTextStreamService.generateTextStream(token: token, request: request, onMetadata: onMetadata, callbacks: callbacks)
+    }
+    /// Replaced in tests.
+    var sendRunAnswer: (_ token: String, _ runId: String, _ conversationId: String, _ answer: [String: String]) async -> Bool = { token, runId, id, answer in
+        await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: id, answer: answer)
     }
     /// Replaced in tests.
     var createTitle: (_ token: String, _ request: CreateConversationTitleRequest) async throws -> CreateConversationTitleResponse = { token, request in
@@ -349,7 +356,7 @@ final class ConversationStore: ObservableObject {
         }
         resetAskSession()
         do {
-            let token = try await retrying(while: { openRequest == request }) { try await token(auth) }
+            let token = try await token(auth) { openRequest == request }
             let data = try await fetchPage(token, id, nil)
             guard openRequest == request else { return }
             // A message sent in this chat meanwhile isn't in the answer.
@@ -372,7 +379,7 @@ final class ConversationStore: ObservableObject {
             return
         } catch {
             guard openRequest == request else { return }
-            AppObservability.capture(error, context: ["where": "loadConversation"])
+            Self.capture(error, where: "loadConversation")
             guard id != conversationId else { return }
             clearChat()
             openFailure = OpenFailure(conversationId: id, revealMessageId: messageId, reason: Self.reason(error))
@@ -388,6 +395,7 @@ final class ConversationStore: ObservableObject {
     /// What to tell the person about a failed load: the server's own message, or that the phone is
     /// offline. Nil for anything else, whose text isn't written for them.
     static func reason(_ error: Error) -> String? {
+        if error is TokenUnavailable { return L("conversation.openFailure.noToken") }
         if let error = error as? APIError {
             let text = serverMessageText(error.body.flatMap(ServerMessage.init(body:)))
             return text.isEmpty ? nil : text
@@ -396,26 +404,35 @@ final class ConversationStore: ObservableObject {
         return code == .notConnectedToInternet || code == .dataNotAllowed ? L("connectivity.noInternet") : nil
     }
 
-    /// The token to read a chat with, empty for a guest. Someone signed in never reads as a guest
-    /// for want of a token: their private chat would be refused, and their own shared one would
-    /// come as its public link shows it.
-    private func token(_ auth: AuthStore) async throws -> String {
-        auth.isAuth0Authenticated ? try await auth.getAccessTokenSilently() : ""
+    /// A token request that failed in passing, its retries included. The person is still signed in.
+    struct TokenUnavailable: Error {
+        let underlying: Error
     }
 
-    /// Tries again after each of `olderRetryDelays` while the failure is a passing one and the
-    /// answer is still wanted.
-    private func retrying<Answer>(while isWanted: () -> Bool, _ work: () async throws -> Answer) async throws -> Answer {
+    /// The token to read a chat with, empty for a guest. Someone signed in never reads as a guest
+    /// for want of a token: their private chat would be refused, and their own shared one would
+    /// come as its public link shows it. The end of the session is thrown at once.
+    private func token(_ auth: AuthStore, while isWanted: () -> Bool) async throws -> String {
+        guard auth.isAuth0Authenticated else { return "" }
+        let start = ContinuousClock.now
         var delays = Self.olderRetryDelays[...]
         while true {
             do {
-                return try await work()
+                return try await auth.getAccessTokenSilently()
+            } catch Auth0Service.AuthError.loginRequired {
+                throw Auth0Service.AuthError.loginRequired
             } catch {
-                guard isWanted(), Self.isPassing(error), let delay = delays.popFirst() else { throw error }
+                guard isWanted(), ContinuousClock.now - start < tokenRetryWindow, let delay = delays.popFirst() else {
+                    throw TokenUnavailable(underlying: error)
+                }
                 try await retrySleep(delay)
                 guard isWanted() else { throw CancellationError() }
             }
         }
+    }
+
+    private static func capture(_ error: Error, where place: String) {
+        AppObservability.capture((error as? TokenUnavailable)?.underlying ?? error, context: ["where": place])
     }
 
     private func show(_ data: GetConversationResult, anew: Bool) {
@@ -582,7 +599,17 @@ final class ConversationStore: ObservableObject {
     }
 
     private func olderPage(of id: String, cursor: String, load: UUID, auth: AuthStore) async throws -> GetConversationResult {
-        try await retrying(while: { openLoad == load }) { try await fetchPage(try await token(auth), id, cursor) }
+        var delays = Self.olderRetryDelays[...]
+        while true {
+            let token = try await token(auth) { openLoad == load }
+            do {
+                return try await fetchPage(token, id, cursor)
+            } catch {
+                guard openLoad == load, Self.isPassing(error), let delay = delays.popFirst() else { throw error }
+                try await retrySleep(delay)
+                guard openLoad == load else { throw CancellationError() }
+            }
+        }
     }
 
     /// A failure that asking again soon can get past: a busy server or a lost connection.
@@ -607,7 +634,7 @@ final class ConversationStore: ObservableObject {
         case 413:
             olderRefusal = Self.reason(error)
         default:
-            AppObservability.capture(error, context: ["where": "loadOlderTurns"])
+            Self.capture(error, where: "loadOlderTurns")
         }
     }
 
@@ -617,7 +644,7 @@ final class ConversationStore: ObservableObject {
         let load = openLoad
         outlineState = .loading
         do {
-            let token = try await retrying(while: { openLoad == load }) { try await token(auth) }
+            let token = try await token(auth) { openLoad == load }
             let turns = try await fetchOutline(token, conversationId)
             guard openLoad == load else { return }
             // Made plain once: the sheet is drawn again with every word that streams in under it.
@@ -630,7 +657,7 @@ final class ConversationStore: ObservableObject {
         } catch {
             guard openLoad == load else { return }
             outlineState = .failed
-            AppObservability.capture(error, context: ["where": "loadOutline"])
+            Self.capture(error, where: "loadOutline")
         }
     }
 
@@ -804,9 +831,8 @@ final class ConversationStore: ObservableObject {
     @discardableResult
     func submitRunAnswer(messageId: String, answer: [String: String]) async -> Bool {
         guard let pending = awaitingInputs[messageId], let runId = pending.runId else { return false }
-        let token = (try? await auth?.getAccessTokenSilently()) ?? ""
-        let ok = await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: conversationId, answer: answer)
-        guard ok else {
+        guard let token = try? await auth?.getAccessTokenSilently(),
+              await sendRunAnswer(token, runId, conversationId, answer) else {
             toasts?.showToast(L("conversation.approval.notSent"))
             return false
         }
