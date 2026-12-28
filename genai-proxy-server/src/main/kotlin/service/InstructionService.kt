@@ -975,28 +975,28 @@ class InstructionService(
         }
     }
 
-    /** Fire-and-forget AI backfill of missing persona metadata (icon/category). */
+    /**
+     * Generates, after the answer, the persona of each of [customerId]'s own [instructionsToCheck] that has
+     * no icon or category. One they only see is its maker's to change. Only the persona is stored, and only on
+     * a version that still exists: the call takes long enough for the instruction to be deleted meanwhile, and
+     * `createdAt` is what the sync compares a Mac's edit with.
+     */
     fun backfillInstructionsAsync(
         customerId: String,
         instructionsToCheck: List<InstructionResponse>
     ) {
         // Their ids only: generating takes a while, and the texts would stay in memory with it.
-        val missing = instructionsToCheck.filter { it.icon == null || it.category == null }.map { it.id to it.version }
+        val missing = instructionsToCheck
+            .filter { it.role == ShareRole.OWNER && (it.icon == null || it.category == null) }
+            .map { it.id to it.version }
         if (missing.isEmpty()) return
         appScope.launch {
             try {
                 for ((id, version) in missing) {
-                    val existing = instructionRepository.getInstruction(id, version) ?: continue
-                    val generatedPersona = generateInstructionPersona(existing.instructions, customerId)
-                    val backfilled = existing.copy(
-                        category = generatedPersona.category,
-                        icon = generatedPersona.icon,
-                        color = generatedPersona.color,
-                        tags = generatedPersona.tags
-                    )
-                    instructionRepository.saveInstruction(backfilled)
-                    changed(existing.id, existing.creator)
-                    logger.info { "AI backfilled instruction ${existing.id} for $customerId" }
+                    val text = instructionRepository.getInstruction(id, version)?.instructions ?: continue
+                    instructionRepository.updatePersona(id, version, generateInstructionPersona(text, customerId))
+                    changed(id, customerId)
+                    logger.info { "AI backfilled instruction $id for $customerId" }
                 }
             } catch (e: Exception) {
                 logger.error(e) { "Failed AI backfill for customer $customerId" }

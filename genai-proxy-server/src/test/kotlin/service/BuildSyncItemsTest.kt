@@ -11,6 +11,7 @@ import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.messages.SyncMessage
 import com.genflowly.models.CustomerProfile
+import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.Instruction
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
@@ -38,6 +39,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -301,6 +303,31 @@ class BuildSyncItemsTest {
         }
         assertEquals(listOf(shared to 1), rows.keys.toList())
         assertEquals("Hello.", latest(shared).instructions)
+    }
+
+    @Test
+    fun `an edit made offline before the owner's sign-in gave the instruction a persona still wins (UA-837)`() = runBlocking {
+        DynamoDbLocal.recreate(INSTRUCTION_TABLE)
+        val real = InstructionRepository(ddb, logger)
+        val id = "INS-33333333-3333-4333-8333-333333333333"
+        val executor = mockk<GenerationAgentExecutor>().also {
+            coEvery { it.executeWithCustomerFailover<GeneratedPersona>(any(), any(), any(), any(), any(), any(), any()) } returns
+                GeneratedPersona("x", "🧪", "#6d3be5", "Analysis", listOf("lab"))
+        }
+        val signIn = InstructionService(
+            real, parts.shareRepo, profiles, resolver, mockk(relaxed = true), executor, encoding, mockk(relaxed = true), scope,
+            entitlementServiceWith(), blocks, ContentFilter(emptyList()),
+        )
+        val row = real.instructionPut(Instruction(id, cid, "Mine", "Old text.", version = 1)).put().item()
+        ddb.putItem { it.tableName(INSTRUCTION_TABLE).item(row + ("createdAt" to AttributeValue.builder().s(at(0)).build())) }
+
+        signIn.backfillInstructionsAsync(cid, signIn.getLatestCustomerInstructions(cid))
+        backgroundWorkDone()
+        rows[id to 1] = InstructionRepository(ddb, logger).getInstruction(id, 1)!!
+        assertEquals("🧪", rows.getValue(id to 1).icon)
+
+        push("instructions" to listOf(instruction(id, """[{"type":"text","text":"Written offline."}]""", at(600))))
+        assertEquals(2 to "Written offline.", latest(id).let { it.version to it.instructions })
     }
 
     @Test
