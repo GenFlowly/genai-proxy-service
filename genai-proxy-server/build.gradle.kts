@@ -1,8 +1,8 @@
 
 plugins {
-    kotlin("jvm") version "2.0.21"
-    kotlin("plugin.serialization") version "2.0.21"
-    id("io.ktor.plugin") version "3.1.3"
+    kotlin("jvm") version "2.5.0"
+    kotlin("plugin.serialization") version "2.5.0"
+    id("io.ktor.plugin") version "3.6.3"
     application
 }
 
@@ -23,23 +23,23 @@ val ktor_version: String by project
 
 dependencies {
     // Netty, which ktor-server-netty brings in, on the latest patch of its 4.1 line.
-    implementation(platform("io.netty:netty-bom:4.1.142.Final"))
+    implementation(platform("io.netty:netty-bom:4.2.22.Final"))
     implementation("io.ktor:ktor-server-core-jvm")
     implementation("io.ktor:ktor-server-netty")
     implementation("io.ktor:ktor-server-core")
     implementation("io.ktor:ktor-server-config-yaml")
     // Agent specs (YAML import/export with line numbers)
-    implementation("org.yaml:snakeyaml:2.3")
+    implementation("org.yaml:snakeyaml:2.7")
     testImplementation("io.ktor:ktor-server-test-host")
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    testImplementation("io.mockk:mockk:1.13.13")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("io.mockk:mockk:1.14.13")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("io.ktor:ktor-client-mock:$ktor_version")
     // DynamoDB contract tests: repositories against DynamoDB Local in Docker
     testImplementation("org.testcontainers:testcontainers:2.0.5")
     // Log capture (ListAppender) in tests that prove a secret is never logged
-    testImplementation("ch.qos.logback:logback-classic:1.5.13")
+    testImplementation("ch.qos.logback:logback-classic:1.6.10")
 
     implementation("io.ktor:ktor-server-cors:$ktor_version")
     implementation("io.ktor:ktor-server-call-logging:$ktor_version")
@@ -47,18 +47,18 @@ dependencies {
 
     // Metrics: Prometheus registry + /metrics, scraped by Fly's org Prometheus
     implementation("io.ktor:ktor-server-metrics-micrometer:$ktor_version")
-    implementation("io.micrometer:micrometer-registry-prometheus:1.13.6")
+    implementation("io.micrometer:micrometer-registry-prometheus:1.18.1")
     // Structured JSON logs (Grafana/Loki-queryable), request_id via MDC.
     // Compile scope: utils/LogValueMasker implements its ValueMasker.
     implementation("net.logstash.logback:logstash-logback-encoder:8.0")
     // MDCContext: AppScope jobs keep the launching request's request_id.
     // Already on the runtime classpath via ktor-server-call-logging; pinned
     // to the version that resolves there.
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-slf4j:1.10.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-slf4j:1.11.0")
 
     // OpenAPI spec generation from routes + Swagger UI
-    implementation("io.github.smiley4:ktor-openapi:5.1.0")
-    implementation("io.github.smiley4:ktor-swagger-ui:5.1.0")
+    implementation("io.github.smiley4:ktor-openapi:5.7.0")
+    implementation("io.github.smiley4:ktor-swagger-ui:5.7.0")
     // Compile-time access to the OpenAPI model for the postBuild spec hook
     // (transitive runtime dep of ktor-openapi; version matched to its parser)
     implementation("io.swagger.core.v3:swagger-models:2.2.26")
@@ -77,9 +77,9 @@ dependencies {
     // Kotlin‑logging (nice DSL) + SLF4J API
     implementation("io.github.microutils:kotlin-logging-jvm:3.0.5")
     // Logback classic (SLF4J implementation)
-    runtimeOnly("ch.qos.logback:logback-classic:1.5.13")
+    runtimeOnly("ch.qos.logback:logback-classic:1.6.10")
 
-    implementation(platform("software.amazon.awssdk:bom:2.25.42"))
+    implementation(platform("software.amazon.awssdk:bom:2.61.4"))
     // DynamoDB client
     implementation("software.amazon.awssdk:dynamodb")
     implementation("software.amazon.awssdk:kms")
@@ -98,7 +98,7 @@ dependencies {
     implementation("io.ktor:ktor-client-websockets:$ktor_version")
 
     // ✅ Auth0 JWK
-    implementation("com.auth0:jwks-rsa:0.22.1")
+    implementation("com.auth0:jwks-rsa:0.24.3")
 }
 
 // Several classes read these from the environment at construction time;
