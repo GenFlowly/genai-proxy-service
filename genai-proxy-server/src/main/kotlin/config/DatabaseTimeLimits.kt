@@ -7,12 +7,19 @@ import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
 import mu.KotlinLogging
 import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration
+import software.amazon.awssdk.awscore.retry.AwsRetryPolicy
 import software.amazon.awssdk.core.SdkRequest
+import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException
 import software.amazon.awssdk.core.interceptor.Context
 import software.amazon.awssdk.core.interceptor.ExecutionAttributes
 import software.amazon.awssdk.core.interceptor.ExecutionInterceptor
 import software.amazon.awssdk.core.interceptor.SdkExecutionAttribute
+import software.amazon.awssdk.core.retry.RetryMode
+import software.amazon.awssdk.core.retry.RetryPolicy
+import software.amazon.awssdk.core.retry.backoff.FullJitterBackoffStrategy
+import software.amazon.awssdk.core.retry.conditions.TokenBucketExceptionCostFunction
+import software.amazon.awssdk.core.retry.conditions.TokenBucketRetryCondition
 import software.amazon.awssdk.services.dynamodb.DynamoDbClientBuilder
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
@@ -28,6 +35,7 @@ import software.amazon.awssdk.services.dynamodb.model.TransactGetItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
@@ -55,10 +63,10 @@ data class DatabaseTimeLimits(
         fun fromEnv(env: (String) -> String? = System::getenv): DatabaseTimeLimits {
             fun seconds(name: String): Duration? = env(name)?.trim()?.toLongOrNull()?.takeIf { it > 0 }?.seconds
             val default = DatabaseTimeLimits()
-            return DatabaseTimeLimits(
-                tryLimit = seconds("DATABASE_TRY_TIMEOUT_SECONDS") ?: default.tryLimit,
-                readLimit = seconds("DATABASE_READ_TIMEOUT_SECONDS") ?: default.readLimit,
-            )
+            val tryLimit = seconds("DATABASE_TRY_TIMEOUT_SECONDS") ?: default.tryLimit
+            val readLimit = seconds("DATABASE_READ_TIMEOUT_SECONDS") ?: default.readLimit
+            // A read out of tries before its limit would be an error of the server's, not "try again".
+            return DatabaseTimeLimits(tryLimit, readLimit.coerceAtMost(tryLimit * RETRIES))
         }
     }
 }
@@ -83,9 +91,30 @@ fun Application.configureDatabaseTimeLimits() {
     }
 }
 
+/** How often the SDK sends a DynamoDB call again, and its first pause before that. */
+private const val RETRIES = 8
+private val FIRST_PAUSE = 25.milliseconds
+
 /** Holds every call of this client to [limits]. */
 fun DynamoDbClientBuilder.timeLimited(limits: DatabaseTimeLimits): DynamoDbClientBuilder =
-    overrideConfiguration { it.addExecutionInterceptor(TimeLimiter(limits)) }
+    overrideConfiguration { it.addExecutionInterceptor(TimeLimiter(limits)).retryPolicy(retryPolicy()) }
+
+/**
+ * DynamoDB's own policy, but a try without an answer costs nothing of the budget all calls share.
+ * A hundred of them would use it up, and from then on each call would have a single try: a failure
+ * after [DatabaseTimeLimits.tryLimit], also for a request that stored something. They can't pile
+ * up without it, for each holds its caller for the whole of the limit.
+ */
+private fun retryPolicy(): RetryPolicy {
+    val costs = TokenBucketExceptionCostFunction.builder().defaultExceptionCost(5).throttlingExceptionCost(0).build()
+    val budget = TokenBucketRetryCondition.builder().tokenBucketSize(500)
+        .exceptionCostFunction { if (it is ApiCallAttemptTimeoutException) 0 else costs.apply(it) }.build()
+    return AwsRetryPolicy.forRetryMode(RetryMode.defaultRetryMode()).toBuilder()
+        .numRetries(RETRIES)
+        .backoffStrategy(FullJitterBackoffStrategy.builder().baseDelay(FIRST_PAUSE.toJavaDuration()).maxBackoffTime(20.seconds.toJavaDuration()).build())
+        .retryCapacityCondition(budget)
+        .build()
+}
 
 /** Sets each call's limits, except those the call set itself. */
 private class TimeLimiter(private val limits: DatabaseTimeLimits) : ExecutionInterceptor {

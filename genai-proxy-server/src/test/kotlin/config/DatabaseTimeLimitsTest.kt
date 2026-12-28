@@ -39,7 +39,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException
+import software.amazon.awssdk.core.exception.SdkClientException
+import software.amazon.awssdk.core.exception.SdkException
+import software.amazon.awssdk.core.interceptor.ExecutionAttributes
+import software.amazon.awssdk.core.retry.RetryPolicyContext
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -53,6 +58,7 @@ import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
@@ -317,6 +323,28 @@ class DatabaseTimeLimitsTest {
         assertEquals(DatabaseTimeLimits(5.seconds, 15.seconds), limits())
         assertEquals(DatabaseTimeLimits(3.seconds, 10.seconds), limits("DATABASE_TRY_TIMEOUT_SECONDS" to " 3 ", "DATABASE_READ_TIMEOUT_SECONDS" to "10"))
         assertEquals(DatabaseTimeLimits(), limits("DATABASE_TRY_TIMEOUT_SECONDS" to "0", "DATABASE_READ_TIMEOUT_SECONDS" to "soon"))
+        assertEquals(DatabaseTimeLimits(1.seconds, 8.seconds), limits("DATABASE_TRY_TIMEOUT_SECONDS" to "1"), "a read is over its limit before it is out of tries")
+    }
+
+    @Test
+    fun `however many tries got no answer, the next one is sent again, while other failures have their shared budget`() {
+        val policy = dynamo.serviceClientConfiguration().overrideConfiguration().retryPolicy().get()
+        fun sentAgain(failure: SdkException) = policy.aggregateRetryCondition().shouldRetry(
+            RetryPolicyContext.builder().exception(failure).retriesAttempted(0).executionAttributes(ExecutionAttributes()).build()
+        )
+        val silent = ApiCallAttemptTimeoutException.create(1_000)
+        val broken = SdkClientException.create("reset", IOException("reset"))
+
+        assertTrue((1..1_000).all { sentAgain(silent) })
+        assertEquals(100, (1..1_000).count { sentAgain(broken) })
+        assertTrue(sentAgain(silent), "also once the others have used the budget up")
+
+        DynamoDbClient.builder().region(Region.US_EAST_1).build().use { plain ->
+            val own = plain.serviceClientConfiguration().overrideConfiguration().retryPolicy().get()
+            assertEquals(own.numRetries(), policy.numRetries())
+            assertEquals(own.backoffStrategy(), policy.backoffStrategy())
+            assertEquals(own.throttlingBackoffStrategy(), policy.throttlingBackoffStrategy())
+        }
     }
 
     @Test
