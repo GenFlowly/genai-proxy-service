@@ -218,20 +218,20 @@ class ConversationReads(val limits: ConversationLimits = ConversationLimits()) {
 
     /**
      * Holds the thread a generation sends to its model, [bytes] of it, until the handle is closed.
-     * One over [largestThread] is refused (CONVERSATION_FULL). The last quarter of the budget is for small
-     * ones, so a few customers' long chats never keep everyone else from sending a message.
+     * One over [largestThread] is refused (CONVERSATION_FULL). The last quarter of the budget is for customers
+     * whose threads take little together, so a few with many of them never keep everyone else from sending a message.
      */
     suspend fun holdThread(customerId: String, bytes: Long): AutoCloseable {
         if (bytes > largestThread) throw ConversationRefusedException.full()
-        reserve(threads, customerId, bytes, "thread", most = limits.threadBudgetBytes.let { if (bytes > SMALL_THREAD_BYTES) it * 3 / 4 else it })
+        reserve(threads, customerId, bytes, "thread") { held -> limits.threadBudgetBytes.let { if (held > SMALL_SHARE_BYTES) it * 3 / 4 else it } }
         val open = AtomicBoolean(true)
         return AutoCloseable { if (open.compareAndSet(true, false)) threads.release(customerId, bytes) }
     }
 
     /** Waits for room up to [ConversationLimits.wait], or behind the customer's own requests a while longer, then throws 503 SERVER_BUSY. */
-    private suspend fun reserve(from: ByteBudget, client: String, bytes: Long, kind: String, most: Long = Long.MAX_VALUE) {
+    private suspend fun reserve(from: ByteBudget, client: String, bytes: Long, kind: String, openTo: (Long) -> Long = { Long.MAX_VALUE }) {
         val started = TimeSource.Monotonic.markNow()
-        while (!from.tryReserve(client, bytes, most)) {
+        while (!from.tryReserve(client, bytes, openTo)) {
             val behindOwn = client != PUBLIC_CLIENT && from.isOwnShareFull(client, bytes)
             if (started.elapsedNow() >= if (behindOwn) limits.wait * OWN_WAITS else limits.wait) {
                 Metrics.count("conversation_budget_full_total", 1.0, "kind" to kind)
@@ -286,8 +286,8 @@ class ConversationReads(val limits: ConversationLimits = ConversationLimits()) {
         const val PAGE_HEAP_BYTES = 8L * 1024 * 1024
         /** An answer this small is held by the one page it is read with. */
         private const val SMALL_ANSWER_BYTES = 2L * 1024 * 1024
-        /** A thread this small may use all of the threads' budget. */
-        private const val SMALL_THREAD_BYTES = 1L * 1024 * 1024
+        /** A customer whose threads take this little together may use all of the threads' budget. */
+        private const val SMALL_SHARE_BYTES = 1L * 1024 * 1024
         private const val OWN_WAITS = 5
         /** How long a refused reader is told to wait. */
         private const val RETRY_SECONDS = 2L

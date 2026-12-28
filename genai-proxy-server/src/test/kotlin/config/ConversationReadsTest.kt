@@ -268,6 +268,24 @@ class ConversationReadsTest {
     }
 
     @Test
+    fun `two customers with many small threads leave room for a third`() = runBlocking<Unit> {
+        val reads = ConversationReads(ConversationLimits(wait = 50.milliseconds))
+        val holds = mutableListOf<AutoCloseable>()
+        for (customer in listOf("a", "b")) repeat(24) {
+            try { holds += reads.holdThread(customer, mib) } catch (e: ConversationRefusedException) { assertEquals(GeneralMessage.SERVER_BUSY, e.serverMessage) }
+        }
+        assertEquals(36 * mib, reads.threadsInUse, "all but the last quarter")
+        assertEquals(36, holds.size)
+        val third = reads.holdThread("c", mib / 2)
+        val more = reads.holdThread("c", mib / 2)
+        assertFailsWith<ConversationRefusedException>("the last quarter is for who holds little") { reads.holdThread("c", 1) }
+        reads.holdThread("d", mib).close()
+        (holds + third + more).forEach { it.close() }
+        assertEquals(0L, reads.threadsInUse)
+        List(24) { reads.holdThread("a", mib) }.forEach { it.close() }
+    }
+
+    @Test
     fun `an answer waits for its room, and is 503 when none comes`() = runBlocking<Unit> {
         val reads = ConversationReads(ConversationLimits(readHeapBytes = 40 * mib, budgetBytes = 60 * mib, clientBudgetBytes = 60 * mib, wait = 50.milliseconds))
         val free = CompletableDeferred<Unit>()

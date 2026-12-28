@@ -268,6 +268,20 @@ class ResearchChatTest {
         instance.assertNothingHeld()
     }
 
+    @Test
+    fun `two accounts with 24 threads each leave a third account's message its answer (UA-824)`() = runBlocking<Unit> {
+        val instance = Instance(ConversationLimits(wait = 50.milliseconds))
+        val ids = instance.chat("chat", 2, null)
+        val running = listOf("CU-b", "CU-c").flatMap { other ->
+            List(24) { try { instance.reads.holdThread(other, 1024 * 1024) } catch (e: ConversationRefusedException) { null } }
+        }.filterNotNull()
+        assertTrue(running.size >= 36, "${running.size} of theirs run")
+
+        assertEquals(listOf("ok"), instance.turn("chat", ids.last(), vendors.take(1)))
+        running.forEach { it.close() }
+        instance.assertNothingHeld()
+    }
+
     // ─── Opening ──────────────────────────────────────────────────────────────
 
     private suspend fun Instance.takesTurn(id: String) = outcome { service.requireRoomForTurn(id, ada) }
