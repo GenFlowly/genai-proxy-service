@@ -54,6 +54,7 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnConsumedCapacity
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
@@ -462,11 +463,16 @@ class ConversationRepository(
         }
     }
 
+    /**
+     * Stores a generated [title] on a conversation that has none: one it was given while
+     * this was being generated stands. Returns the title it has then; null when it was
+     * deleted, of which only a tombstone may be left.
+     */
     suspend fun updateConversationTitle(
         conversationId: String,
         customerId: String,
         title: String
-    ) = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         try {
             val updateReq = UpdateItemRequest.builder()
                 .tableName(CONVERSATION_TABLE)
@@ -475,21 +481,24 @@ class ConversationRepository(
                     CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                 ))
                 .updateExpression("SET #t = :title")
-                // A title generated after the conversation was deleted must not
-                // bring its row back.
-                .conditionExpression("attribute_exists(#cid)")
-                .expressionAttributeNames(mapOf("#t" to "title", "#cid" to CONVERSATION_ID_KEY))
-                .expressionAttributeValues(mapOf(":title" to AttributeValue.builder().s(title).build()))
+                .conditionExpression("attribute_exists(#cid) AND attribute_not_exists(#aa) AND (attribute_not_exists(#t) OR #t = :none)")
+                .expressionAttributeNames(mapOf("#t" to "title", "#cid" to CONVERSATION_ID_KEY, "#aa" to ARCHIVED_AT_KEY))
+                .expressionAttributeValues(mapOf(":title" to s(title), ":none" to s("")))
+                .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                 .returningBuildRow()
                 .build()
 
             dynamoDbClient.updateItem(updateReq).stampSynced(customerId, conversationId, SYNC_UPDATED_AT_KEY, touch = true)
             // Title text is derived from the user's conversation — id only.
             logger.info("Updated title for conversation $conversationId")
+            title
         } catch (e: ConditionalCheckFailedException) {
-            logger.info("Not titling conversation $conversationId: it no longer exists")
+            val row = e.item().orEmpty()
+            logger.info("Not titling conversation $conversationId: it was titled meanwhile or no longer exists")
+            if (ARCHIVED_AT_KEY in row) null else row["title"]?.s()
         } catch (e: Exception) {
             logger.error("Failed to update conversation title in DynamoDB", e)
+            title
         }
     }
 

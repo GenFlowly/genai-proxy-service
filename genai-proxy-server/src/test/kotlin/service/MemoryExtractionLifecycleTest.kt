@@ -383,7 +383,7 @@ class MemoryExtractionLifecycleTest {
         service.processDuePendingExtractions()
 
         coVerify(exactly = 0) { memoryRepo.updateMemoryText(any(), any(), any(), any()) }
-        coVerify(exactly = 0) { memoryService.deleteMemory(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { memoryService.deleteMemory(any(), any(), any(), any(), any()) }
     }
 
     /** [count] unrelated Profile memories about the length of prod's (~220 chars), each changed after the last. */
@@ -442,14 +442,13 @@ class MemoryExtractionLifecycleTest {
     @Test
     fun `forgetting a shared project memory only removes it from this project`() = runTest {
         baseline(projectId = "PRJa")
-        every { memoryRepo.memories("CU1") } returns flowOf(
-            memory(
-                "MEM#shared", "Client renews in March.",
-                MemoryPlacement("PRJa", MemoryKind.CORE), MemoryPlacement("PRJb", MemoryKind.CORE)
-            ),
-            memory("MEM#profile", "Lives in Lisbon.", MemoryPlacement(null, MemoryKind.CORE)),
+        val shared = memory(
+            "MEM#shared", "Client renews in March.",
+            MemoryPlacement("PRJa", MemoryKind.CORE), MemoryPlacement("PRJb", MemoryKind.CORE)
         )
-        coEvery { memoryService.deleteMemory(any(), any(), any(), any()) } returns false
+        val profile = memory("MEM#profile", "Lives in Lisbon.", MemoryPlacement(null, MemoryKind.CORE))
+        every { memoryRepo.memories("CU1") } returns flowOf(shared, profile)
+        coEvery { memoryService.deleteMemory(any(), any(), any(), any(), any()) } returns false
         executorReturns(
             """{"operations":[{"op":"DELETE","memoryId":"MEM#shared","reason":"No longer a client"},{"op":"DELETE","memoryId":"MEM#profile"}]}"""
         )
@@ -459,10 +458,10 @@ class MemoryExtractionLifecycleTest {
         coVerify {
             memoryService.deleteMemory(
                 "CU1", "MEM#shared", "PRJa",
-                match { it.type == MemoryChangeType.REMOVED_FROM_PROJECT && it.reason == "No longer a client" }
+                match { it.type == MemoryChangeType.REMOVED_FROM_PROJECT && it.reason == "No longer a client" }, shared
             )
         }
-        coVerify { memoryService.deleteMemory("CU1", "MEM#profile", null, any()) }
+        coVerify { memoryService.deleteMemory("CU1", "MEM#profile", null, any(), profile) }
     }
 
     @Test

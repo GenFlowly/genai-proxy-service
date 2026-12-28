@@ -447,15 +447,17 @@ class ConnectorsService(
         val draft = mcpDraft(name, describedBy(shortLabel(named), url, tools.size), url, credentialRef.trim(), headers, tools)
         CustomerToolValidator.validate(draft)
         val existing = customerToolsRepository.getCustomerTool(customerId, name)
-        if (existing == null || wins(updatedAt, existing.updatedAt)) persistSynced(customerId, draft, existing, shortLabel(label), updatedAt)
+        if (existing == null || wins(updatedAt, existing.updatedAt)) {
+            syncedRow(draft, existing, shortLabel(label), updatedAt)?.let { customerToolsRepository.saveCustomerTool(customerId, it, updatedAt = updatedAt) }
+        }
         return name
     }
 
     /**
      * An OpenAPI connector the Mac app pushed in a Build sync, with [importOpenApi]'s checks. Its
      * id is always [slugFor] its spec url. When [updatedAt] is later than the connector's last
-     * change, its rows become the pushed operations: changed ones written, ones no longer pushed
-     * removed. An operation named like a tool that isn't this connector's refuses the connector
+     * change, its rows become the pushed operations, all of them or none: changed ones written, ones
+     * no longer pushed removed. An operation named like a tool that isn't this connector's refuses the connector
      * (SYNC_TOOL_NAME_TAKEN). Answers the connector's id.
      */
     suspend fun syncOpenApi(
@@ -474,9 +476,9 @@ class ConnectorsService(
         if (group.isNotEmpty() && !wins(updatedAt, lastChange(group))) return serverId
         val others = (rows - group.toSet()).map { it.name }.toSet()
         drafts.firstOrNull { it.name in others }?.let { invalidInput(SyncMessage.SYNC_TOOL_NAME_TAKEN, "id" to id, "name" to it.name) }
-        drafts.forEach { draft -> persistSynced(customerId, draft, group.firstOrNull { it.name == draft.name }, "", updatedAt) }
-        val pushed = drafts.map { it.name }.toSet()
-        group.filter { it.name !in pushed }.forEach { customerToolsRepository.deleteCustomerTool(customerId, it.name) }
+        val changed = drafts.mapNotNull { draft -> syncedRow(draft, group.firstOrNull { it.name == draft.name }, "", updatedAt) }
+        val removed = group.map { it.name } - drafts.map { it.name }.toSet()
+        if (changed.isNotEmpty() || removed.isNotEmpty()) customerToolsRepository.replaceCustomerTools(customerId, changed, removed, updatedAt)
         return serverId
     }
 
@@ -539,27 +541,21 @@ class ConnectorsService(
     }
 
     /**
-     * Writes a synced row stamped [updatedAt]. A new row starts as a draft, as [persist] makes
+     * A synced row to write at [updatedAt]. A new row starts as a draft, as [persist] makes
      * it. A row that exists ([existing]) is changed in place: it keeps its status, its dry run
      * and its birth date, and its version goes up only when its definition changed; one whose
-     * definition, label and description are already these is left as it is.
+     * definition, label and description are already these is left as it is (null).
      */
-    private suspend fun persistSynced(
-        customerId: String, draft: UpsertCustomerToolRequest, existing: CustomerTool?, label: String, updatedAt: String,
-    ) {
-        if (existing == null) {
-            persist(customerId, draft, label = label, updatedAt = updatedAt)
-            return
-        }
+    private fun syncedRow(draft: UpsertCustomerToolRequest, existing: CustomerTool?, label: String, updatedAt: String): CustomerTool? {
+        if (existing == null) return rowOf(draft, null, label, updatedAt)
         val changed = existing.copy(
             description = draft.description, parameters = draft.parameters, provider = draft.provider, request = draft.request,
             credentialRef = draft.credentialRef, responseTransform = draft.responseTransform, discoveredTools = draft.discoveredTools,
             origin = draft.origin, originRef = draft.originRef, label = label,
         )
         val redefined = changed.definitionFingerprint() != existing.definitionFingerprint()
-        if (!redefined && changed.label == existing.label && changed.description == existing.description) return
-        val tool = if (redefined) changed.copy(version = existing.version + 1) else changed
-        customerToolsRepository.saveCustomerTool(customerId, tool, updatedAt = updatedAt)
+        if (!redefined && changed.label == existing.label && changed.description == existing.description) return null
+        return if (redefined) changed.copy(version = existing.version + 1) else changed
     }
 
     // ── Deriving connectors from rows ─────────────────────────────────────────
@@ -639,10 +635,15 @@ class ConnectorsService(
         customerId: String,
         draft: UpsertCustomerToolRequest,
         label: String = "",
-        updatedAt: String? = null,
     ): CustomerTool {
-        val existing = customerToolsRepository.getCustomerTool(customerId, draft.name)
-        val tool = CustomerTool(
+        val tool = rowOf(draft, customerToolsRepository.getCustomerTool(customerId, draft.name), label)
+        customerToolsRepository.saveCustomerTool(customerId, tool)
+        return tool
+    }
+
+    /** The row [draft] makes, in place of [existing] or born at [createdAt]. */
+    private fun rowOf(draft: UpsertCustomerToolRequest, existing: CustomerTool?, label: String, createdAt: String = Instant.now().toString()) =
+        CustomerTool(
             name = draft.name,
             description = draft.description,
             parameters = draft.parameters,
@@ -657,11 +658,8 @@ class ConnectorsService(
             originRef = draft.originRef,
             lastDryRunAt = draft.lastDryRunAt,
             label = label,
-            createdAt = existing?.createdAt ?: updatedAt ?: Instant.now().toString(),
+            createdAt = existing?.createdAt ?: createdAt,
         )
-        customerToolsRepository.saveCustomerTool(customerId, tool, updatedAt = updatedAt)
-        return tool
-    }
 
     // ── Forwarding to the retrieval server ────────────────────────────────────
 

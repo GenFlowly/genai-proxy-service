@@ -12,6 +12,7 @@ import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ALL_SERVER_MESSAGES
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.invalidInput
@@ -34,7 +35,10 @@ import com.genflowly.models.api.ReadableKey
 import com.genflowly.models.api.UpsertHelperRequest
 import com.genflowly.models.api.ValidationIssue
 import com.genflowly.repository.InstructionRepository
+import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.HeapWeight
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -533,12 +537,25 @@ class AgentSpecService(
         prepare(SYSTEM_GRAPH_OWNER, text, "yaml", null).request
 
     /**
-     * The request that creates the spec's agent in [customerId]'s account, its helpers and
-     * instructions created or reused as [import] does, without the agent itself (the Build sync
-     * commits it). @throws AgentSpecInvalidException with every issue.
+     * Runs [commit] with the request that creates the spec's agent in [customerId]'s account, its helpers
+     * and instructions created or reused as [import] does (the Build sync commits the agent itself). When
+     * the agent can't be stored, refused by a check or by the database for its size, the helpers and
+     * instructions this made go again; any other failure may have come after the commit, so they stay.
+     * @throws AgentSpecInvalidException with every issue.
      */
-    suspend fun importRequest(customerId: String, text: String, format: String?, bearerToken: String?): CreateGraphAgentRequest =
-        prepare(customerId, text, format, bearerToken).request
+    suspend fun importing(customerId: String, text: String, format: String?, bearerToken: String?, commit: suspend (CreateGraphAgentRequest) -> Unit) {
+        val undo = mutableListOf<suspend () -> Unit>()
+        try {
+            commit(prepare(customerId, text, format, bearerToken, undo).request)
+        } catch (e: Exception) {
+            if (e is InvalidInputException || e.isTooLargeForDynamoDb()) withContext(NonCancellable) {
+                undo.asReversed().forEach { step ->
+                    runCatching { step() }.onFailure { logger.warn { "Could not remove what a refused agent import made for $customerId: ${it.javaClass.simpleName}" } }
+                }
+            }
+            throw e
+        }
+    }
 
     private class Prepared(
         val request: CreateGraphAgentRequest,
@@ -548,8 +565,10 @@ class AgentSpecService(
         val instructionsReused: List<String>,
     )
 
-    /** Checks the spec, creates the instructions and helpers the account lacks, and builds the create request. */
-    private suspend fun prepare(customerId: String, text: String, format: String?, bearerToken: String?): Prepared {
+    /** Checks the spec, creates the instructions and helpers the account lacks, how to remove each in [undo], and builds the create request. */
+    private suspend fun prepare(
+        customerId: String, text: String, format: String?, bearerToken: String?, undo: MutableList<suspend () -> Unit> = mutableListOf(),
+    ): Prepared {
         val checked = check(customerId, text, format, newAgent = true)
         if (checked.issues.isNotEmpty()) throw AgentSpecInvalidException(checked.issues)
         val plan = checked.plan!!
@@ -569,6 +588,7 @@ class AgentSpecService(
             } else {
                 val created = instructionService.createInstruction(customerId, si.name, si.text, null, bearerToken = bearerToken, reason = VersionReason.IMPORTED)
                 instructionsCreated += created.name
+                undo += { instructionService.deleteInstruction(customerId, created.id) }
                 ResolvedInstruction(created.id, created.version, created.version)
             }
             si.specId to resolved
@@ -594,6 +614,7 @@ class AgentSpecService(
                 library += created
                 helperIds[sh.specId] = created.id
                 helpersCreated += created.name
+                undo += { helperService.deleteHelper(customerId, created.id) }
             }
         }
 

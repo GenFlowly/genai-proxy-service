@@ -2786,6 +2786,7 @@
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
 "serverMessages.SYNC_UNKNOWN_CONVERSATION" = "Message '{{id}}' belongs to a conversation the server doesn't have.";
 "serverMessages.SYNC_CONVERSATION_FULL" = "Message '{{id}}' stays on this Mac: its conversation has reached its maximum length.";
+"serverMessages.SYNC_ROW_TOO_LARGE" = "'{{id}}' in {{table}} stays on this Mac: it is larger than the cloud can store.";
 "serverMessages.SYNC_UNKNOWN_AGENT" = "Conversation '{{id}}' names an agent the server doesn't know.";
 "serverMessages.SYNC_AGENT_INVALID" = "Agent '{{id}}' can't be imported: {{detail}}";
 "serverMessages.SYNC_UNKNOWN_PART" = "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.";
@@ -2941,6 +2942,7 @@
 "serverMessages.PART_NOT_FOUND" = "The part \"{{name}}\" doesn't exist any more, or you can't see it.";
 "serverMessages.PART_VERSION_NOT_FOUND" = "The part \"{{name}}\" has no version {{version}}.";
 "serverMessages.PART_IN_USE" = "Instructions still use this part, so it can't be deleted: {{names}}.";
+"serverMessages.PART_DELETE_BUSY" = "An instruction that uses this part is being changed right now, so the part wasn't deleted. Try again shortly.";
 "serverMessages.PART_DELETE_FORBIDDEN" = "Only the person who made a part can delete it.";
 "serverMessages.PART_SHARE_FORBIDDEN" = "Only the part's creator and people it's shared with to edit can share it.";
 "serverMessages.PART_NAME_BLANK" = "A part needs a name.";

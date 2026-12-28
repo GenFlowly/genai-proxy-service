@@ -10,6 +10,7 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
 import com.genflowly.config.ItemLimits
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.InstructionBlocksJson
 import com.genflowly.models.TextBlock
@@ -17,7 +18,9 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.TextCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -140,6 +143,32 @@ class InstructionRepository(
                     .build()
             ).items().mapNotNull(::itemToInstruction)
         }
+
+    /**
+     * Each of [partIds] as the newest version of [id] that places it rendered it, without those none places.
+     * However many they are, the versions are read once, about 1 MB of rows at a time.
+     */
+    suspend fun lastShown(id: String, partIds: Set<String>): Map<String, FrozenPart> {
+        if (id.isBlank() || partIds.isEmpty()) return emptyMap()
+        val newestFirst = QueryRequest.builder()
+            .tableName(INSTRUCTION_TABLE)
+            .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
+            .projectionExpression("#frozen")
+            .expressionAttributeNames(mapOf("#frozen" to DynamoDBConstants.INSTRUCTION_FROZEN_KEY))
+            .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(id).build()))
+            .scanIndexForward(false)
+            .consistentRead(true)
+            .build()
+        val shown = mutableMapOf<String, FrozenPart>()
+        dynamoDbClient.queryPages(newestFirst).takeWhile { page ->
+            page.items().forEach { row ->
+                val frozen = row[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty()
+                frozen.forEach { (partId, part) -> if (partId in partIds) shown.putIfAbsent(partId, part) }
+            }
+            shown.size < partIds.size
+        }.collect()
+        return shown
+    }
 
     /** The write that adds [instruction] as a new version; refused when that version exists. */
     fun instructionPut(instruction: com.genflowly.models.Instruction): TransactWriteItem =

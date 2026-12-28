@@ -218,6 +218,25 @@ class CodingAuditRepositoryTest {
     }
 
     @Test
+    fun `what a refused push stored is taken back from the customer's own job only`() = runTest {
+        val record = Json.parseToJsonElement("""{"jobId":"job_1","status":"running"}""").jsonObject
+        audit.putLocalJob("CU1", record)
+        audit.putLocalEvents("CU1", "job_1", listOf(event(1)))
+        val before = assertNotNull(audit.getJob("CU1", "job_1"))
+        assertEquals(LocalEventsResult.Stored(listOf(2, 3)), audit.putLocalEvents("CU1", "job_1", listOf(event(1), event(2), event(3))))
+
+        // Another account's job of the same id: its own row goes, not the first account's, nor an event it didn't name.
+        audit.putLocalJob("CU2", record)
+        audit.takeBackLocal("CU2", "job_1", emptyList(), before = null)
+        assertNull(audit.getJob("CU2", "job_1"))
+        assertEquals("3", field(audit.getJob("CU1", "job_1"), "lastSeq"))
+
+        audit.takeBackLocal("CU1", "job_1", listOf(2, 3), before)
+        assertEquals("1", field(audit.getJob("CU1", "job_1"), "lastSeq"))
+        assertEquals(1, audit.events(record("job_1")).events.size)
+    }
+
+    @Test
     fun `another account finds nothing`() = runTest {
         audit.recordClaim("CU1", "r1", job("job_1"))
         assertNotNull(audit.getJob("CU1", "job_1"))

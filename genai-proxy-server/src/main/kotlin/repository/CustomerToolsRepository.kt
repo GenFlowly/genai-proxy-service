@@ -10,10 +10,14 @@ import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.Delete
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 
 /**
  * Data access for the CustomerTools table: the per-customer declarative HTTP
@@ -33,39 +37,7 @@ class CustomerToolsRepository(
     /** [updatedAt] null stamps the row now; the Build sync passes the time the Mac changed it. */
     suspend fun saveCustomerTool(customerId: String, tool: CustomerTool, updatedAt: String? = null) = withContext(Dispatchers.IO) {
         try {
-            val now = Instant.now().toString()
-            val item = mapOf(
-                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                DynamoDBConstants.TOOL_NAME_KEY to AttributeValue.builder().s(tool.name).build(),
-                DynamoDBConstants.TOOL_DESCRIPTION_KEY to AttributeValue.builder().s(tool.description).build(),
-                DynamoDBConstants.TOOL_PARAMETERS_KEY to AttributeValue.builder().s(tool.parameters).build(),
-                DynamoDBConstants.TOOL_PROVIDER_KEY to AttributeValue.builder().s(tool.provider).build(),
-                DynamoDBConstants.TOOL_REQUEST_KEY to AttributeValue.builder().s(tool.request).build(),
-                DynamoDBConstants.TOOL_CREDENTIAL_REF_KEY to AttributeValue.builder().s(tool.credentialRef).build(),
-                DynamoDBConstants.TOOL_RESPONSE_TRANSFORM_KEY to
-                    AttributeValue.builder().s(tool.responseTransform).build(),
-                DynamoDBConstants.TOOL_STATUS_KEY to AttributeValue.builder().s(tool.status).build(),
-                DynamoDBConstants.VERSION_KEY to AttributeValue.builder().n(tool.version.toString()).build(),
-                DynamoDBConstants.TOOL_ORIGIN_KEY to AttributeValue.builder().s(tool.origin).build(),
-                DynamoDBConstants.TOOL_ORIGIN_REF_KEY to AttributeValue.builder().s(tool.originRef).build(),
-                DynamoDBConstants.TOOL_DISCOVERED_TOOLS_KEY to
-                    AttributeValue.builder().s(tool.discoveredTools).build(),
-                DynamoDBConstants.TOOL_LAST_DRY_RUN_AT_KEY to
-                    AttributeValue.builder().s(tool.lastDryRunAt).build(),
-                DynamoDBConstants.TOOL_DRY_RUN_FINGERPRINT_KEY to
-                    AttributeValue.builder().s(tool.dryRunFingerprint).build(),
-                DynamoDBConstants.TOOL_LABEL_KEY to AttributeValue.builder().s(tool.label).build(),
-                // createdAt is preserved by the caller across an overwrite; only
-                // updatedAt is stamped here, so an upsert keeps its birth date.
-                "createdAt" to AttributeValue.builder().s(tool.createdAt ?: now).build(),
-                "updatedAt" to AttributeValue.builder().s(updatedAt ?: now).build(),
-            )
-            dynamoDbClient.putItem(
-                PutItemRequest.builder()
-                    .tableName(CUSTOMER_TOOLS_TABLE)
-                    .item(item)
-                    .build()
-            )
+            dynamoDbClient.putItem(PutItemRequest.builder().tableName(CUSTOMER_TOOLS_TABLE).item(itemOf(customerId, tool, updatedAt)).build())
             logger.info("Saved customer tool for $customerId / ${tool.name} (v${tool.version}, ${tool.status})")
         } catch (e: Exception) {
             logger.error("Failed to save customer tool for $customerId / ${tool.name}", e)
@@ -73,14 +45,62 @@ class CustomerToolsRepository(
         }
     }
 
+    /**
+     * Stores [tools], each stamped [updatedAt], and removes the ones named in [removed], together: one that can't
+     * be stored leaves every row as it was. Only removals past a transaction's 100 rows go after it.
+     */
+    suspend fun replaceCustomerTools(customerId: String, tools: List<CustomerTool>, removed: List<String>, updatedAt: String) = withContext(Dispatchers.IO) {
+        val writes = tools.map { tool ->
+            TransactWriteItem.builder().put(Put.builder().tableName(CUSTOMER_TOOLS_TABLE).item(itemOf(customerId, tool, updatedAt)).build()).build()
+        } + removed.map { name ->
+            TransactWriteItem.builder().delete(Delete.builder().tableName(CUSTOMER_TOOLS_TABLE).key(key(customerId, name)).build()).build()
+        }
+        writes.chunked(EntityVersionRepository.MAX_TRANSACTION_ITEMS).forEach { chunk ->
+            dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(chunk).build())
+        }
+        logger.info("Stored ${tools.size} customer tool(s) for $customerId, removed ${removed.size}")
+    }
+
+    private fun itemOf(customerId: String, tool: CustomerTool, updatedAt: String?): Map<String, AttributeValue> {
+        val now = Instant.now().toString()
+        return mapOf(
+            CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+            DynamoDBConstants.TOOL_NAME_KEY to AttributeValue.builder().s(tool.name).build(),
+            DynamoDBConstants.TOOL_DESCRIPTION_KEY to AttributeValue.builder().s(tool.description).build(),
+            DynamoDBConstants.TOOL_PARAMETERS_KEY to AttributeValue.builder().s(tool.parameters).build(),
+            DynamoDBConstants.TOOL_PROVIDER_KEY to AttributeValue.builder().s(tool.provider).build(),
+            DynamoDBConstants.TOOL_REQUEST_KEY to AttributeValue.builder().s(tool.request).build(),
+            DynamoDBConstants.TOOL_CREDENTIAL_REF_KEY to AttributeValue.builder().s(tool.credentialRef).build(),
+            DynamoDBConstants.TOOL_RESPONSE_TRANSFORM_KEY to
+                AttributeValue.builder().s(tool.responseTransform).build(),
+            DynamoDBConstants.TOOL_STATUS_KEY to AttributeValue.builder().s(tool.status).build(),
+            DynamoDBConstants.VERSION_KEY to AttributeValue.builder().n(tool.version.toString()).build(),
+            DynamoDBConstants.TOOL_ORIGIN_KEY to AttributeValue.builder().s(tool.origin).build(),
+            DynamoDBConstants.TOOL_ORIGIN_REF_KEY to AttributeValue.builder().s(tool.originRef).build(),
+            DynamoDBConstants.TOOL_DISCOVERED_TOOLS_KEY to
+                AttributeValue.builder().s(tool.discoveredTools).build(),
+            DynamoDBConstants.TOOL_LAST_DRY_RUN_AT_KEY to
+                AttributeValue.builder().s(tool.lastDryRunAt).build(),
+            DynamoDBConstants.TOOL_DRY_RUN_FINGERPRINT_KEY to
+                AttributeValue.builder().s(tool.dryRunFingerprint).build(),
+            DynamoDBConstants.TOOL_LABEL_KEY to AttributeValue.builder().s(tool.label).build(),
+            // createdAt is preserved by the caller across an overwrite; only
+            // updatedAt is stamped here, so an upsert keeps its birth date.
+            "createdAt" to AttributeValue.builder().s(tool.createdAt ?: now).build(),
+            "updatedAt" to AttributeValue.builder().s(updatedAt ?: now).build(),
+        )
+    }
+
+    private fun key(customerId: String, name: String) = mapOf(
+        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+        DynamoDBConstants.TOOL_NAME_KEY to AttributeValue.builder().s(name).build(),
+    )
+
     suspend fun getCustomerTool(customerId: String, name: String): CustomerTool? = withContext(Dispatchers.IO) {
         val response = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(CUSTOMER_TOOLS_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                    DynamoDBConstants.TOOL_NAME_KEY to AttributeValue.builder().s(name).build(),
-                ))
+                .key(key(customerId, name))
                 .build()
         )
         response.item()?.takeIf { it.isNotEmpty() }?.let { itemToTool(it) }
@@ -103,10 +123,7 @@ class CustomerToolsRepository(
             dynamoDbClient.deleteItem(
                 DeleteItemRequest.builder()
                     .tableName(CUSTOMER_TOOLS_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        DynamoDBConstants.TOOL_NAME_KEY to AttributeValue.builder().s(name).build(),
-                    ))
+                    .key(key(customerId, name))
                     .build()
             )
             logger.info("Deleted customer tool for $customerId / $name")

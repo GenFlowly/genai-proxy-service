@@ -1,6 +1,7 @@
 package com.genflowly.contract
 
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
+import com.genflowly.models.VersionReason
 import com.genflowly.models.VersionedType
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.EntityVersionRepository.VersionRow
@@ -73,6 +74,25 @@ class VersionHistoryContractTest {
     fun `listVersions never answers with more than asked`() = runTest {
         assertEquals((12 downTo 4).toList(), versions.listVersions(type, id, before = null, limit = 9).map { it.version })
         assertEquals((7 downTo 1).toList(), versions.listVersions(type, id, before = 8, limit = 7).map { it.version })
+    }
+
+    @Test
+    fun `the last edit is found below however many versions a part's changes made, for the item and version asked alone (UA-848)`() = runTest {
+        val instruction = VersionedType.INSTRUCTION
+        fun time(version: Int) = "2026-12-02T00:00:%02dZ".format(version)
+        suspend fun made(id: String, version: Int, reason: VersionReason) =
+            versions.putVersionIfAbsent(instruction, id, VersionRow(version, owner, owner, time(version), reason.name, snapshot = "\"${"x".repeat(100_000)}\""))
+        made("INS-1", 1, VersionReason.CREATED)
+        made("INS-1", 2, VersionReason.COMMITTED)
+        (3..40).forEach { made("INS-1", it, if (it % 2 == 0) VersionReason.PART_UPDATED else VersionReason.PART_REMOVED) }
+        made("INS-1", 41, VersionReason.IMPORTED)
+        versions.saveDraft(instruction, "INS-1", owner, 41, "\"draft\"", expectedRev = null)
+        made("INS-2", 40, VersionReason.PART_UPDATED)
+
+        suspend fun edited(id: String, version: Int) = versions.changedAt(instruction, id, version, VersionReason.OF_A_PART)
+        assertEquals(listOf(time(41), time(2), time(2), time(1)), listOf(41, 40, 3, 1).map { edited("INS-1", it) })
+        assertEquals(listOf(null, null, null), listOf(edited("INS-1", 42), edited("INS-2", 40), edited("INS-3", 1)))
+        assertEquals(time(39), service.editedAt(instruction, "INS-2", 40, madeAt = time(39)))
     }
 
     private companion object {

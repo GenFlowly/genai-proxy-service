@@ -14,6 +14,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_LAYOUT_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_MAX_ITERATIONS_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NAME_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
+import com.genflowly.DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY
 import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.NODE_CONFIG_KEY
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
@@ -91,6 +92,7 @@ object AgentRows {
      * The agent's live row as committed in [version], keeping the attributes
      * of [current] it doesn't set (a template's mark). Refused when the agent
      * moved past [current]'s version, or, for a new agent, when the id is taken.
+     * [syncClientId] is the Mac's own id of an agent it made, by which a later push finds it.
      */
     fun graphRowPut(
         current: Map<String, AttributeValue>?,
@@ -107,6 +109,7 @@ object AgentRows {
         inputName: String?,
         version: Int,
         now: String,
+        syncClientId: String? = null,
     ): TransactWriteItem {
         val kept = current.orEmpty() - setOf(GRAPH_LAYOUT_KEY, GRAPH_CATEGORY_KEY, GRAPH_INPUT_NAME_KEY, DELETED_AT_KEY)
         val item = kept + baseFields(name, isDefault, nodeIds, edges, entryPoint, maxIterations, layout, category, inputName) + mapOf(
@@ -116,7 +119,7 @@ object AgentRows {
             LATEST_VERSION_KEY to AttributeValue.builder().n(version.toString()).build(),
             "createdAt" to (current?.get("createdAt") ?: AttributeValue.builder().s(now).build()),
             "updatedAt" to AttributeValue.builder().s(now).build(),
-        )
+        ) + listOfNotNull(syncClientId?.let { GRAPH_SYNC_CLIENT_ID_KEY to AttributeValue.builder().s(it).build() })
         val put = Put.builder().tableName(CUSTOMER_GRAPHS_TABLE).item(item)
         val latest = current?.get(LATEST_VERSION_KEY)
         when {
