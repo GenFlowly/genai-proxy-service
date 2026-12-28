@@ -93,7 +93,7 @@ export interface ThisMac {
   forgetSecrets(serverId: string, names: string[]): Promise<void>;
   /** The partition's connectors were written by a pull: what the person allowed for one that is gone or leads elsewhere now is forgotten (UA-801). */
   connectorsPulled?(partition: Partition): void;
-  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'changedHere' | 'uploaded' | 'delete'>;
+  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'addressesOf' | 'changedHere' | 'uploaded' | 'delete'>;
   /** The keys an attach takes along, and what its connectors are allowed here. */
   attachable?: Attachable;
 }

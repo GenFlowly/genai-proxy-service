@@ -7,6 +7,7 @@ import { ConnectorError, messageText } from '../../connectors/messages';
 import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
 import { importOperations, labelFor, previewSpec } from '../../connectors/openapi';
 import type { FetchDeps } from '../../connectors/safeClient';
+import { refusedAddress, storeForAddresses } from '../../connectors/cloudAddresses';
 import { isSealingKey, seal, sealText, type SealingKey, vectorDbAad, vendorKeyAad } from '../../connectors/sealing';
 import type { SecretStore } from '../../runner/secrets';
 import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
@@ -518,9 +519,9 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     /**
      * POST /tool-credentials {toolType, authType, credentials, settings?, addresses?, connectorId?}: the
      * key goes into the vault, for the addresses it was typed for (savedOrigins); signed in, it is also
-     * sealed for the cloud and sent as `{sealed}`, unless a connector of the account would take it to an
-     * address it isn't allowed to: it then waits for the person's answer, as a synced one does
-     * (sync/keyUpload.ts). A body that is sealed already isn't the page's to send. Settings alone need
+     * sealed for the cloud and sent as `{sealed, addresses}`, unless a connector of the account would take
+     * it to an address it isn't allowed to: it then waits for the person's answer, as a synced one does
+     * (sync/keyUpload.ts). One whose addresses the cloud can't reach stays here. A body that is sealed already isn't the page's to send. Settings alone need
      * the account.
      */
     'credentials.store': async (request) => {
@@ -538,14 +539,20 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       await keys.set(partition, toolType, credentials, savedOrigins(keys, partition, toolType, body, store));
       log('connector key kept', { credentialRef: toolType });
       const waits = !BUILT_IN_TOOL_TYPES.has(toolType) && !mayLeave(keys, partition, toolType, store.connectors(partition).map(keyUser));
-      if (hostOnly(request) || waits) return json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
+      const here = () => json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
+      if (hostOnly(request) || waits) return here();
       const held = await keys.read(partition, toolType);
       const key = await sealingKey();
       if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
       const sealed = seal(credentials, key, request.partition, toolType);
-      const cloud = await deps.server?.('POST', '/v1/tool-credentials', { toolType, authType, sealed, ...(body.settings !== undefined && body.settings !== null && { settings }) });
-      if (cloud?.ok && held) keys.uploaded(partition, toolType, held);
-      return cloud ?? offline('connectors');
+      const sent = await storeForAddresses(key, keys.addressesOf(partition, toolType), async (addresses) => ({
+        cloud: await deps.server?.('POST', '/v1/tool-credentials', {
+          toolType, authType, sealed, ...(addresses && { addresses }), ...(body.settings !== undefined && body.settings !== null && { settings }),
+        }),
+      }), async ({ cloud }) => (cloud?.status === 400 ? refusedAddress(await cloud.clone().json().catch(() => null)) : null));
+      if (!sent) return here();
+      if (sent.cloud?.ok && held) keys.uploaded(partition, toolType, held);
+      return sent.cloud ?? offline('connectors');
     },
 
     /** DELETE /tool-credentials/:toolType: the vault's copy goes; signed in, the cloud's too. */

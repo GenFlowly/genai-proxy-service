@@ -25,23 +25,24 @@ const due = (credentialRef: string, origins: string[] | null = [API]): KeyedConn
 function harness(connectors: KeyedConnector[], vault: Record<string, Record<string, string>>) {
   const allowed = new Map(Object.keys(vault).map((ref) => [ref, [API]]));
   let changes = 0;
-  const stored: { toolType: string; sealed: Sealed }[] = [];
+  const stored: { toolType: string; sealed: Sealed; addresses?: string[] }[] = [];
   const calls: string[] = [];
   const log = jest.fn();
   const tokenRejected = jest.fn(async () => undefined);
   let keyId = 'kms-key-1';
   const replies: { sealing?: ApiReply[]; store?: ApiReply[] } = {};
+  const cloud = { takesAddresses: undefined as boolean | undefined };
   const client = {
     sealingKey: async (): Promise<ApiReply> => {
       calls.push('sealing-key');
-      return replies.sealing?.shift() ?? { status: 200, body: { keyId, algorithm: SEALING_ALGORITHM, publicKey: PUBLIC_KEY } };
+      return replies.sealing?.shift() ?? { status: 200, body: { keyId, algorithm: SEALING_ALGORITHM, publicKey: PUBLIC_KEY, ...cloud } };
     },
-    storeSealed: async (body: { toolType: string; authType: string; sealed: Sealed }): Promise<ApiReply> => {
+    storeSealed: async (body: { toolType: string; authType: string; sealed: Sealed; addresses?: string[] }): Promise<ApiReply> => {
       calls.push(`store ${body.toolType}`);
       const next = replies.store?.shift();
       if (next) return next;
       if (body.sealed.keyId !== keyId) return { status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } };
-      stored.push({ toolType: body.toolType, sealed: body.sealed });
+      stored.push({ toolType: body.toolType, sealed: body.sealed, ...(body.addresses && { addresses: body.addresses }) });
       return { status: 200, body: {} };
     },
   };
@@ -58,6 +59,7 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
       },
       has: (partition, ref) => partition !== P || ref in vault,
       goesTo: (partition, ref, origin) => partition === P && !!allowed.get(ref)?.includes(origin),
+      addressesOf: (partition, ref) => (partition === P ? allowed.get(ref) ?? [] : []),
       changedHere: () => null,
       uploaded: () => undefined,
     },
@@ -68,7 +70,7 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
     tokenRejected,
     log,
   });
-  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, looked, who, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
+  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, looked, who, allowed, change: () => { changes++; }, client, cloud, rotate: (id: string) => { keyId = id; } };
 }
 
 describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
@@ -142,6 +144,48 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       h.allowed.set('GITHUB', [API, 'https://elsewhere.example']);
       await h.uploader.upload(P);
       expect(h.stored).toHaveLength(connectors.every((c) => c.origins?.length) ? 1 : 0);
+    });
+
+    describe('and in the cloud it goes to no other (UA-810)', () => {
+      const HERE = 'https://nas.example.com';
+      const nowhere = { status: 400, body: { code: 'KEY_ADDRESS_INVALID', params: { address: HERE } } };
+
+      it('the addresses go up with it, those the cloud can reach', async () => {
+        const h = harness([due('GITHUB', [API, HERE])], { GITHUB: { token: 'gh-key' } });
+        h.cloud.takesAddresses = true;
+        h.allowed.set('GITHUB', [API, HERE, 'http://127.0.0.1:9000']);
+        h.replies.store = [nowhere];
+        await h.uploader.upload(P);
+        expect(h.stored).toEqual([{ toolType: 'GITHUB', sealed: expect.anything(), addresses: [API] }]);
+        expect(h.uploaded).toEqual(['GITHUB']);
+      });
+
+      it('one the cloud can send nowhere stays here, and holds up no other', async () => {
+        const h = harness([due('NAS', [HERE]), due('GITHUB')], { NAS: { token: 'nas-key' }, GITHUB: { token: 'gh-key' } });
+        h.cloud.takesAddresses = true;
+        h.allowed.set('NAS', [HERE]);
+        h.replies.store = [nowhere];
+        await h.uploader.upload(P);
+        expect(h.stored.map((s) => [s.toolType, s.addresses])).toEqual([['GITHUB', [API]]]);
+        expect(await h.uploader.due(P)).toEqual([]);
+        // Another key is asked about again.
+        h.change();
+        expect(await h.uploader.due(P)).toEqual(['NAS']);
+      });
+
+      it('one whose address was taken back between two tries is not sent again', async () => {
+        const h = harness([due('GITHUB', [API, HERE])], { GITHUB: { token: 'gh-key' } });
+        h.cloud.takesAddresses = true;
+        h.allowed.set('GITHUB', [API, HERE]);
+        const { storeSealed } = h.client;
+        h.replies.store = [nowhere];
+        h.client.storeSealed = async (body) => {
+          h.allowed.set('GITHUB', [HERE]);
+          return storeSealed(body);
+        };
+        await h.uploader.upload(P);
+        expect(h.stored).toEqual([]);
+      });
     });
 
     it("never another partition's of the same name", async () => {

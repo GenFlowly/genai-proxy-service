@@ -476,6 +476,25 @@ describe('the connector routes on this Mac (P-UA-41, UA-568)', () => {
       expect(Object.keys(calls.find((c) => c.method === 'POST')!.body as object).sort()).toEqual(['authType', 'sealed', 'toolType']);
     });
 
+    it('sends the addresses it was typed for along; one for a server only this Mac reaches stays here (UA-810)', async () => {
+      const { publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const NAS = 'https://nas.example.com';
+      const { server, calls } = fakeServer({
+        'GET /v1/tool-credentials/sealing-key': () => jsonResponse({ keyId: 'kms-key-1', algorithm: SEALING_ALGORITHM, publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64'), takesAddresses: true }),
+        'POST /v1/tool-credentials': (body) => ((body as { addresses: string[] }).addresses.includes(NAS)
+          ? jsonResponse({ error: 'x', code: 'KEY_ADDRESS_INVALID', params: { address: NAS } }, 400)
+          : jsonResponse({ toolCredentialStatus: { toolType: 'GITHUB', authType: 'api_key', connected: true, connectedAt: 'now' } })),
+      });
+      handlers = build({ server });
+      const save = (addresses: string[]) => send('credentials.store', { identity: SIGNED_IN, partition: 'cus_1', body: { toolType: 'GITHUB', credentials: { token: 'x' }, addresses } });
+      const sent = () => calls.filter((c) => c.method === 'POST').map((c) => (c.body as { addresses?: string[] }).addresses);
+      expect((await save(['https://GitHub.example/mcp', `${NAS}/mcp`])).body).toMatchObject({ toolCredentialStatus: { connectedAt: 'now' } });
+      expect(sent()).toEqual([['https://github.example', NAS], ['https://github.example']]);
+      expect(connectorKeys(vault).changedHere('cus_1', 'GITHUB')).toBeNull();
+      expect(await save([`${NAS}/mcp`])).toMatchObject({ status: 200, body: { toolCredentialStatus: { connected: true, connectedAt: null } } });
+      expect(connectorKeys(vault).changedHere('cus_1', 'GITHUB')).toBe('typed');
+    });
+
     it("keeps the key here but sends nothing when the cloud's key can't be had, and a removal goes to the cloud too", async () => {
       handlers = build({ server: fakeServer({}).server });
       expect(await send('credentials.store', { identity: SIGNED_IN, partition: 'cus_1', body: { toolType: 'GITHUB', credentials: { token: 'x' } } })).toMatchObject({ status: 503, body: { code: 'CONNECTOR_SERVICE_UNREACHABLE' } });

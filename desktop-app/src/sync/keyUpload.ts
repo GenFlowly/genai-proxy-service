@@ -1,3 +1,4 @@
+import { refusedAddress, storeForAddresses } from '../connectors/cloudAddresses';
 import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type KeyUser, mayLeave } from '../connectors/keys';
 import { isSealingKey, seal, type SealingKey } from '../connectors/sealing';
 import type { ApiReply } from '../runner/api';
@@ -20,7 +21,7 @@ export interface KeyedConnector extends KeyUser {
 
 export interface KeyUploaderDeps {
   client: Pick<SyncClient, 'sealingKey' | 'storeSealed'>;
-  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'changedHere' | 'uploaded'>;
+  keys: Pick<ConnectorKeys, 'read' | 'has' | 'goesTo' | 'addressesOf' | 'changedHere' | 'uploaded'>;
   /** The account whose keys go up, signed in or away for now; null with none. */
   account(): string | null;
   /** Reads the partition's connectors afresh, where they are kept elsewhere: the sidecar's, while the engine runs. */
@@ -48,7 +49,8 @@ const keyOf = (partition: string, credentialRef: string) => `${partition}\n${cre
  * isn't tried again this session until it is another key; one the cloud can't take now waits for the
  * next run. Only the account's own connectors and keys are looked at, so nothing of a partition kept
  * apart ("Not now") leaves, nor a key the person didn't allow on this Mac for every address the
- * account's connectors would take it to (UA-663), and never a built-in tool's key. The sidecar never
+ * account's connectors would take it to (UA-663), and never a built-in tool's key. With it go the
+ * addresses the person allowed it for, the only ones the cloud sends it to (UA-810). The sidecar never
  * sees a key value: with the engine on this runs in Electron, after each sync run that moved the
  * settings and whenever the vault changes.
  */
@@ -122,15 +124,22 @@ export class KeyUploader {
       await this.deps.load?.(partition);
       // What the others took while this one waited: another key, an address taken back, or the account.
       const stillGoes = () => this.deps.account() === partition && this.goesUp(partition, ref, this.deps.connectors(partition)) && held.unchanged();
-      if (!stillGoes()) continue;
-      const send = (key: SealingKey) => this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref) });
+      const send = (key: SealingKey) => storeForAddresses(
+        key, this.deps.keys.addressesOf(partition, ref),
+        async (addresses) => (stillGoes() ? this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref), ...(addresses && { addresses }) }) : null),
+        (answer) => refusedAddress(answer?.body),
+      );
       let reply = await send(sealing);
-      if (reply.status === 409 && codeOf(reply) === KEY_SEALING_KEY_CHANGED) {
+      if (reply?.status === 409 && codeOf(reply) === KEY_SEALING_KEY_CHANGED) {
         const fresh = await this.sealingKey();
         if (!fresh) return;
         sealing = fresh;
-        if (!stillGoes()) continue;
         reply = await send(sealing);
+      }
+      if (!reply) {
+        // Where nothing changed meanwhile, the cloud reaches none of its addresses.
+        if (stillGoes()) this.refused.set(keyOf(partition, ref), held.same);
+        continue;
       }
       if (reply.status === 200) {
         this.sent.add(keyOf(partition, ref));
