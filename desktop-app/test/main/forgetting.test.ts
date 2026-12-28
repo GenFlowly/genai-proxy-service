@@ -165,7 +165,7 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toMatch(/sidecarSync\.onKeys\(\(posted\) => \{\s+void afterSidecarSync\(posted, kept, engine\.items,/);
     // The app's own sync and the sidecar's take the same along.
     expect(main.match(/^ {4}attachable,$/gm)).toHaveLength(2);
-    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault, \{\s+inCloud: async \(partition\) => \(engine \? engine\.vendorKeysInCloud\(partition\) : \[\]\),\s+named: async \(partition\) => \(engine \? engine\.vendorKeysNamed\(partition\) : \[\]\),\s+setHere: async \(partition, key\) => engine\?\.partitions\.keySet\(partition, key\),\s+\}\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
+    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault, \{\s+inCloud: async \(partition\) => \(engine \? engine\.vendorKeysInCloud\(partition\) : \{ keys: \[\], answered: true \}\),\s+setHere: async \(partition, key\) => engine\?\.partitions\.keySet\(partition, key\),\s+\}\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
     expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),');
     // What a key is used by is read afresh, and never while a Sync is halfway.
     expect(main).toContain('if (engine) return engine.connectorsNow(partition);');
@@ -178,6 +178,9 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     // A sign-out that waits for it says so.
     expect(main).toContain('waits: () => { if (localAttach()?.syncing) void sendNotice(mainWindow?.webContents ?? null, { code: FACADE_CODES.SIGN_OUT_AFTER_SYNC, params: {} }, config.appOrigins); },');
     expect(main).toContain('attachEnded: (account) => void uploadKeys(account),');
+    // The vendors' keys a stopped Sync left are counted, and a Mac the account doesn't know registers again.
+    expect(main).toContain('vendorKeysHere: () => vendorKeysOf(vault, LOCAL_PARTITION).length,');
+    expect(main).toMatch(/registerAgain: async \(\) => \{\s+const identity = identityService\.state;\s+return identity\.mode === 'signedIn' && \(await devices\?\.again\(identity\.user\)\) === true;/);
     expect(main).toMatch(/if \(state\.kind === 'ready'\) void sidecarSync\.engineReady\(\)\.finally\(readOldKeys\);/);
     expect(main).toContain('void sidecarSync?.identityChanged();');
     // A key that changed takes what was answered about it along, a sign-out the account's keys, and only the account in use has a key uploaded.

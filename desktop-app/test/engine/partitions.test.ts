@@ -3,7 +3,7 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
-import { enginePartitions, PARTITION_READY_MS, vendorKeyNames } from '../../src/engine/partitions';
+import { enginePartitions, PARTITION_READY_MS, vendorKeysInCloud } from '../../src/engine/partitions';
 import { authedServer, closeServer, engineRequest, listenOn, requestPartition } from '../../src/engine/unixHttp';
 import { SyncError, UnsureError } from '../../src/sync/syncError';
 
@@ -63,15 +63,15 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     log,
   });
 
-  it('attaches with {from, to, staying}, removes by id, and reads the counts, each as the sidecar expects', async () => {
+  it('attaches with {from, to}, removes by id, and reads the counts, each as the sidecar expects', async () => {
     answer = (call) => (call.path.endsWith('/counts') ? { status: 200, body: { conversations: 3, agents: 1, instructions: 2, parts: 4, connectors: 1, extra: 'ignored' } } : { status: 200, body: { items: 12 } });
     const engine = partitions();
-    expect(await engine.attach('local', 'cus_1', [{ namespace: 'vectordb', vendor: 'zilliz' }])).toEqual({ rows: 12 });
+    expect(await engine.attach('local', 'cus_1')).toEqual({ rows: 12 });
     await engine.remove('cus_1');
     expect(await engine.counts('local')).toEqual({ conversations: 3, agents: 1, jobs: 0, instructions: 2, parts: 4, connectors: 1 });
     await engine.keySet('cus_1', { namespace: 'llm', vendor: 'openai' });
     expect(seen).toEqual([
-      { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1', staying: [{ namespace: 'vectordb', vendor: 'zilliz' }] }, partition: null },
+      { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1' }, partition: null },
       { method: 'DELETE', path: '/engine/partitions/cus_1', body: null, partition: null },
       { method: 'GET', path: '/engine/partitions/local/counts', body: null, partition: null },
       { method: 'POST', path: '/engine/partitions/cus_1/key-set', body: { namespace: 'llm', vendor: 'openai' }, partition: null },
@@ -82,7 +82,7 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
   it('a 409 PARTITION_BUSY is a coded failure that may be tried again; a missing count is zero', async () => {
     answer = (call) => (call.method === 'GET' ? { status: 200, body: { conversations: 2, agents: -1 } } : { status: 409, body: { code: 'PARTITION_BUSY' } });
     const engine = partitions();
-    const attach = engine.attach('local', 'cus_1', []).catch((e: SyncError) => e);
+    const attach = engine.attach('local', 'cus_1').catch((e: SyncError) => e);
     expect(await attach).toMatchObject({ code: 'PARTITION_BUSY', retry: true });
     expect(await engine.remove('cus_1').catch((e: SyncError) => e)).toBeInstanceOf(SyncError);
     expect(await engine.counts('cus_1')).toEqual({ conversations: 2, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
@@ -92,7 +92,7 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
   it("waits for a starting sidecar, then fails with the engine's gate when it doesn't come; nothing is sent", async () => {
     ready = false;
     gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_000 };
-    expect(await partitions().attach('local', 'cus_1', []).catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_STARTING', retry: true });
+    expect(await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_STARTING', retry: true });
     gate = { code: 'ENGINE_FAILED', retryAfterMs: null };
     expect(await partitions().counts('local').catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_FAILED', retry: false });
     expect(seen).toEqual([]);
@@ -102,16 +102,16 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
   it('a sidecar that cannot be reached, or answers without a code, is a coded failure too', async () => {
     await closeServer(server);
     expect(await partitions().remove('cus_1').catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_STARTING' });
-    expect(await partitions().attach('local', 'cus_1', []).catch((e: SyncError) => e)).toBeInstanceOf(UnsureError);
+    expect(await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)).toBeInstanceOf(UnsureError);
     await listenOn(server, socket);
     answer = () => ({ status: 500, body: { detail: 'boom' } });
-    expect(await partitions().attach('local', 'cus_1', []).catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_FAILED' });
+    expect(await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_FAILED' });
   });
 
   it('a refusal says that nothing was done; no answer or a failure of the sidecar leaves that open', async () => {
     const refused = async (status: number, body: unknown) => {
       answer = () => ({ status, body });
-      return (await partitions().attach('local', 'cus_1', []).catch((e: SyncError) => e)) instanceof UnsureError;
+      return (await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)) instanceof UnsureError;
     };
     expect(await refused(409, { code: 'PARTITION_BUSY' })).toBe(false);
     expect(await refused(400, { code: 'INVALID_BODY' })).toBe(false);
@@ -119,11 +119,14 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     expect(await refused(500, { detail: 'boom' })).toBe(true);
   });
 
-  it.each(['keys-in-cloud', 'vendor-keys'] as const)("names the partition's vendor keys (%s); an older sidecar, a failing one or one that isn't up can't tell", async (which) => {
-    const inCloud = vendorKeyNames({ link: { gate: () => gate, ready: async () => ready }, request: (request) => engineRequest(socket, token, request), log }, which);
-    answer = () => ({ status: 200, body: { keys: [{ namespace: 'llm', vendor: 'openai' }, { namespace: 'llm' }, null] } });
-    expect(await inCloud('cus_1')).toEqual([{ namespace: 'llm', vendor: 'openai' }]);
-    expect(seen.at(-1)).toMatchObject({ method: 'GET', path: `/engine/partitions/cus_1/${which}` });
+  it("names the partition's vendor keys in the cloud and whether that was asked; an older sidecar, a failing one or one that isn't up can't tell", async () => {
+    const inCloud = vendorKeysInCloud({ link: { gate: () => gate, ready: async () => ready }, request: (request) => engineRequest(socket, token, request), log });
+    const keys = [{ namespace: 'llm', vendor: 'openai' }];
+    for (const [answered, told] of [[true, true], [false, false], [null, null], [undefined, false]]) {
+      answer = () => ({ status: 200, body: { answered, keys: [...keys, { namespace: 'llm' }, null] } });
+      expect(await inCloud('cus_1')).toEqual({ keys, answered: told });
+    }
+    expect(seen.at(-1)).toMatchObject({ method: 'GET', path: '/engine/partitions/cus_1/keys-in-cloud' });
     for (const reply of [{ status: 404, body: { detail: 'Not Found' } }, { status: 503, body: { code: 'ENGINE_STARTING' } }, { status: 200, body: { keys: 'none' } }]) {
       answer = () => reply;
       expect(await inCloud('cus_1')).toBeNull();

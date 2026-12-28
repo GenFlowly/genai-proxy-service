@@ -1,5 +1,5 @@
 import React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MacAccountSettings, syncErrorText } from './MacAccountSettings'
 import { useToast } from '../../../../context/ToastContext'
@@ -123,6 +123,20 @@ describe('MacAccountSettings', () => {
         await waitFor(() => expect(screen.getByTestId('mac-account-last-error')).toHaveTextContent('Update Unbiase Code to 0.5.0 or later to sync.'))
     })
 
+    test('a sync that ends while the page is still being read is shown as ended, and Sync now can be pressed', async () => {
+        let answer: (partitions: MacPartition[]) => void = () => undefined
+        const partitions = jest.fn(() => new Promise<MacPartition[]>(resolve => { answer = resolve }))
+        const { pushStatus } = install(SIGNED_IN, { ...IDLE, phase: 'syncing' }, [], { partitions })
+        renderSettingsPage(<MacAccountSettings />)
+        await waitFor(() => expect(partitions).toHaveBeenCalled())
+
+        act(() => pushStatus(IDLE))
+        await act(async () => answer([PARTITION]))
+
+        expect(await screen.findByTestId('mac-account-phase')).toHaveTextContent('Up to date')
+        expect(screen.getByTestId('mac-account-sync-now')).toBeEnabled()
+    })
+
     test('Sign out says which keys left this Mac when the Mac app reports some, and nothing otherwise (UA-636)', async () => {
         const { bridge } = install(SIGNED_IN)
         bridge.signOut.mockResolvedValue({ keysRemoved: 2 })
@@ -164,6 +178,17 @@ describe('MacAccountSettings', () => {
         await userEvent.click(screen.getByTestId('mac-account-attach'))
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Starting the engine…'))
         expect(sync.attachLocalData).not.toHaveBeenCalled()
+    })
+
+    test('keys that are left on this Mac without anything else can still be synced', async () => {
+        install(SIGNED_IN, { ...IDLE, local: { ...IDLE.local, vendorKeys: 1 } })
+        const offerAttach = jest.fn().mockResolvedValue(undefined)
+        ;(window as { unbiaseCode?: Partial<MacSyncBridge> }).unbiaseCode!.offerAttach = offerAttach
+        renderSettingsPage(<MacAccountSettings />)
+
+        expect(await screen.findByTestId('mac-account-local-row')).toHaveTextContent('1 key on this Mac not synced with an account')
+        await userEvent.click(screen.getByTestId('mac-account-attach'))
+        expect(offerAttach).toHaveBeenCalledTimes(1)
     })
 
     test('in a Mac app that only syncs, Sync moves what is on this Mac to the account and says so', async () => {

@@ -50,11 +50,12 @@ const isReplacement = ({ replaces, theirs, text }: TakenKey): boolean => replace
 const FROM = LOCAL_PARTITION;
 
 /**
- * "Sync this Mac": This Mac's data becomes the account's (design rule 2). It copies the keys to the
- * account, has the sidecar move the rows, then deletes This Mac's copies (UA-663, UA-666). Nothing is
- * kept about one that stopped, and none is finished later: stopped before the rows moved, This Mac is
- * as it was and the next Sync is a new one; stopped after, a copy is left under This Mac that no
- * connector uses.
+ * "Sync this Mac": This Mac's data becomes the account's (design rule 2). It copies the connectors'
+ * keys to the account, has the sidecar move the rows, then moves the vendors' keys one by one and
+ * deletes This Mac's copies (UA-663, UA-666). Nothing is kept about one that stopped, and none is
+ * finished later: stopped before the rows moved, This Mac is as it was and the next Sync is a new one;
+ * stopped after, a copy of a connector's key is left under This Mac that no connector uses, and the
+ * vendors' keys that are still This Mac's are what the next Sync takes.
  *
  * It takes a connector's key only where a connector under This Mac uses it at that moment or the
  * dialog named it, and a vendor's only where the dialog did: a copy that was left is neither, so it
@@ -100,7 +101,7 @@ export class LocalAttach {
   async holds(account: Partition, key: Pick<AttachKey, 'connectorKey' | 'vendorKey'>): Promise<boolean> {
     if (this.running) return true;
     const copy = this.unsure?.to === account ? this.unsure.keys.find(({ kind, id }) => kind.named(key).includes(id)) : undefined;
-    return !!copy && (await copy.kind.text(account, copy.id)) === copy.text && !(await copy.kind.moved(FROM, copy.id));
+    return !!copy && (await copy.kind.text(account, copy.id)) === copy.text && (await copy.kind.inUse(FROM))?.has(copy.id) !== false;
   }
 
   /** Whether a "Sync this Mac" runs now. */
@@ -130,7 +131,7 @@ export class LocalAttach {
     let moved: boolean | null = false;
     try {
       for (const key of taken) {
-        if (key.theirs !== undefined || key.replaces) continue;
+        if (key.theirs !== undefined || key.replaces || !key.kind.ofRows) continue;
         this.mustBeInUse(to);
         copied.push(key);
         await key.kind.copy(FROM, to, key.id, key.text, undefined, false);
@@ -140,9 +141,8 @@ export class LocalAttach {
       this.mustBeInUse(to);
       const sidecar = engine();
       if (sidecar) {
-        const staying = (attachable?.keys ?? []).flatMap((kind) => kind.staying(FROM, new Set(taken.filter((key) => key.kind === kind && !key.replaces).map(({ id }) => id))));
         moved = null;
-        rows = (await sidecar.attach(FROM, to, staying)).rows;
+        rows = (await sidecar.attach(FROM, to)).rows;
         moved = true;
       }
       store.upsertAccount({ id: FROM, kind: 'local', displayName: 'This Mac' });
@@ -193,8 +193,8 @@ export class LocalAttach {
   /**
    * The rows are the account's: This Mac's copy of each key goes, once the account has the same key and
    * no connector under This Mac uses it any more. A confirmed replacement is written only now, so that
-   * the account has its own key until its connectors change. Signed out meanwhile, the account's copies
-   * went with that and This Mac's stay. How many went.
+   * the account has its own key until its connectors change, as is a key no row uses. Signed out
+   * meanwhile, the account's copies went with that and This Mac's stay. How many went.
    */
   private async giveUp(to: Partition, taken: readonly TakenKey[]): Promise<number> {
     let gone = 0;
@@ -206,7 +206,7 @@ export class LocalAttach {
         const now = await kind.text(to, id);
         if ((await kind.text(FROM, id)) === null || (now === null && theirs !== null)) throw new Error("A key can't be read now.");
         // The account's own sync deletes a key no connector of it uses.
-        const mayWrite = isReplacement(key) ? now === theirs : now === undefined && !!(await kind.inUse(to))?.has(id);
+        const mayWrite = isReplacement(key) || !kind.ofRows ? now === theirs : now === undefined && !!(await kind.inUse(to))?.has(id);
         if (now !== text && !mayWrite) continue;
         if (!(await kind.copy(FROM, to, id, text, now, replaces)) || used.has(id)) continue;
         this.mustBeInUse(to);

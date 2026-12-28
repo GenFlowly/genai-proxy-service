@@ -53,7 +53,14 @@ export interface EngineSyncDeps {
   attachable?: Attachable;
   /** An attach to the account ended, one way or the other: the keys that waited for that can go up. */
   attachEnded?(account: Partition): void;
+  /** How many vendor keys This Mac has: a Sync that stopped may have left them without data. */
+  vendorKeysHere?(): number;
+  /** Registers this Mac with the account in use where that got no answer before. Whether it is registered now. */
+  registerAgain?(): Promise<boolean>;
 }
+
+/** Every status of a run says that this Mac isn't registered: one that couldn't be is tried again after this. */
+export const REGISTER_AGAIN_MS = 60_000;
 
 const SIGNED_OUT: SyncStatus = {
   account: null, phase: 'signedOut', online: false, lastSyncAt: null, pendingCount: 0, lastError: null, nextRetryAt: null,
@@ -91,10 +98,15 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
  */
 export class EngineSync {
   private current: SyncStatus = SIGNED_OUT;
+  /** The `seq` of `current`. */
+  private latest = 0;
   private offer: AttachOffer | null = null;
   private previousMode: HostIdentity['mode'];
   /** Who signed in from This Mac and wasn't asked yet, since it couldn't be told what to ask. */
   private unasked: HostUser | null = null;
+  private registering = false;
+  /** When this Mac may be registered again: never once that worked, since a refusal after it is about something else. */
+  private registerFrom = 0;
   private readonly listeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly keysListeners: ((posted: SyncKeysPosted) => void)[] = [];
@@ -109,7 +121,7 @@ export class EngineSync {
 
   /** The last status the sidecar gave or posted, with the offer Electron holds. */
   status(): SyncStatus {
-    return { ...this.current, offer: this.offer };
+    return { ...this.current, local: { ...this.current.local, vendorKeys: this.deps.vendorKeysHere?.() }, offer: this.offer };
   }
 
   onStatus(listener: (status: SyncStatus) => void): () => void {
@@ -143,6 +155,8 @@ export class EngineSync {
     const identity = this.deps.identity();
     const previous = this.previousMode;
     this.previousMode = identity.mode;
+    this.registering = false;
+    this.registerFrom = 0;
     if (identity.mode !== 'signedIn' && identity.mode !== 'cached') this.offer = null;
     if (identity.mode === 'signedIn') this.deps.store?.upsertAccount({ id: identity.user.id, kind: 'customer', displayName: identity.user.name });
     const body = accountBody(identity, this.deps);
@@ -157,6 +171,21 @@ export class EngineSync {
     await this.askUnasked();
   }
 
+  /** The first ask for the account's keys has ended. Where the cloud doesn't know this Mac, that is mended first and the sidecar asks anew. */
+  private async keysAsked({ account, unregistered }: SyncStatus): Promise<void> {
+    if (unregistered && this.registering) return;
+    if (unregistered && Date.now() >= this.registerFrom) {
+      this.registering = true;
+      const registered = await this.deps.registerAgain?.().catch(() => false) ?? false;
+      if (this.accountPartition() !== account) return;
+      if (registered) await this.call('POST', SYNC_CHANGED_PATH);
+      this.registering = false;
+      this.registerFrom = registered ? Infinity : Date.now() + REGISTER_AGAIN_MS;
+      if (registered) return;
+    }
+    if (account === this.unasked?.id) await this.askUnasked();
+  }
+
   /** The question of a sign-in; one that can't be asked yet waits until the cloud was asked for the account's keys. */
   private async askUnasked(): Promise<void> {
     const user = this.unasked;
@@ -169,8 +198,9 @@ export class EngineSync {
   }
 
   async engineReady(): Promise<void> {
-    // The sidecar restarted: no transition to read an offer from.
+    // The sidecar restarted: no transition to read an offer from, and its statuses count anew.
     this.previousMode = this.deps.identity().mode;
+    this.latest = 0;
     return this.identityChanged();
   }
 
@@ -180,7 +210,7 @@ export class EngineSync {
     return this.status();
   }
 
-  /** Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret): a run follows as after a write. */
+  /** Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret, its registration): a run follows as after a write. */
   localChanged(): void {
     void this.call('POST', SYNC_CHANGED_PATH);
   }
@@ -197,8 +227,7 @@ export class EngineSync {
       this.deps.log('engine sync status unreadable');
       return;
     }
-    this.take(status);
-    if (status.keysAsked && status.account === this.unasked?.id) void this.askUnasked();
+    if (this.take(status) && status.keysAsked) void this.keysAsked(status);
   }
 
   /** `POST /host/sync-keys`: a run moved the settings; the vault's work follows in Electron. */
@@ -230,8 +259,8 @@ export class EngineSync {
       throw error;
     } finally {
       this.deps.attachEnded?.(account);
-      // The vendor keys that waited for it.
-      this.localChanged();
+      // The rows, and the vendor keys that waited for it.
+      void this.syncNow();
     }
   }
 
@@ -239,7 +268,7 @@ export class EngineSync {
   async offerAttach(): Promise<void> {
     const identity = this.deps.identity();
     if (identity.mode !== 'signedIn' && identity.mode !== 'cached') return;
-    await this.raiseOffer(identity.user);
+    await this.raiseOffer(identity.user, true);
     this.unasked = null;
   }
 
@@ -292,12 +321,14 @@ export class EngineSync {
     }
   }
 
-  /** What there is to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. */
-  private async raiseOffer(user: HostUser): Promise<void> {
+  /** What there is to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. Vendor keys alone are only asked about when the person `wants` it. */
+  private async raiseOffer(user: HostUser, wants = false): Promise<void> {
     if (!this.attach) return;
     const { conversations, agents, jobs, instructions, parts, connectors } = await this.deps.partitions!.counts(LOCAL_PARTITION);
-    if (conversations + agents + jobs + instructions + parts + connectors === 0) return;
+    const some = conversations + agents + jobs + instructions + parts + connectors > 0;
+    if (!some && !wants) return;
     const keys = await this.attach.offer(user.id);
+    if (!some && !keys.length) return;
     if (this.accountPartition() !== user.id || this.deps.detached?.()) return;
     this.offer = { account: user, conversations, agents, jobs, instructions, parts, connectors, keys };
     this.deps.log('attach offered', { conversations, agents, jobs, instructions, parts, connectors, from: 'engine' });
@@ -305,9 +336,13 @@ export class EngineSync {
     this.emit();
   }
 
-  private take(status: SyncStatus): void {
+  /** Posts and answers come on connections of their own: one that was overtaken on its way says what no longer is. Whether it was taken. */
+  private take(status: SyncStatus): boolean {
+    if (status.seq !== undefined && status.seq < this.latest) return false;
+    this.latest = status.seq ?? this.latest;
     this.current = status;
     this.emit();
+    return true;
   }
 
   private emit(): void {

@@ -9,7 +9,9 @@ import asyncio
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -229,6 +231,16 @@ class KeysGoUpTest(_KeysTest):
         await self.settled()
         self.assertEqual(len(self.script.uploaded_keys), 1, "the cloud has them now: nothing goes")
 
+    async def test_a_key_the_app_put_in_the_vault_goes_up_with_the_run_it_asks_for_though_the_vault_was_listed_just_before(self):
+        self.sign_in()
+        await self.settled()
+        with patch.object(vault_keys, "_CACHE_SEC", 3600):
+            self.assertEqual(await vault_keys.stored_async(P), frozenset())
+            self.set_here("llm", "openai", aiVendor="OPENAI")
+            await self.h.client.sync_now()
+            await self.settled()
+        self.assertEqual([[key["vendor"] for key in call["keys"]] for call in self.script.uploaded_keys], [["OPENAI"]])
+
     async def test_a_key_the_cloud_has_a_newer_copy_of_comes_down_instead_and_an_older_cloud_copy_is_replaced(self):
         self.set_here("llm", "openai", "2026-12-23T00:00:00Z", aiVendor="OPENAI")
         self.set_here("llm", "xai", "2026-12-23T00:00:00Z", aiVendor="xai")
@@ -288,37 +300,87 @@ class KeysGoUpTest(_KeysTest):
         await asyncio.gather(never, return_exceptions=True)
         self.assertTrue(await cloud_keys.set_here(P, "llm", "openai"))
 
+    async def test_this_macs_key_brings_its_own_address_and_this_macs_row_stays(self):
+        theirs = {"endpoint": "https://website.example", "webVendor": "Zilliz", cloud_keys.CLOUD_UPDATED_AT: "2026-12-20T00:00:00Z"}
+        for its, address in (({"endpoint": "https://this-mac.example", "webVendor": "Zilliz"}, "https://this-mac.example"), ({}, None)):
+            vault_keys._write_meta(P, "vectordb", "zilliz", updatedAt="2026-12-20T00:00:00Z", setOn="website", **theirs)
+            vault_keys._write_meta("local", "vectordb", "zilliz", updatedAt="2026-12-19T00:00:00Z", setOn="Here", **its)
+            before = vault_keys.meta("local", "vectordb", "zilliz")
+            self.assertTrue(await cloud_keys.set_here(P, "vectordb", "zilliz"))
+            row = self.meta("vectordb", "zilliz")
+            self.assertEqual((row.get("endpoint"), row["setOn"], row[cloud_keys.CLOUD_UPDATED_AT]),
+                             (address, vault_keys.device_name(), "2026-12-20T00:00:00Z"))
+            self.assertGreater(row["updatedAt"], "2026-12-24", "set now, so it goes up")
+            self.assertEqual(cloud_keys.upload_item(row) is None, address is None, "without an address it goes nowhere")
+            self.assertEqual(vault_keys.meta("local", "vectordb", "zilliz"), before)
+            vault_keys._drop_meta("local", "vectordb", "zilliz")
+
+    def told(self):
+        status = self.h.client.status()
+        return status["keysAsked"], cloud_keys.answered(P), status["unregistered"]
+
+    def leave(self):
+        self.h.client.account(mode="local", partition=None, user=None, app_version="1.0.0", runner_id=MAC, api_origin=self.server.url)
+
     async def test_what_the_cloud_has_is_known_from_the_first_ask_after_each_sign_in_and_the_app_hears_of_it(self):
-        def told():
-            return self.h.client.status()["keysAsked"], cloud_keys.in_cloud(self.h.storage, P)
+        asking, known = (False, None, False), (True, True, False)
 
         def server(vendor):
             self.server.keys_reply = (200, {"keys": [key("llm", vendor)], "now": "2026-12-24T12:00:00Z"})
 
+        # An earlier version kept its cursor over a sign-out: it says nothing of this one.
+        self.h.storage.db.set_meta(cloud_keys.META_SINCE.format(partition=P), "2026-12-01T00:00:00Z")
         self.script.wrapped_answer = self.accept_into_vault
         server("OPENAI")
-        self.assertEqual(told(), (False, None))
         self.sign_in()
-        self.assertEqual(told(), (False, None))
+        self.assertEqual(self.told(), asking)
         await self.settled()
-        self.assertEqual(told(), (True, [{"namespace": "llm", "vendor": "openai"}]))
+        self.assertEqual(self.told(), known)
+        self.assertEqual(cloud_keys.in_cloud(self.h.storage, P), [{"namespace": "llm", "vendor": "openai"}])
         self.assertTrue(self.h.sink.statuses[-1]["keysAsked"], "the last status the app got says so")
 
         self.sign_in()
-        self.assertTrue(told()[0], "still the same account")
+        self.assertEqual(self.told(), known, "still the same account")
         await self.settled()
-        self.h.client.account(mode="local", partition=None, user=None, app_version="1.0.0", runner_id=MAC, api_origin=self.server.url)
-        self.assertEqual(told(), (False, None))
-        self.script.vault.clear()
+        self.leave()
         server("CLAUDE")
         self.sign_in()
-        self.assertEqual(told(), (False, None), "set on the website while it was signed out")
+        self.assertEqual(self.told(), asking, "set on the website while it was signed out")
         await self.settled()
-        self.assertIn({"namespace": "llm", "vendor": "anthropic"}, told()[1])
+        self.assertEqual([ask["since"] for ask in self.server.asks], [None, "2026-12-24T12:00:00Z", None],
+                         "a key typed here before the first ask doesn't stand for those a sign-out deleted")
+        self.assertIn({"namespace": "llm", "vendor": "anthropic"}, cloud_keys.in_cloud(self.h.storage, P))
+
+    async def test_a_cloud_that_refuses_or_cant_be_reached_leaves_it_unknown_and_nobody_waits_for_it(self):
+        self.server.keys_reply = (404, {"code": "DEVICE_NOT_FOUND"})
+        self.sign_in()
+        await self.settled()
+        self.assertEqual(self.told(), (True, False, True))
+        self.assertTrue(self.h.sink.statuses[-1]["unregistered"], "the app hears that this Mac isn't registered")
+
+        # The app registered it: asked anew, and not taken for refused meanwhile.
+        self.server.keys_reply = (200, {"keys": [], "now": "2026-12-24T12:00:00Z"})
+        self.h.client.local_changed()
+        self.assertEqual(self.told(), (False, None, False))
+        await self.h.client.run("change")
+        await self.settled()
+        self.assertEqual(self.told(), (True, True, False))
+        self.server.keys_reply = (503, {"code": "UNAVAILABLE"})
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual(self.told(), (True, True, False), "what the cloud said stands")
+
+        self.leave()
+        self.server.stop()
+        self.sign_in()
+        self.assertEqual(self.told(), (False, None, False))
+        await self.h.settle()
+        self.assertEqual(self.told(), (True, False, False), "no run got through")
+        self.h.client.account(mode="cached", partition=P, user=USER, app_version="1.0.0", runner_id=MAC, api_origin=self.server.url)
+        self.assertEqual(self.told(), (True, False, False))
+        self.assertIs(cloud_keys.answered("cust-other"), False, "an account that isn't in use")
 
     async def test_an_ask_that_ends_after_the_account_left_says_nothing_of_what_the_cloud_has(self):
-        self.script.wrapped_answer = self.accept_into_vault
-
         def leave(items):
             self.h.client._mode = "local"
             return self.accept_into_vault(items)
@@ -328,14 +390,49 @@ class KeysGoUpTest(_KeysTest):
         self.sign_in()
         await self.settled()
         self.assertEqual(len(self.script.wrapped_keys), 1)
-        self.assertFalse(cloud_keys.asked(self.h.storage, P))
+        self.h.client._mode = "signedIn"
+        self.assertIsNone(cloud_keys.answered(P))
+
+    async def test_a_store_that_another_write_holds_neither_stops_the_loop_nor_hides_the_answer_nor_a_sign_out(self):
+        self.sign_in()
+        await self.settled()
+        self.leave()
+        self.sign_in()
+        await self.h.settle()
+        ask = cloud_keys._cloud_keys
+        await asyncio.gather(*([ask._task] if ask._task else []))
+        ask._answered = None
+        held = sqlite3.connect(self.h.storage.db.path, isolation_level=None, check_same_thread=False)
+        self.addCleanup(held.close)
+        held.execute("BEGIN IMMEDIATE")
+        try:
+            running = asyncio.ensure_future(ask._ask(P))
+            longest, last = 0.0, time.monotonic()
+            for _ in range(40):
+                await asyncio.sleep(0.01)
+                longest, last = max(longest, time.monotonic() - last), time.monotonic()
+            self.assertFalse(running.done(), "its cursor waits for the store")
+            self.leave()
+            self.assertEqual(self.h.client.status()["phase"], "signedOut")
+            self.assertLess(max(longest, time.monotonic() - last), 2.0)
+        finally:
+            held.execute("ROLLBACK")
+        await running
+
+    async def test_a_cursor_that_cant_be_kept_is_asked_from_again_and_the_keys_go_up_all_the_same(self):
+        self.set_here("llm", "openai", aiVendor="OPENAI")
+        with patch.object(self.h.storage.db, "set_meta", side_effect=sqlite3.OperationalError("database is locked")):
+            self.sign_in()
+            await self.settled()
+        self.assertEqual((self.told(), len(self.script.uploaded_keys)), ((True, True, False), 1))
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual([ask["since"] for ask in self.server.asks], [None, None])
 
     async def test_the_keys_a_sign_out_would_lose_are_the_ones_the_cloud_has_no_copy_of_or_an_older_one(self):
         def named(partition=P):
             return sorted((k["namespace"], k["vendor"]) for k in cloud_keys.in_cloud(self.h.storage, partition))
 
-        for partition in (P, "cust-other"):
-            self.h.storage.db.set_meta(cloud_keys.META_SINCE.format(partition=partition), "2026-12-20T00:00:00Z")
         cloud = {cloud_keys.CLOUD_UPDATED_AT: "2026-12-20T00:00:00Z"}
         self.set_here("llm", "openai")
         self.assertEqual(named(), [], "set here, never sent")

@@ -1,8 +1,9 @@
 import type { ConnectorKeys } from '../connectors/keys';
 import type { OldKeysList } from '../connectors/oldKeys';
+import type { VendorKeysInCloud } from '../engine/partitions';
 import type { HostIdentity } from '../facade/types';
 import type { LogFields } from '../runner/log';
-import { type Secrets, type VendorKeyName, vendorKeyLabel, vendorKeysOf } from '../runner/secrets';
+import { type Secrets, vendorKeyLabel, vendorKeysOf } from '../runner/secrets';
 import type { Partition } from '../store/buildStore';
 import type { SignOutEffects } from './identity';
 import type { ConfirmRequest } from './jobDialogs';
@@ -26,7 +27,7 @@ export interface KeysLeavingDeps {
   /** Whether the cloud has the partition's connector key, once its connectors were read; null when that can't be told. */
   connectorKeysInCloud(partition: Partition): Promise<((credentialRef: string) => boolean | null) | null>;
   /** The partition's vendor keys the cloud has a copy of; null when that can't be told. */
-  vendorKeysInCloud(partition: Partition): Promise<VendorKeyName[] | null>;
+  vendorKeysInCloud(partition: Partition): Promise<VendorKeysInCloud | null>;
 }
 
 /** How long the question waits to hear what the cloud has. */
@@ -45,14 +46,14 @@ export async function keysLeaving(deps: KeysLeavingDeps, partition: Partition, w
   const [connectors, vendors] = await Promise.all([within(waitMs, deps.connectorKeysInCloud(partition)), within(waitMs, deps.vendorKeysInCloud(partition))]);
   // Listed only now: the read gives the account the earlier version's keys that its connectors use.
   const own = new Set(connectorKeys.own(partition));
-  const known = vendors && new Set(vendors.map(({ namespace, vendor }) => `${namespace}/${vendor}`));
+  const known = new Set(vendors?.keys.map(({ namespace, vendor }) => `${namespace}/${vendor}`));
   return [
     ...refsOf().map((ref) => {
       const inCloud = connectors && connectors(ref);
       // Of one that still waits, the cloud may have another one by that name.
       return { id: `connector/${ref}`, name: ref, inCloud: inCloud && !own.has(ref) ? null : inCloud };
     }),
-    ...vendorKeysOf(vault, partition).map(({ namespace, vendor }) => ({ id: `${namespace}/${vendor}`, name: vendorKeyLabel(namespace, vendor), inCloud: known && known.has(`${namespace}/${vendor}`) })),
+    ...vendorKeysOf(vault, partition).map(({ namespace, vendor }) => ({ id: `${namespace}/${vendor}`, name: vendorKeyLabel(namespace, vendor), inCloud: known.has(`${namespace}/${vendor}`) || (vendors?.answered ? false : null) })),
   ];
 }
 

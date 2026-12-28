@@ -97,6 +97,31 @@ describe('AttachLocalDataDialog', () => {
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
     })
 
+    test('with keys alone it asks about them, and about nothing else', async () => {
+        const { offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer({ account: OFFER.account, conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0, keys: [{ name: 'OpenAI', replaces: false }, { name: 'Voyage', replaces: true }] })
+
+        const dialog = await screen.findByTestId('attach-local-data-dialog')
+        expect(dialog).toHaveTextContent('The keys for OpenAI and Voyage will sync to Neel K.')
+        expect(dialog).toHaveTextContent("Replace the key for Voyage that Neel K already has with this Mac's.")
+        expect(dialog).not.toHaveTextContent('conversations')
+        expect(screen.queryByTestId('attach-local-data-keys')).not.toBeInTheDocument()
+    })
+
+    test('a Sync that stopped halfway, or came too early, says what helps', async () => {
+        const { sync, offer } = install()
+        render(<AttachLocalDataDialog />)
+        offer(OFFER)
+        sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: ATTACH_UNFINISHED"))
+        await userEvent.click(await screen.findByTestId('attach-local-data-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("Syncing this Mac didn't finish. Press Sync again. If Sync isn't offered any more, check your connectors in Settings: where a key is missing or an old one, type it again."))
+        expect(screen.getByTestId('attach-local-data-attach')).toBeEnabled()
+        sync.attachLocalData.mockRejectedValueOnce(new Error("Error invoking remote method 'unbiase:attach-local-data': Error: ATTACH_KEYS_UNCHECKED"))
+        await userEvent.click(screen.getByTestId('attach-local-data-attach'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('This Mac is still finding out which keys your account has. Try again in a moment.'))
+    })
+
     test('a key that replaces one the account has waits for an explicit yes before Sync (I-9 rule 9)', async () => {
         const { sync, offer } = install()
         render(<AttachLocalDataDialog />)

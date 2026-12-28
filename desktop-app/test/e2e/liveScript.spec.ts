@@ -192,8 +192,12 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
   const memories = () => engineRows(profile, "select pk, account_id from items where tbl = 'CustomerMemory' and pk like 'MEM#%'");
 
   /** The fake registry (UA-633): this Mac registers at every sign-in, the account lists and revokes it, the keys come down for it. */
+  /** The first registration fails: without one the cloud says nothing of the account's keys, and gives this Mac none. */
   function mountDevices(): void {
+    let registrations = 0;
     server.route('POST /api/v1/devices', (request) => {
+      registrations += 1;
+      if (registrations === 1) return { status: 503, json: { code: 'UNAVAILABLE' } };
       const body = JSON.parse(request.body) as { deviceId: string; name: string; publicKey: string; alg: string; appVersion: string };
       if (revoked) return { status: 403, json: { code: 'DEVICE_REVOKED' } };
       device = { id: body.deviceId, name: body.name, publicKey: body.publicKey };
@@ -363,6 +367,7 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(dialog).toContainText('2');
     expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 2 });
     expect(sync.conversations.size).toBe(0);
+    expect(server.requestsTo('/api/v1/devices').filter((r) => r.method === 'POST')).toHaveLength(2);
     // The offer names the key set on this Mac (I-9 rule 9): it goes to the account with the data (UA-666).
     await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.');
     expect((await syncStatus(app())).offer?.keys).toEqual([{ name: 'OpenAI', replaces: false, vendorKey: { namespace: 'llm', vendor: 'openai' } }]);
@@ -397,9 +402,9 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     test.setTimeout(120_000);
     // Nobody re-enters the key (UA-666): the attach moved it to the account, and the sidecar's keys-up finds it there.
     expect(vaultNames(profile, 'llm')).toEqual([`${USER.id}/openai`]);
-    expect(server.requestsTo('/api/v1/store-api-key')).toHaveLength(0);
     await syncNow(app(), page());
     await expect.poll(() => sync.openVendorKey(USER.id, 'OPENAI'), { timeout: 60_000 }).toBe(KEY);
+    expect(server.requestsTo('/api/v1/store-api-key')).toHaveLength(1);
     expect(sync.plainKeys).toEqual([]);
     const row = engineRows(profile, `select json_extract(body, '$.setOn') as set_on, json_extract(body, '$.cloudUpdatedAt') as cloud_at from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%openai%'`);
     expect(row).toHaveLength(1);
@@ -453,8 +458,8 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     cloudKeys.push({ kind: 'llm', vendor: 'CLAUDE', updatedAt: new Date().toISOString(), setOn: 'website', blob: wrapForDevice(CLOUD_KEY, device!.publicKey, USER.id, device!.id, 'llm', 'CLAUDE') });
     await syncNow(app(), page());
     await expect.poll(() => vaultNames(profile, 'llm').sort(), { timeout: 60_000 }).toEqual([`${USER.id}/anthropic`, `${USER.id}/openai`]);
-    const row = engineRows(profile, `select json_extract(body, '$.setOn') as set_on from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%anthropic%'`);
-    expect(row).toEqual([{ set_on: 'website' }]);
+    // The app has kept the key before the sidecar writes where it came from.
+    await expect.poll(() => engineRows(profile, `select json_extract(body, '$.setOn') as set_on from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%anthropic%'`), { timeout: 10_000 }).toEqual([{ set_on: 'website' }]);
     const logs = ['runner.log', 'engine.log'].map((name) => fs.readFileSync(path.join(profile, 'logs', name), 'utf8')).join('\n');
     expect(logs).toContain('"event":"pulled key stored"');
     expect(logs).not.toContain(CLOUD_KEY);

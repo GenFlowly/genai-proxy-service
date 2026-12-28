@@ -26,7 +26,7 @@ class StartingTest(unittest.TestCase):
 
         client = TestClient(api.create_app(b"token", version="1").app)
         with patch.object(durable_runtime, "is_ready", return_value=False):
-            for method, path, body in (("GET", "keys-in-cloud", None), ("GET", "vendor-keys", None),
+            for method, path, body in (("GET", "keys-in-cloud", None),
                                        ("POST", "key-set", {"namespace": "llm", "vendor": "openai"})):
                 said = client.request(method, f"/engine/partitions/cust-1/{path}", json=body)
                 self.assertEqual((said.status_code, said.json()["code"]), (503, "ENGINE_STARTING"), path)
@@ -139,9 +139,6 @@ class PartitionTest(_Durable):
                "customerId": partition, **fields}
         self._write("INSERT INTO items (account_id, tbl, pk, body) VALUES (?, 'VendorKeys', ?, ?)", (partition, name, json.dumps(row)))
 
-    def _asked(self, partition: str) -> None:
-        self._write("INSERT INTO engine_meta (key, value) VALUES (?, ?)", (f"cloud_keys_since:{partition}", "2026-12-24T12:00:00Z"))
-
     def _vendor_rows(self, partition: str) -> dict:
         conn = self.sidecar.db()
         try:
@@ -150,46 +147,37 @@ class PartitionTest(_Durable):
         finally:
             conn.close()
 
-    def test_says_which_of_a_partitions_keys_the_cloud_has_once_it_was_asked_and_which_it_has_a_row_of(self):
+    def test_says_which_of_a_partitions_keys_the_cloud_has_and_whether_it_was_asked(self):
+        self._vendor_key("cust-1", "llm/openai", cloudUpdatedAt="2026-12-20T00:00:00Z")
+        self._vendor_key("cust-1", "llm/xai")
         with self.sidecar.client() as c:
-            unknown = c.get("/engine/partitions/cust-1/keys-in-cloud")
-            self.assertEqual((unknown.status_code, unknown.json()["code"]), (503, "ENGINE_STARTING"), "not the same as none")
-            self._asked("cust-1")
-            named = c.get("/engine/partitions/cust-1/keys-in-cloud")
-            self.assertEqual((named.status_code, named.json()), (200, {"keys": []}))
-            self._vendor_key("cust-1", "llm/openai")
-            self.assertEqual(c.get("/engine/partitions/cust-1/vendor-keys").json(), {"keys": [{"namespace": "llm", "vendor": "openai"}]})
-            self.assertEqual(c.get("/engine/partitions/cust-2/vendor-keys").json(), {"keys": []})
-            for route in ("keys-in-cloud", "vendor-keys"):
-                self.assertEqual(c.get(f"/engine/partitions/bad%20id/{route}").status_code, 400)
+            self.assertEqual(c.get("/engine/partitions/cust-1/keys-in-cloud").json(),
+                             {"answered": False, "keys": [{"namespace": "llm", "vendor": "openai"}]}, "no account is in use, so none is asked for")
+            self.assertEqual(c.get("/engine/partitions/cust-2/keys-in-cloud").json(), {"answered": False, "keys": []})
+            self.assertEqual(c.get("/engine/partitions/bad%20id/keys-in-cloud").status_code, 400)
 
-    def test_an_attach_leaves_the_accounts_key_and_address_together_until_the_app_replaced_both(self):
+    def test_an_attach_leaves_every_vendor_keys_row_where_its_key_is_until_the_app_moved_both(self):
         theirs = {"endpoint": "https://account.example", "webVendor": "Zilliz", "cloudUpdatedAt": "2026-12-20T00:00:00Z"}
         its = {"endpoint": "https://this-mac.example", "webVendor": "Zilliz", "updatedAt": "2026-12-22T00:00:00Z", "setOn": "Here"}
         self._vendor_key("cust-1", "vectordb/zilliz", **theirs)
-        self._vendor_key("cust-1", "llm/openai", selectedModel="theirs", cloudUpdatedAt="2026-12-20T00:00:00Z")
         self._vendor_key("local", "vectordb/zilliz", **its)
         self._vendor_key("local", "llm/openai", selectedModel="its")
+        before = self._vendor_rows("cust-1"), self._vendor_rows("local")
         with self.sidecar.client() as c:
-            before = self._vendor_rows("cust-1"), self._vendor_rows("local")
-            for staying in ("zilliz", [{"namespace": "tool", "vendor": "zilliz"}], [{"namespace": "vectordb", "vendor": "x' OR '1"}], ["zilliz"]):
-                refused = c.post("/engine/partitions/attach", json={"from": "local", "to": "cust-1", "staying": staying})
-                self.assertEqual(refused.status_code, 400, staying)
+            attached = c.post("/engine/partitions/attach", json={"from": "local", "to": "cust-1"})
+            self.assertEqual(attached.status_code, 200, attached.text)
             self.assertEqual((self._vendor_rows("cust-1"), self._vendor_rows("local")), before)
 
-            attached = c.post("/engine/partitions/attach", json={"from": "local", "to": "cust-1", "staying": [{"namespace": "vectordb", "vendor": "zilliz"}]})
-            self.assertEqual(attached.status_code, 200, attached.text)
-            rows = self._vendor_rows("cust-1")
-            self.assertEqual(rows["vectordb/zilliz"], before[0]["vectordb/zilliz"])
-            self.assertEqual((rows["llm/openai"]["selectedModel"], rows["llm/openai"]["customerId"]), ("its", "cust-1"), "one that goes along")
-            self.assertEqual(self._vendor_rows("local"), {"vectordb/zilliz": before[1]["vectordb/zilliz"]})
-
-            self.assertEqual(c.post("/engine/partitions/cust-1/key-set", json={"namespace": "vectordb", "vendor": "zilliz"}).status_code, 200)
-        row = self._vendor_rows("cust-1")["vectordb/zilliz"]
+            for vendor in ("vectordb/zilliz", "llm/openai"):
+                namespace, name = vendor.split("/")
+                self.assertEqual(c.post("/engine/partitions/cust-1/key-set", json={"namespace": namespace, "vendor": name}).status_code, 200)
+        rows = self._vendor_rows("cust-1")
+        row = rows["vectordb/zilliz"]
         self.assertEqual((row["endpoint"], row["cloudUpdatedAt"], row["customerId"]), ("https://this-mac.example", "2026-12-20T00:00:00Z", "cust-1"))
         self.assertGreater(row["updatedAt"], its["updatedAt"], "set now, not when This Mac's was")
         self.assertNotIn(row["setOn"], ("website", "Here"))
-        self.assertEqual(self._vendor_rows("local"), {}, "the next account that syncs gets nothing of it")
+        self.assertEqual((rows["llm/openai"]["selectedModel"], rows["llm/openai"]["customerId"]), ("its", "cust-1"))
+        self.assertEqual(self._vendor_rows("local"), before[1], "for as long as the app may still have its key")
 
     def test_a_key_the_app_sets_itself_is_written_in_the_partitions_own_row(self):
         def rows():
@@ -199,7 +187,6 @@ class PartitionTest(_Durable):
                         for partition in ("cust-1", "cust-2")}
 
         for partition in ("cust-1", "cust-2"):
-            self._asked(partition)
             self._vendor_key(partition, "llm/openai", cloudUpdatedAt="2026-12-20T00:00:00Z")
         self.assertEqual(rows(), {"cust-1": [("llm", "openai")], "cust-2": [("llm", "openai")]})
         with self.sidecar.client() as c:
