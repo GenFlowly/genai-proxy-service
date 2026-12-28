@@ -101,22 +101,60 @@ export function getDraft<T = unknown>(token: string, type: VersionedType, id: st
     return call<DraftState<T>>(token, `${itemUrl(type, id)}/draft`, { method: HttpMethod.GET }, 'Draft')
 }
 
+/** The draft, read because a change of it lost its answer: asked for a second time only, as the person waits. */
+function draftHeld<T = unknown>(token: string, type: VersionedType, id: string) {
+    return call<DraftState<T>>(token, `${itemUrl(type, id)}/draft`, { method: HttpMethod.GET, retries: 1 }, 'Draft')
+}
+
+/** Whether a refusal says that the draft isn't at the revision the call named. */
+export function isDraftChanged(error: unknown): boolean {
+    return (error as { code?: string } | null)?.code === 'VERSION_DRAFT_CHANGED'
+}
+
 /** Saves your draft over the one at [rev] (none when null); 409 when it was saved elsewhere since. */
 export function saveDraft<T>(token: string, type: VersionedType, id: string, req: { baseVersion: number; rev: number | null; snapshot: T }) {
     return call<DraftState<T>>(token, `${itemUrl(type, id)}/draft`, { method: HttpMethod.PUT, safeToRepeat: 'draft-save', body: JSON.stringify(req) }, 'Save draft')
 }
 
-export function discardDraft(token: string, type: VersionedType, id: string, rev?: number | null) {
+/**
+ * Removes your draft at [rev]. A draft that is gone already is what was asked for: a call whose answer never came
+ * removed it, or another window.
+ */
+export async function discardDraft(token: string, type: VersionedType, id: string, rev?: number | null): Promise<DraftState> {
+    const readGone = async (): Promise<DraftState | null> => {
+        try {
+            const state = await draftHeld(token, type, id)
+            return state.draft ? null : state
+        } catch (error) {
+            // An item that was only its draft went with it.
+            if (error instanceof VersioningError && error.status === 404) return { publishedVersion: 0, draft: null }
+            throw error
+        }
+    }
     const query = rev != null ? `?rev=${rev}` : ''
-    return call<DraftState>(token, `${itemUrl(type, id)}/draft${query}`, { method: HttpMethod.DELETE }, 'Discard draft')
+    try {
+        return await call<DraftState>(token, `${itemUrl(type, id)}/draft${query}`, { method: HttpMethod.DELETE, readBack: readGone }, 'Discard draft')
+    } catch (error) {
+        const gone = isDraftChanged(error) ? await readGone().catch(() => null) : null
+        if (gone) return gone
+        throw error
+    }
 }
 
-/** Makes your draft at [rev] the next version, what chats and the apps run. */
+/** Makes your draft at [rev] the next version, what chats and the apps run. A commit takes the draft away: gone, it was done. */
 export function commitDraft(token: string, type: VersionedType, id: string, req: { rev: number; message?: string }) {
-    return call<{ version: number }>(token, `${itemUrl(type, id)}/commit`, { method: HttpMethod.POST, body: JSON.stringify(req) }, 'Commit')
+    const readBack = async () => {
+        const state = await draftHeld(token, type, id)
+        return state.draft ? null : { version: state.publishedVersion }
+    }
+    return call<{ version: number }>(token, `${itemUrl(type, id)}/commit`, { method: HttpMethod.POST, body: JSON.stringify(req), readBack }, 'Commit')
 }
 
 /** Puts [version] into your draft, replacing the one at [rev]. */
 export function restoreVersion<T = unknown>(token: string, type: VersionedType, id: string, req: { version: number; rev: number | null }) {
-    return call<DraftState<T>>(token, `${itemUrl(type, id)}/restore`, { method: HttpMethod.POST, body: JSON.stringify(req) }, 'Restore')
+    const readBack = async () => {
+        const state = await draftHeld<T>(token, type, id)
+        return state.draft && state.draft.restoredFrom === req.version && state.draft.rev !== req.rev ? state : null
+    }
+    return call<DraftState<T>>(token, `${itemUrl(type, id)}/restore`, { method: HttpMethod.POST, body: JSON.stringify(req), readBack }, 'Restore')
 }

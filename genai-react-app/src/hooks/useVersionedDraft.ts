@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../context/AuthContext'
 import { DRAFT_SAVE_DELAY_MS, DraftStatus, useDraftAutosave } from './useDraftAutosave'
-import { DraftState, VersionedType, VersioningError, commitDraft, discardDraft, getDraft, restoreVersion } from '../services/versioningService'
+import { DraftState, VersionedType, VersioningError, getDraft, restoreVersion } from '../services/versioningService'
 
 interface Options<T> {
     type: VersionedType
@@ -76,10 +76,16 @@ export function useVersionedDraft<T>({
         type,
         id: enabled ? id : null,
         getToken: getAccessTokenSilently,
-        matchesPublished: draft => same(draft, publishedRef.current),
+        matchesPublished: (draft, baseVersion) => baseVersion <= publishedVersionRef.current && same(draft, publishedRef.current),
+        same,
+        onCommitted: () => {
+            setDraftBase(null)
+            setRebaseable(false)
+            onStale?.()
+        },
         delayMs,
     })
-    const { reset } = autosave
+    const { reset, settleCommit } = autosave
 
     const open = useCallback((state: DraftState<T>) => {
         const saved = state.draft && state.snapshot ? state.snapshot : null
@@ -132,6 +138,8 @@ export function useVersionedDraft<T>({
         snapshotRef.current = published
         reset({ baseVersion: publishedVersion, rev: null })
     }, [published, publishedVersion, reset])
+
+    useEffect(() => { settleCommit() }, [publishedVersion, settleCommit])
 
     const createTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const creating = useRef(false)
@@ -194,11 +202,8 @@ export function useVersionedDraft<T>({
         setCommitFailure(null)
         try {
             autosave.schedule(snapshot)
-            const rev = await autosave.flush()
-            if (rev == null) throw new Error(t('versionDraft.nothingToCommit', { version: publishedVersion }))
-            const trimmed = message.trim()
-            const { version } = await commitDraft(await getAccessTokenSilently(), type, id, { rev, ...(trimmed ? { message: trimmed } : {}) })
-            reset({ baseVersion: version, rev: null })
+            const version = await autosave.commit(message.trim())
+            if (version == null) throw new Error(t('versionDraft.nothingToCommit', { version: publishedVersion }))
             following.current = version
             setDraftBase(null)
             setRebaseable(false)
@@ -217,8 +222,7 @@ export function useVersionedDraft<T>({
         if (!id) return false
         setError(null)
         try {
-            const rev = await autosave.flush()
-            const state = await discardDraft(await getAccessTokenSilently(), type, id, rev)
+            const state = await autosave.discard()
             open({ publishedVersion: state.publishedVersion, draft: null })
             return true
         } catch (e) {

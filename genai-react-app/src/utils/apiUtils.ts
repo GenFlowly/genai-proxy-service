@@ -20,6 +20,11 @@ export interface FetchRetryOptions extends RequestInit {
     notice?: boolean | 'outcome';
     /** True for a change the page makes by itself (a read mark, a title): the person isn't told that it wasn't done. */
     background?: boolean;
+    /**
+     * Asks the server what it holds once this change's own answer is lost: that answer when the change was done, null
+     * when it wasn't or nothing tells. Only with null does the person hear that it may have been done.
+     */
+    readBack?: () => Promise<unknown>;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -85,11 +90,19 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         safeToRepeat,
         notice = true,
         background = false,
+        readBack,
         ...fetchOptions
     } = options;
     const repeatable = isRead(fetchOptions.method) || !!safeToRepeat;
 
-    const lost = (status: number, message: ServerMessage | null, unreachable: boolean): Response => {
+    const found = async (): Promise<Response | null> => {
+        const held = await readBack?.().catch(() => null);
+        return held ? new Response(JSON.stringify(held), { status: 200, headers: { 'Content-Type': 'application/json' } }) : null;
+    };
+
+    const lost = async (status: number, message: ServerMessage | null, unreachable: boolean): Promise<Response> => {
+        const done = await found();
+        if (done) return done;
         if (tellsPerson('ANSWER_LOST', fetchOptions.method, notice, background)) {
             recordHostRefusal({ code: 'ANSWER_LOST' });
             if (unreachable) void whenReachable().then(refreshShown);
@@ -123,7 +136,11 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                     await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
                     continue;
                 }
-                if (message?.code === 'ENGINE_STOPPED') noteLostChange();
+                if (message?.code === 'ENGINE_STOPPED') {
+                    noteLostChange();
+                    const done = await found();
+                    if (done) return done;
+                }
                 if (tellsPerson(message?.code, fetchOptions.method, notice, background)) recordHostRefusal(message);
                 return response;
             }

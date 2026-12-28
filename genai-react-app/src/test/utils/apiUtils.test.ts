@@ -361,6 +361,36 @@ describe('a change is sent again only when the server did nothing of it (UA-851)
         expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
     });
 
+    it.each([...UNKNOWN, ["the Mac app's engine, which stopped", says(502, { code: 'ENGINE_STOPPED' }), 502] as typeof UNKNOWN[number]])(
+        '%s: a change that can be read back is, once: done, its answer is the one that got lost and nobody hears of it', async (_what, lost, status) => {
+            const readBack = jest.fn().mockResolvedValue({ version: 5 });
+            serve(lost);
+            const response = await fetchWithRetry(url, { ...change, readBack });
+            await flush();
+            expect(tries()).toBe(1);
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({ version: 5 });
+            expect(getHostRefusal()).toBeNull();
+            expect((global.fetch as jest.Mock).mock.calls[0][1]).not.toHaveProperty('readBack');
+
+            for (const untold of [jest.fn().mockResolvedValue(null), jest.fn().mockRejectedValue(new TypeError('Failed to fetch'))]) {
+                clearHostRefusal();
+                expect((await fetchWithRetry(url, { ...change, readBack: untold })).status).toBe(status);
+                await flush();
+                expect(untold).toHaveBeenCalledTimes(1);
+                expect(getHostRefusal()?.code).toMatch(/ANSWER_LOST|ENGINE_STOPPED/);
+            }
+            expect(tries()).toBe(3);
+        });
+
+    it('a change that was answered is not read back, done or refused', async () => {
+        const readBack = jest.fn();
+        serve(says(200), says(409, { code: 'VERSION_DRAFT_CHANGED' }));
+        expect((await fetchWithRetry(url, { ...change, readBack })).status).toBe(200);
+        expect((await fetchWithRetry(url, { ...change, readBack })).status).toBe(409);
+        expect(readBack).not.toHaveBeenCalled();
+    });
+
     it.each(UNKNOWN)('%s: a read is asked again as before', async (_what, lost) => {
         serve(lost, says(200));
         expect((await fetchWithRetry(url, { retries: 3, backoff: 1 })).status).toBe(200);

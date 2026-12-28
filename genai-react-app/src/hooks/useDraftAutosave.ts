@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { discardDraft, saveDraft, VersionedType } from '../services/versioningService'
+import { commitDraft, discardDraft, DraftState, getDraft, isDraftChanged, saveDraft, VersionedType } from '../services/versioningService'
+import { noticeSaid } from '../stores/hostRefusalStore'
 
 export type DraftStatus = 'saving' | 'saved' | 'failed' | null
 
@@ -11,8 +12,12 @@ interface Options<T> {
     /** Null for an item that doesn't exist yet: nothing is saved. */
     id: string | null
     getToken: () => Promise<string>
-    /** True when [snapshot] is the published item: no draft is kept. */
-    matchesPublished: (snapshot: T) => boolean
+    /** True when [snapshot] is the published item, and the draft started from it or an older one: no draft is kept. */
+    matchesPublished: (snapshot: T, baseVersion: number) => boolean
+    /** Whether two snapshots are the same item; the server's copy can differ in its form. */
+    same: (a: T, b: T) => boolean
+    /** The draft turned out to be committed as [version], by a commit whose answer never came. */
+    onCommitted?: (version: number) => void
     delayMs?: number
 }
 
@@ -29,8 +34,15 @@ export interface DraftBase {
  * Saves a person's draft of a versioned item a moment after they stop
  * editing, one save at a time, the newest last. A snapshot that matches the
  * published item drops the draft instead.
+ *
+ * Every save names the revision it replaces. After one whose answer never
+ * came the page names an old one, so a refusal for the revision reads the
+ * draft: when it is what this page sent, the next save goes on from it. A
+ * draft that holds anything else was changed somewhere else, and stays.
  */
-export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, delayMs = DRAFT_SAVE_DELAY_MS }: Options<T>) {
+export function useDraftAutosave<T>({
+    type, id, getToken, matchesPublished, same, onCommitted, delayMs = DRAFT_SAVE_DELAY_MS,
+}: Options<T>) {
     const [status, setStatus] = useState<DraftStatus>(null)
     const [error, setError] = useState<string | null>(null)
     const [hasDraft, setHasDraft] = useState(false)
@@ -42,18 +54,66 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
     const running = useRef<Promise<void>>(Promise.resolve())
     const inFlight = useRef(false)
     const failure = useRef<Error | null>(null)
-    const latest = useRef({ type, id, getToken, matchesPublished })
-    latest.current = { type, id, getToken, matchesPublished }
+    // What was sent since the server last answered: any of it may be what it holds.
+    const unanswered = useRef<T[]>([])
+    // The removal or commit nobody knows the end of: either may have taken the draft away.
+    const removal = useRef<'discard' | 'commit' | null>(null)
+    const latest = useRef({ type, id, getToken, matchesPublished, same, onCommitted })
+    latest.current = { type, id, getToken, matchesPublished, same, onCommitted }
+
+    const answered = useCallback(() => {
+        unanswered.current = []
+        removal.current = null
+    }, [])
+
+    /** Goes on from the draft this page's own unanswered call left; false when it isn't that, or can't be read. */
+    const takeOwn = useCallback(async (kind: VersionedType, itemId: string): Promise<boolean> => {
+        let state: DraftState<T>
+        try {
+            state = await getDraft<T>(await latest.current.getToken(), kind, itemId)
+        } catch {
+            return false
+        }
+        const held = state.draft && state.snapshot ? state.snapshot : null
+        const own = held && unanswered.current.find(sent => latest.current.same(sent, held))
+        const removed = state.draft ? null : removal.current
+        answered()
+        if (!own && !removed) return false
+        rev.current = state.draft?.rev ?? null
+        lastSaved.current = own ? JSON.stringify(own) : null
+        if (removed === 'commit') {
+            baseVersion.current = state.publishedVersion
+            latest.current.onCommitted?.(state.publishedVersion)
+        }
+        failure.current = null
+        setHasDraft(rev.current != null)
+        setStatus(rev.current != null ? 'saved' : null)
+        setError(null)
+        return true
+    }, [answered])
+
+    /** [send], which takes the draft away; noted as long as its answer is missing. */
+    const removing = useCallback(async <R,>(kind: 'discard' | 'commit', send: () => Promise<R>): Promise<R> => {
+        const before = removal.current
+        removal.current = kind
+        try {
+            return await send()
+        } catch (e) {
+            if (!noticeSaid(e)) removal.current = before
+            throw e
+        }
+    }, [])
 
     const run = useCallback(async () => {
         while (pending.current) {
             const { snapshot } = pending.current
             pending.current = null
-            const { type: kind, id: itemId, getToken: token, matchesPublished: same } = latest.current
+            const { type: kind, id: itemId, getToken: token, matchesPublished: published } = latest.current
             if (!itemId) return
             const text = JSON.stringify(snapshot)
             if (text === lastSaved.current) continue
-            if (same(snapshot) && rev.current == null) {
+            const matches = published(snapshot, baseVersion.current)
+            if (matches && rev.current == null) {
                 // Nothing to keep and no draft to drop.
                 lastSaved.current = text
                 setStatus(null)
@@ -62,23 +122,32 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
             setStatus('saving')
             inFlight.current = true
             try {
-                if (same(snapshot)) {
-                    await discardDraft(await token(), kind, itemId, rev.current)
+                if (matches) {
+                    const auth = await token()
+                    await removing('discard', () => discardDraft(auth, kind, itemId, rev.current))
                     rev.current = null
                     setHasDraft(false)
                 } else {
-                    const saved = await saveDraft(await token(), kind, itemId, {
+                    const auth = await token()
+                    unanswered.current.push(snapshot)
+                    const saved = await saveDraft(auth, kind, itemId, {
                         baseVersion: baseVersion.current, rev: rev.current, snapshot,
                     })
                     rev.current = saved.draft?.rev ?? null
                     setHasDraft(rev.current != null)
                 }
+                answered()
                 lastSaved.current = text
                 failure.current = null
                 setStatus(rev.current != null ? 'saved' : null)
                 setError(null)
             } catch (e) {
-                pending.current = null
+                if (isDraftChanged(e) && await takeOwn(kind, itemId)) {
+                    pending.current ??= { snapshot }
+                    continue
+                }
+                // What the server holds now isn't known, so the last saved text is sent too when it comes back.
+                lastSaved.current = null
                 // The error itself, so whoever flushes gets its class, code and status, not just its text
                 failure.current = e instanceof Error ? e : new Error(String(e))
                 setStatus('failed')
@@ -88,7 +157,7 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
                 inFlight.current = false
             }
         }
-    }, [])
+    }, [answered, removing, takeOwn])
 
     const start = useCallback(() => {
         timer.current = null
@@ -125,10 +194,46 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
         baseVersion.current = base.baseVersion
         lastSaved.current = base.snapshot === undefined ? null : JSON.stringify(base.snapshot)
         failure.current = null
+        answered()
         setHasDraft(base.rev != null)
         setStatus(null)
         setError(null)
-    }, [])
+    }, [answered])
+
+    /**
+     * Makes the draft, with what's waiting, the next version: its number, or null when there's no draft. The draft may
+     * be that version already, by a commit whose answer never came.
+     */
+    const commit = useCallback(async (message: string): Promise<number | null> => {
+        await flush()
+        const { type: kind, id: itemId, getToken: token } = latest.current
+        if (!itemId) return null
+        if (removal.current === 'commit' && await takeOwn(kind, itemId)) return baseVersion.current
+        const at = rev.current
+        if (at == null) return null
+        const auth = await token()
+        const { version } = await removing('commit', () => commitDraft(auth, kind, itemId, { rev: at, ...(message ? { message } : {}) }))
+        reset({ baseVersion: version, rev: null })
+        return version
+    }, [flush, removing, reset, takeOwn])
+
+    /** Removes the draft, after saving what's waiting; `reset` opens what is there without it. */
+    const discard = useCallback(async (): Promise<DraftState> => {
+        const at = await flush()
+        const { type: kind, id: itemId, getToken: token } = latest.current
+        if (!itemId) throw new Error('No item to discard the draft of')
+        const auth = await token()
+        return removing('discard', () => discardDraft(auth, kind, itemId, at))
+    }, [flush, removing])
+
+    /** The item has a newer version: whether a commit whose answer never came made it. */
+    const settleCommit = useCallback(() => {
+        if (removal.current !== 'commit') return
+        running.current = running.current.then(async () => {
+            const { type: kind, id: itemId } = latest.current
+            if (removal.current === 'commit' && itemId) await takeOwn(kind, itemId)
+        })
+    }, [takeOwn])
 
     /** True while an edit hasn't reached the server. */
     const unsaved = useCallback(() => timer.current != null || pending.current != null || inFlight.current, [])
@@ -140,5 +245,5 @@ export function useDraftAutosave<T>({ type, id, getToken, matchesPublished, dela
         start()
     }, [start])
 
-    return { status, error, hasDraft, schedule, flush, reset, unsaved, rev }
+    return { status, error, hasDraft, schedule, flush, reset, commit, discard, settleCommit, unsaved, rev }
 }

@@ -281,6 +281,39 @@ describe('parts on the sheet', () => {
         await waitFor(() => expect(screen.getByTestId('part-box-1-name')).toHaveTextContent('Thought process'))
     })
 
+    test.each([
+        ['this rename, from a try that lost its answer: committed', 'Anecdotes', true],
+        ['something else: refused', 'Their name', false],
+    ])('a rename that finds a draft in its way, holding %s', async (_what, heldName, committed) => {
+        renderAt('/instructions/INS-GPA')
+        await screen.findByTestId('instruction-sheet-editor')
+        const view = editor()
+        const passage = 'Your thought process -\n1. Look at anecdotes.'
+        act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `Intro.\n\n${passage}` }, userEvent: 'input.type' }))
+        selectInEditor(view, passage)
+        await userEvent.click(await screen.findByTestId('instruction-sheet-make-part'))
+        const name = await screen.findByTestId('part-box-1-name-input')
+        await waitFor(() => expect(sheetBlocks()).toContainEqual({ type: 'part', partId: 'PRT-NEW', version: null }))
+
+        ;(versioningService.saveDraft as jest.Mock).mockImplementation(async (_t, kind) => {
+            if (kind === 'parts') throw new VersioningError('Your draft was saved somewhere else since you opened it. Reload to see it.', 409, 'VERSION_DRAFT_CHANGED')
+            return { publishedVersion: 0, draft: { baseVersion: 0, rev: 2, updatedAt: 'now' } }
+        })
+        ;(versioningService.getDraft as jest.Mock).mockImplementation(async (_t, kind) => (kind === 'parts'
+            ? { publishedVersion: 1, draft: { baseVersion: 1, rev: 1, updatedAt: 'now' }, snapshot: { text: passage, name: heldName } }
+            : { publishedVersion: 1, draft: null }))
+        await userEvent.clear(name)
+        await userEvent.type(name, 'Anecdotes{enter}')
+
+        if (committed) {
+            await waitFor(() => expect(screen.getByTestId('part-box-1-name')).toHaveTextContent('Anecdotes'))
+            expect(versioningService.commitDraft).toHaveBeenCalledWith('tok', 'parts', 'PRT-NEW', { rev: 1 })
+        } else {
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("Couldn't rename the part."))
+            expect(versioningService.commitDraft).not.toHaveBeenCalled()
+        }
+    })
+
     test('a search the account can\'t run filters the lists already loaded, with no error', async () => {
         ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Search is not set up', 409, 'SEARCH_NOT_CONFIGURED'))
         renderAt('/instructions/INS-GPA')

@@ -402,3 +402,8 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   with the second call first, and add the call to the list in
   `repeatRule.test.ts`.
 - A page with a failure text of its own leaves it out when `noticeSaid(error)`.
+- A change whose end can be read passes `readBack`: asked once when the answer is
+  lost, it gives the answer that didn't come, or null. Commit, Discard and Restore
+  read the draft (`versioningService.ts`). `useDraftAutosave` does the same for a
+  save refused for its revision: a draft that holds what this page sent is its
+  own, any other was changed somewhere else and stays.

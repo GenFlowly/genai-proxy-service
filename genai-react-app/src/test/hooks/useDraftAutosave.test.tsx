@@ -3,6 +3,7 @@ import { useDraftAutosave } from '../../hooks/useDraftAutosave';
 import * as versioningService from '../../services/versioningService';
 
 jest.mock('../../services/versioningService', () => ({
+    ...jest.requireActual('../../services/versioningService'),
     saveDraft: jest.fn(),
     discardDraft: jest.fn(),
 }));
@@ -24,7 +25,7 @@ describe('useDraftAutosave', () => {
     afterEach(() => jest.useRealTimers());
 
     const render = () => renderHook(() => useDraftAutosave<{ text: string }>({
-        type: 'instructions', id: 'INS1', getToken, matchesPublished: () => published,
+        type: 'instructions', id: 'INS1', getToken, matchesPublished: () => published, same: (a, b) => a.text === b.text,
     }));
 
     test('saves once edits pause, the newest only, with the version it started from', async () => {

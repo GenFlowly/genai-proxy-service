@@ -24,10 +24,10 @@ import { useToast } from '../../context/ToastContext'
 import { INSTRUCTION_TEMPLATES_QUERY_KEY } from '../../hooks/queries/queryKeys'
 import { PART_SEARCH_LIMIT, cachedPart, showPartInLists, usePartSearch, usePartsList } from '../../hooks/queries/useParts'
 import { blocksOf, InstructionPartResponse, InstructionResponse } from '../../models/instruction.models'
-import { PartResponse } from '../../models/part.models'
+import { PartResponse, PartSnapshot } from '../../models/part.models'
 import { getInstructionTemplates } from '../../services/instructionService'
 import { createPart, getPart } from '../../services/partService'
-import { commitDraft, saveDraft } from '../../services/versioningService'
+import { commitDraft, getDraft, isDraftChanged, saveDraft } from '../../services/versioningService'
 import { ServerMessageError } from '../../utils/serverMessage'
 import { InstructionSnapshot, emptyNewParts, isBlankSnapshot, nameFromText, partBlockCount } from './instructionModel'
 import { partBoxLabels, partPickerLabels } from './instructionLabels'
@@ -342,7 +342,13 @@ export default function InstructionSheet({
         try {
             const token = await getAccessTokenSilently()
             const current = knownRef.current[partId]?.summary.latestVersion ?? 1
-            const saved = await saveDraft(token, 'parts', partId, { baseVersion: current, rev: null, snapshot: { name, text } })
+            const saved = await saveDraft<PartSnapshot>(token, 'parts', partId, { baseVersion: current, rev: null, snapshot: { name, text } })
+                .catch(async error => {
+                    // The draft in the way is this rename when an earlier try lost its answer.
+                    const held = isDraftChanged(error) ? await getDraft<PartSnapshot>(token, 'parts', partId) : null
+                    if (held?.draft && held.snapshot?.name === name && held.snapshot.text === text) return held
+                    throw error
+                })
             const { version } = await commitDraft(token, 'parts', partId, { rev: saved.draft?.rev ?? 0 })
             rename(partId, name, version)
             const listed = cachedPart(queryClient, partId)
