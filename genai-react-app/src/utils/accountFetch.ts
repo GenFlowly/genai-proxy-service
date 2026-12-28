@@ -65,10 +65,11 @@ export function leftThePage(): Error {
 
 /**
  * Whether [failure], an error or the words a page has for one, is that of a call whose account has left the page. It is
- * for nobody: the notice says what became of a change (recordLeftChange). No toast shows it (ToastContext).
+ * for nobody: the notice says what became of a change (recordLeftChange). No toast shows it (ToastContext). A name can
+ * hold those words too: before any account has left, no page says them of a call.
  */
 export function isOfLeftAccount(failure: unknown): boolean {
-    return typeof failure === 'string' ? failure.includes(leftWords()) : failure instanceof LeftPageError
+    return typeof failure === 'string' ? left > 0 && failure.includes(leftWords()) : failure instanceof LeftPageError
 }
 
 /** The token a call is made with, empty for none. */

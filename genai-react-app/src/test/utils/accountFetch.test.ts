@@ -97,3 +97,14 @@ describe('accountFetch', () => {
         expect(await (await call).json()).toEqual({ id: 1 })
     })
 })
+
+test("a name that holds a left account's words is only a name until an account has left", () => {
+    jest.isolateModules(() => {
+        const { isOfLeftAccount, leavePage, leftThePage } = require('../../utils/accountFetch')
+        const said = `"${leftThePage().message}" was deleted.`
+        expect(isOfLeftAccount(said)).toBe(false)
+        leavePage()
+        expect(isOfLeftAccount(said)).toBe(true)
+        expect(isOfLeftAccount('"Citations" was deleted.')).toBe(false)
+    })
+})
