@@ -42,11 +42,23 @@ CLOUD_REFUSED_AT = "cloudRefusedAt"
 HOST_TIMEOUT_S = 30.0
 _RUNNER_ID = re.compile(r"runner/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 _EMBEDDING_LABELS = {"VOYAGE": "Voyage", "HUGGINGFACE": "Hugging Face"}
+_cloud_keys: Optional["CloudKeys"] = None
 
 
 def register(client) -> None:
     """Hooks the keys pull on the sync client's pull pages (engine.SyncClient.appliers)."""
-    client.appliers.append(CloudKeys(client).page_applied)
+    global _cloud_keys
+    _cloud_keys = CloudKeys(client)
+    client.appliers.append(_cloud_keys.page_applied)
+
+
+async def set_here(partition: str, namespace: str, vendor: str) -> None:
+    """The app is about to put the key in the vault itself ("Sync this Mac" replaces the account's):
+    it is set on this Mac now. Not while an ask runs, which may have the key before it on its way."""
+    if _cloud_keys is not None:
+        await _cloud_keys.idle()
+    await asyncio.to_thread(vault_keys._write_meta, partition, namespace, vendor,
+                            updatedAt=vault_keys.now_iso(), setOn=vault_keys.device_name())
 
 
 def runner_id_of(user_agent: Optional[str]) -> Optional[str]:
@@ -135,6 +147,11 @@ class CloudKeys:
         self._task = asyncio.ensure_future(self._ask(partition))
         self._task.add_done_callback(self._done)
 
+    async def idle(self) -> None:
+        """Once the ask that runs now has ended, its keys down and up with it."""
+        if self._task is not None:
+            await asyncio.wait({self._task})
+
     def _done(self, task: asyncio.Task) -> None:
         self._task = None
         if not task.cancelled() and task.exception() is not None:
@@ -168,8 +185,8 @@ class CloudKeys:
             return
         raws = reply.body.get("keys") or []
         items = await asyncio.to_thread(lambda: [item for item in (self._item(partition, raw) for raw in raws) if item])
-        if items:
-            await self._hand_over(partition, items)
+        if items and not await self._hand_over(partition, items):
+            return
         now = reply.body.get("now")
         if isinstance(now, str) and now:
             await asyncio.to_thread(self._storage().db.set_meta, META_SINCE.format(partition=partition), now)
@@ -201,7 +218,8 @@ class CloudKeys:
             "localUpdatedAt": local.get("updatedAt"), "setHere": local.get("setOn") == vault_keys.device_name(),
         }
 
-    async def _hand_over(self, partition: str, items: list[dict]) -> None:
+    async def _hand_over(self, partition: str, items: list[dict]) -> bool:
+        """Whether the app looked at them; one that can't now (503) is handed them again after the next pull."""
         from hosts.mac import hostclient
 
         async with hostclient.host().async_client(timeout=HOST_TIMEOUT_S, partition=partition) as client:
@@ -209,12 +227,13 @@ class CloudKeys:
         vault_keys._forget(partition)
         if response.status_code != 200:
             logger.warning("The app did not take the pulled keys status=%s", response.status_code)
-            return
+            return response.status_code != 503
         answer = response.json()
         accepted = {(a.get("kind"), a.get("vendor")): a for a in answer.get("accepted") or [] if isinstance(a, dict)}
         for item in items:
             await asyncio.to_thread(self._record, partition, item, accepted.get((item["kind"], item["vendor"])))
         logger.info("Pulled keys accepted=%s kept=%s", len(accepted), len(items) - len(accepted))
+        return True
 
     def _record(self, partition: str, item: dict, taken: Optional[dict]) -> None:
         """What the cloud said of the key: its time there always; the row's time and origin when Electron took it."""

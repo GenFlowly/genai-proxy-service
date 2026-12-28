@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { ConnectorKeys, keyUser } from '../../src/connectors/keys';
 import { OldConnectorKeys, oldKeyNames, OldKeysList, UnusedKeys } from '../../src/connectors/oldKeys';
+import { deviceAad, wrapForDevice, wrappedKeysPort, type WrappedKeysPort } from '../../src/engine/deviceKeys';
 import type { EnginePartitions } from '../../src/engine/partitions';
 import { EngineSync } from '../../src/engine/sync';
 import type { HostIdentity } from '../../src/facade/types';
@@ -11,11 +12,12 @@ import { accountSignedOut, attachableAddresses } from '../../src/main/forgetting
 import { AskedSignOut, keysLeaving } from '../../src/main/signOut';
 import { ConnectorAddressApprovals, ConnectorAddressGate } from '../../src/runner/mcp-bridge/addressApproval';
 import { JsonFile } from '../../src/runner/jsonFile';
-import { MemoryVault } from '../../src/runner/secrets';
+import { MemoryVault, vendorKeys } from '../../src/runner/secrets';
 import type { BuildStore, StoredConnector } from '../../src/store/buildStore';
 import { attachableConnectorKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
 import { KeyUploader } from '../../src/sync/keyUpload';
 import { SyncError, UnsureError } from '../../src/sync/syncError';
+import { VendorKeyUploader } from '../../src/sync/vendorKeyUpload';
 
 /*
  * One Mac and its cloud, as people use them: This Mac's connectors and keys, account A that syncs it
@@ -29,6 +31,15 @@ const origin = (ref: string) => `https://${ref.toLowerCase()}.local`;
 const connector = (ref: string): StoredConnector => ({ id: ref.toLowerCase(), kind: 'mcp', label: ref, ref: `${origin(ref)}/mcp`, credentialRef: ref, operations: [] }) as unknown as StoredConnector;
 const publicKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
 
+const device = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const DEVICE_KEY = device.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+const DEVICE_PUBLIC = device.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+const OPENAI = { namespace: 'llm', vendor: 'openai' } as const;
+const at = (tick: number) => new Date(Date.UTC(2026, 11, 24, 12, tick)).toISOString();
+
+/** The sidecar's row of a partition's OpenAI key: when it was set, whether on this Mac, and what the cloud had then. */
+interface VendorRow { set: number; here: boolean; cloud?: number }
+
 class Stopped extends Error {}
 
 interface App {
@@ -36,6 +47,8 @@ interface App {
   approvals: ConnectorAddressApprovals;
   client: EngineSync;
   uploader: KeyUploader;
+  vendorUp: VendorKeyUploader;
+  vendorDown: WrappedKeysPort;
   unused: UnusedKeys;
   signOut: AskedSignOut;
 }
@@ -55,6 +68,13 @@ class Mac {
   storeRows: string = L;
   /** The keys each account's cloud took, by name. */
   readonly cloud = new Map<string, Map<string, string>>([[A, new Map()], [B, new Map()]]);
+  /** The OpenAI key's rows in the sidecar, and each account's key in the cloud. */
+  readonly vendorRows = new Map<string, VendorRow>();
+  readonly vendorCloud = new Map<string, { value: string; set: number }>();
+  private asked = 0;
+  private tick = 0;
+  /** How often a sign-out said that it waits. */
+  waited = 0;
   /** What happens while the sidecar moves the rows, before it does; and after. */
   during: { before?(): Promise<unknown> | void; after?(): Promise<unknown> | void } = {};
   /** What the sidecar answers instead of moving the rows, once; `did` when it moved them all the same. */
@@ -115,8 +135,23 @@ class Mac {
       } as never,
       keys, account, load: async (partition) => void (await now(partition)),
       connectors: (partition) => connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: this.cloud.get(partition)?.has(c.credentialRef) ?? false })),
-      held: (partition, ref) => client.attach!.holds(partition, ref),
+      held: (partition, ref) => client.attach!.holds(partition, { connectorKey: ref }),
       tokenRejected: async () => undefined, log: () => undefined,
+    });
+    const vendorUp = new VendorKeyUploader({
+      client: {
+        sealingKey: async () => ({ status: 200, body: { keyId: 'k', algorithm: 'RSAES_OAEP_SHA_256', publicKey } }),
+        post: async () => {
+          this.vendorCloud.set(account()!, { value: vault.values.get(`llm:${account()}/openai`)!, set: this.next() });
+          return { status: 200, body: {} };
+        },
+      } as never,
+      keys: vendorKeys(vault), held: (partition, vendorKey) => client.attach!.holds(partition, { vendorKey }), tokenRejected: async () => undefined, log: () => undefined,
+    });
+    const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, notice: () => undefined, log: () => undefined });
+    const vendorKind = attachableVendorKeys(written, {
+      inCloud: async (partition) => this.vendorInCloud(partition),
+      setHere: async (partition) => this.write(() => void this.vendorRows.set(partition, { ...this.vendorRows.get(partition), set: this.next(), here: true })),
     });
     const kind = attachableConnectorKeys(keys, now, (partition, ref) => uploader.cloudHasOne(partition, ref));
     const client: EngineSync = new EngineSync({
@@ -128,7 +163,14 @@ class Mac {
           this.answer = null;
           await this.during.before?.();
           const moved = rows.get(from)!;
-          if (!answer || answer.did) this.write(() => rows.set(to, [...rows.get(to)!, ...moved]).set(from, []));
+          if (!answer || answer.did) {
+            this.write(() => {
+              rows.set(to, [...rows.get(to)!, ...moved]).set(from, []);
+              const its = this.vendorRows.get(from);
+              if (its) this.vendorRows.set(to, its);
+              this.vendorRows.delete(from);
+            });
+          }
           // It did it, and the app stopped before it heard.
           this.write(() => undefined);
           await this.during.after?.();
@@ -137,15 +179,16 @@ class Mac {
         },
       } as unknown as EnginePartitions,
       store: { upsertAccount: () => undefined, attachPartition: (_from: string, to: string) => this.write(() => { this.storeRows = to; return { rows: 0 }; }) } as unknown as BuildStore,
-      attachable: { keys: [kind, attachableVendorKeys(written)], addresses: attachableAddresses(approvals, gate, now, { connector: (partition, id) => connectors(partition).find((c) => c.id === id) ?? null }) },
+      attachable: { keys: [kind, vendorKind], addresses: attachableAddresses(approvals, gate, now, { connector: (partition, id) => connectors(partition).find((c) => c.id === id) ?? null }) },
       attachEnded: (partition) => { if (!this.stopped) void uploader.upload(partition); },
     });
     const unused = new UnusedKeys({ old, keys, local: L, inUse: () => kind.inUse(L) });
     const signOut = new AskedSignOut({
       identity: () => this.identity,
       apart: (step) => client.attach!.apart(step),
+      waits: () => { if (client.attach!.syncing) this.waited += 1; },
       keysLeaving: (partition) => keysLeaving({
-        keys: { vault, connectorKeys: keys }, oldKeys: list, vendorKeysInCloud: async () => [],
+        keys: { vault, connectorKeys: keys }, oldKeys: list, vendorKeysInCloud: async (its) => this.vendorInCloud(its),
         connectorKeysInCloud: async (its) => { await now(its); return (ref) => uploader.cloudHasThis(its, ref); },
       }, partition),
       confirm: async ({ details }) => { this.named.push(...details ?? []); return true; },
@@ -158,7 +201,51 @@ class Mac {
       },
       log: () => undefined,
     });
-    this.app = { keys, approvals, client, uploader, unused, signOut };
+    this.app = { keys, approvals, client, uploader, vendorUp, vendorDown, unused, signOut };
+  }
+
+  private next(): number {
+    this.tick += 1;
+    return this.tick;
+  }
+
+  /** hosts/mac/sync/keys.py in_cloud. */
+  vendorInCloud(partition: string): (typeof OPENAI)[] {
+    const row = this.vendorRows.get(partition);
+    return row?.cloud !== undefined && row.set <= row.cloud ? [OPENAI] : [];
+  }
+
+  /** The person saves an OpenAI key on this Mac, as whoever the app is. */
+  typeOpenAi(partition: string, value: string): void {
+    this.vendorRows.set(partition, { ...this.vendorRows.get(partition), set: this.next(), here: true });
+    this.vault.values.set(`llm:${partition}/openai`, value);
+  }
+
+  /** The person saves the account's OpenAI key on the website. */
+  openAiOnWebsite(account: string, value: string): void {
+    this.vendorCloud.set(account, { value, set: this.next() });
+  }
+
+  /** One ask of the sidecar's for the account's keys, as hosts/mac/sync/keys.py: what changed in the cloud comes down, then what was set here goes up. */
+  async vendorRun(account: string): Promise<void> {
+    const cloud = this.vendorCloud.get(account);
+    const row = () => this.vendorRows.get(account);
+    const now = this.next();
+    if (cloud && cloud.set > this.asked) {
+      const blob = wrapForDevice(cloud.value, DEVICE_PUBLIC, account, 'r', 'llm', 'OPENAI');
+      expect(blob.aad).toBe(deviceAad(account, 'r', 'llm', 'OPENAI'));
+      const its = row();
+      const outcome = await this.app.vendorDown.apply(account, [{
+        kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', blob, updatedAt: at(cloud.set), setOn: 'website', localUpdatedAt: its ? at(its.set) : null, setHere: its?.here,
+      }]).catch(() => null);
+      if (!outcome) return;
+      this.vendorRows.set(account, outcome.accepted.length ? { set: cloud.set, here: false, cloud: cloud.set } : { ...row()!, cloud: cloud.set });
+    }
+    this.asked = now;
+    const its = row();
+    if (!its?.here || (its.cloud !== undefined && its.set <= its.cloud) || !this.vault.values.has(`llm:${account}/openai`)) return;
+    const { uploaded } = await this.app.vendorUp.upload(account, [{ kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai' }]);
+    if (uploaded.length) this.vendorRows.set(account, { ...row()!, cloud: this.vendorCloud.get(account)!.set });
   }
 
   /** The person adds a connector with its key, as whoever the app is. */
@@ -514,7 +601,7 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
       await mac.app.client.attachLocalData();
       await out;
       expect(mac.named).toEqual(expect.arrayContaining(['GITHUB', 'NAS', 'WIKI', 'OpenAI']));
-      expect(mac.kept()).toEqual({});
+      expect([mac.kept(), mac.waited]).toEqual([{}, 1]);
     });
 
     it('no copy goes up while it runs, though the account has a connector by that name', async () => {
@@ -548,5 +635,99 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
       await mac.sync();
       expect(mac.kept()).toEqual(SYNCED);
     });
+  });
+});
+
+describe("a vendor's key that \"Sync this Mac\" puts in the place of the account's (UA-663)", () => {
+  /** A's key is in the cloud and here; This Mac's was typed later, or before it. */
+  const withBoth = async ({ here = true, typedFirst = false } = {}): Promise<Mac> => {
+    const mac = new Mac();
+    mac.launch();
+    await mac.add(L, 'GITHUB', 'mac github');
+    if (typedFirst) mac.typeOpenAi(L, 'mac openai');
+    mac.openAiOnWebsite(A, 'a openai');
+    await mac.vendorRun(A);
+    if (!typedFirst) mac.typeOpenAi(L, 'mac openai');
+    // The account's row stays where its key left this Mac.
+    if (!here) mac.vault.values.delete(`llm:${A}/openai`);
+    expect(await mac.signIn(A)).toEqual(['GITHUB', 'OpenAI (replaces)']);
+    return mac;
+  };
+  const openAi = (mac: Mac) => ({ here: mac.kept()[`llm:${A}/openai`], thisMac: mac.kept()[`llm:${L}/openai`], cloud: mac.vendorCloud.get(A)?.value });
+  const REPLACED = { here: 'mac openai', thisMac: undefined, cloud: 'mac openai' };
+  /** The sidecar's next runs: what comes down after what went up. */
+  const runs = async (mac: Mac) => { for (let n = 0; n < 3; n += 1) await mac.vendorRun(A); };
+
+  it.each([['typed after it', {}], ['typed before it', { typedFirst: true }], ["which isn't on this Mac now", { here: false }], ["which isn't on this Mac now, typed before it", { here: false, typedFirst: true }]])('%s: whenever the sidecar runs, the new one ends here and in the cloud, and the older never goes up', async (_what, how) => {
+    for (const when of ['before', 'after'] as const) {
+      const mac = await withBoth(how);
+      const sent: (string | undefined)[] = [];
+      mac.during[when] = async () => {
+        await runs(mac);
+        sent.push(mac.vendorCloud.get(A)?.value, String(mac.vendorCloud.get(A)?.set));
+      };
+      const was = mac.vendorCloud.get(A)!.set;
+      await mac.app.client.attachLocalData();
+      expect(sent).toEqual(['a openai', String(was)]);
+      await runs(mac);
+      expect(openAi(mac)).toEqual(REPLACED);
+      expect(mac.vendorInCloud(A)).toEqual([OPENAI]);
+      mac.cleanup();
+    }
+  });
+
+  it('one that was on its way down when Sync was pressed is asked for again, and loses', async () => {
+    const mac = await withBoth();
+    mac.openAiOnWebsite(A, 'a openai later');
+    mac.during.after = () => runs(mac);
+    await mac.app.client.attachLocalData();
+    await runs(mac);
+    expect(openAi(mac)).toEqual(REPLACED);
+    mac.cleanup();
+  });
+
+  it("without an answer about the rows, a copy waits where the account's row alone would send it", async () => {
+    const mac = new Mac();
+    mac.launch();
+    await mac.add(L, 'GITHUB', 'mac github');
+    mac.typeOpenAi(L, 'mac openai');
+    // A's own row, whose key never went up and is not here.
+    mac.typeOpenAi(A, 'gone');
+    mac.vault.values.delete(`llm:${A}/openai`);
+    expect(await mac.signIn(A)).toEqual(['GITHUB', 'OpenAI']);
+    mac.answer = { error: new UnsureError('ENGINE_STARTING'), did: false };
+    await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    await runs(mac);
+    expect(openAi(mac)).toEqual({ here: 'mac openai', thisMac: 'mac openai', cloud: undefined });
+    await mac.app.client.attachLocalData();
+    await runs(mac);
+    expect(openAi(mac)).toEqual(REPLACED);
+    mac.cleanup();
+  });
+
+  it("stopped at any step, whatever the sidecar sends then, This Mac's key is kept, and the next Sync puts it in the older one's place", async () => {
+    for (let writes = 0; ; writes += 1) {
+      const mac = await withBoth({ typedFirst: writes % 2 === 0 });
+      mac.stopAfter(writes);
+      const ended = await mac.app.client.attachLocalData().then(() => true, () => false);
+      if (ended) {
+        expect(writes).toBeGreaterThan(8);
+        return mac.cleanup();
+      }
+      mac.launch();
+      await mac.app.client.engineReady();
+      await runs(mac);
+      expect([writes, Object.values(openAi(mac)).includes('mac openai')]).toEqual([writes, true]);
+      if (openAi(mac).thisMac) {
+        // A vendor's copy that was left is named by the next question, which any new thing of This Mac's asks.
+        await mac.add(L, 'JIRA', 'mac jira');
+        await mac.app.client.offerAttach();
+        expect(mac.offered().filter((name) => name.startsWith('OpenAI'))).toHaveLength(1);
+        await mac.app.client.attachLocalData();
+        await runs(mac);
+      }
+      expect([writes, openAi(mac)]).toEqual([writes, REPLACED]);
+      mac.cleanup();
+    }
   });
 });

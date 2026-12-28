@@ -11,7 +11,7 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
-import { HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
+import { FACADE_CODES, HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
 import { thisDevice } from '../connectors/device';
 import { HeldConnectors } from '../connectors/held';
 import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
@@ -696,7 +696,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     },
   });
   const attachable: Attachable = {
-    keys: [connectorKind, attachableVendorKeys(vault)],
+    keys: [connectorKind, attachableVendorKeys(vault, {
+      inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition) : []),
+      setHere: async (partition, key) => engine?.partitions.keySet(partition, key),
+    })],
     addresses: attachableAddresses(addressApprovals, addressGate, connectorsNow, items),
   };
   const sync = startSync(config, identityService, syncClient, log, store, {
@@ -826,7 +829,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins),
     syncKeys: (body) => engineSync?.keysPosted(body),
     // Keys set on this Mac go up sealed, as the sidecar names them; the sidecar never sees a value.
-    vendorKeyUpload: { client: syncClient, tokenRejected: () => identityService.tokenRejected(identityService.token()) },
+    vendorKeyUpload: {
+      client: syncClient,
+      held: async (partition, vendorKey) => (await localAttach()?.holds(partition, { vendorKey })) ?? false,
+      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+    },
+    syncing: () => localAttach()?.syncing ?? false,
     // Which Mac-run servers this Mac holds every secret of (the sync's macKeys); the sidecar never sees a value.
     macKeys: async (_partition, servers) => {
       const held: string[] = [];
@@ -886,7 +894,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
       load: (partition) => engine.items.load(partition),
       connectors: (partition) => engine.items.connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: c.inCloud })),
-      held: async (partition, ref) => (await localAttach()?.holds(partition, ref)) ?? false,
+      held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,
       tokenRejected: () => identityService.tokenRejected(identityService.token()),
       log: (event, fields) => log.write(event, fields),
     });
@@ -917,6 +925,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const signOut = new AskedSignOut({
     identity: () => identityService.state,
     apart,
+    waits: () => { if (localAttach()?.syncing) void sendNotice(mainWindow?.webContents ?? null, { code: FACADE_CODES.SIGN_OUT_AFTER_SYNC, params: {} }, config.appOrigins); },
     keysLeaving: accountKeysLeaving,
     confirm: (request) => dialogs.confirm(request),
     signOut: () => identityService.signOut(),

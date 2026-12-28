@@ -60,7 +60,9 @@ export interface EngineAppDeps {
   /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
   notice?(code: string, params: Record<string, string>): void;
   /** Keys set on this Mac go up (`POST /host/keys/upload`, UA-634): our API as the account, and the token's refusal. */
-  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected'>;
+  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected' | 'held'>;
+  /** Whether a "Sync this Mac" runs, while which no key comes down. */
+  syncing(): boolean;
   /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
   syncKeys?(body: Record<string, unknown>): void;
   /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
@@ -291,6 +293,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         vault,
         deviceId: deps.runnerId,
         privateKey: deps.deviceKey,
+        syncing: () => deps.syncing(),
         notice: (code, params) => deps.notice?.(code, params),
         kept: (value) => gateway.scrubAlso(value),
         log: deps.log,

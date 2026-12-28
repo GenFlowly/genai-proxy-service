@@ -91,13 +91,18 @@ export class LocalAttach {
   }
 
   /**
-   * Whether the account's connector key may not go up yet: a Sync runs, or the key is a copy and the
-   * rows may still be This Mac's. A vendor's needs no such rule: the sidecar asks for it by the account's own row.
+   * Whether the account's key may not go up yet: a Sync runs, so the key and what the account's rows
+   * say of it needn't belong together, or the key is a copy and the rows may still be This Mac's.
    */
-  async holds(account: Partition, credentialRef: string): Promise<boolean> {
+  async holds(account: Partition, key: Pick<AttachKey, 'connectorKey' | 'vendorKey'>): Promise<boolean> {
     if (this.running) return true;
-    const copy = this.unsure?.to === account ? this.unsure.keys.find(({ id }) => id === credentialRef) : undefined;
-    return !!copy && (await copy.kind.text(account, copy.id)) === copy.text && (await copy.kind.inUse(FROM))?.has(copy.id) !== false;
+    const copy = this.unsure?.to === account ? this.unsure.keys.find(({ kind, id }) => kind.named(key).includes(id)) : undefined;
+    return !!copy && (await copy.kind.text(account, copy.id)) === copy.text && !(await copy.kind.moved(FROM, copy.id));
+  }
+
+  /** Whether a "Sync this Mac" runs now. */
+  get syncing(): boolean {
+    return this.running !== null;
   }
 
   private inUse(account: Partition): boolean {

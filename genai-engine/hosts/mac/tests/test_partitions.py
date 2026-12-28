@@ -5,12 +5,30 @@ import json
 import os
 import sqlite3
 import time
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
 
 from hosts.mac.tests.test_durability import PARK_GRAPH, SPAWN_GRAPH, _Durable, _graphs, _seed
 
 CUST = json.dumps({"mode": "signedIn", "partition": "cust-1", "user": {"id": "u1"}})
 _ID_COLUMNS = ("workflow_uuid", "workflow_id", "thread_id", "run_id", "destination_uuid", "parent_workflow_id",
                "child_workflow_id")
+
+
+class StartingTest(unittest.TestCase):
+    def test_no_partition_is_read_or_written_before_the_engine_is_ready(self):
+        from hosts.mac import api, use_mac_bindings
+
+        use_mac_bindings()
+        import durable_runtime
+
+        client = TestClient(api.create_app(b"token", version="1").app)
+        with patch.object(durable_runtime, "is_ready", return_value=False):
+            for method, path, body in (("GET", "keys-in-cloud", None), ("POST", "key-set", {"namespace": "llm", "vendor": "openai"})):
+                said = client.request(method, f"/engine/partitions/cust-1/{path}", json=body)
+                self.assertEqual((said.status_code, said.json()["code"]), (503, "ENGINE_STARTING"), path)
 
 
 class PartitionTest(_Durable):
@@ -111,3 +129,34 @@ class PartitionTest(_Durable):
             named = c.get("/engine/partitions/cust-1/keys-in-cloud")
             self.assertEqual((named.status_code, named.json()), (200, {"keys": []}))
             self.assertEqual(c.get("/engine/partitions/bad%20id/keys-in-cloud").status_code, 400)
+
+    def test_a_key_the_app_sets_itself_is_written_in_the_partitions_own_row(self):
+        def rows():
+            with self.sidecar.client() as c:
+                return {partition: [(k["namespace"], k["vendor"]) for k in
+                                    c.get(f"/engine/partitions/{partition}/keys-in-cloud").json()["keys"]]
+                        for partition in ("cust-1", "cust-2")}
+
+        conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)
+        try:
+            for partition in ("cust-1", "cust-2"):
+                conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES (?, 'VendorKeys', 'llm/openai', ?)",
+                             (partition, json.dumps({"keyName": "llm/openai", "namespace": "llm", "vendor": "openai", "setOn": "website",
+                                                     "updatedAt": "2026-12-20T00:00:00Z", "cloudUpdatedAt": "2026-12-20T00:00:00Z"})))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(rows(), {"cust-1": [("llm", "openai")], "cust-2": [("llm", "openai")]})
+        with self.sidecar.client() as c:
+            said = c.post("/engine/partitions/cust-1/key-set", json={"namespace": "llm", "vendor": "openai"})
+            self.assertEqual((said.status_code, said.json()), (200, {"set": True}))
+            self.assertEqual(rows(), {"cust-1": [], "cust-2": [("llm", "openai")]}, "the cloud has the one before it")
+            conn = sqlite3.connect(f"file:{self.sidecar.data_dir}/engine.sqlite?mode=ro", uri=True, timeout=30)
+            try:
+                (body,), = conn.execute("SELECT body FROM items WHERE account_id = 'cust-1' AND tbl = 'VendorKeys'").fetchall()
+            finally:
+                conn.close()
+            self.assertNotEqual(json.loads(body)["setOn"], "website", "it was set on this Mac, so the cloud's doesn't replace it")
+            for where, body in (("bad%20id", {"namespace": "llm", "vendor": "openai"}), ("cust-1", {"namespace": "tool", "vendor": "openai"}),
+                                ("cust-1", {"namespace": "llm", "vendor": "../x"}), ("cust-1", {"namespace": "llm"}), ("cust-1", [])):
+                self.assertEqual(c.post(f"/engine/partitions/{where}/key-set", json=body).status_code, 400, (where, body))

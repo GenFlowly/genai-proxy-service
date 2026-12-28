@@ -69,10 +69,12 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     expect(await engine.attach('local', 'cus_1')).toEqual({ rows: 12 });
     await engine.remove('cus_1');
     expect(await engine.counts('local')).toEqual({ conversations: 3, agents: 1, jobs: 0, instructions: 2, parts: 4, connectors: 1 });
+    await engine.keySet('cus_1', { namespace: 'llm', vendor: 'openai' });
     expect(seen).toEqual([
       { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1' }, partition: null },
       { method: 'DELETE', path: '/engine/partitions/cus_1', body: null, partition: null },
       { method: 'GET', path: '/engine/partitions/local/counts', body: null, partition: null },
+      { method: 'POST', path: '/engine/partitions/cus_1/key-set', body: { namespace: 'llm', vendor: 'openai' }, partition: null },
     ]);
     expect(log.mock.calls.map(([event]) => event)).toEqual(['engine partition attached', 'engine partition removed']);
   });

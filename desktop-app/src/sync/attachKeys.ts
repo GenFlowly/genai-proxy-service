@@ -2,6 +2,7 @@ import { BUILT_IN_TOOL_TYPES, type ConnectorKeys } from '../connectors/keys';
 import type { ListedConnector } from '../engine/items';
 import { type Secrets, STAGED_KEY_SUFFIX, vendorKeyLabel, type VendorKeyName, type VendorKeyNamespace, vendorKeysOf } from '../runner/secrets';
 import type { Partition } from '../store/buildStore';
+import { SyncError } from './syncError';
 
 /** A key "Sync this Mac" takes along, as its dialog names it: the connector or vendor it is for, and whether it replaces one the account holds. */
 export interface AttachKey {
@@ -16,10 +17,10 @@ export interface AttachKey {
 
 /** One kind of key as "Sync this Mac" handles it: the connectors' (UA-663) or the vendors' (UA-666). A key's id is the same under every partition. */
 export interface AttachableKeys {
-  /** `from`'s keys as the dialog names them, each flagged where `to` has one of that name here, or the cloud has. */
+  /** `from`'s keys as the dialog names them, each flagged where `to` has one of that name here, or the cloud has. @throws ENGINE_STARTING when that can't be told. */
   offer(from: Partition, to: Partition): Promise<AttachKey[]>;
   /** The ids of what the dialog named; none for a key of the other kind. */
-  named(key: AttachKey): string[];
+  named(key: Pick<AttachKey, 'connectorKey' | 'vendorKey'>): string[];
   /** The ids of the keys the partition's connectors use now; null when that can't be told. */
   inUse(partition: Partition): Promise<ReadonlySet<string> | null>;
   /** The partition's key as it is kept: undefined without one, null when it can't be read. */
@@ -28,6 +29,8 @@ export interface AttachableKeys {
   copy(from: Partition, to: Partition, id: string, text: string, was: string | null | undefined, confirmed: boolean): Promise<boolean>;
   /** Deletes the partition's key while it is `only`. */
   delete(partition: Partition, id: string, only: string): Promise<void>;
+  /** After a Sync without an answer: whether the rows of This Mac's that use the key are seen to have moved. */
+  moved(from: Partition, id: string): Promise<boolean>;
 }
 
 /** The partition's connectors as they are now, never as they were read before; null when that can't be told. */
@@ -36,29 +39,40 @@ export type ConnectorsNow = (partition: Partition) => Promise<readonly ListedCon
 /** `inCloud`: whether the cloud has a key by that name for the account. */
 export function attachableConnectorKeys(keys: Pick<ConnectorKeys, 'text' | 'copy' | 'delete'>, connectors: ConnectorsNow, inCloud: (account: Partition, credentialRef: string) => boolean): AttachableKeys {
   const keyed = (its: readonly ListedConnector[]) => its.filter(({ credentialRef }) => credentialRef && !BUILT_IN_TOOL_TYPES.has(credentialRef));
+  const inUse = async (partition: Partition) => {
+    const its = await connectors(partition);
+    return its && new Set(keyed(its).map(({ credentialRef }) => credentialRef));
+  };
   return {
     async offer(from, to) {
-      const [its] = await Promise.all([connectors(from), connectors(to)]);
+      const [its, theirs] = await Promise.all([connectors(from), connectors(to)]);
+      if (!its || !theirs) throw new SyncError('ENGINE_STARTING');
       const offered = new Map<string, AttachKey>();
-      for (const { label, credentialRef: ref } of keyed(its ?? [])) {
+      for (const { label, credentialRef: ref } of keyed(its)) {
         if (offered.has(ref) || (await keys.text(from, ref)) === undefined) continue;
         offered.set(ref, { name: label || ref, replaces: (await keys.text(to, ref)) !== undefined || inCloud(to, ref), connectorKey: ref });
       }
       return [...offered.values()];
     },
     named: ({ connectorKey }) => (connectorKey === undefined ? [] : [connectorKey]),
-    async inUse(partition) {
-      const its = await connectors(partition);
-      return its && new Set(keyed(its).map(({ credentialRef }) => credentialRef));
-    },
+    inUse,
     text: (partition, ref) => keys.text(partition, ref),
     copy: (from, to, ref, text, was, confirmed) => keys.copy(from, to, ref, text, was, confirmed ? 'typed' : 'moved'),
     delete: (partition, ref, only) => keys.delete(partition, ref, only),
+    moved: async (from, ref) => (await inUse(from))?.has(ref) === false,
   };
 }
 
+/** The sidecar's rows of the vendor keys: when each was set, on which Mac, and what the cloud has. */
+export interface VendorKeyRows {
+  /** The partition's keys the cloud has as they are here, one a sign-out deleted here too; null when that can't be told. */
+  inCloud(partition: Partition): Promise<readonly VendorKeyName[] | null>;
+  /** The partition's key is set on this Mac now: it goes up, and the cloud's older one doesn't come down over it. */
+  setHere(partition: Partition, key: VendorKeyName): Promise<void>;
+}
+
 /** A vendor key and its staged twin go together. No connector uses one: the dialog names all there are, and no other goes. */
-export function attachableVendorKeys(vault: Secrets): AttachableKeys {
+export function attachableVendorKeys(vault: Secrets, rows: VendorKeyRows): AttachableKeys {
   const idOf = ({ namespace, vendor }: VendorKeyName) => `${namespace}/${vendor}`;
   const place = (partition: Partition, id: string): [VendorKeyNamespace, string] => {
     const slash = id.indexOf('/');
@@ -70,21 +84,30 @@ export function attachableVendorKeys(vault: Secrets): AttachableKeys {
   };
   return {
     async offer(from, to) {
-      const held = new Set(vendorKeysOf(vault, to).map(idOf));
+      const inCloud = await rows.inCloud(to);
+      if (!inCloud) throw new SyncError('ENGINE_STARTING');
+      const held = new Set([...vendorKeysOf(vault, to), ...inCloud].map(idOf));
       return vendorKeysOf(vault, from).map((key) => ({ name: vendorKeyLabel(key.namespace, key.vendor), replaces: held.has(idOf(key)), vendorKey: key }));
     },
     named: ({ vendorKey }) => (vendorKey ? [idOf(vendorKey), `${idOf(vendorKey)}${STAGED_KEY_SUFFIX}`] : []),
     inUse: async () => new Set(),
     text,
-    async copy(_from, to, id, value, was) {
+    async copy(_from, to, id, value, was, confirmed) {
       const now = await text(to, id);
       if (now === value) return true;
       if (now !== was) return false;
+      // Before the value: from then on none of the cloud's comes down in its place.
+      if (confirmed && !id.endsWith(STAGED_KEY_SUFFIX)) {
+        const [namespace, name] = place(to, id);
+        await rows.setHere(to, { namespace, vendor: name.slice(to.length + 1) });
+        if ((await text(to, id)) !== was) return false;
+      }
       await vault.set(...place(to, id), value);
       return true;
     },
     async delete(partition, id, only) {
       if ((await text(partition, id)) === only) await vault.delete(...place(partition, id));
     },
+    moved: async () => false,
   };
 }

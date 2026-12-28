@@ -12,6 +12,8 @@ import secrets
 import tempfile
 import unittest
 
+from fastapi.responses import JSONResponse
+
 from hosts.mac import hostclient
 from hosts.mac import keys as vault_keys
 from hosts.mac.sync import keys as cloud_keys
@@ -154,6 +156,32 @@ class KeysComeDownTest(_KeysTest):
         self.assertEqual(row[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:30:00Z", "the cloud's older copy was replaced by this Mac's")
         self.assertEqual([k["name"] for k in self.script.uploaded_keys[0]["keys"]], ["openai"])
 
+    async def test_keys_the_app_cant_take_now_are_asked_for_again_and_none_goes_up_over_them(self):
+        self.set_here("llm", "openai", aiVendor="OPENAI")
+        self.h.storage.db.set_meta(cloud_keys.META_SINCE.format(partition=P), "2026-12-22T00:00:00Z")
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI", "2026-12-23T06:00:00Z")], "now": "2026-12-24T12:00:00Z"})
+        self.script.wrapped_answer = lambda items: JSONResponse({"code": "KEY_STORE_UNAVAILABLE"}, status_code=503)
+
+        self.sign_in()
+        await self.settled()
+
+        self.assertEqual(len(self.script.wrapped_keys), 1)
+        self.assertEqual(self.script.uploaded_keys, [], "the cloud's newer one isn't replaced by the older")
+        self.assertNotIn(cloud_keys.CLOUD_UPDATED_AT, self.meta("llm", "openai"))
+        self.script.wrapped_answer = self.accept_into_vault
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual([ask["since"] for ask in self.server.asks], ["2026-12-22T00:00:00Z"] * 2)
+        self.assertEqual(self.meta("llm", "openai")["updatedAt"], "2026-12-23T06:00:00Z")
+
+    async def test_keys_the_app_refuses_are_not_handed_to_it_again(self):
+        self.set_here("llm", "openai", aiVendor="OPENAI")
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI", "2026-12-23T06:00:00Z")], "now": "2026-12-24T12:00:00Z"})
+        self.script.wrapped_answer = lambda items: JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        self.sign_in()
+        await self.settled()
+        self.assertEqual(self.h.storage.db.meta(cloud_keys.META_SINCE.format(partition=P)), "2026-12-24T12:00:00Z")
+
     async def test_a_refused_ask_changes_nothing_and_an_empty_vault_asks_for_everything_again(self):
         self.h.storage.db.set_meta(cloud_keys.META_SINCE.format(partition=P), "2026-12-22T00:00:00Z")
         self.server.keys_reply = (403, {"code": "DEVICE_REVOKED"})
@@ -218,6 +246,33 @@ class KeysGoUpTest(_KeysTest):
                          ("2026-12-23T06:00:00Z", "website", "2026-12-23T06:00:00Z"), "the cloud's newer key won here")
         self.assertEqual([k["name"] for k in self.script.uploaded_keys[0]["keys"]], ["xai"], "only the key this Mac set later goes up")
         self.assertEqual(self.meta("llm", "xai")[cloud_keys.CLOUD_UPDATED_AT], "2026-12-24T12:30:00Z")
+
+    async def test_a_key_the_app_sets_itself_waits_for_the_ask_that_runs_and_goes_up_over_what_it_brought(self):
+        order = []
+        self.set_here("llm", "openai", aiVendor="OPENAI")
+
+        def upload(items):
+            order.append(self.script.vault[(P, "llm", "openai")])
+            return {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"], "uploadedAt": vault_keys.now_iso()} for i in items], "failed": []}
+
+        async def confirmed():
+            await cloud_keys.set_here(P, "llm", "openai")
+            order.append("set here")
+            self.script.vault[(P, "llm", "openai")] = "newer"
+
+        self.script.upload_answer = upload
+        self.sign_in()
+        for _ in range(500):
+            if cloud_keys._cloud_keys._task is not None:
+                break
+            await asyncio.sleep(0.001)
+        await confirmed()
+        self.assertEqual(order, ["mine", "set here"])
+        self.assertEqual(self.meta("llm", "openai")["aiVendor"], "OPENAI", "the rest of the row stays")
+        vault_keys._cache.clear()
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual(order, ["mine", "set here", "newer"])
 
     async def test_the_keys_a_sign_out_would_lose_are_the_ones_the_cloud_has_no_copy_of_or_an_older_one(self):
         def named(partition=P):

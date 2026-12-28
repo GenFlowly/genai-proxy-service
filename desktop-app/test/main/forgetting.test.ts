@@ -165,14 +165,18 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     expect(main).toMatch(/sidecarSync\.onKeys\(\(posted\) => \{\s+void afterSidecarSync\(posted, kept, engine\.items,/);
     // The app's own sync and the sidecar's take the same along.
     expect(main.match(/^ {4}attachable,$/gm)).toHaveLength(2);
-    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
+    expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault, \{\s+inCloud: async \(partition\) => \(engine \? engine\.vendorKeysInCloud\(partition\) : \[\]\),\s+setHere: async \(partition, key\) => engine\?\.partitions\.keySet\(partition, key\),\s+\}\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
     expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),');
     // What a key is used by is read afresh, and never while a Sync is halfway.
     expect(main).toContain('if (engine) return engine.connectorsNow(partition);');
     expect(main).toMatch(/await localAttach\(\)\?\.idle\(\);\s+return connectorKind\.inUse\(LOCAL_PARTITION\);/);
     expect(main).toContain('remove: (name) => apart(() => unusedKeys.remove(name)) },');
-    // A copied key goes up once the Sync ended, not before.
-    expect(main).toContain('held: async (partition, ref) => (await localAttach()?.holds(partition, ref)) ?? false,');
+    // A copied key goes up once the Sync ended, not before, and no vendor's comes down meanwhile.
+    expect(main).toContain('held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,');
+    expect(main).toMatch(/vendorKeyUpload: \{\s+client: syncClient,\s+held: async \(partition, vendorKey\) => \(await localAttach\(\)\?\.holds\(partition, \{ vendorKey \}\)\) \?\? false,/);
+    expect(main).toContain('syncing: () => localAttach()?.syncing ?? false,');
+    // A sign-out that waits for it says so.
+    expect(main).toContain('waits: () => { if (localAttach()?.syncing) void sendNotice(mainWindow?.webContents ?? null, { code: FACADE_CODES.SIGN_OUT_AFTER_SYNC, params: {} }, config.appOrigins); },');
     expect(main).toContain('attachEnded: (account) => void uploadKeys(account),');
     expect(main).toMatch(/if \(state\.kind === 'ready'\) void sidecarSync\.engineReady\(\)\.finally\(readOldKeys\);/);
     expect(main).toContain('void sidecarSync?.identityChanged();');

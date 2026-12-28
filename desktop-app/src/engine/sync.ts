@@ -150,7 +150,7 @@ export class EngineSync {
       this.deps.log('engine sync account refused', { status: reply.status, mode: body.mode });
       return;
     }
-    if (previous === 'local' && identity.mode === 'signedIn') await this.raiseOffer(identity.user);
+    if (previous === 'local' && identity.mode === 'signedIn') await this.raiseOffer(identity.user).catch((error: Error) => this.deps.log('attach not offered', { reason: error.message }));
   }
 
   async engineReady(): Promise<void> {
@@ -214,10 +214,12 @@ export class EngineSync {
       throw error;
     } finally {
       this.deps.attachEnded?.(account);
+      // The vendor keys that waited for it.
+      this.localChanged();
     }
   }
 
-  /** Asks again, with what is here now: the Account page's Sync, or an offer that is no longer true. */
+  /** Asks again, with what is here now: the Account page's Sync, or an offer that is no longer true. @throws ENGINE_STARTING while the sidecar can't tell what is here. */
   async offerAttach(): Promise<void> {
     const identity = this.deps.identity();
     if (identity.mode === 'signedIn' || identity.mode === 'cached') await this.raiseOffer(identity.user);
@@ -275,7 +277,7 @@ export class EngineSync {
   /** What there is to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. */
   private async raiseOffer(user: HostUser): Promise<void> {
     if (!this.attach) return;
-    const { conversations, agents, jobs, instructions, parts, connectors } = await this.counts(LOCAL_PARTITION);
+    const { conversations, agents, jobs, instructions, parts, connectors } = await this.deps.partitions!.counts(LOCAL_PARTITION);
     if (conversations + agents + jobs + instructions + parts + connectors === 0) return;
     const keys = await this.attach.offer(user.id);
     if (this.accountPartition() !== user.id || this.deps.detached?.()) return;

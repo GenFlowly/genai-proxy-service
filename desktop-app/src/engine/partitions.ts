@@ -25,6 +25,8 @@ export interface EnginePartitions {
   attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   remove(partition: Partition): Promise<void>;
   counts(partition: Partition): Promise<EngineCounts>;
+  /** Writes in the partition's row of a vendor key that it is set on this Mac now, once none of the account's keys is on its way up or down. */
+  keySet(partition: Partition, key: VendorKeyName): Promise<void>;
 }
 
 /** The partition's vendor keys the cloud has a copy of, as the sidecar's keys sync knows; null while it can't say. */
@@ -89,6 +91,9 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
         counts[field] = typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
       }
       return counts;
+    },
+    keySet: async (partition, { namespace, vendor }) => {
+      await call('key set', { method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/key-set`, body: JSON.stringify({ namespace, vendor }), timeoutMs: 45_000 });
     },
   };
 }

@@ -90,6 +90,8 @@ export interface AskedSignOutDeps {
   identity(): HostIdentity;
   /** Runs the step while no "Sync this Mac" does (LocalAttach.apart): the keys it brings are asked about too. */
   apart<T>(step: () => Promise<T>): Promise<T>;
+  /** Tells the person that the sign-out waits, where a "Sync this Mac" runs. */
+  waits(): void;
   keysLeaving(partition: Partition): Promise<KeyLeaving[]>;
   confirm(request: ConfirmRequest): Promise<boolean>;
   signOut(): Promise<SignOutEffects>;
@@ -107,7 +109,9 @@ export class AskedSignOut {
   constructor(private readonly deps: AskedSignOutDeps) {}
 
   run(): Promise<SignOutEffects> {
-    this.open ??= this.deps.apart(() => this.ask()).finally(() => {
+    if (this.open) return this.open;
+    this.deps.waits();
+    this.open = this.deps.apart(() => this.ask()).finally(() => {
       this.open = null;
     });
     return this.open;

@@ -115,15 +115,16 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
       counts: jest.fn(async () => counts),
+      keySet: jest.fn(async () => undefined),
     };
     const engine = fakeEngine();
     const signOut = jest.fn(async () => undefined);
     const log = jest.fn();
     const who = { identity };
     const vault = new MemoryVault();
-    const vendors = attachableVendorKeys(vault);
+    const vendors = attachableVendorKeys(vault, { inCloud: async () => [], setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
     /** One connector of This Mac's that needs no key moved. */
-    const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined };
+    const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined, moved: async () => true };
     const attachEnded = jest.fn((account: string) => { calls.push(`ended ${account}`); });
     const client = new EngineSync({
       request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
@@ -184,7 +185,8 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.calls).toEqual(['engine attach local cus_1', 'store attach', 'ended cus_1']);
     expect(h.store.upsertAccount).toHaveBeenCalledWith({ id: 'local', kind: 'local', displayName: 'This Mac' });
     expect(h.client.status().offer).toBeNull();
-    expect(h.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH, SYNC_ACCOUNT_PATH]);
+    // The vendor keys that waited for it go up in the run that follows.
+    expect(h.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH]);
 
     // Answered: there is no question to say yes to, until the page asks for it.
     await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
@@ -193,6 +195,26 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
     expect(h.calls.slice(3)).toEqual(['engine attach local cus_1', 'ended cus_1']);
     expect(h.client.status().offer).not.toBeNull();
+  });
+
+  it("nothing is asked while the sidecar can't say what is here: the button says so, a sign-in goes on without, and a refused Sync keeps its own reason (UA-663)", async () => {
+    const h = fakes(LOCAL);
+    await h.client.identityChanged();
+    h.partitions.counts.mockRejectedValue(new SyncError('ENGINE_STARTING'));
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect(h.client.status().offer).toBeNull();
+    expect(h.log).toHaveBeenCalledWith('attach not offered', expect.objectContaining({ reason: expect.any(String) }));
+    await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    // The accounts' list does without the numbers.
+    expect((await h.client.partitions()).map((p) => p.counts.conversations)).toEqual([0]);
+
+    h.partitions.counts.mockResolvedValue(COUNTS);
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    await h.client.offerAttach();
+    await h.vault.set('llm', 'cus_1/openai', 'sk-account');
+    h.partitions.counts.mockRejectedValue(new SyncError('ENGINE_STARTING'));
+    await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED' });
   });
 
   it('a yes counts only for the account the question was about (UA-663)', async () => {
@@ -238,7 +260,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await h.client.attachLocalData();
     // The one that replaces the account's is written only once the rows moved.
     expect(h.calls).toEqual([
-      'copy vectordb/zilliz', 'engine attach local cus_1', 'store attach', 'copy llm/openai', 'delete local llm/openai',
+      'copy vectordb/zilliz', 'engine attach local cus_1', 'store attach', 'copy llm/openai', 'set here cus_1 openai', 'delete local llm/openai',
       `copy llm/openai${STAGED_KEY_SUFFIX}`, `delete local llm/openai${STAGED_KEY_SUFFIX}`, 'copy vectordb/zilliz', 'delete local vectordb/zilliz', 'ended cus_1',
     ]);
     expect(h.vault.names('llm').sort()).toEqual(['cus_1/openai', `cus_1/openai${STAGED_KEY_SUFFIX}`]);
