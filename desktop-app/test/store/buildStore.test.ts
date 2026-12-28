@@ -290,6 +290,24 @@ describe('the Build store', () => {
       expect(store.accounts()).toEqual([]);
     });
 
+    it("nothing a removed account wrote can be read in the store's files afterwards (UA-841)", () => {
+      const file = path.join(fs.mkdtempSync(path.join(dir, 'removal-')), 'index.sqlite');
+      const kept = new BuildStore(file);
+      const held = () => fs.readdirSync(path.dirname(file)).filter((name) => fs.readFileSync(path.join(path.dirname(file), name)).includes('quittenmus'));
+      try {
+        kept.upsertAccount({ id: other, kind: 'customer', displayName: 'Them' });
+        const c = kept.createConversation(other, { title: 'quittenmus' });
+        for (let i = 0; i < 40; i++) kept.appendMessage(other, { conversationId: c.id, role: 'user', content: 'quittenmus '.repeat(200) });
+        kept.createConversation(local, { title: 'mine' });
+        expect(held()).not.toEqual([]);
+        kept.removePartition(other);
+        expect(held()).toEqual([]);
+        expect(kept.listConversations(local).items.map((i) => i.title)).toEqual(['mine']);
+      } finally {
+        kept.close();
+      }
+    });
+
     it('removes a partition holding messages, job events and diff chunks, which stay append-only to everything else', () => {
       for (const partition of [local, other]) {
         const c = store.createConversation(partition, { title: partition });

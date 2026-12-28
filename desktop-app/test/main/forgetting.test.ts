@@ -129,13 +129,24 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     await keys.set(P, 'WEB_SEARCH', { api_key: 'x' });
     // The vendor keys of an account whose sign-in ran out are here still: they go too.
     for (const partition of [P, 'local', 'cus_2']) await vault.set('llm', `${partition}/openai`, 'sk');
-    await forgetPartition(P, { vault, connectorKeys: keys }, gate);
+    const cache = { clear: jest.fn(async () => undefined) };
+    await forgetPartition(P, { vault, connectorKeys: keys }, gate, cache);
+    expect(cache.clear).toHaveBeenCalledTimes(1);
     expect(vault.names('llm').sort()).toEqual(['cus_2/openai', 'local/openai']);
     expect([keys.refs(P), approvals.list(P)]).toEqual([['WEB_SEARCH'], []]);
     for (const partition of ['local', 'cus_2']) expect([partition, keys.goesTo(partition, 'NAS_KEY', 'https://nas.local'), approvals.list(partition).length]).toEqual([partition, true, 1]);
     // The key that comes back later goes nowhere unasked.
     await keys.set(P, 'NAS_KEY', { token: 'x' });
     expect(keys.addressesOf(P, 'NAS_KEY')).toEqual([]);
+  });
+
+  it("what was answered for the account goes from the cache also when its keys can't be removed (UA-841)", async () => {
+    const vault = new MemoryVault();
+    await vault.set('llm', `${P}/openai`, 'sk');
+    vault.delete = async () => { throw new Error('locked'); };
+    const cache = { clear: jest.fn(async () => undefined) };
+    await expect(forgetPartition(P, { vault, connectorKeys: connectorKeys(vault) }, addressGate(['deny']).gate, cache)).rejects.toThrow('locked');
+    expect(cache.clear).toHaveBeenCalledTimes(1);
   });
 
   it('an account that was signed out, or is gone from the server, has its keys deleted only after a "Sync this Mac" to it ended (UA-663)', async () => {
@@ -166,7 +177,7 @@ describe('what this Mac keeps beside the account, once a sync ran (UA-681, UA-80
     // The app's own sync and the sidecar's take the same along.
     expect(main.match(/^ {4}attachable,$/gm)).toHaveLength(2);
     expect(main).toMatch(/keys: \[connectorKind, attachableVendorKeys\(vault, \{\s+inCloud: async \(partition\) => \(engine \? engine\.vendorKeysInCloud\(partition, true\) : \{ keys: \[\], answered: true \}\),\s+quiet: async \(partition\) => engine\?\.partitions\.keysQuiet\(partition\),\s+setHere: async \(partition, key\) => engine\?\.partitions\.keySet\(partition, key\),\s+\}\)\],\s+addresses: attachableAddresses\(addressApprovals, addressGate, connectorsNow, items\),/);
-    expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),');
+    expect(main).toContain('forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate, netCache),');
     // What a key is used by is read afresh, and never while a Sync is halfway.
     expect(main).toContain('if (engine) return engine.connectorsNow(partition);');
     expect(main).toMatch(/await localAttach\(\)\?\.idle\(\);\s+return connectorKind\.inUse\(LOCAL_PARTITION\);/);

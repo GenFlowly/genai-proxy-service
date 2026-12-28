@@ -285,6 +285,7 @@ Rules:
 * Attachments and generated files are in `<dataDir>/blobs/`.
 * The Build store the app kept before (`agent-data/index.sqlite`) comes in once: at the first launch the app copies it to `<dataDir>/import/build-store.sqlite` (it makes `import/` once and never copies again); at boot the sidecar writes its rows as items, keeping ids and partitions, in one transaction with the `build_store_imported` mark, then deletes the copy (`build_import.py`).
 * Runs that ended are kept 7 days with their events, then swept with their checkpoints. A parked run stays until it is answered. VACUUM runs weekly while no run is live.
+* What still works for an account ends before its rows go (`DELETE /engine/partitions/{id}`): a reply being saved is waited for, learning from it and the sync are ended, and a row the search index had read isn't indexed any more. Then the file is written anew (`cleanup.erase`: the word index merged, VACUUM, the WAL cut), since SQLite only marks a deleted row's pages as free. The answer waits 30 s for that at most; what an exit or another reader held up stays due (`engine_meta.erase_due`) and is done at the next start (UA-841).
 * There is no resume timeout on the Mac.
 * DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:
   * With the same runs format, the run is adopted: it keeps its run id and is recovered from its recorded steps.

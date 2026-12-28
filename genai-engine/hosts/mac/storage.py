@@ -6,6 +6,7 @@ value of that table's key field (ports.storage.TABLE_KEYS). The item layer
 """
 import json
 import logging
+import uuid
 from typing import Iterable, Optional
 
 from ports.storage import TABLE_KEYS
@@ -315,7 +316,13 @@ class SqliteStorage:
     def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
         """Every row and file of one account: our tables, its runs' DBOS rows
         (through DBOS, children included), their checkpoints, and its blob folder.
+        They can be read in the file until it is written anew, which is due from
+        then on (hosts/mac/cleanup.py erase).
         delete_workflows(ids) defaults to DBOS.delete_workflows."""
+        from hosts.mac.db import ERASE_DUE
+        from hosts.mac.sync.keys import META_SINCE
+        from hosts.mac.sync.vectors import META_MODEL
+
         conn = self.db.conn()
         runs = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE account_id = ?", (account_id,))]
         ids = _with_children(conn, runs)
@@ -334,6 +341,9 @@ class SqliteStorage:
             for table in _account_tables(conn):
                 cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
                 out[table] = cur.rowcount
+            for key in (META_SINCE, META_MODEL):
+                conn.execute("DELETE FROM engine_meta WHERE key = ?", (key.format(partition=account_id),))
+            conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, ?)", (ERASE_DUE, uuid.uuid4().hex))
             return out
 
         try:

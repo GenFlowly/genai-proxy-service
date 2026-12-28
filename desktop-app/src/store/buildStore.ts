@@ -1048,6 +1048,8 @@ export class BuildStore {
     this.db = new DatabaseSync(file);
     this.db.exec('pragma journal_mode = wal');
     this.db.exec('pragma foreign_keys = on');
+    // A deleted row's bytes are overwritten: they stay in the file otherwise.
+    this.db.exec('pragma secure_delete = on');
     this.migrated = migrateBuildStore(this.db);
     restrictSqliteFileModes(file);
   }
@@ -1238,12 +1240,13 @@ export class BuildStore {
     });
   }
 
-  /** Removes every row of a partition (the Account page's "Remove this account's data from this Mac"). */
+  /** Removes every row of a partition (the Account page's "Remove this account's data from this Mac"), out of the store's log too. */
   removePartition(partition: Partition): void {
     this.withRelease(partition, () => {
       for (const table of PARTITIONED_TABLES) this.db.prepare(`delete from ${table} where account_id = ?`).run(partition);
       this.db.prepare('delete from build_accounts where id = ?').run(partition);
     });
+    this.db.exec('pragma wal_checkpoint(truncate)');
   }
 
   // Conversations

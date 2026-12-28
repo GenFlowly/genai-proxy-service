@@ -60,7 +60,7 @@ export interface CloudGatewayOptions {
   tokenRejected(token: string): Promise<void> | void;
   /** Our API answered the sidecar's probe: an account that waits to sign in again can. */
   reachable?(): void;
-  /** The main process passes Electron's net.fetch. */
+  /** Electron's network stack, none of whose answers is kept in the cache (main/netCache.ts). */
   fetch(url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect: 'manual' }): Promise<Response>;
   /** Our bucket's origins, those the page may send an attachment to (readAttachmentOrigins). */
   fileOrigins: readonly string[];

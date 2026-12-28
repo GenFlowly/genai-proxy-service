@@ -33,6 +33,7 @@ import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
 import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachableAddresses, forgetPartition, type KeptHere } from './forgetting';
+import { NetCache, uncached } from './netCache';
 import { AskedSignOut, keysLeaving } from './signOut';
 import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
@@ -439,8 +440,8 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** The page's own fetch, for Auth0 and our API from the main process. */
-const mainFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => net.fetch(url, init);
+/** Every call the app itself makes over Chromium's network stack (the system's proxies). */
+const appFetch = uncached<RequestInit>((url, init) => net.fetch(url, init));
 
 /** What follows a sign-in, a sign-out and a deleted account on this Mac (UA-633, UA-636): the device registration, the account's keys leaving. */
 interface AccountHooks {
@@ -455,7 +456,7 @@ interface AccountHooks {
  * the window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
  */
 function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secrets: AppSecretStore, account: AccountHooks): IdentityService {
-  const auth0 = new Auth0Client(config.auth0, { fetch: mainFetch, ...(config.testMode && { origin: config.signInOrigin }) });
+  const auth0 = new Auth0Client(config.auth0, { fetch: appFetch, ...(config.testMode && { origin: config.signInOrigin }) });
   const record = new JsonFile<IdentityRecord>(path.join(app.getPath('userData'), 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   const userAgent = desktopMarker(app.getVersion(), runnerId);
   return new IdentityService({
@@ -470,7 +471,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secr
       return signIn.collect(request);
     },
     onboard: async (accessToken, claims) => {
-      const response = await net.fetch(`${config.apiOrigin}/api/v1/onboard`, {
+      const response = await appFetch(`${config.apiOrigin}/api/v1/onboard`, {
         method: 'POST',
         headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', 'user-agent': userAgent },
         body: JSON.stringify({ ...(claims ?? {}), client: 'REACT_APP' }),
@@ -607,7 +608,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     keys: accountKeys(),
     device,
     appVersion: app.getVersion(),
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: appFetch,
     revoked: (user) => void sendNotice(mainWindow?.webContents ?? null, { code: DEVICE_REVOKED_CODE, params: { account: user.name } }, config.appOrigins),
     // A key that changed, too many Macs or too many registrations: the page says what to do, in its catalog's words.
     refused: (user, code) => void sendNotice(mainWindow?.webContents ?? null, { code, params: { account: user.name } }, config.appOrigins),
@@ -656,6 +657,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   // A connector's address may come from the account too; one that leads to a private address is reached only once the person allowed it here (UA-801),
   // and a key goes to an address only once they allowed that (UA-663).
+  const netCache = new NetCache({
+    clear: () => session.defaultSession.clearCache(),
+    done: new JsonFile(path.join(app.getPath('userData'), 'net-cache.json'), () => ({})),
+    log: (event, fields) => log.write(event, fields),
+  });
+  void netCache.clearOwed();
   const addressGate = new ConnectorAddressGate({
     approvals: addressApprovals,
     keys,
@@ -681,7 +688,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     apiOrigin: config.apiOrigin,
     token: (account) => identityService.accountToken(account),
     userAgent: desktopMarker(app.getVersion(), runnerId),
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: appFetch,
   });
   const kept: KeptHere = { keys, secrets, servers: localServerGate, addresses: addressGate };
   /** Whose connectors use which keys now: the engine's lists while it runs, else the Build store's. */
@@ -825,7 +832,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       signedIn: (partition) => identityService.signedInTo(partition),
       tokenRejected: (token) => identityService.tokenRejected(token),
       reachable: () => { if (identityService.state.mode === 'cached') void identityService.accessToken(); },
-      fetch: (url, init) => net.fetch(url, init),
+      fetch: appFetch,
       fileOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     },
     syncStatus: (status) => engineSync?.statusPosted(status),
@@ -947,7 +954,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const connectivity = new Connectivity({
     probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,
     isOnline: () => net.isOnline(),
-    head: (url, timeoutMs) => net.fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }),
+    head: (url, timeoutMs) => appFetch(url, { method: 'HEAD', signal: AbortSignal.timeout(timeoutMs) }),
     resolve: (host, timeoutMs) => Promise.race([
       dns.resolve4(host),
       new Promise((_, reject) => setTimeout(() => reject(new Error('dns timed out')), timeoutMs).unref()),
@@ -978,7 +985,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     jobs: localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     pullBeforeTurn: (conversationId) => sync.pullBeforeTurn(conversationId),
-    server: serverGet({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    server: serverGet({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     connectors: heldConnectors,
     log: (event, fields) => log.write(event, fields ?? {}),
   });
@@ -987,7 +994,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // The zip downloads to the app's own folder, through Chromium's network stack (the system's proxies), and Squirrel gets it from there.
   const updateFiles = new LocalUpdateFiles({
     dir: path.join(app.getPath('userData'), 'updates'),
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: appFetch,
     log: (event, fields) => log.write(event, fields),
   });
   const updates = new Updater({
@@ -1049,7 +1056,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     addresses: {
       list: () => addressApprovals.list(partitionOf(identityService.state) ?? LOCAL_PARTITION),
       forget: (connectorId) => addressGate.forget(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId),
-      forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),
+      forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate, netCache),
     },
     oldKeys: { list: () => unusedKeys.list(), unclear: (name) => oldKeysList.unclear(name), remove: (name) => apart(() => unusedKeys.remove(name)) },
     denials: {
@@ -1328,7 +1335,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localSecrets: secrets,
     forgetApproval: (serverId) => void localServerGate.forget(serverId),
     addressGate,
-    server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
     remote,
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
@@ -1489,7 +1496,7 @@ async function start(): Promise<void> {
       token: () => who.accessToken(),
       onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
-      fetch: (url, init) => net.fetch(url, init),
+      fetch: appFetch,
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,

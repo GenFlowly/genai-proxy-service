@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 from dbos._error import DBOSWorkflowCancelledError
 
+from hosts.mac.threads import in_thread
+
 logger = logging.getLogger(__name__)
 
 _ENDED_STATUSES = ["SUCCESS", "ERROR", "CANCELLED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"]
@@ -92,12 +94,49 @@ def _delete_orphans() -> dict:
     return db.write(delete)
 
 
+async def erase() -> bool:
+    """What was deleted leaves the file too. SQLite only marks a deleted row's page as free, the search index keeps
+    a word until its parts are merged, and the WAL holds both, so all three are written anew. False when something
+    else was at the file: then it stays due (db.ERASE_DUE), and `maintain` does it."""
+    db = _database()
+    try:
+        done = await in_thread(_erase, db)
+    except Exception as e:
+        logger.warning("Deleted rows are still in the file: %s", type(e).__name__)
+        return False
+    if not done:
+        logger.warning("Deleted rows are still in the file's log")
+    return done
+
+
+def _erase(db) -> bool:
+    from hosts.mac import search
+    from hosts.mac.db import ERASE_DUE
+
+    conn = db.conn()
+    due = db.meta(ERASE_DUE)
+    for table, merge in search.MERGE_WORDS.items():
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+            conn.execute(merge)
+    conn.execute("VACUUM")
+    if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        return False
+    db.forget_meta(ERASE_DUE, due)
+    db.set_meta("last_vacuum_at", str(time.time()))
+    return True
+
+
 async def maintain(vacuum_interval_sec: int, *, force_vacuum: bool = False) -> dict:
-    """Truncate the WAL; VACUUM once a week while no run is live."""
+    """Truncate the WAL; VACUUM once a week while no run is live, and an `erase` that is due."""
     import durable_runtime
+
+    from hosts.mac.db import ERASE_DUE
 
     db = _database()
     out = {"vacuumed": False}
+    if db.meta(ERASE_DUE) and not await durable_runtime.pending_runs():
+        out["vacuumed"] = await erase()
+        return out
     await asyncio.to_thread(lambda: db.conn().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone())
     last = float(db.meta("last_vacuum_at") or 0)
     if not force_vacuum and time.time() - last < vacuum_interval_sec:

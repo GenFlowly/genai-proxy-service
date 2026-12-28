@@ -179,6 +179,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
+# In engine_meta while an account was removed whose rows can still be read in the file (cleanup.erase).
+ERASE_DUE = "erase_due"
 # Our tables that hold account rows (vector tables are listed in vector_collections).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
                   "vector_deletes", "usage_sync")
@@ -300,6 +302,10 @@ class Database:
     def set_meta(self, key: str, value: str) -> None:
         self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)"
                             " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def forget_meta(self, key: str, was: Optional[str]) -> None:
+        """Removes the value, but not one written since `was` was read."""
+        self.conn().execute("DELETE FROM engine_meta WHERE key = ? AND value = ?", (key, was))
 
     def swap_meta(self, key: str, was: Optional[str], value: str) -> None:
         """Sets the value, but not over what another write made of it since `was` was read."""

@@ -86,13 +86,9 @@ def prepare(launch, version: str):
         await search.start(state.embedder)
 
     async def shutdown():
-        from turn_semantics import turn as turns
+        from hosts.mac import awake, turns
 
-        from hosts.mac import awake
-
-        from hosts.mac import turns as mac_turns
-
-        finalizers = list(turns._finalizers.values()) + list(mac_turns._keepers.values())
+        finalizers = turns.savers()
         for task in finalizers:
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)

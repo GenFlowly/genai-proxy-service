@@ -34,7 +34,7 @@ from hosts.mac import keys as vault_keys
 from hosts.mac import search
 from hosts.mac.config import env_int
 from hosts.mac.sync import wire
-from hosts.mac.sync.engine import in_thread
+from hosts.mac.threads import in_thread
 
 logger = logging.getLogger(__name__)
 

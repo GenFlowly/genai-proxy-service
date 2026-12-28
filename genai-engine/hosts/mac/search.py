@@ -114,6 +114,12 @@ CREATE TRIGGER IF NOT EXISTS search_chunks_au AFTER UPDATE OF text, idents ON se
 END;
 """
 
+# These tables hold the words of the chunks, a deleted one's until its statement merged them (hosts.mac.cleanup erase).
+MERGE_WORDS = {
+    "search_fts": "INSERT INTO search_fts (search_fts) VALUES ('optimize')",
+    "search_trigram": "INSERT INTO search_trigram (search_trigram) VALUES ('optimize')",
+}
+
 # Tables of this module with account rows, and the key below the account
 # (hosts.mac.storage moves and removes them with a partition).
 ACCOUNT_TABLES = {"search_docs": "doc_id", "search_chunks": "id"}
@@ -359,8 +365,9 @@ class SearchIndex:
         return [r[0] for r in self.db.conn().execute("SELECT DISTINCT account_id FROM search_chunks").fetchall()]
 
     # --- writes --------------------------------------------------------------
-    def put(self, account_id: str, doc: Doc) -> Optional[int]:
-        """Indexes a document; None when it is in as it is. An empty one is removed."""
+    def put(self, account_id: str, doc: Doc, *, of_a_row: bool = False) -> Optional[int]:
+        """Indexes a document; None when it is in as it is. An empty one is removed. One read off the store's rows
+        (`of_a_row`) isn't indexed once the account has none: it was removed since they were read."""
         from graph import chunker
 
         text = (doc.text or "").strip()
@@ -377,6 +384,8 @@ class SearchIndex:
         now = int(time.time() * 1000)
 
         def write(conn):
+            if of_a_row and conn.execute("SELECT 1 FROM items WHERE account_id = ? LIMIT 1", (account_id,)).fetchone() is None:
+                return False
             conn.execute("DELETE FROM search_chunks WHERE account_id = ? AND doc_id = ?", (account_id, doc.doc_id))
             for piece in pieces:
                 conn.execute(
@@ -392,8 +401,10 @@ class SearchIndex:
                 " indexed_at = excluded.indexed_at",
                 (account_id, doc.doc_id, doc.kind, digest, len(pieces), doc.scope, doc.parent,
                  json.dumps(doc.meta, default=str), doc.created_at, now))
+            return True
 
-        self.db.write(write)
+        if not self.db.write(write):
+            return None
         self._drop_vectors(account_id, [doc.doc_id])
         return len(pieces)
 
@@ -481,11 +492,13 @@ class SearchIndex:
             } for row, vector in live], **self._vector_params(embedder))
 
             def mark(conn, live=live, model=model):
-                for row, _ in live:
-                    conn.execute("UPDATE search_chunks SET embedded = ? WHERE rid = ? AND text = ?", (model, row[0], row[8]))
+                return [row[3] for row, _ in live if not
+                        conn.execute("UPDATE search_chunks SET embedded = ? WHERE rid = ? AND text = ?", (model, row[0], row[8])).rowcount]
 
-            self.db.write(mark)
-            stored += len(live)
+            gone = self.db.write(mark)
+            if gone:
+                self.vectors.delete(model, account_id=account, item_ids=gone)
+            stored += len(live) - len(gone)
         return stored
 
     # --- reads ---------------------------------------------------------------
@@ -717,7 +730,7 @@ class Indexer:
         if doc is None:
             self._row_gone(account_id, table, pk, row)
             return
-        self.index.put(account_id, self._with_scope(account_id, doc))
+        self.index.put(account_id, self._with_scope(account_id, doc), of_a_row=True)
 
     def _row_gone(self, account_id: str, table: str, pk: str, row: Optional[dict] = None) -> None:
         """A row deleted or no longer indexable: its document goes, unless an older version stands."""
@@ -736,7 +749,7 @@ class Indexer:
         if doc is None:
             self.index.remove(account_id, [f"{kind}:{item_id}"])
         else:
-            self.index.put(account_id, doc)
+            self.index.put(account_id, doc, of_a_row=True)
 
     def _conversation_changed(self, account_id: str, conversation_id: str) -> None:
         conversation = self._conversation(account_id, conversation_id)
@@ -793,7 +806,7 @@ class Indexer:
                 "SELECT DISTINCT account_id FROM search_docs WHERE account_id != ?", (AGENT_DATA,)).fetchall()}
         changed = 0
         for (account, _), (_, doc) in docs.items():
-            if self.index.put(account, self._with_scope(account, doc)) is not None:
+            if self.index.put(account, self._with_scope(account, doc), of_a_row=True) is not None:
                 changed += 1
         removed = 0
         for account in accounts:

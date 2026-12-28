@@ -26,8 +26,9 @@ import httpx
 from hosts.mac.blobs import sniff
 from hosts.mac.config import env_float, env_int
 from hosts.mac.sync import wire
-from hosts.mac.sync.engine import UNSYNCED_PARTITIONS, in_thread
+from hosts.mac.sync.engine import UNSYNCED_PARTITIONS
 from hosts.mac.sync.state import iso
+from hosts.mac.threads import in_thread
 
 logger = logging.getLogger(__name__)
 

@@ -21,6 +21,7 @@ from typing import Awaitable, Callable, Optional, Protocol
 
 from hosts.mac.config import env_int
 from hosts.mac import memory
+from hosts.mac.threads import in_thread
 from hosts.mac.sync import items, memory_ops, rows, settings, usage, wire
 from hosts.mac.sync.state import (HELPERS_TABLE, JOB_TABLES, NAMED_TABLES, PUSHED_TABLES, TOMBSTONES_TABLE, VERSIONED_TABLES,
                                   WITH_ITS_AGENT, SyncState, is_applying, iso, key_of, mark_pk, tombstone_table)
@@ -96,21 +97,6 @@ class AppLink(Protocol):
 
     async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
         """Of `servers` ([{id, secretNames}]), the ids this Mac's vault holds every secret of."""
-
-
-async def in_thread(fn: Callable, *args, **kwargs):
-    """asyncio.to_thread, but a cancelled run ends only once the storage call it is in has, however often it
-    is cancelled: `leave` waits for that."""
-    call = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-    try:
-        return await asyncio.shield(call)
-    except asyncio.CancelledError:
-        while not call.done():
-            try:
-                await asyncio.wait([call])
-            except asyncio.CancelledError:
-                pass
-        raise
 
 
 class SyncClient:

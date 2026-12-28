@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 RETRY_AFTER_MS = 1000
 EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
+SAVED_WAIT_S = 10
+# Below what the app waits for a removal (desktop-app/src/engine/partitions.ts).
+ERASE_WAIT_S = 30
 
 
 class State:
@@ -79,9 +82,8 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def remove_partition(account_id: str):
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        from hosts.mac import sync
-
-        return await _partition_change(lambda store: store.remove_partition(account_id), before=lambda: sync.leave(account_id))
+        return await _partition_change(lambda store: store.remove_partition(account_id), before=lambda: _nothing_works_for(account_id),
+                                       after=_erased)
 
     @app.get("/engine/partitions/{account_id}/counts")
     async def partition_counts(account_id: str):
@@ -143,6 +145,7 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
 
 
 _partition_lock = asyncio.Lock()
+_erasing: asyncio.Task | None = None
 
 
 def _vendor_key(namespace, vendor) -> bool:
@@ -162,10 +165,32 @@ def _starting() -> JSONResponse:
                         headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
 
 
-async def _partition_change(change, before=None):
+async def _nothing_works_for(account_id: str) -> None:
+    """What still writes for an account ends before its rows go: a reply that is being saved is waited for,
+    learning from it and the sync are ended."""
+    from hosts.mac import memory, sync
+
+    saving = turns.savers()
+    if saving:
+        await asyncio.wait(saving, timeout=SAVED_WAIT_S)
+    await memory.learner().leave(account_id)
+    await sync.leave(account_id)
+
+
+async def _erased() -> None:
+    """The deleted rows leave the file as well (cleanup.erase). A big file takes its time, and the answer waits
+    ERASE_WAIT_S for it at most: it goes on, and what an exit cuts off is done at the next start."""
+    from hosts.mac import cleanup
+
+    global _erasing
+    _erasing = asyncio.create_task(cleanup.erase())
+    await asyncio.wait({_erasing}, timeout=ERASE_WAIT_S)
+
+
+async def _partition_change(change, before=None, after=None):
     """Attach and remove rewrite or delete every row of a partition, so they wait
     for no run: a pending run's input, checkpoints and reply name its partition.
-    `before` is awaited once nothing is pending, ahead of the change."""
+    `before` is awaited once nothing is pending, ahead of the change, and `after` once it is made."""
     import durable_runtime
     import ports
 
@@ -176,7 +201,10 @@ async def _partition_change(change, before=None):
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
         if before is not None:
             await before()
-        return await asyncio.to_thread(change, ports.installed("storage"))
+        out = await asyncio.to_thread(change, ports.installed("storage"))
+        if after is not None:
+            await after()
+        return out
 
 
 def _ready() -> bool:

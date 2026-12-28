@@ -9,7 +9,7 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface ForwardOptions {
   apiOrigin: string;
-  /** The main process passes Electron's net.fetch. */
+  /** Electron's network stack, none of whose answers is kept in the cache (main/netCache.ts). */
   fetch: FetchLike;
   /** Sent as the User-Agent when the page's own isn't passed on. */
   userAgent?: string;

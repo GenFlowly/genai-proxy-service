@@ -180,6 +180,45 @@ class IndexTest(_Index):
         self.assertEqual(self.database.conn().execute("SELECT COUNT(*) FROM search_fts").fetchone()[0], 0)
 
 
+    def test_what_was_read_before_a_removal_isnt_indexed_after_it(self):
+        def removed(*_args):
+            self.store.remove_partition("cust-9", delete_workflows=lambda ids: None)
+
+        def left():
+            conn = self.database.conn()
+            tables = ["search_docs", "search_chunks", *[r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]]
+            return {t: n for t in tables if (n := conn.execute(f"SELECT COUNT(*) FROM {t} WHERE account_id = 'cust-9'").fetchone()[0])}
+
+        # While a changed row is being indexed, and while everything is.
+        for index_it in (lambda: self.indexer.apply("cust-9", "Message", "M1"), self.indexer.reconcile):
+            self.message("cust-9", "C1", "M1", "moving day checklist")
+            with_scope = self.indexer._with_scope
+
+            def then_removed(account, doc, with_scope=with_scope):
+                scoped = with_scope(account, doc)
+                removed()
+                return scoped
+
+            self.indexer._with_scope = then_removed
+            index_it()
+            self.indexer._with_scope = with_scope
+            self.assertEqual(left(), {})
+        # While its words are turned into vectors.
+        self.message("cust-9", "C1", "M1", "moving day checklist")
+        self.indexer._apply_queued()
+        self.assertTrue(left())
+        upsert = self.index.vectors.upsert
+
+        def once_removed(*args, **kwargs):
+            removed()
+            return upsert(*args, **kwargs)
+
+        self.index.vectors.upsert = once_removed
+        self.indexer._embed_some(10)
+        self.index.vectors.upsert = upsert
+        self.assertEqual(left(), {})
+
+
 class AccountModelTest(_Index):
     """The model follows the account (I-9 rule 30): a partition embeds on its
     account's vendor model once set, the rest stay on granite, a switch is a
