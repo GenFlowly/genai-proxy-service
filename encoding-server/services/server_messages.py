@@ -10,6 +10,9 @@ them; no app shows them, so no app translation exists.
 DATA_TYPE_NOT_ACCEPTED = "DATA_TYPE_NOT_ACCEPTED"
 # The request names an embedding model this route does not accept.
 EMBEDDING_MODEL_NOT_ALLOWED = "EMBEDDING_MODEL_NOT_ALLOWED"
+# The customer's database allows no more collections, so a kind of their text
+# has none and can't be searched.
+VECTOR_DB_FULL = "VECTOR_DB_FULL"
 
 
 class Refused(ValueError):
