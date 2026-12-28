@@ -2,7 +2,7 @@ import type { LogFields } from '../runner/log';
 import { saysAccountGone } from './accountGone';
 import { FetchLike, forward, madeFor } from './forward';
 import { EngineLink, relay } from './relay';
-import type { VaultHalf } from './vaultHalf';
+import type { Prepared, VaultHalf } from './vaultHalf';
 import { isForward } from './handlers/agentNeeds';
 import type { HandlerRegistry } from './registry';
 import { loginRequired, message, notImplementedLocally, offline } from './respond';
@@ -172,9 +172,9 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
       if (leftToApp(request)) {
         options.relayed?.(request.method, route, 'app');
       } else {
-        const prepared = options.vault ? await options.vault.before(request, await request.bytes()) : { body: await request.bytes(), headers: request.headers };
+        const prepared: Prepared = options.vault ? await options.vault.before(request, await request.bytes()) : { body: await request.bytes(), headers: request.headers };
         if (prepared instanceof Response) return { response: prepared, routeClass: 'engine' };
-        const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body, refused: changed }, options.relayWaitMs);
+        const relayedAnswer = await relay(options.relay, { method: request.method, url: request.url, headers: prepared.headers, identity: request.identity, body: prepared.body, refused: changed, commit: prepared.commit }, options.relayWaitMs);
         options.relayed?.(request.method, route, relayedAnswer === 'unknown' ? 'table' : 'engine');
         if (relayedAnswer !== 'unknown') return { response: options.vault ? await options.vault.after(request, relayedAnswer) : relayedAnswer, routeClass: 'engine' };
         // The sidecar answers every call but LEFT_TO_APP's: one it doesn't is a gap in it, answered by the table meanwhile.

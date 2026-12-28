@@ -29,8 +29,10 @@ export interface EngineReply {
 
 /** One authenticated request over a Unix socket, its answer read whole. For small calls: health, version. */
 export function engineRequest(socketPath: string, token: string, request: EngineRequest): Promise<EngineReply> {
+  // Node states no length for a DELETE's body, which the sidecar then reads as the next call.
+  const headers = { ...request.headers, ...(request.body && { 'content-length': String(Buffer.byteLength(request.body)) }) };
   return new Promise((resolve, reject) => {
-    const req = openRequest(socketPath, token, request, (res) => {
+    const req = openRequest(socketPath, token, { ...request, headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
