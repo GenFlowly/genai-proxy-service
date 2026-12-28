@@ -222,6 +222,37 @@ class DeletedConversationContractTest {
         assertFailsWith<TransactionCanceledException> { auditOver(busy).putLocalJob(ada, JsonObject(mapOf("jobId" to JsonPrimitive("job_1")))) }
     }
 
+    @Test
+    fun `a message whose chat is deleted between its two writes is taken back and refused`() = runBlocking<Unit> {
+        for ((chat, author) in listOf("own" to ada, "shared" to editor)) for (role in listOf("user", "assistant")) {
+            conversation("$chat-$role")
+            var deleted = false
+            val deletedMeanwhile = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+                try {
+                    method.invoke(ddb, *args.orEmpty())
+                } catch (e: InvocationTargetException) {
+                    throw e.targetException
+                }.also {
+                    val stores = (args?.firstOrNull() as? TransactWriteItemsRequest)?.transactItems().orEmpty().any { it.put()?.tableName() == MESSAGE_TABLE }
+                    if (stores && !deleted) {
+                        deleted = true
+                        // The deletion has listed the chat's messages already: it doesn't see this one.
+                        runBlocking { purge.deleteConversationRow(ada, "$chat-$role") }
+                    }
+                }
+            } as DynamoDbClient
+            val between = ConversationRepository(deletedMeanwhile, logger, usage, syncSequence, reads)
+            val writer = ConversationService(
+                between, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
+            )
+
+            assertTrue(assertFailsWith<ConversationRefusedException> { writer.addMessageInConversation(message("$chat-$role", author, role)) }.isDeleted)
+
+            assertTrue(deleted)
+            assertEquals(emptyList(), messagesOf("$chat-$role"))
+        }
+    }
+
     private suspend fun turn(
         conversationId: String?, runMs: Long = 0, sent: () -> Unit = {}, after: String? = null,
     ) = orchestratorOver(service, conversations, reads, runMs, snapshots = false) { sent() }.processTextGenerateRequest(

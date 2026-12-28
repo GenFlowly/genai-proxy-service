@@ -18,6 +18,7 @@ import com.genflowly.DynamoDBConstants.GRAPH_NODE_IDS_KEY
 import com.genflowly.DynamoDBConstants.GRAPH_SYNC_CLIENT_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
+import com.genflowly.DynamoDBConstants.LATEST_VERSION_KEY
 import com.genflowly.DynamoDBConstants.LOCAL_MCP_SERVERS_TABLE
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.NODE_ID_KEY
@@ -66,6 +67,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.InternalServerErrorException
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
@@ -92,13 +94,18 @@ class SyncRowTooLargeTest {
     private var tooLargeIn: String? = null
     /** Runs when the database has refused a write for its size. */
     private var onTooLarge: () -> Unit = {}
+    /** Runs once, right before the next agent is written, and right after. */
+    private var beforeAgent: (() -> Unit)? = null
+    private var afterAgent: (() -> Unit)? = null
     /** Whether only a consistent read sees the rows there are. */
     private var lagging = false
     private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
         if (tooLargeIn != null && tooLargeIn in tablesWritten(args?.firstOrNull())) throw sizeRefusal()
         val sent = if (lagging) args.orEmpty().map(::seeingNothing).toTypedArray() else args.orEmpty()
+        val writesAgent = (args?.firstOrNull() as? TransactWriteItemsRequest)?.let { CUSTOMER_GRAPHS_TABLE in tablesWritten(it) } == true
+        if (writesAgent) beforeAgent?.also { beforeAgent = null }?.invoke()
         try {
-            method.invoke(DynamoDbLocal.client, *sent)
+            method.invoke(DynamoDbLocal.client, *sent).also { if (writesAgent) afterAgent?.also { afterAgent = null }?.invoke() }
         } catch (e: InvocationTargetException) {
             if (e.targetException.isTooLargeForDynamoDb()) onTooLarge()
             throw e.targetException
@@ -380,13 +387,16 @@ class SyncRowTooLargeTest {
     // ─── Agents ───────────────────────────────────────────────────────────────
 
     /** An agent with an instruction and a helper of its own; its step's prompt is [quotes] quote marks, each of which grows again where the version keeps it. */
-    private fun agent(id: String, quotes: Int, updatedAt: String = at(1), name: String = "Researcher") = """{"id":"$id","updatedAt":"$updatedAt","spec":{
+    private fun agent(id: String, quotes: Int, updatedAt: String = at(1), name: String = "Researcher") =
+        """{"id":"$id","updatedAt":"$updatedAt","spec":${agentSpec(id, quotes, name)}}"""
+
+    private fun agentSpec(id: String, quotes: Int, name: String = "Researcher") = """{
         "specVersion":1,"name":"$name $id","category":"conversation",
         "steps":[{"id":"answer","type":"RESPONSE_GENERATOR","name":"Answer","config":{"output_key":"generated_response","input_template":"{original_query}",
             "harness_prompt":"${"\\\"".repeat(quotes)}","instruction_id":"careful","tools":["spawn_agent"],"helperIds":["checker"]}}],
         "routes":[{"from":"START","to":"answer"},{"from":"answer","to":"END"}],
         "helpers":[{"id":"checker","name":"Checker $id","whenToUse":"After a draft.","model":"xai/grok-4.3","tools":["web_search"],"maxRounds":6}],
-        "instructions":[{"id":"careful","name":"Careful $id","version":1,"text":"Answer carefully, $id."}]}}"""
+        "instructions":[{"id":"careful","name":"Careful $id","version":1,"text":"Answer carefully, $id."}]}"""
 
     @Test
     fun `an agent too large to store is refused alone, and the instructions and helpers it brought go with it`() {
@@ -435,6 +445,84 @@ class SyncRowTooLargeTest {
         assertEquals(tooLarge("agents", a1), change.rejected)
         assertEquals(before, tables.associateWith { items(it).toSet() })
         assertEquals(1, made.agentIds.size)
+    }
+
+    /** A change of [a1]'s that brings an instruction and a helper of its own, their names and text those of "[brings]". */
+    private fun change(brings: String, updatedAt: String = Instant.now().plusSeconds(60).toString()) =
+        """{"id":"$a1","updatedAt":"$updatedAt","spec":${agentSpec(brings, 10)}}"""
+
+    /** Another commit to the account's one agent. */
+    private fun overtake() {
+        val live = items(CUSTOMER_GRAPHS_TABLE).single { it["version"]?.n() == "0" && it[GRAPH_SYNC_CLIENT_ID_KEY] != null }
+        val next = live.getValue(LATEST_VERSION_KEY).n().toInt() + 1
+        DynamoDbLocal.client.putItem { it.tableName(CUSTOMER_GRAPHS_TABLE).item(live + (LATEST_VERSION_KEY to AttributeValue.fromN("$next"))) }
+    }
+
+    /** The rows of [table] but the feed's: a deleted instruction keeps its number there, for the Macs that have it. */
+    private fun kept(table: String) = items(table).filterNot { it[ENTITY_KEY]?.s().orEmpty().startsWith("SYNC#") }.toSet()
+
+    private fun namesOf(table: String) = items(table).map { it["name"]!!.s() }.toSet()
+
+    @Test
+    fun `an agent's change that another commit overtook is sent again, and what it brought is gone until then`() {
+        push("agents" to listOf(agent(a1, 10)))
+        val tables = listOf(INSTRUCTION_TABLE, CUSTOMER_HELPERS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, ENTITY_VERSIONS_TABLE)
+        val before = tables.associateWith(::kept)
+        beforeAgent = ::overtake
+        assertEquals(listOf("agents:$a1:SYNC_UNKNOWN_PARENT"), push("agents" to listOf(change("late"))).codes())
+        assertEquals(before, tables.associateWith(::kept))
+
+        assertEquals(emptyList(), push("agents" to listOf(change("late"))).codes())
+        assertEquals(setOf("Careful $a1", "Careful late"), namesOf(INSTRUCTION_TABLE))
+        assertEquals(setOf("Checker $a1", "Checker late"), namesOf(CUSTOMER_HELPERS_TABLE))
+    }
+
+    @Test
+    fun `an agent older than the server's changes nothing and leaves nothing it brought`() {
+        push("agents" to listOf(agent(a1, 10)))
+        val tables = listOf(CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, INSTRUCTION_TABLE, CUSTOMER_HELPERS_TABLE, ENTITY_VERSIONS_TABLE)
+        val before = tables.associateWith(::kept)
+        assertEquals(emptyList(), push("agents" to listOf(change("old", updatedAt = at(1)))).codes())
+        assertEquals(before, tables.associateWith(::kept))
+    }
+
+    @Test
+    fun `what a refused agent brought stays when a stored agent uses it by now`() {
+        push("agents" to listOf(agent(a1, 10)))
+        // Someone imports the same spec while the Mac's change is on its way: it reuses the helper and the instruction.
+        beforeAgent = {
+            runBlocking { specs.import(ada, agentSpec("late", 10), "json", null) }
+            overtake()
+        }
+        assertEquals(listOf("agents:$a1:SYNC_UNKNOWN_PARENT"), push("agents" to listOf(change("late"))).codes())
+        assertEquals(setOf("Checker $a1", "Checker late"), namesOf(CUSTOMER_HELPERS_TABLE))
+        assertEquals(setOf("Careful $a1", "Careful late"), namesOf(INSTRUCTION_TABLE))
+    }
+
+    @Test
+    fun `an instruction stays with the helper that names it, once a stored agent uses that helper`() {
+        push("agents" to listOf(agent(a1, 10)))
+        val spec = Json.parseToJsonElement(
+            agentSpec("late", 10).replace(""""instruction_id":"careful",""", "").replace(""""whenToUse"""", """"instruction":"careful","whenToUse"""")
+        )
+        beforeAgent = {
+            runBlocking { specs.import(ada, spec.toString(), "json", null) }
+            overtake()
+        }
+        val row = """{"id":"$a1","updatedAt":"${Instant.now().plusSeconds(60)}","spec":$spec}"""
+        assertEquals(listOf("agents:$a1:SYNC_UNKNOWN_PARENT"), push("agents" to listOf(row)).codes())
+        val helper = runBlocking { helpers.listHelpers(ada) }.single { it.name == "Checker late" }
+        assertEquals(helper.instructionId, items(INSTRUCTION_TABLE).single { it["name"]!!.s() == "Careful late" }[INSTRUCTION_ID_KEY]!!.s())
+    }
+
+    @Test
+    fun `an agent stored by a write whose answer was lost keeps its instruction and helper`() {
+        afterAgent = { throw InvocationTargetException(InternalServerErrorException.builder().message("no answer").build()) }
+        assertFailsWith<InternalServerErrorException> { push("agents" to listOf(agent(a1, 10))) }
+        assertEquals(setOf("Careful $a1"), namesOf(INSTRUCTION_TABLE))
+        assertEquals(setOf("Checker $a1"), namesOf(CUSTOMER_HELPERS_TABLE))
+        assertEquals(emptyList(), push("agents" to listOf(agent(a1, 10))).codes())
+        assertEquals(1, items(CUSTOMER_GRAPHS_TABLE).count { it["version"]?.n() == "0" })
     }
 
     @Test

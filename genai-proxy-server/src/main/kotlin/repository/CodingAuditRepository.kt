@@ -314,8 +314,8 @@ class CodingAuditRepository(
         val jobId = record.str("jobId") ?: return@withContext false
         val item = buildMap {
             for ((key, value) in record) {
-                if (key.isEmpty()) continue
-                if (key in SERVER_OWNED || value !is JsonPrimitive) {
+                if (key.isEmpty() || key in SERVER_OWNED) continue
+                if (value !is JsonPrimitive) {
                     if (value is JsonObject || value is kotlinx.serialization.json.JsonArray) put(key, s(value.toString()))
                     continue
                 }

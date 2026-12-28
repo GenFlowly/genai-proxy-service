@@ -12,6 +12,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -302,6 +303,20 @@ class CodingAuditRepositoryTest {
         audit.deleteJob("CU1", "job_1")
         audit.takeBackLocal("CU1", "job_1", listOf(1), before)
         assertNull(audit.getJob("CU1", "job_1"), "a job deleted meanwhile stays gone")
+    }
+
+    @Test
+    fun `a Mac's record sets none of the fields the server sets itself`() = runTest {
+        val own = listOf("deletedAt", "mcpCalls", "diffBytes", "diffChunks", "lastSeq", "source", "ownItems", "customerId")
+        for ((i, value) in listOf(JsonPrimitive("2026-12-01T00:00:00Z"), JsonPrimitive(7), buildJsonObject { put("at", "now") }).withIndex()) {
+            val id = "job_$i"
+            assertTrue(audit.putLocalJob("CU1", JsonObject(own.associateWith { value } + ("jobId" to JsonPrimitive(id)) + ("title" to JsonPrimitive("mine")))))
+            val stored = assertNotNull(audit.getJob("CU1", id))
+            assertEquals("mine", field(stored, "title"))
+            assertEquals(setOf("lastSeq", "source", "ownItems", "customerId"), own.filter { it in stored.fields }.toSet())
+            assertEquals(listOf("0", "mac", "CU1"), listOf("lastSeq", "source", "customerId").map { field(stored, it) })
+            assertEquals(LocalEventsResult.Stored(listOf(1)), audit.putLocalEvents("CU1", id, listOf(event(1))), "the job is open")
+        }
     }
 
     @Test

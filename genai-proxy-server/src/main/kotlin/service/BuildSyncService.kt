@@ -480,11 +480,13 @@ class BuildSyncService(
             agentSpecs.importing(context.customerId, text, format, null) { request ->
                 // Every step kind runs on the Mac (I-9), so any agent syncs; a Coding agent step makes it a Code agent.
                 val category = AgentCategory.of(request.nodes.map { it.nodeType }, request.category ?: AgentCategory.CONVERSATION.name)
+                var stored = false
                 context.agents.apply(
                     id,
                     create = {
                         val created = graphService.createGraphAgent(context.customerId, request.copy(category = category), reason = VersionReason.IMPORTED, syncClientId = id)
                         logger.info { "Build sync: created agent ${created.graphId} from the Mac's $id for ${context.customerId}" }
+                        stored = true
                         created.graphId
                     },
                     update = update@{ graphId ->
@@ -507,8 +509,10 @@ class BuildSyncService(
                         if (!graphService.commitAgent(context.customerId, plan, published, VersionReason.IMPORTED, refusedIsConflict = false)) {
                             conflict(VersionMessage.VERSION_DRAFT_CHANGED)
                         }
+                        stored = true
                     },
                 )
+                stored
             }
         } catch (e: AgentSpecInvalidException) {
             context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) })
