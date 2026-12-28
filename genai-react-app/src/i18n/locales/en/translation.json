@@ -1049,7 +1049,7 @@
         "ai": {
             "generateTextFailed": "Error generating text.",
             "generateTextStreamFailed": "Error generating text stream.",
-            "signInRefused": "Your sign-in wasn't accepted, so there is no response. Try again, or log out and log in."
+            "signInRefused": "Your sign-in wasn't accepted, so there is no response. Try again, or copy your message first, then log out and log in."
         },
         "user": {
             "updateUsernameFailed": "Update Username failed: {{status}} {{statusText}}",
@@ -3022,6 +3022,8 @@
         "auth": {
             "loginFirst": "Please log in first.",
             "sessionExpiredMessageLost": "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.",
+            "sessionExpiredMessageSent": "Session expired before every model answered. Your message is in the chat. Log in to see it.",
+            "sessionExpiredMessageUnsure": "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there.",
             "sessionExpiredNotRegenerated": "Session expired. The response wasn't regenerated. Log in to try again."
         },
         "conversation": {

@@ -1099,6 +1099,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
              return block
         }))
 
+        // How many models this turn's message went to.
+        let asked = 0
+
         try {
             const token = await getAccessTokenSilently()
 
@@ -1333,6 +1336,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
 
                 try {
+                    asked += 1
                     await fetchVendorResponseStream(
                         token,
                         conf,
@@ -1685,7 +1689,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // Session expired mid-use. Reset block state then logout so the Login button appears. The logout
                 // clears what this browser holds of the account, the draft too.
                 updateConversationBlock(id, { isLoading: false, status: 'draft' })
-                showToast(i18n.t(vendorToRegenerate ? 'toasts.auth.sessionExpiredNotRegenerated' : 'toasts.auth.sessionExpiredMessageLost'))
+                // Another model may take the message still, and one made again without its id may have been sent before.
+                const answered = aiConfigs.some(c => headersReceived.current.has(`${id}-${c.aiVendor}`))
+                showToast(i18n.t(regenerateMessageId ? 'toasts.auth.sessionExpiredNotRegenerated'
+                    : answered ? 'toasts.auth.sessionExpiredMessageSent'
+                    : asked > 1 || vendorToRegenerate ? 'toasts.auth.sessionExpiredMessageUnsure'
+                    : 'toasts.auth.sessionExpiredMessageLost'))
                 logout({ returnTo: window.location.origin, localOnly: true })
             } else {
                 // Per-vendor failures are handled inside runStream; this only
