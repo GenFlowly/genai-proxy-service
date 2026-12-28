@@ -166,6 +166,13 @@ describe('the part page', () => {
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(expect.stringMatching(/content rules|filter|allowed/i)))
     })
 
+    test('a publish of a part that is gone says so, without its id', async () => {
+        ;(partService.sharePart as jest.Mock).mockRejectedValue(new ServerMessageError('Not found', 404, 'PART_NOT_FOUND', { name: 'PRT-CIT' }))
+        renderAt('/instructions/parts/PRT-CIT')
+        await userEvent.click(await screen.findByTestId('part-publish'))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith("This part doesn't exist any more, or you can't see it."))
+    })
+
     test('a publish that fails for another reason says the part\'s words', async () => {
         ;(partService.sharePart as jest.Mock).mockRejectedValue(new Error('network'))
         renderAt('/instructions/parts/PRT-CIT')

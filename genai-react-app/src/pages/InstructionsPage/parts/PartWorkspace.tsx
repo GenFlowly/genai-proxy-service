@@ -41,7 +41,7 @@ import { saveSharing, SharingError } from '../../../services/sharingService'
 import { getVersionHistory } from '../../../services/versioningService'
 import { isReplaced } from '../../../utils/changeOrder'
 import { ServerMessageError } from '../../../utils/serverMessage'
-import { sharingFailureText } from '../../../utils/sharingFailure'
+import { isPartGone, sharingFailureText } from '../../../utils/sharingFailure'
 import { formatServerDateOnly } from '../../../utils/timeUtils'
 import { KeyValue, VersionsCard } from '../dockCards'
 import { committedWhen } from '../instructionLabels'
@@ -290,7 +290,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     const shareFailure = (error: unknown) => {
         if (isReplaced(error)) return
         console.error('Failed to change who can use the part', error)
-        showToast(error instanceof ModerationError
+        showToast(isPartGone(error) ? t('common.shareFailure.partGone') : error instanceof ModerationError
             ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
             : error instanceof ServerMessageError ? error.message : t('instructionsPage.partPage.publishFailed'))
     }

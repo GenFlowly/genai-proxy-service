@@ -1,11 +1,9 @@
 import type { TFunction } from 'i18next'
 import { PUBLIC } from '../models/user.models'
-import { ModerationError } from '../services/moderationService'
-import { SharingError, SharingFailure } from '../services/sharingService'
-import { noticeSaid } from '../stores/hostRefusalStore'
+import { SharingError, SharingFailure, isRefusal } from '../services/sharingService'
 import { ServerMessageError } from './serverMessage'
 
-/** Who can still open the item comes first. A change whose answer was lost may have been made. */
+/** Who can still open the item comes first. */
 const SENTENCES = [
     { key: 'canStillOpen', removed: true, unsure: false },
     { key: 'mayStillOpen', removed: true, unsure: true },
@@ -13,19 +11,23 @@ const SENTENCES = [
     { key: 'mayNotBeSaved', removed: false, unsure: true },
 ] as const
 
-function reasonOf({ error }: SharingFailure): string {
-    if (noticeSaid(error)) return ''
-    return error instanceof ModerationError || (error instanceof ServerMessageError && error.code) ? error.message : ''
-}
+const reasonOf = ({ error }: SharingFailure): string => isRefusal(error) ? error.message : ''
 
-/** What a save of sharing didn't do: whose access, and the server's reason after those it is for. */
+/** Whether a share was refused because the part is gone, or the person can't see it any more. The server names it by its id. */
+export const isPartGone = (error: unknown): boolean => error instanceof ServerMessageError && error.code === 'PART_NOT_FOUND'
+
+/**
+ * What a save of sharing didn't do: whose access, and the server's reason after those it is for. Of a part that is gone
+ * nobody can say who still opens it.
+ */
 export function sharingFailureText(t: TFunction, { failures }: SharingError): string {
+    if (failures.some(({ error }) => isPartGone(error))) return t('common.shareFailure.partGone')
     const nameOf = ({ user }: SharingFailure) => user.customerId === PUBLIC ? t('common.shareFailure.everyone') : `@${user.username}`
     const reasons = Array.from(new Set(failures.map(reasonOf)))
     return reasons.flatMap(reason => {
         const those = failures.filter(failure => reasonOf(failure) === reason)
         const sentences = SENTENCES.map(({ key, removed, unsure }) => {
-            const names = those.filter(failure => failure.removed === removed && noticeSaid(failure.error) === unsure).map(nameOf)
+            const names = those.filter(failure => failure.removed === removed && failure.unsure === unsure).map(nameOf)
             return names.length > 0 ? t(`common.shareFailure.${key}`, { names: names.join(', ') }) : ''
         })
         return [...sentences, reason]

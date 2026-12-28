@@ -382,7 +382,8 @@
             "mayStillOpen": "May still be able to open it: {{names}}.",
             "notSaved": "Access not saved: {{names}}.",
             "mayNotBeSaved": "Access may not be saved: {{names}}.",
-            "everyone": "everyone"
+            "everyone": "everyone",
+            "partGone": "This part doesn't exist any more, or you can't see it."
         },
         "textContainer": {
             "askSelection": "Ask",

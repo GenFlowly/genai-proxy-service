@@ -15,7 +15,7 @@ import { blockSharedItemOwner, blockUser, unblock, unblockSharedItemOwner, unblo
 import { sharePart, unsharePart } from '../../services/partService'
 import { deleteRequestAgentMapping, putRequestAgentMapping } from '../../services/requestAgentsService'
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
-import { SharingError, saveSharing } from '../../services/sharingService'
+import { SharingError, SharingFailure, saveSharing } from '../../services/sharingService'
 import { storeCustomerVectorDBConfig } from '../../services/storeCustomerVectorDBConfigService'
 import { storeCustomerVendorApiKey, storeCustomerVendorConfig } from '../../services/storeCustomerVendorApiKeysService'
 import { updateDiscoverability } from '../../services/userService'
@@ -210,6 +210,34 @@ describe('saving who can use an item (UA-851)', () => {
         expect(sent[2]).toContain('"targetCustomerId":"CU-3","role":"VIEW"')
     })
 
+    test.each(KINDS)('%s: gives everyone access before it takes the single people\'s away', async kind => {
+        serve()
+        await saveSharing('tok', kind, 'X1', [user('PUBLIC')], [user('CU-2', 'EDIT'), user('CU-3')])
+        const sent = requests()
+        expect(sent.map(request => request.split(' ')[0])).toEqual(['POST', 'DELETE', 'DELETE'])
+        expect(sent[0]).toContain('"targetCustomerId":"PUBLIC","role":"VIEW"')
+    })
+
+    test.each(KINDS)('%s: takes nobody\'s access away for everyone\'s when that is not given', async kind => {
+        serve(403)
+        const error = await saveSharing('tok', kind, 'X1', [user('PUBLIC')], [user('CU-2', 'EDIT'), user('CU-3')]).catch(e => e)
+        expect(requests()).toHaveLength(1)
+        expect(error.failures.map((failure: SharingFailure) => [failure.user.customerId, failure.removed])).toEqual([['PUBLIC', false], ['CU-2', true], ['CU-3', true]])
+    })
+
+    test.each(KINDS)('%s: a person given access anew while everyone\'s waits keeps it', async kind => {
+        serve(500)
+        const older = saveSharing('tok', kind, 'X1', [user('PUBLIC')], [user('CU-2')])
+        await pass(10)
+        await saveSharing('tok', kind, 'X1', [user('CU-2', 'EDIT')], [user('PUBLIC')])
+        await pass(EVERY_WAIT_MS)
+        await older
+        const sent = requests()
+        expect(sent.map(request => request.split(' ')[0])).toEqual(['POST', 'DELETE', 'POST'])
+        expect(sent[1]).toContain('targetCustomerId=PUBLIC')
+        expect(sent[2]).toContain('"targetCustomerId":"CU-2","role":"EDIT"')
+    })
+
     test.each(KINDS)('%s: a person removed while an earlier save waits gets no access from it, before or at their turn; the others do', async kind => {
         serve(500)
         const older = saveSharing('tok', kind, 'X1', [user('CU-2'), user('CU-3', 'EDIT'), user('CU-4')], [])
@@ -228,9 +256,9 @@ describe('saving who can use an item (UA-851)', () => {
         const error = await saveSharing('tok', kind, 'X1', [user('CU-2'), user('CU-3')], [user('CU-4'), user('CU-5')]).catch(e => e)
         expect(requests()).toHaveLength(4)
         expect(error).toBeInstanceOf(SharingError)
-        expect(error.failures).toEqual([
-            { user: user('CU-4'), removed: true, error: expect.objectContaining({ status: 403 }) },
-            { user: user('CU-2'), removed: false, error: expect.objectContaining({ status: 403 }) },
+        expect(error.failures).toMatchObject([
+            { user: user('CU-4'), removed: true, unsure: false, error: { status: 403 } },
+            { user: user('CU-2'), removed: false, error: { status: 403 } },
         ])
     })
 })

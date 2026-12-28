@@ -1,7 +1,10 @@
-import { SearchUserResponse } from '../models/user.models'
+import { PUBLIC, SearchUserResponse } from '../models/user.models'
+import { noticeSaid } from '../stores/hostRefusalStore'
 import { accessOf, changeEach } from '../utils/changeOrder'
+import { ServerMessageError } from '../utils/serverMessage'
 import { shareConversation, unshareConversation } from './conversationService'
 import { shareInstruction, unshareInstruction } from './instructionService'
+import { ModerationError } from './moderationService'
 import { sharePart, unsharePart } from './partService'
 
 /** One person's access that a save of sharing couldn't change. */
@@ -9,6 +12,8 @@ export interface SharingFailure {
     user: SearchUserResponse
     /** Whether the access was to be taken away. */
     removed: boolean
+    /** Whether it may have been changed all the same. */
+    unsure: boolean
     error: unknown
 }
 
@@ -20,9 +25,27 @@ export class SharingError extends Error {
     }
 }
 
+const isEveryone = ({ customerId }: SearchUserResponse) => customerId === PUBLIC
+
+/** Whether the server refused a change and says why: nothing was done of it. */
+export function isRefusal(error: unknown): error is ModerationError | ServerMessageError {
+    if (noticeSaid(error)) return false
+    return error instanceof ModerationError
+        || (error instanceof ServerMessageError && !!error.code && error.status >= 400 && error.status < 500)
+}
+
+/**
+ * Whether the server may have made a change that failed with [error]. A removal says so itself (ANSWER_LOST). A grant is
+ * sent again after any failure, and only a refusal at the end of that says that it gave nothing.
+ */
+function mayBeMade(error: unknown, removes: boolean): boolean {
+    return noticeSaid(error) || (!removes && !isRefusal(error))
+}
+
 /**
  * Takes access to an item away from [removed], then gives it to [users] with their roles. A refusal doesn't end it:
- * nobody keeps access because somebody else's couldn't be changed. A person whose access is changed again while this is
+ * nobody keeps access because somebody else's couldn't be changed. Only access for everyone comes before that, and when
+ * it isn't given, nobody loses theirs: it is what replaces it. A person whose access is changed again while this is
  * going on is left to that newer change: a grant that waits must not bring back access taken away since.
  * Rejects with a [SharingError] that names everybody whose access didn't change.
  */
@@ -42,12 +65,18 @@ export async function saveSharing(
         user,
         removes,
         thing: accessOf(kind, itemId, user.customerId),
-        make: () => removes ? unshare(token, itemId, user.customerId) : share(token, itemId, user.customerId, user.role || 'VIEW'),
+        make: async () => {
+            const everyone = removes && failures.find(failure => !failure.removed && isEveryone(failure.user))
+            if (everyone) failures.push({ user, removed: true, unsure: false, error: everyone.error })
+            else if (removes) await unshare(token, itemId, user.customerId)
+            else await share(token, itemId, user.customerId, user.role || 'VIEW')
+        },
     })
     const failures: SharingFailure[] = []
-    await changeEach(
-        [...removed.map(user => stepFor(user, true)), ...users.map(user => stepFor(user, false))],
-        (error, { user, removes }) => { failures.push({ user, removed: removes, error }) }
-    )
+    await changeEach([
+        ...users.filter(isEveryone).map(user => stepFor(user, false)),
+        ...removed.map(user => stepFor(user, true)),
+        ...users.filter(user => !isEveryone(user)).map(user => stepFor(user, false)),
+    ], (error, { user, removes }) => { failures.push({ user, removed: removes, unsure: mayBeMade(error, removes), error }) })
     if (failures.length > 0) throw new SharingError(failures)
 }
