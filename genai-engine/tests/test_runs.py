@@ -364,6 +364,52 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runs.signal_cancel("run_x"), "the run's stop signal outlives it")
 
 
+class RecoveredRunStateTest(unittest.IsolatedAsyncioTestCase):
+    """A recovered run runs from START on its own input, whatever its first attempt left in the thread."""
+
+    async def test_the_first_attempts_state_reaches_no_step_of_the_rerun(self):
+        from langgraph.checkpoint.memory import MemorySaver
+        from langgraph.graph import END, StateGraph
+
+        from graph.state import RetrievalState
+
+        seen, saver = [], MemorySaver()
+
+        async def step(state):
+            seen.append((len(state.get("loop_messages") or []), dict(state.get("coding_runs") or {}),
+                         dict(state.get("scratch") or {})))
+            return {"loop_messages": [{"role": "tool", "tool_call_id": "call_1", "content": "read"}],
+                    "coding_runs": {"code": 1}, "scratch": {"approval:gate": {"decision": "changes", "round": 1}}}
+
+        builder = StateGraph(RetrievalState)
+        builder.add_node("n", step)
+        builder.set_entry_point("n")
+        builder.add_edge("n", END)
+        graph = builder.compile(checkpointer=saver)
+        published = []
+
+        async def publish(run_id, event, terminal=False):
+            published.append(event)
+            return len(published)
+
+        async def latest_seq(run_id):
+            return len(published)
+
+        def resolve(*args, **kwargs):
+            return graph, {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
+
+        with patch.object(runs, "_resolve_durable_graph", resolve), \
+             patch.object(runs.durable_runtime, "get_checkpointer", lambda: saver), \
+             patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", latest_seq), \
+             patch.object(runs.allocator, "release_soon"):
+            await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
+            self.assertTrue(list(saver.list({"configurable": {"thread_id": "run_x"}})), "the first attempt left its state")
+            await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
+
+        self.assertIn({"run_restarted": True}, published)
+        self.assertEqual(seen, [(0, {}, {}), (0, {}, {})])
+
+
 class _SlowGraph(_FakeGraph):
     """Counts how many runs are inside the graph at once."""
     inside = 0

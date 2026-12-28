@@ -274,7 +274,8 @@ Rules:
 * There is no resume timeout on the Mac.
 * DBOS runs with `application_version` = `<engine version>+runs<RUNS_FORMAT>`. DBOS recovers only its own version's runs, so at launch a parked or interrupted run of an earlier engine is handled in one of two ways:
   * With the same runs format, the run is adopted: it keeps its run id and is recovered from its recorded steps.
-  * Otherwise it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
+  * Otherwise, or when 0.1.1 recorded the end of a coding job in the run itself (no replay passes that step), it is cancelled with its children, and its stream ends with an error event (`error_type: engine_updated`).
+  * `tests/fixtures/engine_<version>/` holds such runs as that published engine left them, and `tests/test_earlier_engine.py` holds every later engine to them. `tests/earlier_engine.py` writes one: add it when a version is published.
 * A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
 Search (`search.py`, I-9 rules 29 to 31):
