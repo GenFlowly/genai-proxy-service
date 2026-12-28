@@ -155,7 +155,10 @@ export default function ConversationHeader(): React.ReactElement | null {
                         </span>
                     </span>
                 ) : undefined}
-                onPillClick={turn ? () => setOutlineOpen(true) : undefined}
+                onPillClick={turn ? () => {
+                    outline.openOutline()
+                    setOutlineOpen(true)
+                } : undefined}
                 pillActionLabel={t('conversation.outline.openFor', { title: displayTitle })}
                 pillExpanded={isOutlineOpen}
                 menuItems={menuItems}
@@ -190,29 +193,34 @@ export default function ConversationHeader(): React.ReactElement | null {
     // editor's chip, and New Chat in the sidebar
     return (
         <>
-            <ConversationSubBar
-                title={displayTitle}
-                items={outline.items}
-                currentId={outline.currentId}
-                onSelectItem={outline.scrollToTurn}
-                actions={(showShare || sharedByLabel || moderation.actions.length > 0) ? (
-                    <>
-                        {showShare && (
-                            <IconButton
-                                icon={ICONS.SHARE}
-                                label={t('conversation.conversationHeader.share')}
-                                onClick={() => setShareModalOpen(true)}
-                                data-testid="conversation-share-button"
-                            />
-                        )}
-                        {sharedByLabel && <span className={styles.sharedBy} data-testid="shared-by">{sharedByLabel}</span>}
-                        {moderation.actions.length > 0 && (
-                            <MoreMenu label={t('moderation.more')} items={moderation.actions} />
-                        )}
-                    </>
-                ) : undefined}
-                data-testid="conversation-sub-bar"
-            />
+            {/* The bar opens its Outline itself and doesn't say so: the press on its crumb is seen here */}
+            <div className={styles.subBar} onClickCapture={event => {
+                if ((event.target as Element).closest('[data-testid="sub-bar-crumb"]')) outline.openOutline()
+            }}>
+                <ConversationSubBar
+                    title={displayTitle}
+                    items={outline.items}
+                    currentId={outline.currentId}
+                    onSelectItem={outline.scrollToTurn}
+                    actions={(showShare || sharedByLabel || moderation.actions.length > 0) ? (
+                        <>
+                            {showShare && (
+                                <IconButton
+                                    icon={ICONS.SHARE}
+                                    label={t('conversation.conversationHeader.share')}
+                                    onClick={() => setShareModalOpen(true)}
+                                    data-testid="conversation-share-button"
+                                />
+                            )}
+                            {sharedByLabel && <span className={styles.sharedBy} data-testid="shared-by">{sharedByLabel}</span>}
+                            {moderation.actions.length > 0 && (
+                                <MoreMenu label={t('moderation.more')} items={moderation.actions} />
+                            )}
+                        </>
+                    ) : undefined}
+                    data-testid="conversation-sub-bar"
+                />
+            </div>
             {modals}
         </>
     )

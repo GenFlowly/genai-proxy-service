@@ -1,5 +1,7 @@
+import React from 'react'
 import { act, renderHook } from '@testing-library/react'
 import { useConversationOutline } from '../../hooks/useConversationOutline'
+import { OlderTurnsContext, OlderTurnsContextValue } from '../../context/OlderTurnsContext'
 
 const mockConversation = jest.fn()
 const mockUI = jest.fn()
@@ -92,5 +94,66 @@ describe('useConversationOutline', () => {
 
         act(() => result.current.scrollToTurn('missing'))
         target.remove()
+    })
+
+    describe('of a chat with turns that are not loaded', () => {
+        const seekTurn = jest.fn()
+        const loadOutline = jest.fn()
+        const line = (n: number) => ({ promptMessageId: `p-${n}`, responseMessageIds: [`r-${n}`], preview: `Question ${n}` })
+        const renderPaged = (context: Partial<OlderTurnsContextValue> = {}) => {
+            const value = {
+                older: { cursor: 'c', turns: 3, usage: [] }, isPaged: true, outline: null, seekTurn, loadOutline, ...context,
+            } as unknown as OlderTurnsContextValue
+            return renderHook(() => useConversationOutline(), {
+                wrapper: ({ children }: { children: React.ReactNode }) => (
+                    <OlderTurnsContext.Provider value={value}>{children}</OlderTurnsContext.Provider>
+                ),
+            })
+        }
+        beforeEach(() => mockConversation.mockReturnValue({
+            conversationBlockList: [block('b4', { responseMessages: [msg('OPENAI')] }), block('b5'), block('draft', { status: 'draft', prompt: '' })],
+        }))
+
+        test('every turn is listed and numbered at once, the current one by its place in the whole chat', () => {
+            mockUI.mockReturnValue({ activeViewportItem: { blockId: 'b4', type: 'response' } })
+            const { result } = renderPaged()
+            expect(result.current.items.map(i => [i.number, i.prompt])).toEqual([
+                [1, '…'], [2, '…'], [3, '…'], [4, 'Prompt b4'], [5, 'Prompt b5'],
+            ])
+            expect(result.current.items.findIndex(i => i.id === result.current.currentId)).toBe(3)
+            expect(new Set(result.current.items.map(i => i.id)).size).toBe(5)
+        })
+
+        test('their prompts come with the outline, which opening the Outline asks for', () => {
+            const { result } = renderPaged({ outline: [1, 2, 3, 4, 5].map(line) })
+            expect(result.current.items.map(i => i.prompt)).toEqual(['Question 1', 'Question 2', 'Question 3', 'Prompt b4', 'Prompt b5'])
+            expect(result.current.items[0].meta).toBe('1 response')
+
+            expect(loadOutline).not.toHaveBeenCalled()
+            act(() => result.current.openOutline())
+            expect(loadOutline).toHaveBeenCalledTimes(1)
+        })
+
+        test('jumping to one that is not loaded asks for it, by its message when that is known', () => {
+            const { result } = renderPaged()
+            act(() => result.current.scrollToTurn(result.current.items[1].id))
+            expect(seekTurn).toHaveBeenLastCalledWith({ number: 2 })
+
+            const named = renderPaged({ outline: [1, 2, 3, 4, 5].map(line) }).result
+            act(() => named.current.scrollToTurn(named.current.items[1].id))
+            expect(seekTurn).toHaveBeenLastCalledWith({ messageId: 'p-2' })
+        })
+
+        test('jumping to a loaded one goes the same way while a page can come in above it', () => {
+            const { result } = renderPaged()
+            act(() => result.current.scrollToTurn('b5'))
+            expect(seekTurn).toHaveBeenLastCalledWith({ number: 5 })
+
+            seekTurn.mockClear()
+            const loaded = renderPaged({ older: null }).result
+            expect(loaded.current.items.map(i => i.number)).toEqual([1, 2])
+            act(() => loaded.current.scrollToTurn('b5'))
+            expect(seekTurn).not.toHaveBeenCalled()
+        })
     })
 })

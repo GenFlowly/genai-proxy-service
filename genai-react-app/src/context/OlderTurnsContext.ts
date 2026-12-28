@@ -1,0 +1,181 @@
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { ConversationTurn, OlderTurns, OutlineTurn } from '../models/conversation.models'
+
+/** A turn someone asked to see: by one of its messages (the prompt or a reply), or by its number in the chat. */
+export type SoughtTurn = { messageId: string } | { number: number }
+
+export interface OlderTurnsContextValue {
+    /** What lies before the loaded turns; null when nothing does. */
+    older: OlderTurns | null
+    /** The chat on screen came in parts, also once its last part is loaded. */
+    isPaged: boolean
+    /** Grows each time a chat is opened, the same one again included. */
+    opening: number
+    isLoading: boolean
+    /** The page before couldn't be loaded, after the quiet retries. */
+    hasFailed: boolean
+    /** Loads the page before the loaded turns. One at a time: a call while one loads does nothing. */
+    loadOlderTurns: () => Promise<void>
+    /** The turn to load back to and show; null when none is asked for. */
+    soughtTurn: SoughtTurn | null
+    seekTurn: (turn: SoughtTurn | null) => void
+    /** Every turn of the chat as one line, oldest first; null until it is asked for and loaded. */
+    outline: OutlineTurn[] | null
+    /** Loads the outline of a chat with turns that aren't loaded. */
+    loadOutline: () => Promise<void>
+}
+
+/** A chat that came whole: every chat of a server that doesn't know pages. */
+const WHOLE_CHAT: OlderTurnsContextValue = {
+    older: null,
+    isPaged: false,
+    opening: 0,
+    isLoading: false,
+    hasFailed: false,
+    loadOlderTurns: async () => undefined,
+    soughtTurn: null,
+    seekTurn: () => undefined,
+    outline: null,
+    loadOutline: async () => undefined,
+}
+
+export const OlderTurnsContext = createContext<OlderTurnsContextValue>(WHOLE_CHAT)
+
+/** The turns of the chat on screen that aren't loaded, and the way to them. */
+export const useOlderTurns = (): OlderTurnsContextValue => useContext(OlderTurnsContext)
+
+/** The message id of a turn's prompt; a turn sent from this page has it on its replies only. */
+export function promptIdOf(turn: ConversationTurn): string | undefined {
+    return turn.promptMessageId ?? turn.responseMessages.find(m => m.previousMessageId)?.previousMessageId
+}
+
+/** The loaded turn someone asked for; `turnsBefore` turns aren't loaded. */
+export function findTurn(turns: ConversationTurn[], turnsBefore: number, sought: SoughtTurn): ConversationTurn | undefined {
+    if ('number' in sought) return turns[sought.number - 1 - turnsBefore]
+    return turns.find(turn => promptIdOf(turn) === sought.messageId
+        || turn.responseMessages.some(m => m.messageId === sought.messageId))
+}
+
+/** The loaded turns with a page's turns before them. A turn both hold stays as it is on screen. */
+export function withOlderTurns(loaded: ConversationTurn[], page: ConversationTurn[]): ConversationTurn[] {
+    const known = new Set(loaded.map(promptIdOf).filter(Boolean))
+    const missing = page.filter(turn => !known.has(promptIdOf(turn)))
+    return missing.length > 0 ? [...missing, ...loaded] : loaded
+}
+
+/** What the loading needs from the owner of the chat. */
+interface ChatOwner {
+    fetchPage: (conversationId: string, cursor: string) => Promise<{ blocks: ConversationTurn[]; older: OlderTurns | null }>
+    prepend: (turns: ConversationTurn[]) => void
+    /** Null from a server that has no outline. */
+    fetchOutline: (conversationId: string) => Promise<OutlineTurn[] | null>
+    /** Opens the chat again from its newest page; does nothing when that would disturb a reply being written. */
+    openAnew: (conversationId: string) => Promise<void>
+    accessRefused: () => void
+}
+
+interface OpenChat {
+    conversationId: string
+    older: OlderTurns | null
+    isLoading?: boolean
+    /** Its outline is loaded, or on its way. */
+    hasOutline?: boolean
+}
+
+/**
+ * Loads the turns before the loaded ones, page by page. Each page brings what lies before it,
+ * which replaces what was known, so nothing is counted twice. `startOpening` is called with every
+ * chat that comes on screen: a page asked for by an earlier opening is dropped when it arrives.
+ */
+export function useOlderTurnsLoader(owner: ChatOwner): {
+    startOpening: (conversationId: string, older: OlderTurns | null) => void
+    value: OlderTurnsContextValue
+} {
+    const ownerRef = useRef(owner)
+    ownerRef.current = owner
+
+    const [older, setOlder] = useState<OlderTurns | null>(null)
+    const [isPaged, setPaged] = useState(false)
+    const [opening, setOpening] = useState(0)
+    const [isLoading, setLoading] = useState(false)
+    const [hasFailed, setFailed] = useState(false)
+    const [soughtTurn, setSoughtTurn] = useState<SoughtTurn | null>(null)
+    const [outline, setOutline] = useState<OutlineTurn[] | null>(null)
+
+    // A new object for each opening: the one a page was asked for is still on screen when it is this one
+    const chatRef = useRef<OpenChat>({ conversationId: '', older: null })
+    // A chat opened anew because its cursor was refused; a second refusal ends in Try again, not in a loop
+    const reopenedRef = useRef<string | null>(null)
+
+    const startOpening = useCallback((conversationId: string, olderTurns: OlderTurns | null) => {
+        // The page can load a chat twice as it starts: what was asked for in it stays asked for
+        if (chatRef.current.conversationId !== conversationId) setSoughtTurn(null)
+        chatRef.current = { conversationId, older: olderTurns }
+        if (reopenedRef.current !== conversationId) reopenedRef.current = null
+        setOlder(olderTurns)
+        setPaged(olderTurns !== null)
+        setOpening(count => count + 1)
+        setLoading(false)
+        setFailed(false)
+        setOutline(null)
+    }, [])
+
+    const loadOlderTurns = useCallback(async () => {
+        const chat = chatRef.current
+        if (!chat.older || chat.isLoading) return
+        const isOnScreen = () => chatRef.current === chat
+        chat.isLoading = true
+        setLoading(true)
+        setFailed(false)
+        try {
+            const page = await ownerRef.current.fetchPage(chat.conversationId, chat.older.cursor)
+            if (!isOnScreen()) return
+            ownerRef.current.prepend(page.blocks)
+            chat.older = page.older
+            setOlder(page.older)
+            reopenedRef.current = null
+        } catch (error) {
+            if (!isOnScreen()) return
+            const status = (error as { status?: number } | null)?.status
+            if (status === 403) {
+                ownerRef.current.accessRefused()
+                return
+            }
+            console.warn('Loading older turns failed', error)
+            if (status === 400 && reopenedRef.current !== chat.conversationId) {
+                reopenedRef.current = chat.conversationId
+                await ownerRef.current.openAnew(chat.conversationId)
+                if (!isOnScreen()) return
+            }
+            setFailed(true)
+        } finally {
+            chat.isLoading = false
+            if (isOnScreen()) setLoading(false)
+        }
+    }, [])
+
+    const seekTurn = useCallback((turn: SoughtTurn | null) => {
+        setSoughtTurn(turn)
+        if (turn) setFailed(false)
+    }, [])
+
+    // The turns that aren't loaded don't change any more, so one answer lasts as long as the chat is open
+    const loadOutline = useCallback(async () => {
+        const chat = chatRef.current
+        if (!chat.older || chat.hasOutline) return
+        chat.hasOutline = true
+        try {
+            const turns = await ownerRef.current.fetchOutline(chat.conversationId)
+            if (chatRef.current === chat) setOutline(turns)
+        } catch (error) {
+            console.warn('Loading the outline failed', error)
+            chat.hasOutline = false
+        }
+    }, [])
+
+    const value = useMemo<OlderTurnsContextValue>(() => ({
+        older, isPaged, opening, isLoading, hasFailed, loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline,
+    }), [older, isPaged, opening, isLoading, hasFailed, loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline])
+
+    return { startOpening, value }
+}

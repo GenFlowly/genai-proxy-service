@@ -28,6 +28,7 @@ jest.mock('../../../../hooks/useWindowSize', () => ({
     useWindowSize: jest.fn(),
 }))
 const mockScrollToTurn = jest.fn()
+const mockOpenOutline = jest.fn()
 const mockOutline = jest.fn()
 jest.mock('../../../../hooks/useConversationOutline', () => ({
     useConversationOutline: () => mockOutline(),
@@ -84,7 +85,7 @@ describe('ConversationHeader', () => {
         })
 
         mockModeration.mockReturnValue({ owner: undefined, ownerLabel: '', actions: [], dialogs: null })
-        mockOutline.mockReturnValue({ items: [], currentId: null, scrollToTurn: mockScrollToTurn })
+        mockOutline.mockReturnValue({ items: [], currentId: null, scrollToTurn: mockScrollToTurn, openOutline: mockOpenOutline })
 
         // Desktop viewport and no instruction selected by default
         mockUseWindowSize.mockReturnValue({ width: 1200, height: 800 })
@@ -338,6 +339,7 @@ describe('ConversationHeader', () => {
             ],
             currentId: 'b1',
             scrollToTurn: mockScrollToTurn,
+            openOutline: mockOpenOutline,
         })
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
@@ -348,8 +350,10 @@ describe('ConversationHeader', () => {
 
         fireEvent.click(screen.getByTestId('sub-bar-next'))
         expect(mockScrollToTurn).toHaveBeenLastCalledWith('b2')
+        expect(mockOpenOutline).not.toHaveBeenCalled()
 
         fireEvent.click(screen.getByTestId('sub-bar-crumb'))
+        expect(mockOpenOutline).toHaveBeenCalledTimes(1)
         fireEvent.click(screen.getByTestId('outline-row-b2'))
         expect(mockScrollToTurn).toHaveBeenLastCalledWith('b2')
     })
@@ -379,6 +383,7 @@ describe('ConversationHeader', () => {
             items: [{ id: 'b1', number: 1, prompt: 'What fails first?' }],
             currentId: 'b1',
             scrollToTurn: mockScrollToTurn,
+            openOutline: mockOpenOutline,
         })
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
@@ -387,7 +392,9 @@ describe('ConversationHeader', () => {
         expect(title).toContainElement(screen.getByTestId('mobile-header-turn'))
         expect(screen.queryByTestId('outline-sheet')).not.toBeInTheDocument()
         expect(title).toHaveAttribute('aria-expanded', 'false')
+        expect(mockOpenOutline).not.toHaveBeenCalled()
         fireEvent.click(title)
+        expect(mockOpenOutline).toHaveBeenCalledTimes(1)
         expect(screen.getByTestId('outline-sheet')).toBeInTheDocument()
         expect(title).toHaveAttribute('aria-expanded', 'true')
 
@@ -543,6 +550,7 @@ describe('ConversationHeader', () => {
             ],
             currentId: 'b2',
             scrollToTurn: mockScrollToTurn,
+            openOutline: mockOpenOutline,
         })
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
