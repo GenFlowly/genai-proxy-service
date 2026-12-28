@@ -22,6 +22,7 @@ import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -29,8 +30,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import mu.KotlinLogging
 
 private val lenientJson = Json { ignoreUnknownKeys = true }
+private val logger = KotlinLogging.logger {}
 
 /** The account's embedding model as the Mac asks for it: null fields without an embedding key. */
 @Serializable
@@ -70,7 +73,7 @@ fun Route.registerVectorSyncRoutes(
             description = "Body { model, modelRevision, chunkParams, rows[{ id, itemId, chunk, dataType, text, metadata, vector }] }, " +
                 "at most $maxRows rows (413 SYNC_VECTORS_TOO_MANY). model must be the account's (409 " +
                 "SYNC_EMBEDDING_MODEL_MISMATCH). Conversation rows are left out unless the account's indexChats preference " +
-                "is on. Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE while the cloud " +
+                "is on (503 when it can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE while the cloud " +
                 "re-embeds the collection for the current model."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -81,7 +84,15 @@ fun Route.registerVectorSyncRoutes(
                 return@post call.respondMessage(HttpStatusCode.PayloadTooLarge, SyncMessage.SYNC_VECTORS_TOO_MANY, "maxRows" to maxRows.toString())
             }
             if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
-            val allowed = rows.withoutChatsUnlessIndexed(customerId, customerProfileService)
+            val allowed = try {
+                rows.withoutChatsUnlessIndexed(customerId, customerProfileService)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A 200 would have the Mac mark the chats as pushed; on a 503 it keeps them and tries again.
+                logger.warn(e) { "Vectors of $customerId not taken: the chat indexing preference can't be read" }
+                return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
+            }
             when {
                 allowed.size == rows.size -> call.relayEngine(vectors.upsert(customerId, text))
                 allowed.isEmpty() -> call.respond(JsonObject(mapOf("upserted" to JsonPrimitive(0))))
@@ -107,14 +118,13 @@ fun Route.registerVectorSyncRoutes(
 private fun String.asJsonObject(): JsonObject? = runCatching { lenientJson.parseToJsonElement(this) as? JsonObject }.getOrNull()
 
 /**
- * The rows that may leave the proxy: a chat's only when the customer indexes chats. A preference that can't
- * be read counts as off, and a row that doesn't name a kind known to need no opt-in counts as a chat's.
+ * The rows that may leave the proxy: a chat's only when the customer indexes chats, and a row that doesn't
+ * name a kind known to need no opt-in counts as a chat's. Throws when the preference can't be read.
  */
 private suspend fun JsonArray.withoutChatsUnlessIndexed(customerId: String, profiles: CustomerProfileService): List<JsonElement> {
     val (free, chats) = partition { ((it as? JsonObject)?.get("dataType") as? JsonPrimitive)?.contentOrNull in KINDS_WITHOUT_OPT_IN }
     if (chats.isEmpty()) return this
-    val indexed = runCatching { profiles.getAIConfigPreferences(customerId)?.indexChats }.getOrNull() == true
-    return if (indexed) this else free
+    return if (profiles.indexesChats(customerId)) this else free
 }
 
 private val KINDS_WITHOUT_OPT_IN = setOf("memory", "instructions", "parts")

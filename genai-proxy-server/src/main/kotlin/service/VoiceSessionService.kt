@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.utils.HeapWeight
 import com.genflowly.messages.params
 import com.genflowly.messages.VoiceMessage
 import com.genflowly.messages.ServerMessage
@@ -87,6 +90,8 @@ class VoiceSessionService(
     private val agentSpaces: AgentSpaces = AgentSpaces(graphRepository),
     /** Whether, and to where, a call's tool calls may be POSTed (VOICE_WEBHOOKS_ENABLED, VOICE_WEBHOOK_PORTS). */
     private val webhooks: VoiceWebhookPolicy = VoiceWebhookPolicy.fromEnv(),
+    /** What the threads of running generations and voice sessions may take of this instance. */
+    private val reads: ConversationReads = ConversationReads(),
 ) {
     private val logger = LoggerFactory.getLogger("VoiceSessionService")
 
@@ -251,8 +256,17 @@ class VoiceSessionService(
 
         // --- Load prior messages as context for the voice model ---
         val lastMessageId: String? = conversationService.getLatestMessageId(conversationId)
-        val thread = lastMessageId?.let { conversationService.getMessageThread(conversationId, it) }
-            ?: emptyList()
+        val (thread, threadHold) = try {
+            reads.readThread(customerId, HeapWeight::ofThread) {
+                reads.gather(customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
+                    lastMessageId?.let { id ->
+                        conversationService.getMessageThread(conversationId, id) { gathering.take(HeapWeight.ofThread(listOf(it))) }
+                    }.orEmpty()
+                }
+            }
+        } catch (e: ConversationRefusedException) {
+            return SessionInitResult.Rejected(e.serverMessage, e.params)
+        }
 
         val aiConfig = AIConfig(aiVendor = vendor, model = model, maxTokens = maxTokens)
 
@@ -294,7 +308,8 @@ class VoiceSessionService(
                 instructionId = instructionId,
                 instructionVersion = instructionVersion,
                 aiConfig = aiConfig,
-                lastMessageId = lastMessageId
+                lastMessageId = lastMessageId,
+                threadHold = threadHold
             )
         )
     }
@@ -312,7 +327,9 @@ class VoiceSessionService(
         private val instructionId: String,
         private val instructionVersion: String,
         private val aiConfig: AIConfig,
-        private var lastMessageId: String?
+        private var lastMessageId: String?,
+        /** The share of the threads' budget [upstreamInit] takes, until the session ends. */
+        val threadHold: AutoCloseable = AutoCloseable {}
     ) {
         // Accumulated usage for the turn in progress; adapters emit usage just
         // before the assistant transcript.done, so it lands on the assistant

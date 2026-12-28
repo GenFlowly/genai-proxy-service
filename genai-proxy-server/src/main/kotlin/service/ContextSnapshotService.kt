@@ -68,6 +68,8 @@ class ContextSnapshotService(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = false }
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
+    private val folding = kotlinx.coroutines.sync.Semaphore(MAX_FOLDS_AT_ONCE)
+
     /** The customer's context settings; the defaults when they can't be read, so a turn never fails on them. */
     suspend fun settingsOf(customerId: String): ContextSettings = try {
         profiles.getContextSettings(customerId)
@@ -78,22 +80,26 @@ class ContextSnapshotService(
         ContextSettings()
     }
 
-    /** The thread one turn of [conversationId] sends, within budget B (see [ContextWindowBuilder]). */
+    /** The thread one turn of [conversationId] sends, within budget B (see [ContextWindowBuilder]); [keep] hears of each message as it is read. */
     suspend fun buildWindow(
         conversationId: String,
         previousMessageId: String?,
         current: Message,
         settings: ContextSettings,
         budget: Int?,
+        keep: (Message) -> Unit = {},
     ): ContextWindow = ContextWindowBuilder(
-        loadMessage = { id -> conversations.getMessage(conversationId, id) },
+        loadMessage = { id -> conversations.getThreadMessage(conversationId, id)?.also(keep) },
         loadSnapshot = { replyId -> snapshots.get(conversationId, replyId) },
     ).build(previousMessageId, current, settings, budget)
 
     /**
      * A turn started on [replyId]: queues and launches the fold up to it when
      * the branch is at least C turns past its newest snapshot. Returns at
-     * once; the work runs in the background.
+     * once; the work runs in the background. A fold keeps every message
+     * [window] read for as long as the model takes, so only
+     * [MAX_FOLDS_AT_ONCE] run here together; the others stay queued for the
+     * reconciler, which takes them one by one.
      */
     fun onTurnStarted(customerId: String, conversationId: String, replyId: String?, window: ContextWindow, settings: ContextSettings) {
         if (!settings.enabled || replyId.isNullOrBlank()) return
@@ -103,7 +109,12 @@ class ContextSnapshotService(
             try {
                 val queued = snapshots.claimPending(customerId, conversationId, replyId, Instant.now().plusSeconds(PENDING_BACKSTOP_SECONDS))
                 if (!queued) return@launch
-                foldAndSettle(customerId, conversationId, replyId, window.read)
+                if (!folding.tryAcquire()) return@launch
+                try {
+                    foldAndSettle(customerId, conversationId, replyId, window.read)
+                } finally {
+                    folding.release()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -180,7 +191,7 @@ class ContextSnapshotService(
             conversations.markContextSnapshot(conversationId, replyId)
             return FoldStatus.EXISTS
         }
-        suspend fun load(id: String) = read[id] ?: conversations.getMessage(conversationId, id)
+        suspend fun load(id: String) = read[id] ?: conversations.getThreadMessage(conversationId, id)
 
         val reply = load(replyId) ?: return FoldStatus.GONE
         if (reply.role != "assistant") return FoldStatus.NOT_A_REPLY
@@ -344,6 +355,7 @@ class ContextSnapshotService(
         "User asked: " + SnapshotValidator.words(turn.user?.text.orEmpty().ifBlank { "(no text)" }, FALLBACK_LINE_WORDS)
 
     companion object {
+        private const val MAX_FOLDS_AT_ONCE = 2
         /** Snapshot output is JSON: keys and quotes cost about twice the rendered text. */
         const val OUTPUT_TOKENS_PER_RENDERED_TOKEN = 2
         private const val FALLBACK_LINE_WORDS = 15

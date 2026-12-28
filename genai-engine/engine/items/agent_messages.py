@@ -27,6 +27,8 @@ CATALOG: dict[str, str] = {
     'AGENT_SYSTEM_READ_ONLY': "Agent '{graphId}' is a shared System agent and is read-only — fork it to edit.",
     'AGENT_CODING_STEP_NEEDS_SESSION': "Step '{nodeId}' is a Coding step, which runs on your Mac: change its agent while signed in to the app, not with an API key.",
     'AGENT_CODING_INPUT_NEEDS_SESSION': 'This can steer a Coding step, which runs on your Mac: while your account has an agent with one, or while it is shared, change it while signed in to the app, not with an API key.',
+    'AGENTS_TOO_LARGE': 'You have too many agents to list together. Delete ones you no longer use.',
+    'AGENT_EXPORT_TOO_LARGE': 'The instructions this agent uses are too large to export together.',
     'AGENT_NAME_BLANK': 'name must not be blank',
     'AGENT_THINKING_LEVEL_INVALID': 'thinkingLevel must be one of none|low|medium|high',
     'AGENT_INSTRUCTION_NOT_FOUND': 'instruction {instructionId} not found',

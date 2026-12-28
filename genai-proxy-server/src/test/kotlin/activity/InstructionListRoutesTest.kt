@@ -1,5 +1,14 @@
 package com.genflowly.activity
 
+import com.genflowly.activity.instruction.registerGetRecentInstructionsRoutes
+import com.genflowly.activity.instruction.registerSearchInstructionsRoutes
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.Json
+import io.ktor.client.statement.bodyAsText
+import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.InstructionMessage
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.activity.instruction.registerGetCustomerInstructionListRoutes
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.GetCustomerInstructionListResponse
@@ -35,7 +44,11 @@ class InstructionListRoutesTest {
             bearer("auth0") { authenticate { null } }
             bearer("apiKey") { authenticate { if (signedIn) ApiKeyPrincipal("CU-1") else null } }
         }
-        routing { registerGetCustomerInstructionListRoutes(instructions, profiles) }
+        routing {
+            registerGetCustomerInstructionListRoutes(instructions, profiles)
+            registerSearchInstructionsRoutes(instructions, profiles)
+            registerGetRecentInstructionsRoutes(instructions, profiles)
+        }
         coEvery { instructions.listInstructions(any()) } returns one
         coEvery { instructions.getCustomerInstructions(any()) } returns one
         coEvery { instructions.templates(any()) } returns one
@@ -60,6 +73,29 @@ class InstructionListRoutesTest {
         assertEquals(HttpStatusCode.OK, client.get("/api/v1/instructions").status)
         coVerify { instructions.listInstructions("PUBLIC") }
     }
+
+    @Test
+    fun `instructions too large to list together are 413 with their code, and a busy server 503 with Retry-After`() = testApplication {
+        setUp()
+        val tooLarge = ListRefusedException(InstructionMessage.INSTRUCTIONS_TOO_LARGE)
+        coEvery { instructions.listInstructions(any()) } throws tooLarge
+        coEvery { instructions.getCustomerInstructions(any()) } throws tooLarge
+        coEvery { instructions.templates(any()) } throws tooLarge
+        coEvery { instructions.searchInstructions(any(), any()) } throws tooLarge
+        coEvery { instructions.getRecentlyUsedInstructions(any(), any()) } throws tooLarge
+
+        for (path in listOf("instructions", "instructions?all=true", "instructions/templates", "instructions/search?q=a", "instructions/recent")) {
+            val response = client.get("/api/v1/$path") { bearerAuth("k") }
+            assertEquals(HttpStatusCode.PayloadTooLarge to "INSTRUCTIONS_TOO_LARGE", response.status to code(response.bodyAsText()), path)
+        }
+
+        coEvery { instructions.listInstructions(any()) } throws ConversationRefusedException.busy(2)
+        val busy = client.get("/api/v1/instructions")
+        assertEquals(HttpStatusCode.ServiceUnavailable to "SERVER_BUSY", busy.status to code(busy.bodyAsText()))
+        assertEquals("2", busy.headers["Retry-After"])
+    }
+
+    private fun code(body: String) = Json.parseToJsonElement(body).jsonObject["code"]?.jsonPrimitive?.content
 
     @Test
     fun `the templates answer the caller's`() = testApplication {

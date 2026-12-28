@@ -35,9 +35,7 @@ class DeveloperKeyWritesTest {
     private val nodes = mutableMapOf<String, List<String>>()
     private val shared = mutableSetOf<String>()
     private val graphs = mockk<GraphRepository>(relaxed = true).also { repo ->
-        coEvery { repo.listCustomerGraphNodesOrThrow(any()) } answers {
-            nodes[firstArg()].orEmpty().map { mapOf(NODE_TYPE_KEY to AttributeValue.builder().s(it).build()) }
-        }
+        repo.answersNodes { owner -> nodes[owner].orEmpty().map { mapOf(NODE_TYPE_KEY to AttributeValue.builder().s(it).build()) } }
     }
     private val shares = mockk<ShareRepository>().also { repo ->
         coEvery { repo.getSharesForEntity(any()) } answers { if (firstArg<String>() in shared) listOf("CU2" to ShareRole.EDIT) else emptyList() }

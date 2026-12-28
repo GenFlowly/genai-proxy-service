@@ -1,5 +1,9 @@
 package com.genflowly.activity.instruction
 
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondLeased
+import com.genflowly.messages.refusal
+import com.genflowly.messages.respondRefusal
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InstructionMessage
@@ -25,7 +29,8 @@ private val logger = LoggerFactory.getLogger("SearchInstructionsRoute")
 
 fun Route.registerSearchInstructionsRoutes(
     instructionService: InstructionService,
-    customerProfileService: CustomerProfileService
+    customerProfileService: CustomerProfileService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0", "apiKey") {
         get(Routes.SEARCH_INSTRUCTIONS, {
@@ -79,9 +84,11 @@ fun Route.registerSearchInstructionsRoutes(
                 if (!call.ensureAiDataConsent(customerProfileService)) return@get
                 val query = call.request.queryParameters["q"] ?: ""
 
-                val response = instructionService.searchInstructions(customerId, query)
-                call.respond(response)
+                call.respondLeased(reads, customerId, GetCustomerInstructionListResponse.serializer()) {
+                    instructionService.searchInstructions(customerId, query)
+                }
             } catch (e: Exception) {
+                e.refusal()?.let { return@get call.respondRefusal(it) }
                 if (call.respondSearchFailure(e)) return@get
                 logger.error("Error searching instructions", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, InstructionMessage.INSTRUCTION_SEARCH_FAILED)

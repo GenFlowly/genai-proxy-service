@@ -48,7 +48,7 @@ class ConversationShareRoleTest {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "Plan"
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns emptyList()
+        conversationRepo.opens(conv, emptyList())
         coEvery { shareRepo.getConversationShareRow(conv, any()) } answers { shares[secondArg()] }
         coEvery { shareRepo.getConversationShare(conv, any()) } answers { shares[secondArg()]?.role }
         coEvery { resolver.mayShareWith(any(), any()) } returns true

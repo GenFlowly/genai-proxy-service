@@ -1,10 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import {
     ConversationWidget,
     ConversationWidgetProvider,
     ConversationWidgetContextValue,
     ConversationWidgetRunRequests,
+    PillButton,
     runRequestOf,
     type WebSource,
 } from '@genflowly/component-library'
@@ -36,6 +38,7 @@ import { citedConversationRoute, revealMessageIdOf } from './citedConversation'
  * and backend calls; the library renders the conversation surface.
  */
 export default function ConversationListWidget() {
+    const { t } = useTranslation()
     const conversation = useConversation()
     const conversationUI = useConversationUI()
     const {
@@ -53,6 +56,12 @@ export default function ConversationListWidget() {
     const { showToast } = useToast()
     const getVendorDisplayName = useVendorDisplayNames()
     const [isPickerOpen, setPickerOpen] = useState(false)
+    const [isReopening, setReopening] = useState(false)
+    const reopen = async () => {
+        setReopening(true)
+        await conversation.loadConversation(conversation.conversationId)
+        setReopening(false)
+    }
     // A Build chat can't start without a Code agent: the note takes the composer's place
     const codeAgentNeeded = useCodeAgentNeeded()
     const canCompose = conversation.conversationRole !== 'VIEW' && !codeAgentNeeded
@@ -166,6 +175,22 @@ export default function ConversationListWidget() {
         return (
             <ConversationNote data-testid="conversation-opens-in-mac-app">
                 {serverMessageText({ code: 'CONVERSATION_OPENS_IN_MAC_APP' })}
+            </ConversationNote>
+        )
+    }
+
+    if (conversation.openFailure) {
+        return (
+            <ConversationNote data-testid="conversation-not-opened">
+                <p>{conversation.openFailure.message}</p>
+                {conversation.openFailure.canRetry && (
+                    <PillButton
+                        variant="secondary"
+                        label={t('conversation.openFailure.retry')}
+                        disabled={isReopening}
+                        onClick={reopen}
+                    />
+                )}
             </ConversationNote>
         )
     }

@@ -7,8 +7,6 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -61,9 +59,10 @@ class SyncChangeRepository(
         }
     }
 
-    /** The items numbered in ([since], [upper]] for [customerId], in number order. */
-    suspend fun changes(customerId: String, since: Long, upper: Long): List<SyncChange> = withContext(Dispatchers.IO) {
-        dynamoDbClient.queryPaginator(
+    /** The items numbered in ([since], [upper]] for [customerId], the lowest first ([LowestNumbered]). */
+    suspend fun changes(customerId: String, since: Long, upper: Long): NumberedRows<SyncChange> {
+        val lowest = LowestNumbered<SyncChange>(since, upper)
+        dynamoDbClient.queryPages(
             QueryRequest.builder()
                 .tableName(ENTITY_VERSIONS_TABLE)
                 .keyConditionExpression("#k = :k")
@@ -71,11 +70,14 @@ class SyncChangeRepository(
                 .expressionAttributeValues(mapOf(":k" to s(feedKey(customerId))))
                 .consistentRead(true)
                 .build()
-        ).items().mapNotNull { item ->
-            val (table, itemId) = item[ENTITY_VERSION_KEY]?.s()?.split('#', limit = 2)?.takeIf { it.size == 2 } ?: return@mapNotNull null
-            val seq = item[SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: return@mapNotNull null
-            SyncChange(table, itemId, seq, item[UPDATED_AT]?.s().orEmpty())
-        }.filter { it.seq > since && it.seq <= upper }.sortedBy { it.seq }
+        ).collect { page ->
+            page.items().forEach { item ->
+                val (table, itemId) = item[ENTITY_VERSION_KEY]?.s()?.split('#', limit = 2)?.takeIf { it.size == 2 } ?: return@forEach
+                val seq = item[SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: return@forEach
+                lowest.add(seq, SyncChange(table, itemId, seq, item[UPDATED_AT]?.s().orEmpty()))
+            }
+        }
+        return lowest.rows()
     }
 
     private fun s(value: String) = AttributeValue.builder().s(value).build()

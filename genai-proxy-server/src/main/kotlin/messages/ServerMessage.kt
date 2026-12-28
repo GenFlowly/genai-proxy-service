@@ -107,17 +107,26 @@ class MalformedRequestBodyException : SerializationException(), HasServerMessage
 }
 
 /**
- * A request body refused while it was read (configureRequestBodyLimits): over its route's size
- * limit (413 REQUEST_TOO_LARGE), arriving too slowly (408 REQUEST_TIMEOUT) or past the bodies'
- * budget (503 SERVER_BUSY with Retry-After). Every route answers it with [status].
+ * A request the server refuses for what it would cost, with its own [status] and, when trying again
+ * later helps, how long to wait. Every route answers it so, through [respondInternalError].
  */
-class RequestBodyRefusedException private constructor(
+abstract class RefusedException(
     val status: HttpStatusCode,
     override val serverMessage: ServerMessage,
+    override val params: Map<String, String> = emptyMap(),
     val retryAfterSeconds: Long? = null,
-) : RuntimeException("Request body refused: ${serverMessage.name}"), HasServerMessage {
-    override val params: Map<String, String> get() = emptyMap()
+) : RuntimeException("Refused: ${serverMessage.name}"), HasServerMessage
 
+/**
+ * A request body refused while it was read (configureRequestBodyLimits): over its route's size
+ * limit (413 REQUEST_TOO_LARGE), arriving too slowly (408 REQUEST_TIMEOUT) or past the bodies'
+ * budget (503 SERVER_BUSY with Retry-After).
+ */
+class RequestBodyRefusedException private constructor(
+    status: HttpStatusCode,
+    serverMessage: ServerMessage,
+    retryAfterSeconds: Long? = null,
+) : RefusedException(status, serverMessage, retryAfterSeconds = retryAfterSeconds) {
     companion object {
         fun tooLarge() = RequestBodyRefusedException(HttpStatusCode.PayloadTooLarge, GeneralMessage.REQUEST_TOO_LARGE)
         fun tooSlow() = RequestBodyRefusedException(HttpStatusCode.RequestTimeout, GeneralMessage.REQUEST_TIMEOUT)
@@ -125,14 +134,39 @@ class RequestBodyRefusedException private constructor(
     }
 }
 
-/** The body refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
-fun Throwable.bodyRefusal(): RequestBodyRefusedException? =
-    generateSequence(this) { it.cause }.take(8).filterIsInstance<RequestBodyRefusedException>().firstOrNull()
+/**
+ * A conversation too large to read or to add to, too much of one copied, or no room to read one now
+ * ([com.genflowly.config.ConversationLimits]).
+ */
+class ConversationRefusedException private constructor(
+    status: HttpStatusCode,
+    serverMessage: ServerMessage,
+    params: Map<String, String> = emptyMap(),
+    retryAfterSeconds: Long? = null,
+) : RefusedException(status, serverMessage, params, retryAfterSeconds) {
+    companion object {
+        fun tooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TOO_LARGE)
+        fun full() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FULL)
+        fun busy(retryAfterSeconds: Long) =
+            ConversationRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = retryAfterSeconds)
+        fun forkLimit(retryAfterSeconds: Long) = ConversationRefusedException(
+            HttpStatusCode.TooManyRequests, ConversationMessage.CONVERSATION_FORK_LIMIT,
+            params("minutes" to (retryAfterSeconds + 59) / 60), retryAfterSeconds,
+        )
+    }
+}
 
-/** Answers [refusal] with its status, its code and, for a full budget, Retry-After. */
-suspend fun ApplicationCall.respondBodyRefusal(refusal: RequestBodyRefusedException) {
+/** A list of the customer's own things that is too large to answer at once ([com.genflowly.config.ConversationReads.gather]). */
+class ListRefusedException(message: ServerMessage) : RefusedException(HttpStatusCode.PayloadTooLarge, message)
+
+/** The refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
+fun Throwable.refusal(): RefusedException? =
+    generateSequence(this) { it.cause }.take(8).filterIsInstance<RefusedException>().firstOrNull()
+
+/** Answers [refusal] with its status, its code and, when waiting helps, Retry-After. */
+suspend fun ApplicationCall.respondRefusal(refusal: RefusedException) {
     refusal.retryAfterSeconds?.let { response.headers.append(HttpHeaders.RetryAfter, it.toString()) }
-    respond(refusal.status, errorResponse(refusal.serverMessage))
+    respond(refusal.status, errorResponse(refusal.serverMessage, refusal.params))
 }
 
 /** Whether this failure is the caller's unreadable request (body or parameters) rather than the server's. */
@@ -210,8 +244,8 @@ suspend fun ApplicationCall.respondError(
  * 500 for an unexpected failure: INTERNAL_ERROR (or the failure's own code) and the request id,
  * which is also the X-Request-Id header. Never the failure's text: it can name tables and
  * classes, carry an SDK's or a vendor's words, or quote the request. That text goes to the log
- * instead, here, once ([logInternalError]); callers don't log it themselves. A body refused
- * while it was read ([bodyRefusal]) is answered as that refusal. A request the
+ * instead, here, once ([logInternalError]); callers don't log it themselves. A request refused
+ * for what it would cost ([refusal]) is answered as that refusal. A request the
  * server couldn't read ([isMalformedRequest]) is the caller's: 400 INVALID_REQUEST_FORMAT,
  * without the parser's text, and not logged as a failure. A failure after the response went
  * out (`requireAuthenticatedCustomerId` answers 403 and then throws) answers nothing more and
@@ -220,7 +254,7 @@ suspend fun ApplicationCall.respondError(
 suspend fun ApplicationCall.respondInternalError(e: Throwable) {
     when {
         response.isCommitted -> logInternalError(e, answered = true)
-        e.bodyRefusal() != null -> respondBodyRefusal(e.bodyRefusal()!!)
+        e.refusal() != null -> respondRefusal(e.refusal()!!)
         e.isMalformedRequest() -> respond(HttpStatusCode.BadRequest, errorResponse(GeneralMessage.INVALID_REQUEST_FORMAT))
         else -> {
             logInternalError(e)

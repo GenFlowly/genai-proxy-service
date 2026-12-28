@@ -65,11 +65,13 @@ class ContentReportRetentionTest {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns ShareRole.VIEW
         coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Diagnosis for J. Doe"
-        coEvery { conversations.getMessagesForConversation(conv) } returns listOf(
-            message(1, "user", "Earlier private question about medication", "m1"),
-            message(2, "assistant", longText, "m2"),
-            message(3, "user", "Latest message", "m3"),
+        coEvery { conversations.getExtent(conv) } returns ConversationRepository.ConversationExtent("m3", 3, 100)
+        val stored = mapOf(
+            "m1" to message(1, "user", "Earlier private question about medication", "m1"),
+            "m2" to message(2, "assistant", longText, "m2"),
+            "m3" to message(3, "user", "Latest message", "m3"),
         )
+        coEvery { conversations.getMessage(conv, any()) } answers { stored[secondArg<String>()] }
         coEvery { profiles.getCustomerProfileByCustomerId(any()) } returns mapOf("username" to AttributeValue.builder().s("someone").build())
     }
 

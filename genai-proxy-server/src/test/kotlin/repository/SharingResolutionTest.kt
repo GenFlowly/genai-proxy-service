@@ -1,5 +1,6 @@
 package com.genflowly.repository
 
+import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants
 import com.genflowly.models.ShareRole
 import com.genflowly.service.SharedUsersResolver
@@ -142,23 +143,19 @@ class SharingResolutionTest {
     }
 
     @Test
-    fun `shared entity ids include role pairs with VIEW default and optional prefix filter`() = runTest {
+    fun `items shared with someone carry their role, VIEW by default, and who shared them`() = runTest {
         stubQueries(
             shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,
             shareRows = listOf(
                 shareRow("cust-1", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-a", role = "EDIT"),
                 shareRow("cust-1", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-b", role = null),
-                shareRow("cust-1", DynamoDBConstants.INSTRUCTION_ID_KEY, "note-c", role = "VIEW")
             ),
             profiles = emptyMap()
         )
 
-        val all = shareRepository.getSharedEntityIdsForCustomer("cust-1")
-        assertEquals(listOf("inst-a" to ShareRole.EDIT, "inst-b" to ShareRole.VIEW, "note-c" to ShareRole.VIEW), all)
+        val shared = shareRepository.itemsSharedWith("cust-1", "inst-").toList()
 
-        val onlyInst = shareRepository.getSharedEntityIdsForCustomer("cust-1", prefix = "inst-")
-        assertTrue(onlyInst.all { it.first.startsWith("inst-") })
-        assertEquals(2, onlyInst.size)
+        assertEquals(listOf("inst-a" to ShareRole.EDIT, "inst-b" to ShareRole.VIEW), shared.map { it.id to it.role })
     }
 
     @Test

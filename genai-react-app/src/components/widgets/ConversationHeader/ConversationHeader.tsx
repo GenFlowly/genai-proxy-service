@@ -27,7 +27,7 @@ import { ModerationError } from '../../../services/moderationService'
 
 export default function ConversationHeader(): React.ReactElement | null {
     const { t } = useTranslation()
-    const { conversationId, conversationTitle, conversationRole, resetConversation } = useConversation()
+    const { conversationId, conversationTitle, conversationRole, openFailure, resetConversation } = useConversation()
     const { entitlements, getAccessTokenSilently } = useAuth()
     const { toggleRightSidebar, setLeftSidebarExpanded } = useLayout()
     const { isNarrow } = useResponsiveBreakpoints()
@@ -43,11 +43,12 @@ export default function ConversationHeader(): React.ReactElement | null {
     // Only offer sharing once a conversation is loaded — a new chat has
     // nothing to share yet
     const showShare = entitlements.canShare && !isNewChat && canShare
-    const displayTitle = isNewChat ? t('conversation.conversationHeader.newChat') : (conversationTitle ?? t('conversation.conversationHeader.untitledConversation'))
+    const untitled = t(openFailure ? 'conversation.openFailure.title' : 'conversation.conversationHeader.untitledConversation')
+    const displayTitle = isNewChat ? t('conversation.conversationHeader.newChat') : (conversationTitle ?? untitled)
     const moderation = useSharedItemModeration({
         entityType: 'CONVERSATION',
         entityId: conversationId,
-        enabled: !isNewChat && conversationRole !== 'OWNER',
+        enabled: !isNewChat && !openFailure && conversationRole !== 'OWNER',
         onGone: resetConversation,
     })
     const sharedByLabel = moderation.owner

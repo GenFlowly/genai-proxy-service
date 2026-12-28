@@ -1,0 +1,37 @@
+package com.genflowly.service
+
+import com.genflowly.models.Instruction
+import com.genflowly.repository.InstructionRepository
+import com.genflowly.repository.ItemHead
+import io.mockk.coEvery
+import io.mockk.every
+import kotlinx.coroutines.flow.asFlow
+
+/** [Instruction] as a list knows it before it reads its text. */
+fun Instruction.head(): ItemHead = ItemHead(id, version ?: 1, creator, createdAt, storedBytes = 4096)
+
+/** This mock answers every list read (heads, whole rows, finds) from [rows], all versions of all instructions. */
+fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
+    val repo = this
+    fun newest(of: (Instruction) -> Boolean) = rows().filter(of).groupBy { it.id }.values.map { all -> all.maxBy { it.version ?: 1 } }
+    coEvery { repo.heads(any()) } answers {
+        val byId = newest { true }.associateBy { it.id }
+        firstArg<Collection<String>>().mapNotNull { byId[it]?.head() }
+    }
+    coEvery { repo.headsBy(any(), any()) } answers {
+        newest { it.creator == firstArg<String>() }.map { it.head() }.also { secondArg<(Int) -> Unit>()(it.size) }
+    }
+    every { repo.rowsOf(any(), any()) } answers {
+        val byKey = rows().associateBy { it.id to (it.version ?: 1) }
+        firstArg<List<ItemHead>>().mapNotNull { byKey[it.id to it.version] }.asFlow()
+    }
+    every { repo.versionsBy(any()) } answers { rows().filter { it.creator == firstArg<String>() }.asFlow() }
+    coEvery { repo.findVersion(any(), any(), any()) } answers {
+        rows().filter { it.creator == firstArg<String>() && it.name == secondArg<String>() && it.instructions == thirdArg<String>() }
+            .maxByOrNull { it.version ?: 1 }?.head()
+    }
+    coEvery { repo.findBySyncClientId(any(), any()) } answers {
+        rows().firstOrNull { it.creator == firstArg<String>() && it.syncClientId == secondArg<String>() }?.id
+    }
+    coEvery { repo.syncClientIdOf(any()) } answers { rows().firstOrNull { it.id == firstArg<String>() && it.version == 1 }?.syncClientId }
+}

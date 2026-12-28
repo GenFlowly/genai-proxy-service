@@ -3,7 +3,6 @@ package com.genflowly.activity
 import com.genflowly.activity.sync.registerVectorSyncRoutes
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.EmbeddingVendor
-import com.genflowly.models.api.AIConfigPreferences
 import com.genflowly.providers.EngineReply
 import com.genflowly.providers.EngineVectorsClient
 import com.genflowly.service.AccountEmbeddingModel
@@ -48,8 +47,8 @@ class VectorSyncRoutesTest {
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val voyage = AccountEmbeddingModel(EmbeddingVendor.VOYAGE, "voyage-4-large")
 
-    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean? = true) {
-        coEvery { profiles.getAIConfigPreferences("CU-A") } returns AIConfigPreferences(indexChats = indexChats)
+    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean = true) {
+        coEvery { profiles.indexesChats("CU-A") } returns indexChats
         install(ContentNegotiation) { json() }
         install(Authentication) {
             bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
@@ -108,8 +107,8 @@ class VectorSyncRoutesTest {
 
     @Test
     fun `chats stay out of the vector DB unless the customer indexes them, the other kinds go (UA-793)`() {
-        for (preference in listOf(false, null)) testApplication {
-            setUp(indexChats = preference)
+        testApplication {
+            setUp(indexChats = false)
             coEvery { accountModel.resolve("CU-A") } returns voyage
             val body = slot<String>()
             coEvery { engine.upsert("CU-A", capture(body)) } returns EngineReply(200, """{"upserted":3}""")
@@ -138,15 +137,32 @@ class VectorSyncRoutesTest {
     }
 
     @Test
-    fun `a preference that can't be read is off, and a row of no known kind counts as a chat`() = testApplication {
-        setUp()
-        coEvery { profiles.getAIConfigPreferences("CU-A") } throws IllegalStateException("throttled")
+    fun `a row of no known kind counts as a chat`() = testApplication {
+        setUp(indexChats = false)
         coEvery { accountModel.resolve("CU-A") } returns voyage
 
         for (rows in listOf(row("conversation", "M1"), row("Conversation", "M1"), row("message", "M1"), row(null, "M1"), "7")) {
             assertEquals("""{"upserted":0}""", post("/api/v1/sync/vectors", pushOf(rows)).bodyAsText(), rows)
         }
         coVerify(exactly = 0) { engine.upsert(any(), any()) }
+    }
+
+    @Test
+    fun `a preference that can't be read is 503, so the Mac keeps the rows, and nothing leaves (UA-799)`() = testApplication {
+        setUp()
+        coEvery { profiles.indexesChats("CU-A") } throws IllegalStateException("throttled")
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        coEvery { engine.upsert("CU-A", any()) } returns EngineReply(200, """{"upserted":1}""")
+
+        for (rows in listOf(arrayOf(row("conversation", "M1")), arrayOf(row("memory", "MEM1"), row("conversation", "M1")))) {
+            val refused = post("/api/v1/sync/vectors", pushOf(*rows))
+            assertEquals(HttpStatusCode.ServiceUnavailable, refused.status)
+            assertEquals("DESKTOP_UNAVAILABLE", refused.code())
+            assertTrue("throttled" !in refused.bodyAsText())
+        }
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+
+        assertEquals(HttpStatusCode.OK, post("/api/v1/sync/vectors", pushOf(row("memory", "MEM1"))).status, "a push without chats needs no preference")
     }
 
     @Test

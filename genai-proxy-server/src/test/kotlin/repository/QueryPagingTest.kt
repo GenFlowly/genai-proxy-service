@@ -1,5 +1,7 @@
 package com.genflowly.repository
 
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.toList
 import com.genflowly.DynamoDBConstants
 import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.models.ShareRole
@@ -15,10 +17,12 @@ import software.amazon.awssdk.services.dynamodb.model.DeleteItemResponse
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Reads that promise every row (UA-794), or the first few that match
@@ -30,7 +34,7 @@ class QueryPagingTest {
 
     private val client = mockk<DynamoDbClient>()
     private val logger = mockk<KLogger>(relaxed = true)
-    private val queries = mutableListOf<QueryRequest>()
+    private val queries: MutableList<QueryRequest> = java.util.Collections.synchronizedList(mutableListOf())
     private val deletes = mutableListOf<DeleteItemRequest>()
 
     private val firstPageEnd = mapOf("page" to s("1"))
@@ -65,12 +69,29 @@ class QueryPagingTest {
     )
 
     @Test
-    fun `getMessagesForConversation reads every page`() = runTest {
+    fun `opening a conversation reads every page`() = runTest {
         twoPages(messageRow("m1", 0), messageRow("m2", 1))
 
-        val messages = ConversationRepository(client, logger, mockk()).getMessagesForConversation("conv-1")
+        val messages = ConversationRepository(client, logger, mockk()).messagesToOpen("conv-1").toList()
 
         assertEquals(listOf("m1" to 0, "m2" to 1), messages.map { it.messageId to it.sequence })
+    }
+
+    @Test
+    fun `every page of messages is bounded by its rows too, whichever read asks for it`() = runTest {
+        twoPages(messageRow("m1", 0), messageRow("m2", 1))
+        val conversations = ConversationRepository(client, logger, mockk())
+
+        conversations.messagesToOpen("conv-1").toList()
+        conversations.getMessageIndex("conv-1")
+        conversations.getMessageIndex("conv-1", sizedFor = "CU-1")
+        conversations.forEachText("conv-1", "CU-1") {}
+        conversations.getTurnResponses("conv-1", "m1", "CU-1")
+        conversations.getLearnedFactsNaming("conv-1", "MEM#1", "CU-1")
+        every { client.query(capture(queries)) } returns QueryResponse.builder().items(messageRow("m1", 0)).build()
+        conversations.getMessagesPage("conv-1", null, 1_000_000, 1_000_000, {}, consistent = false) { it }
+
+        assertEquals(List(13) { 1000 }, queries.map { it.limit() })
     }
 
     // ─── Instructions ─────────────────────────────────────────────────────────
@@ -80,10 +101,11 @@ class QueryPagingTest {
     private fun instructionRow(version: Int) = mapOf("instructionId" to s("INS-1"), "creator" to s("CU-1"), "version" to n(version))
 
     @Test
-    fun `getInstructionsByCreator reads every page`() = runTest {
+    fun `every version and the newest of a creator's instructions read every page`() = runTest {
         twoPages(instructionRow(1), instructionRow(2))
 
-        assertEquals(listOf(1, 2), instructions.getInstructionsByCreator("CU-1").map { it.version })
+        assertEquals(listOf(1, 2), instructions.versionsBy("CU-1").map { it.version }.toList())
+        assertEquals(listOf("INS-1" to 2), instructions.headsBy("CU-1").map { it.id to it.version })
     }
 
     @Test
@@ -137,12 +159,12 @@ class QueryPagingTest {
         mapOf("sharedWithCustomerId" to s(with), "conversationId" to s(id), "role" to s("VIEW"))
 
     @Test
-    fun `getSharedEntityIdsForCustomer reads every page`() = runTest {
+    fun `itemsSharedWith reads every page`() = runTest {
         twoPages(entityShare("INS-1", "CU-1"), entityShare("INS-2", "CU-1"))
 
         assertEquals(
             listOf("INS-1" to ShareRole.VIEW, "INS-2" to ShareRole.VIEW),
-            shares.getSharedEntityIdsForCustomer("CU-1")
+            shares.itemsSharedWith("CU-1", "INS-").map { it.id to it.role }.toList()
         )
     }
 
@@ -201,9 +223,9 @@ class QueryPagingTest {
     private val graphs = GraphRepository(client, logger)
 
     private val graphReads: Map<String, suspend () -> List<Map<String, AttributeValue>>> = mapOf(
-        "listCustomerGraphNodes" to { graphs.listCustomerGraphNodes("CU-1") },
+        "nodePages" to { graphs.nodePages("CU-1").toList().flatten() },
         "getCustomerGraphNodeVersions" to { graphs.getCustomerGraphNodeVersions("NOD-1") },
-        "listCustomerGraphs" to { graphs.listCustomerGraphs("CU-1") },
+        "graphPages" to { graphs.graphPages("CU-1").toList().flatten() },
         "getCustomerGraphVersions" to { graphs.getCustomerGraphVersions("GRP-1") },
     )
 
@@ -216,10 +238,13 @@ class QueryPagingTest {
     }
 
     @Test
-    fun `the agent and step lists stay empty, never partial, when a page can't be read`() = runTest {
+    fun `the agent and step lists fail, and their versions stay empty, when a page can't be read`() = runTest {
         serve(mapOf("version" to n(2))) { throw throttled }
 
-        assertEquals(graphReads.mapValues { emptyList() }, graphReads.mapValues { (_, read) -> read() })
+        for ((name, read) in graphReads) {
+            if (name.endsWith("Pages")) assertFailsWith<ProvisionedThroughputExceededException>(name) { read() }
+            else assertEquals(emptyList(), read(), name)
+        }
     }
 
     // ─── Credentials, keys and tools ──────────────────────────────────────────
@@ -394,5 +419,25 @@ class QueryPagingTest {
 
         assertEquals(emptyList(), search())
         assertEquals(10, usernamePages())
+    }
+
+    @Test
+    fun `searchByUsername reads a page's profiles at once`() = runTest {
+        val reading = AtomicInteger()
+        val most = AtomicInteger()
+        every { client.query(any<QueryRequest>()) } answers {
+            val request = firstArg<QueryRequest>()
+            if (request.tableName() == DynamoDBConstants.USERNAME_LOOKUP_TABLE) {
+                QueryResponse.builder().items((0 until 10).map { mapOf("username" to s("ada-$it"), "customerId" to s("CU-$it")) }).build()
+            } else {
+                most.accumulateAndGet(reading.incrementAndGet(), ::maxOf)
+                Thread.sleep(50)
+                reading.decrementAndGet()
+                QueryResponse.builder().items(listOf(mapOf("customerId" to request.expressionAttributeValues().getValue(":cid"), "username" to s("ada")))).build()
+            }
+        }
+
+        assertEquals(emptyList(), search())
+        assertTrue(most.get() > 1, "${most.get()} at once")
     }
 }

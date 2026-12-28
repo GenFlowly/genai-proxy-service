@@ -9,6 +9,9 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.StoredMemoryPreferences
 import io.mockk.coEvery
+import io.mockk.every
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.emptyFlow
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -71,7 +74,7 @@ class MemorySettingsTest {
 
     @Test
     fun `deleting all memories removes each one, its vectors and its versions`() = runTest {
-        coEvery { memoryRepo.getMemories("CU1") } returns listOf(memory("MEM#1"), memory("MEM#2"))
+        every { memoryRepo.memories("CU1") } answers { listOf(memory("MEM#1"), memory("MEM#2")).asFlow() }
         coEvery { memoryRepo.deleteMemory("CU1", any()) } returns true
         coEvery { memoryRepo.deleteVersions(any()) } returns 3
         coEvery { retrieval.deleteMemoryVectors("CU1", any()) } returns true
@@ -89,7 +92,7 @@ class MemorySettingsTest {
 
     @Test
     fun `deleting all memories with none stored touches no vectors`() = runTest {
-        coEvery { memoryRepo.getMemories("CU1") } returns emptyList()
+        every { memoryRepo.memories("CU1") } returns emptyFlow()
 
         assertEquals(0, service.deleteAllMemories("CU1"))
 

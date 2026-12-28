@@ -1,7 +1,11 @@
 package com.genflowly.repository
 
 import java.time.Instant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import com.genflowly.models.AIConfig
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -129,6 +133,19 @@ internal fun DynamoDbClient.queryAll(request: QueryRequest): List<Map<String, At
         val response = query(page)
         rows.addAll(response.items())
         page = request.toBuilder().exclusiveStartKey(response.nextKey() ?: return rows).build()
+    }
+}
+
+/**
+ * Every page [request] matches, each read once the one before it is dealt with: a reader that keeps
+ * part of a row, or weighs what it keeps, holds one page (1 MB) of whole rows and no more. Fails like
+ * [queryAll], and moves to Dispatchers.IO by itself.
+ */
+internal fun DynamoDbClient.queryPages(request: QueryRequest): Flow<QueryResponse> = flow {
+    var page = request
+    while (true) {
+        val next = withContext(Dispatchers.IO) { query(page) }.let { emit(it); it.nextKey() } ?: return@flow
+        page = request.toBuilder().exclusiveStartKey(next).build()
     }
 }
 

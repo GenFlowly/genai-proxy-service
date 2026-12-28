@@ -87,7 +87,8 @@ class CustomerCredentialsService(
 
     /**
      * An embedding key appeared or changed (UA-637): the account's vectors follow its model, re-embedded by
-     * the engine in the background on that key. Fire-and-forget; a failure only logs, the next change tries again.
+     * the engine in the background on that key, chats only while the account indexes them (the engine reads the
+     * preference itself). Fire-and-forget; a failure only logs, the next change tries again.
      */
     private fun reembedAsync(customerId: String) {
         val resolver = accountEmbeddingModel ?: return

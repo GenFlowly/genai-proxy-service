@@ -9,11 +9,15 @@ import com.genflowly.DynamoDBConstants.INSTRUCTION_ID_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_NAME_KEY
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_VERSION_KEY
+import com.genflowly.config.ItemLimits
 import com.genflowly.models.GeneratedPersona
 import com.genflowly.models.InstructionBlocksJson
 import com.genflowly.models.TextBlock
-import java.util.concurrent.ConcurrentHashMap
+import com.genflowly.utils.HeapWeight
+import com.genflowly.utils.TextCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -38,35 +42,51 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
  */
 class InstructionRepository(
     private val dynamoDbClient: DynamoDbClient,
-    private val logger: KLogger
+    private val logger: KLogger,
+    cacheBytes: Long = ItemLimits.DEFAULT_TEXT_CACHE_BYTES,
 ) {
     // Instruction content cache. A given (id, version) is IMMUTABLE — editing an
     // instruction creates a new version — so cached content never goes stale and
-    // needs no invalidation. Positive-only (misses are not cached). Soft-capped.
-    private val instructionCache = ConcurrentHashMap<String, com.genflowly.models.Instruction>()
-    private val INSTRUCTION_CACHE_MAX = 10_000
+    // needs no invalidation. Positive-only (misses are not cached).
+    private val instructionCache = TextCache<com.genflowly.models.Instruction>(cacheBytes, HeapWeight::held)
+    private val versions = VersionedRows(
+        dynamoDbClient, INSTRUCTION_TABLE, INSTRUCTION_ID_KEY, INSTRUCTION_VERSION_KEY, INSTRUCTION_CREATOR_KEY, INSTRUCTION_CREATOR_GSI_KEY,
+    )
 
-    suspend fun getLatestInstructionVersion(id: String, consistent: Boolean = false): Int? =
-        withContext(Dispatchers.IO) {
-            // Guard: DynamoDB rejects an empty string as a key value. A blank id
-            // means "no instruction selected" — treat as not-found, don't query.
-            if (id.isBlank()) return@withContext null
-            // Since version is Sort Key, we can Query by PK (id) with Limit 1 and ScanIndexForward false to get highest version
-            val request = QueryRequest.builder()
-                .tableName(INSTRUCTION_TABLE)
-                .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
-                .expressionAttributeValues(
-                    mapOf(":id" to AttributeValue.builder().s(id).build())
-                )
-                .scanIndexForward(false) // Reverse order (descending version)
-                .limit(1)
-                .consistentRead(consistent)
-                .build()
+    /** Null for a blank id too: it means "no instruction selected". */
+    suspend fun getLatestInstructionVersion(id: String, consistent: Boolean = false): Int? = versions.head(id, consistent)?.version
 
-            val response = dynamoDbClient.query(request)
-            val item = response.items().firstOrNull() ?: return@withContext null
-            item[INSTRUCTION_VERSION_KEY]?.n()?.toInt()
-        }
+    /** The newest version of each of [ids] that exists, without its text, in their order. */
+    suspend fun heads(ids: Collection<String>): List<ItemHead> = versions.heads(ids)
+
+    /** The newest version of every instruction [creatorId] owns, without its text; [found] as [VersionedRows.headsBy] calls it. */
+    suspend fun headsBy(creatorId: String, found: (Int) -> Unit = {}): List<ItemHead> = versions.headsBy(creatorId, found)
+
+    /**
+     * The whole version of each of [heads], in their order, about 1 MB of them read at a time. [fresh]
+     * reads them all from the table: a cached copy may lack a persona stored since.
+     */
+    fun rowsOf(heads: List<ItemHead>, fresh: Boolean = false): Flow<com.genflowly.models.Instruction> =
+        versions.rowsOf(heads, { if (fresh) null else instructionCache["${it.id}#${it.version}"] }, ::itemToInstruction)
+            .onEach { if (!fresh) instructionCache["${it.id}#${it.version ?: 1}"] = it }
+
+    /** Every version of every instruction [creatorId] owns, whole, about 1 MB of them read at a time. */
+    fun versionsBy(creatorId: String): Flow<com.genflowly.models.Instruction> = versions.versionsBy(creatorId, ::itemToInstruction)
+
+    /** The newest version named [name] whose text is [text], of any instruction [creatorId] owns. */
+    suspend fun findVersion(creatorId: String, name: String, text: String): ItemHead? =
+        versions.findBy(creatorId, mapOf(INSTRUCTION_NAME_KEY to name, INSTRUCTION_CONTENT_KEY to text))
+
+    /** The instruction [creatorId] made from the Mac's [clientId]. */
+    suspend fun findBySyncClientId(creatorId: String, clientId: String): String? =
+        versions.findBy(creatorId, mapOf(DynamoDBConstants.ITEM_SYNC_CLIENT_ID_KEY to clientId))?.id
+
+    /** The Mac's own id of [instructionId], kept on its first version. */
+    suspend fun syncClientIdOf(instructionId: String): String? = versions.syncClientIdOf(instructionId)
+
+    /** What [version] of [instructionId], or its newest, is called; its text isn't read. */
+    suspend fun nameOf(instructionId: String, version: Int?): String? =
+        version?.let { instructionCache["$instructionId#$it"]?.name } ?: versions.attributeOf(instructionId, version, INSTRUCTION_NAME_KEY)
 
     suspend fun getInstruction(instructionId: String, version: Int, consistent: Boolean = false): com.genflowly.models.Instruction? =
         withContext(Dispatchers.IO) {
@@ -95,12 +115,7 @@ class InstructionRepository(
 
             if (item.isEmpty()) return@withContext null
 
-            itemToInstruction(item)?.also { instruction ->
-                // Cache the immutable content (positive-only). Clear on soft-cap
-                // to keep memory bounded — the working set is tiny in practice.
-                if (instructionCache.size >= INSTRUCTION_CACHE_MAX) instructionCache.clear()
-                instructionCache[cacheKey] = instruction
-            }
+            itemToInstruction(item)?.also { instructionCache[cacheKey] = it }
         }
 
     /** Every version of [id], oldest first, read consistently. */
@@ -203,21 +218,6 @@ class InstructionRepository(
         }
     }
 
-    /** Every version of every instruction [creatorId] owns: a Query on [INSTRUCTION_CREATOR_GSI_KEY] (PK creator). */
-    suspend fun getInstructionsByCreator(creatorId: String): List<com.genflowly.models.Instruction> =
-        withContext(Dispatchers.IO) {
-            val request = QueryRequest.builder()
-                .tableName(INSTRUCTION_TABLE)
-                .indexName(INSTRUCTION_CREATOR_GSI_KEY)
-                .keyConditionExpression("$INSTRUCTION_CREATOR_KEY = :creator")
-                .expressionAttributeValues(
-                    mapOf(":creator" to AttributeValue.builder().s(creatorId).build())
-                )
-                .build()
-
-            dynamoDbClient.queryAll(request).mapNotNull { itemToInstruction(it) }
-        }
-
     /**
      * The customer's most-recently-used instruction ids ordered by lastUsedAt
      * descending, at most [limit] entries. Backs the "recently used" picker.
@@ -249,6 +249,8 @@ class InstructionRepository(
                 .expressionAttributeValues(
                     mapOf(":id" to AttributeValue.builder().s(instructionId).build())
                 )
+                .projectionExpression("#v")
+                .expressionAttributeNames(mapOf("#v" to INSTRUCTION_VERSION_KEY))
                 .build()
 
             val items = dynamoDbClient.queryAll(request)
@@ -264,6 +266,7 @@ class InstructionRepository(
                     .build()
                 dynamoDbClient.deleteItem(deleteReq)
             }
+            instructionCache.removeAll("$instructionId#")
             logger.info("Deleted ${items.size} versions of instruction $instructionId")
         } catch (e: Exception) {
             logger.error("Failed to delete instruction $instructionId", e)

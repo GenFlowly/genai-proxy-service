@@ -7,6 +7,7 @@ import com.genflowly.models.ContextSettings
 import com.genflowly.models.Message
 import com.genflowly.models.RequestType
 import com.genflowly.models.ResolvedAgent
+import com.genflowly.models.retrieval.forThread
 import com.genflowly.repository.ContextSnapshot
 import com.genflowly.repository.ContextSnapshotRepository
 import com.genflowly.repository.ConversationRepository
@@ -57,7 +58,7 @@ class ContextSnapshotServiceTest {
 
     init {
         coEvery { profiles.getContextSettings(cust) } answers { settings }
-        coEvery { conversations.getMessage(conv, any()) } answers { messages[secondArg()] }
+        coEvery { conversations.getThreadMessage(conv, any()) } answers { messages[secondArg()]?.forThread() }
         coEvery { conversations.markContextSnapshot(conv, any()) } returns true
         coEvery { snapshots.get(conv, any()) } answers { stored[secondArg()] }
         coEvery { snapshots.put(capture(written)) } answers { stored[written.captured.replyId] = written.captured }
@@ -156,7 +157,7 @@ class ContextSnapshotServiceTest {
         assertEquals(3, snapshot.rebuiltAtTurn)
         assertEquals(4, snapshot.foldsFromTurn)
         assertEquals((1..6).toSet(), snapshot.turns.keys)
-        coVerify(exactly = 0) { conversations.getMessage(conv, "u3") }
+        coVerify(exactly = 0) { conversations.getThreadMessage(conv, "u3") }
     }
 
     @Test
@@ -269,6 +270,23 @@ class ContextSnapshotServiceTest {
 
         service.onTurnStarted(cust, conv, "a7", window, ContextSettings(turnsPerSnapshot = 3))
         coVerify(timeout = 2_000) { snapshots.claimPending(cust, conv, "a7", any()) }
+    }
+
+    @Test
+    fun `only two folds run beside the turns that started them, the rest stay queued for the reconciler (UA-799)`() = runTest {
+        branch(3)
+        coEvery { snapshots.claimPending(cust, conv, any(), any()) } returns true
+        val folding = java.util.concurrent.atomic.AtomicInteger()
+        coEvery { profiles.getContextSettings(cust) } coAnswers { folding.incrementAndGet(); kotlinx.coroutines.awaitCancellation() }
+        val replies = listOf("a1", "a2", "a3")
+        val window = ContextWindow(messages = emptyList(), turnsSinceSnapshot = 4, read = replies.associateWith { messages.getValue(it) })
+
+        replies.forEach { service.onTurnStarted(cust, conv, it, window, ContextSettings(turnsPerSnapshot = 3)) }
+
+        replies.forEach { coVerify(timeout = 2_000) { snapshots.claimPending(cust, conv, it, any()) } }
+        Thread.sleep(300)
+        assertEquals(2, folding.get())
+        coVerify(exactly = 0) { snapshots.deletePending(any(), any()) }
     }
 
     @Test

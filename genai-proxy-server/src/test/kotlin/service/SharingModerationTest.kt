@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.repository.SharedItem
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emptyFlow
 import com.genflowly.models.Conversation
 import com.genflowly.models.CustomerProfile
 import com.genflowly.models.Instruction
@@ -42,13 +45,12 @@ class SharingModerationTest {
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), blockService, filter
     )
 
-    private fun message(text: String) = mockk<Message> { every { this@mockk.text } returns text }
 
     private fun stubConversation(title: String = "Plan", texts: List<String> = listOf("all fine")) {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns title
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns texts.map(::message)
+        coEvery { conversationRepo.forEachText(conv, owner, any()) } answers { texts.forEach(thirdArg<(String) -> Unit>()) }
         coEvery { shareRepo.getConversationShare(conv, any()) } returns null
         coEvery { shareRepo.getConversationShareRow(conv, any()) } returns null
     }
@@ -167,9 +169,9 @@ class SharingModerationTest {
     fun `a public instruction from someone with a block is hidden from a signed-in viewer only`() = runTest {
         val viewer = "CU-VIEWER"
         stubInstruction()
-        coEvery { instructionRepo.getInstructionsByCreator(any()) } returns emptyList()
-        coEvery { shareRepo.getSharedEntityIdsForCustomer(viewer, "INS-") } returns emptyList()
-        coEvery { shareRepo.getSharedEntityIdsForCustomer("PUBLIC", "INS-") } returns listOf(ins to ShareRole.VIEW)
+        instructionRepo.answersFrom { listOf(Instruction(id = ins, creator = owner, name = "Helper", instructions = "be helpful", version = 1)) }
+        every { shareRepo.itemsSharedWith(viewer, "INS-") } returns emptyFlow()
+        every { shareRepo.itemsSharedWith("PUBLIC", "INS-") } returns flowOf(SharedItem(ins, ShareRole.VIEW, null, ""))
         coEvery { blockService.relatedCustomerIds(viewer) } returns setOf(owner)
 
         assertTrue(instructionService.getCustomerInstructions(viewer).instructions.isEmpty())

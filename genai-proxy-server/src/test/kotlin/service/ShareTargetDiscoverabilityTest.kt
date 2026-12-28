@@ -57,7 +57,7 @@ class ShareTargetDiscoverabilityTest {
     fun setUp() {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns emptyList()
+        conversationRepo.opens(conv, emptyList())
         coEvery { shareRepo.getConversationShareRow(conv, any()) } answers { shares[secondArg()] }
         coEvery { shareRepo.getConversationShare(conv, any()) } answers { shares[secondArg()]?.role }
         coEvery { shareRepo.getShareRowsForConversation(conv) } answers { shares.values.toList() }

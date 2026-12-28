@@ -81,7 +81,7 @@ class BuildSyncItemsTest {
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
         coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
-        coEvery { repo.getInstructionsByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
+        repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
         coEvery { repo.deleteInstruction(any()) } answers { rows.keys.removeAll { it.first == firstArg<String>() } }
@@ -109,9 +109,7 @@ class BuildSyncItemsTest {
         store.repo, parts = partService, followers = followers.repo, healer = RenderHealer { cascade.heal(it) }, syncChanges = feed,
     )
     private val versioning = VersioningService(store.repo, null, listOf(InstructionVersionAdapter(instructions), PartVersionAdapter(partService, cascade = { cascade })))
-    private val f = AgentSpecFixture().also { f ->
-        coEvery { f.graphRepo.listCustomerGraphRows(any()) } answers { f.graphs.values.filter { it["customerId"]?.s() == firstArg<String>() } }
-    }
+    private val f = AgentSpecFixture()
     private val sync = BuildSyncService(
         conversations, projects, mockk(relaxed = true), mockk(relaxed = true), f.graphRepo, f.graphService, f.specService, sequence, audit,
         parts = partService, instructions = instructions, versioning = versioning, syncChanges = feed,
@@ -326,7 +324,7 @@ class BuildSyncItemsTest {
         )
         val instructionId = first.instructionIds.getValue(macInstruction)
 
-        val stored = runBlocking { conversations.getMessagesForConversation(macConversation) }.single()
+        val stored = runBlocking { conversations.storedMessages(macConversation) }.single()
         assertEquals(instructionId to "1", stored.instructionId to stored.instructionVersion)
         coVerify { instructionRepo.markInstructionUsageSeenIfNew(cid, macConversation, instructionId) }
         assertEquals(instructionId, runBlocking { audit.getLocalJob(cid, "job_sync_1") }!!.fields["instructionId"]?.s())
@@ -342,8 +340,8 @@ class BuildSyncItemsTest {
         assertEquals(emptyList(), deleted.rejected)
         assertNull(parts.latestOf(partId))
         assertTrue(rows.isEmpty())
-        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isNotEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isNotEmpty())
         EntityVersionRepository(ddb, logger).deleteAllOf(cid)
-        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).isEmpty())
+        assertTrue(feed.changes(cid, 0, Long.MAX_VALUE).rows.isEmpty())
     }
 }

@@ -81,7 +81,7 @@ class ConversationMemoryRedactionTest {
     private fun stubConversation(messages: List<Message>) {
         coEvery { conversationRepo.getConversationById(conv) } returns
             Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns messages
+        conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(any()) } returns null
@@ -91,7 +91,7 @@ class ConversationMemoryRedactionTest {
         service.getConversationHistory(conv, viewer).promptAndResponseList[0].responses!![0]
 
     private fun events(resp: com.genflowly.models.GenerateTextResponse): List<JsonObject> =
-        resp.activity!!.jsonArray.map { it.jsonObject }
+        resp.activity.asRead()!!.jsonArray.map { it.jsonObject }
 
     private fun JsonObject.str(key: String) = this[key]?.jsonPrimitive?.content
 

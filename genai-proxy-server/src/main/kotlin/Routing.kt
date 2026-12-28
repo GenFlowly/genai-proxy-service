@@ -397,6 +397,7 @@ fun Application.configureRouting(
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
+    conversationReads: com.genflowly.config.ConversationReads = com.genflowly.config.ConversationReads(),
 ) {
     routing {
         markDeveloperKeyCalls()
@@ -437,7 +438,7 @@ fun Application.configureRouting(
         registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
-        buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases) }
+        buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
         if (vectorSync != null && accountEmbeddingModel != null) {
@@ -449,10 +450,10 @@ fun Application.configureRouting(
         registerStoreApiKeyRoutes(customerCredentialsService, customerProfileService)
         registerEmbeddingKeyRoutes(customerCredentialsService, customerProfileService)
         registerStoreVectorDBConfigRoutes(customerCredentialsService, customerProfileService)
-        registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain))
+        registerOnboardCustomerRoutes(customerProfileService, appConfig, com.genflowly.providers.Auth0UserInfoClient.forDomain(appConfig.auth0Domain), conversationReads)
         registerGetTextGenerationModelsRoutes(aiModelsService, customerProfileService, vendorAllowlistService)
         registerSaveAIConfigPreferencesRoutes(customerProfileService, customerCredentialsService)
-        registerGetConversationRoutes(customerProfileService, conversationService)
+        registerGetConversationRoutes(customerProfileService, conversationService, conversationReads)
         registerGetConversationMetaRoutes(customerProfileService, conversationService)
         registerGetActivityDetailRoutes(customerProfileService, conversationService, activityDetails)
         registerCreateInstructionRoutes(instructionService, customerProfileService, versioningService)
@@ -460,13 +461,13 @@ fun Application.configureRouting(
         registerCreateConversationShareRoutes(customerProfileService, conversationManagementService)
         registerGetConversationSharedUsersRoutes(customerProfileService, conversationManagementService)
         registerDeleteInstructionRoutes(instructionService, customerProfileService)
-        registerGetCustomerInstructionListRoutes(instructionService, customerProfileService)
-        registerSearchInstructionsRoutes(instructionService, customerProfileService)
-        registerGetRecentInstructionsRoutes(instructionService, customerProfileService)
+        registerGetCustomerInstructionListRoutes(instructionService, customerProfileService, conversationReads)
+        registerSearchInstructionsRoutes(instructionService, customerProfileService, conversationReads)
+        registerGetRecentInstructionsRoutes(instructionService, customerProfileService, conversationReads)
         registerGetInstructionVersionRoutes(instructionService, customerProfileService)
         registerGetInstructionSharedUsersRoutes(instructionService, customerProfileService)
         registerGetInstructionUsageRoutes(instructionUsageService, customerProfileService)
-        partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService) }
+        partService?.let { registerPartRoutes(it, versioningService, instructionService, customerProfileService, conversationReads) }
         registerCreateConversationTitleRoutes(
             conversationManagementService, customerProfileService,
             logContent = appConfig.logContent
@@ -482,11 +483,11 @@ fun Application.configureRouting(
         registerAssignConversationProjectRoutes(customerProfileService, conversationManagementService)
         registerProjectRoutes(projectService, customerProfileService, conversationManagementService)
         registerSearchRoutes(customerProfileService, unifiedSearchService)
-        registerGetCustomerAgentsRoutes(graphService, customerProfileService)
+        registerGetCustomerAgentsRoutes(graphService, customerProfileService, conversationReads)
         registerCreateAgentRoutes(graphService, customerProfileService)
         registerCreateGraphAgentRoutes(graphService, customerProfileService)
         registerGetAgentRoutes(graphService, customerProfileService)
-        registerAgentSpecRoutes(agentSpecService, customerProfileService)
+        registerAgentSpecRoutes(agentSpecService, customerProfileService, conversationReads)
         registerProviderStatsRoutes(providerStatsService, customerProfileService)
         registerUpdateAgentRoutes(graphService, customerProfileService, adminGuard)
         registerVersioningRoutes(versioningService, customerProfileService)
@@ -505,7 +506,7 @@ fun Application.configureRouting(
         registerGetProfileRoutes(customerProfileService)
         registerAttachmentRoutes(attachmentService, customerProfileService)
         registerNotesRoutes(notesService, customerProfileService)
-        registerMemoryRoutes(memoryService, customerProfileService, conversationService)
+        registerMemoryRoutes(memoryService, customerProfileService, conversationService, conversationReads)
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
         registerIndexingRoutes(conversationIndexingService, customerProfileService)
         registerDeveloperApiKeysRoutes(developerApiKeyService, customerProfileService)

@@ -3,6 +3,8 @@ package com.genflowly.messages
 /** Agents (graphs and their nodes), the graph editor's node presets and default-action mappings. */
 enum class AgentMessage(override val english: String) : ServerMessage {
     AGENT_SYSTEM_READ_ONLY("Agent '{graphId}' is a shared System agent and is read-only — fork it to edit."),
+    AGENTS_TOO_LARGE("You have too many agents to list together. Delete ones you no longer use."),
+    AGENT_EXPORT_TOO_LARGE("The instructions this agent uses are too large to export together."),
     AGENT_NAME_BLANK("name must not be blank"),
     AGENT_THINKING_LEVEL_INVALID("thinkingLevel must be one of none|low|medium|high"),
     AGENT_INSTRUCTION_NOT_FOUND("instruction {instructionId} not found"),

@@ -8,12 +8,15 @@ import com.genflowly.DynamoDBConstants.PART_TEXT_KEY
 import com.genflowly.DynamoDBConstants.PART_VERSION_KEY
 import com.genflowly.models.Part
 import com.genflowly.models.ShareRole
+import com.genflowly.repository.ItemHead
 import com.genflowly.repository.PartRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.ShareRow
+import com.genflowly.repository.SharedItem
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.asFlow
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /** Parts rows and the share table for tests: [repo] and [shareRepo] answer from [rows] and [shares]. */
@@ -24,6 +27,9 @@ class FakePartStore {
     /** Shares by entity id: who it's shared with, and how. */
     val shares = mutableMapOf<String, MutableMap<String, ShareRole>>()
 
+    /** When each entity was shared, where a test says. */
+    val sharedAt = mutableMapOf<String, String>()
+
     /** Who added each share, by entity id and whom it's shared with; none for a [share] seeded without one. */
     val sharedBy = mutableMapOf<String, MutableMap<String, String>>()
 
@@ -32,12 +38,19 @@ class FakePartStore {
     val repo: PartRepository = mockk<PartRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestVersion(any(), any()) } answers { latestOf(firstArg())?.version }
         coEvery { repo.getLatest(any(), any()) } answers { latestOf(firstArg()) }
-        coEvery { repo.getLatestMany(any(), any()) } answers {
-            firstArg<Collection<String>>().mapNotNull { id -> latestOf(id)?.let { id to it } }.toMap()
+        coEvery { repo.getLatestHead(any()) } answers { latestOf(firstArg())?.let(::headOf) }
+        coEvery { repo.heads(any()) } answers { firstArg<Collection<String>>().distinct().mapNotNull { latestOf(it)?.let(::headOf) } }
+        coEvery { repo.headsBy(any(), any()) } answers {
+            rows.values.filter { it.creator == firstArg<String>() }.map { it.id }.distinct().mapNotNull { latestOf(it)?.let(::headOf) }
+                .also { secondArg<(Int) -> Unit>()(it.size) }
         }
+        every { repo.rowsOf(any()) } answers { firstArg<List<ItemHead>>().mapNotNull { rows[it.id to it.version] }.asFlow() }
+        coEvery { repo.findBySyncClientId(any(), any()) } answers {
+            rows.values.firstOrNull { it.creator == firstArg<String>() && it.syncClientId == secondArg<String>() }?.id
+        }
+        coEvery { repo.syncClientIdOf(any()) } answers { rows[firstArg<String>() to 1]?.syncClientId }
         coEvery { repo.get(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
         coEvery { repo.listVersions(any()) } answers { rows.filterKeys { it.first == firstArg<String>() }.values.toList() }
-        coEvery { repo.listByCreator(any()) } answers { rows.values.filter { it.creator == firstArg<String>() } }
         every { repo.versionPut(any()) } answers { builder.versionPut(firstArg()) }
         coEvery { repo.delete(any()) } answers {
             val gone = rows.keys.filter { it.first == firstArg<String>() }
@@ -52,10 +65,10 @@ class FakePartStore {
             val id = firstArg<String>()
             shares[id].orEmpty().map { ShareRow(it.key, it.value, sharedBy[id]?.get(it.key)) }
         }
-        coEvery { repo.getSharedEntityIdsForCustomer(any(), anyNullable()) } answers {
-            val prefix = secondArg<String?>()
-            shares.filter { prefix == null || it.key.startsWith(prefix) }
-                .mapNotNull { (id, with) -> with[firstArg()]?.let { id to it } }
+        every { repo.itemsSharedWith(any(), any()) } answers {
+            val prefix = secondArg<String>()
+            shares.filter { it.key.startsWith(prefix) }.toSortedMap()
+                .mapNotNull { (id, with) -> with[firstArg()]?.let { SharedItem(id, it, sharedBy[id]?.get(firstArg()), sharedAt[id].orEmpty()) } }.asFlow()
         }
         coEvery { repo.shareEntityWithCustomer(any(), any(), any(), any()) } answers {
             shares.getOrPut(firstArg()) { mutableMapOf() }[secondArg()] = arg(3)
@@ -67,6 +80,8 @@ class FakePartStore {
             Unit
         }
     }
+
+    private fun headOf(part: Part) = ItemHead(part.id, part.version, part.creator, part.createdAt, part.updatedAt, part.name, storedBytes = 4096)
 
     fun latestOf(id: String): Part? = rows.filterKeys { it.first == id }.values.maxByOrNull { it.version }
 

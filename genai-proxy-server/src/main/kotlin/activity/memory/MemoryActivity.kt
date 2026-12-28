@@ -2,9 +2,13 @@ package com.genflowly.activity.memory
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.Routes
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondLeased
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.MemoryMessage
+import com.genflowly.messages.refusal
+import com.genflowly.messages.respondRefusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.CopyMemoryRequest
@@ -66,7 +70,8 @@ private const val WEB_APP_ONLY = "Web-app only: requires an Auth0 JWT; not acces
 fun Route.registerMemoryRoutes(
     memoryService: MemoryService,
     customerProfileService: CustomerProfileService,
-    conversationService: ConversationService
+    conversationService: ConversationService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0") {
         get(Routes.GET_LEARNED_FACTS, {
@@ -134,6 +139,14 @@ fun Route.registerMemoryRoutes(
                     description = "The customer's memories"
                     body<GetMemoriesResponse>()
                 }
+                code(HttpStatusCode.PayloadTooLarge) {
+                    description = "MEMORIES_TOO_LARGE: the caller's memories are too many to answer at once"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.ServiceUnavailable) {
+                    description = "SERVER_BUSY: too much is being read; try again after Retry-After seconds"
+                    body<ErrorResponse>()
+                }
                 code(HttpStatusCode.InternalServerError) {
                     description = "Unexpected server error"
                     body<ErrorResponse>()
@@ -142,7 +155,7 @@ fun Route.registerMemoryRoutes(
         }) {
             call.handleMemoryErrors(MemoryMessage.MEMORY_LIST_FAILED) {
                 val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
-                call.respond(HttpStatusCode.OK, memoryService.getMemories(customerId))
+                call.respondLeased(reads, customerId, GetMemoriesResponse.serializer()) { memoryService.getMemories(customerId) }
             }
         }
 
@@ -418,6 +431,7 @@ private suspend fun ApplicationCall.handleMemoryErrors(failure: MemoryMessage, b
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        e.refusal()?.let { return respondRefusal(it) }
         logger.error(failure.english, e.redactedForLog())
         respondMessage(HttpStatusCode.InternalServerError, failure)
     }

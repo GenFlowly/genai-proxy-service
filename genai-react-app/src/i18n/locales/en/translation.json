@@ -416,6 +416,10 @@
         }
     },
     "conversation": {
+        "openFailure": {
+            "title": "Couldn't open this chat",
+            "retry": "Try again"
+        },
         "instructionPicker": {
             "error": "Failed to load instructions. Please try again.",
             "loading": "Loading…",
@@ -3510,6 +3514,9 @@
         "CONVERSATION_ARCHIVED_SHARE": "Cannot share an archived conversation",
         "SPACE_INVALID": "Unknown space {{space}}. Use chat or build.",
         "AGENT_NOT_IN_CONVERSATION_SPACE": "This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat.",
+        "CONVERSATION_TOO_LARGE": "This chat is too long to open here. If it's yours, it still opens in Unbiase Code on your Mac. To keep going, start a new chat.",
+        "CONVERSATION_FULL": "This chat has reached its maximum length. Start a new chat to keep going.",
+        "CONVERSATION_FORK_LIMIT": "You've copied a lot of long chats in a short time. Try again in {{minutes}} minutes.",
         "CONVERSATION_OPENS_IN_MAC_APP": "Open in Unbiase Code.",
         "CODING_AGENT_NO_RUNNER": "Open the Mac app to run this step.",
         "CODING_AGENT_CLI_MISSING": "{{agent}} isn't installed on this Mac.",
@@ -3599,6 +3606,7 @@
         "SYNC_BAD_ROW": "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.",
         "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",
         "SYNC_UNKNOWN_CONVERSATION": "Message '{{id}}' belongs to a conversation the server doesn't have.",
+        "SYNC_CONVERSATION_FULL": "Message '{{id}}' stays on this Mac: its conversation has reached its maximum length.",
         "SYNC_UNKNOWN_AGENT": "Conversation '{{id}}' names an agent the server doesn't know.",
         "SYNC_AGENT_INVALID": "Agent '{{id}}' can't be imported: {{detail}}",
         "SYNC_UNKNOWN_PART": "Instruction '{{id}}' places a part the server doesn't have ('{{partId}}'). Pull, then push it again.",
@@ -3682,6 +3690,7 @@
         "INSTRUCTION_HAS_PARTS": "This instruction has parts, so it can only be saved with its blocks. Update the app to change it.",
         "INSTRUCTION_NEW_PART_EMPTY": "A new part needs a name and some text before you commit.",
         "INSTRUCTION_PART_DUPLICATE": "An instruction can hold each part only once.",
+        "INSTRUCTIONS_TOO_LARGE": "Your instructions, with the ones shared with you, are too large to list together. Search for the one you need, or delete ones you no longer use.",
         "KEY_DELETE_ALL_FAILED": "Failed to delete keys",
         "KEY_VENDOR_UNKNOWN": "Unknown AI vendor: {{vendor}}",
         "KEY_MODEL_BLANK": "Model must not be blank",
@@ -3710,6 +3719,7 @@
         "MEMORY_MESSAGE_NOT_FOUND": "Message not found",
         "MEMORY_LEARNED_FACTS_FETCH_FAILED": "Failed to fetch learned facts",
         "MEMORY_LIST_FAILED": "Failed to list memories",
+        "MEMORIES_TOO_LARGE": "There are too many memories to list together. Delete ones you no longer need.",
         "MEMORY_ADD_FAILED": "Failed to add a memory",
         "MEMORY_DELETE_ALL_FAILED": "Failed to delete memories",
         "MEMORY_READ_FAILED": "Failed to read a memory",
@@ -3759,6 +3769,9 @@
         "PART_TEXT_BLANK": "A part needs some text.",
         "PART_TEXT_TOO_LONG": "A part's text can be at most {{max}} characters.",
         "PART_SCOPE_UNKNOWN": "Unknown list of parts: '{{scope}}'. Use mine, shared, library or all.",
+        "AGENTS_TOO_LARGE": "You have too many agents to list together. Delete ones you no longer use.",
+        "AGENT_EXPORT_TOO_LARGE": "The instructions this agent uses are too large to export together.",
+        "PARTS_TOO_LARGE": "You have too many parts to list together. Delete ones you no longer use.",
         "PROJECT_NOT_FOUND": "Project not found",
         "PROJECT_NAME_BLANK": "Project name must not be blank",
         "PROJECT_NAME_TOO_LONG": "Project name must be at most {{max}} characters",

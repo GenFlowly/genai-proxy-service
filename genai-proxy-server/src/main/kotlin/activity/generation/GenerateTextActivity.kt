@@ -65,7 +65,9 @@ fun Route.registerGenerateTextRoutes(
             }
             response {
                 code(HttpStatusCode.OK) {
-                    description = "One generated result per requested AI configuration"
+                    description = "One result per requested AI configuration, in its order. When some fail and " +
+                            "others answer, a failed one has `error` ({error, code, params}) and no messageId; " +
+                            "the request fails only when all of them did"
                     body<BatchGenerateTextResponse>()
                 }
                 code(HttpStatusCode.BadRequest) {
@@ -74,6 +76,14 @@ fun Route.registerGenerateTextRoutes(
                 }
                 code(HttpStatusCode.Forbidden) {
                     description = "Authenticated user has no customer profile (not onboarded), or can't write to the conversation (CONVERSATION_WRITE_FORBIDDEN)"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.PayloadTooLarge) {
+                    description = "CONVERSATION_FULL: the conversation takes no more turns"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.ServiceUnavailable) {
+                    description = "SERVER_BUSY: try again after Retry-After seconds"
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
@@ -118,7 +128,7 @@ fun Route.registerGenerateTextRoutes(
                 if (engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE) {
                     generationOrchestrator.validateCallerInput(
                         customerId, request.aiConfig, request.prompt.attachments, request.tools,
-                        request.toolResults, request.responseSchema, request.agentId,
+                        request.toolResults, request.responseSchema, request.agentId, request.conversationId,
                     )
                     val answered = engineRelay.complete(
                         EngineIdentity(customerId, client), engineJson.encodeToString(GenerateTextRequest.serializer(), request),
@@ -159,7 +169,7 @@ fun Route.registerGenerateTextRoutes(
                     generateTextResponseList.add(createResponse(message))
                 }
 
-                responseMessageList.firstOrNull()?.let { message ->
+                responseMessageList.firstOrNull { it.messageId.isNotEmpty() }?.let { message ->
                     exchangeSideEffects.launchAsync(
                         customerId = customerId,
                         conversationId = message.conversationId,
@@ -189,7 +199,8 @@ private fun createResponse(message: Message): GenerateTextResponse {
         text = message.text,
         aiVendor = message.aiConfig.first().aiVendor.name,
         conversationId = message.conversationId,
-        messageId = message.messageId,
+        messageId = message.messageId.takeIf { it.isNotEmpty() },
+        error = message.errorJson?.let { runCatching { toolCallsJsonParser.parseToJsonElement(it) }.getOrNull() },
         inputTokens = message.inputTokens,
         outputTokens = message.outputTokens,
         totalTokens = message.totalTokens,

@@ -70,7 +70,8 @@ class ContentReportServiceTest {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns role
         coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Launch"
-        coEvery { conversations.getMessagesForConversation(conv) } returns listOf(message(1, "user", "hello"), message(2, "assistant", "hi there"))
+        coEvery { conversations.getExtent(conv) } returns ConversationRepository.ConversationExtent("m2", 2, 100)
+        coEvery { conversations.getMessage(conv, "m2") } returns message(2, "assistant", "hi there")
         coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf("username" to AttributeValue.builder().s("mara").build())
         coEvery { profiles.getCustomerProfileByCustomerId(reporter) } returns mapOf("username" to AttributeValue.builder().s("devon").build())
     }

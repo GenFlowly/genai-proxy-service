@@ -28,8 +28,8 @@ private val logger = KotlinLogging.logger {}
 private val UNMETERED_PATHS = setOf("/health", "/metrics")
 
 /**
- * A token bucket per client: [perMinute] requests a minute, refilled evenly, at most [perMinute]
- * at once. [maxClients] bounds the buckets kept. Past it, the buckets of clients idle long enough to
+ * A token bucket per client: [perMinute] tokens a minute, refilled evenly, at most [burst] at once;
+ * a request takes one unless it says otherwise. [maxClients] bounds the buckets kept. Past it, the buckets of clients idle long enough to
  * be full again go first, since forgetting one costs that client nothing; if that isn't enough, the
  * least recently used tenth goes next. No budget is ever reset for a client still sending.
  */
@@ -37,6 +37,7 @@ class ClientRateLimiter(
     private val perMinute: Int,
     private val maxClients: Int = 100_000,
     private val nanoTime: () -> Long = System::nanoTime,
+    private val burst: Double = perMinute.toDouble(),
 ) {
     private class Bucket(var tokens: Double, var updatedAt: Long)
 
@@ -46,27 +47,34 @@ class ClientRateLimiter(
 
     val size: Int get() = buckets.size
 
-    /** Null when [client] may go ahead (one token taken), else the seconds until it may. */
-    fun tryAcquire(client: String): Long? {
+    /** Null when [client] may go ahead ([tokens] taken, never more than a full bucket), else the seconds until it may. */
+    fun tryAcquire(client: String, tokens: Double = 1.0): Long? {
+        val wanted = min(tokens, burst)
         val now = nanoTime()
         if (buckets.size >= maxClients && !buckets.containsKey(client)) prune(now)
-        val bucket = buckets.computeIfAbsent(client) { Bucket(perMinute.toDouble(), now) }
+        val bucket = buckets.computeIfAbsent(client) { Bucket(burst, now) }
         synchronized(bucket) {
-            bucket.tokens = min(perMinute.toDouble(), bucket.tokens + (now - bucket.updatedAt) * refillPerNano)
+            bucket.tokens = min(burst, bucket.tokens + (now - bucket.updatedAt) * refillPerNano)
             bucket.updatedAt = now
-            if (bucket.tokens >= 1.0) {
-                bucket.tokens -= 1.0
+            if (bucket.tokens >= wanted) {
+                bucket.tokens -= wanted
                 return null
             }
-            return ceil((1.0 - bucket.tokens) / refillPerNano / 1_000_000_000.0).toLong().coerceAtLeast(1)
+            return ceil((wanted - bucket.tokens) / refillPerNano / 1_000_000_000.0).toLong().coerceAtLeast(1)
         }
+    }
+
+    /** Returns [tokens] a [tryAcquire] took for something that then wasn't done; the bucket never holds more than a full one. */
+    fun giveBack(client: String, tokens: Double) {
+        val bucket = buckets[client] ?: return
+        synchronized(bucket) { bucket.tokens = min(burst, bucket.tokens + min(tokens, burst)) }
     }
 
     private fun prune(now: Long) {
         if (!pruning.compareAndSet(false, true)) return
         try {
             buckets.entries.removeIf { (_, bucket) ->
-                synchronized(bucket) { bucket.tokens + (now - bucket.updatedAt) * refillPerNano >= perMinute }
+                synchronized(bucket) { bucket.tokens + (now - bucket.updatedAt) * refillPerNano >= burst }
             }
             if (buckets.size < maxClients) return
             val oldest = buckets.entries

@@ -11,5 +11,7 @@ enum class PartMessage(override val english: String) : ServerMessage {
     PART_NAME_TOO_LONG("A part's name can be at most {max} characters."),
     PART_TEXT_BLANK("A part needs some text."),
     PART_TEXT_TOO_LONG("A part's text can be at most {max} characters."),
+    /** Past what the server lists at once ([com.genflowly.config.ConversationLimits.readHeapBytes]). */
+    PARTS_TOO_LARGE("You have too many parts to list together. Delete ones you no longer use."),
     PART_SCOPE_UNKNOWN("Unknown list of parts: '{scope}'. Use mine, shared, library or all."),
 }

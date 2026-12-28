@@ -7,6 +7,7 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ForbiddenException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
+import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.PartMessage
 import com.genflowly.models.PartScope
 import com.genflowly.models.PartVisibility
@@ -287,6 +288,18 @@ class PartRoutesTest {
         assertEquals(HttpStatusCode.Forbidden to "BLOCKED", share("PRT-3"))
         assertEquals(HttpStatusCode.Forbidden to "PART_SHARE_FORBIDDEN", share("PRT-4"))
         assertEquals(HttpStatusCode.NotFound to "PART_NOT_FOUND", share("PRT-5"))
+    }
+
+    @Test
+    fun `parts too many or too large to list together are 413 with their code`() = testApplication {
+        setUp()
+        coEvery { parts.listParts(any(), any(), any(), any()) } throws ListRefusedException(PartMessage.PARTS_TOO_LARGE)
+        coEvery { parts.searchParts(any(), any(), any(), any()) } throws ListRefusedException(PartMessage.PARTS_TOO_LARGE)
+
+        for (path in listOf("parts", "parts/search?q=a")) {
+            val response = client.get("/api/v1/$path") { bearerAuth("t") }
+            assertEquals(HttpStatusCode.PayloadTooLarge to "PARTS_TOO_LARGE", code(response, response.bodyAsText()), path)
+        }
     }
 
     @Test

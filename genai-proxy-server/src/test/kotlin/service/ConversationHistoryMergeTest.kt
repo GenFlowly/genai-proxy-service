@@ -47,7 +47,7 @@ class ConversationHistoryMergeTest {
 
     private fun stubConversation(messages: List<Message>) {
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
-        coEvery { conversationRepo.getMessagesForConversation(conv) } returns messages
+        conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
         coEvery { customerProfileRepo.getCustomerProfileByCustomerId(any()) } returns null
@@ -255,7 +255,7 @@ class ConversationHistoryMergeTest {
             """{"error":"The coding agent was stopped on the Mac.","code":"CODING_AGENT_STOPPED"}""",
             resp.error.toString(),
         )
-        assertEquals(1, (resp.activity as kotlinx.serialization.json.JsonArray).size)
+        assertEquals(1, (resp.activity.asRead() as kotlinx.serialization.json.JsonArray).size)
     }
 
     @Test

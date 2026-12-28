@@ -2,6 +2,8 @@ package com.genflowly.activity.customer
 
 import com.genflowly.Routes
 import com.genflowly.config.AppConfig
+import com.genflowly.config.ConversationReads
+import com.genflowly.config.respondLeased
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.OnboardCustomerResponse
@@ -33,6 +35,7 @@ fun Route.registerOnboardCustomerRoutes(
     customerProfileService: CustomerProfileService,
     appConfig: AppConfig,
     userInfo: Auth0UserInfoClient,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0") {
         post(Routes.ONBOARD_CUSTOMER, {
@@ -82,8 +85,8 @@ fun Route.registerOnboardCustomerRoutes(
             val authHeader = call.request.headers[HttpHeaders.Authorization]
             val accessToken = call.bearerToken()
 
-            val response = try {
-                customerProfileService.onboardAndBootstrap(
+            val customer = try {
+                customerProfileService.onboardCustomer(
                     sub = tokenSub,
                     client = client,
                     displayName = request.name,
@@ -96,7 +99,7 @@ fun Route.registerOnboardCustomerRoutes(
                 return@post
             }
 
-            call.respond(response)
+            call.respondLeased(reads, customer.customerId, OnboardCustomerResponse.serializer()) { customerProfileService.bootstrap(customer, client) }
         }
     }
 }

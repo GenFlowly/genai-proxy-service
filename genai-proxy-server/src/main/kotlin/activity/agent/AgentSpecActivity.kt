@@ -1,12 +1,15 @@
 package com.genflowly.activity.agent
 
 import com.genflowly.Routes
+import com.genflowly.config.ConversationReads
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.refusal
 import com.genflowly.messages.requireInput
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.AgentValidationResponse
 import com.genflowly.models.api.AgentDraftCheckRequest
 import com.genflowly.models.api.AgentSpecRequest
@@ -48,6 +51,7 @@ private val logger = LoggerFactory.getLogger("AgentSpecActivity")
 fun Route.registerAgentSpecRoutes(
     agentSpecService: AgentSpecService,
     customerProfileService: CustomerProfileService,
+    reads: ConversationReads = ConversationReads(),
 ) {
     authenticate("auth0", "apiKey") {
         post(Routes.AGENT_SPEC_VALIDATE, {
@@ -134,22 +138,28 @@ fun Route.registerAgentSpecRoutes(
             response {
                 code(HttpStatusCode.OK) { description = "The spec text" }
                 code(HttpStatusCode.NotFound) { body<ErrorResponse>() }
+                code(HttpStatusCode.PayloadTooLarge) {
+                    description = "AGENT_EXPORT_TOO_LARGE: the instructions it uses are too large to export together"
+                    body<ErrorResponse>()
+                }
             }
         }) {
             handle(call, customerProfileService) { customerId ->
                 val format = call.request.queryParameters["format"]?.lowercase() ?: "yaml"
                 requireInput(format == "yaml" || format == "json", AgentSpecMessage.AGENT_SPEC_FORMAT_INVALID)
-                val spec = agentSpecService.export(customerId, call.parameters["graphId"]!!)
-                val name = AgentSpecService.slug((spec["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "", '-')
-                    .ifEmpty { "agent" }
-                call.response.header(
-                    HttpHeaders.ContentDisposition,
-                    ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, "$name.agent.$format").toString(),
-                )
-                call.respondText(
-                    agentSpecService.render(spec, format),
-                    if (format == "json") ContentType.Application.Json else ContentType("application", "yaml"),
-                )
+                reads.leased(customerId) {
+                    val spec = agentSpecService.export(customerId, call.parameters["graphId"]!!)
+                    val name = AgentSpecService.slug((spec["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "", '-')
+                        .ifEmpty { "agent" }
+                    call.response.header(
+                        HttpHeaders.ContentDisposition,
+                        ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, "$name.agent.$format").toString(),
+                    )
+                    call.respondText(
+                        agentSpecService.render(spec, format),
+                        if (format == "json") ContentType.Application.Json else ContentType("application", "yaml"),
+                    )
+                }
             }
         }
     }
@@ -179,6 +189,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_NOT_FOUND)
     } catch (e: Exception) {
+        e.refusal()?.let { return call.respondRefusal(it) }
         logger.error("Agent spec request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }

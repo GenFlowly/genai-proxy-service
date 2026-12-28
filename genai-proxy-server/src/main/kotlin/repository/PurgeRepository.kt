@@ -231,15 +231,18 @@ class PurgeRepository(
      * generated files alike: from each message's attachments, and from its
      * tool results, which can name generated files too.
      */
-    suspend fun messageFileKeys(conversationId: String): Set<String> =
-        query(
+    suspend fun messageFileKeys(conversationId: String): Set<String> {
+        val keys = mutableSetOf<String>()
+        forEachItem(
             DynamoDBConstants.MESSAGE_TABLE, DynamoDBConstants.CONVERSATION_ID_KEY, conversationId,
             listOf(ATTACHMENTS, TOOL_RESULTS_JSON), indexName = null
-        ).flatMapTo(mutableSetOf()) { item ->
-            val attached = item[ATTACHMENTS]?.l().orEmpty().mapNotNull { it.m()?.get("s3Key")?.s() }
-            val named = item[TOOL_RESULTS_JSON]?.s()?.let { json -> FILE_KEY.findAll(json).map { it.value }.toList() }.orEmpty()
-            attached + named
+        ) { item ->
+            item[ATTACHMENTS]?.l().orEmpty().mapNotNullTo(keys) { it.m()?.get("s3Key")?.s() }
+            // A copy: a match is a view that would keep the whole result in memory.
+            item[TOOL_RESULTS_JSON]?.s()?.let { json -> FILE_KEY.findAll(json).mapTo(keys) { String(it.value.toCharArray()) } }
         }
+        return keys
+    }
 
     /** The customers who wrote the conversation's messages: its owner and any share recipient who took part. */
     suspend fun messageAuthorIds(conversationId: String): Set<String> =
@@ -692,7 +695,19 @@ class PurgeRepository(
         attributes: List<String>,
         indexName: String?,
         sortKeyPrefix: Pair<String, String>? = null
-    ): List<Map<String, AttributeValue>> = withContext(Dispatchers.IO) {
+    ): List<Map<String, AttributeValue>> =
+        buildList { forEachItem(table, partitionKey, value, attributes, indexName, sortKeyPrefix) { add(it) } }
+
+    /** [query] an item at a time, for attributes that can be large: none is kept. */
+    private suspend fun forEachItem(
+        table: String,
+        partitionKey: String,
+        value: String,
+        attributes: List<String>,
+        indexName: String?,
+        sortKeyPrefix: Pair<String, String>? = null,
+        each: (Map<String, AttributeValue>) -> Unit,
+    ) = withContext(Dispatchers.IO) {
         val names = (attributes + partitionKey + listOfNotNull(sortKeyPrefix?.first)).distinct()
         val aliases = names.withIndex().associate { (i, name) -> "#a$i" to name }
         val alias = aliases.entries.associate { (k, v) -> v to k }
@@ -708,7 +723,7 @@ class PurgeRepository(
                 .expressionAttributeNames(aliases)
                 .expressionAttributeValues(values)
                 .build()
-        ).items().toList()
+        ).items().forEach(each)
     }
 
     /**
