@@ -13,13 +13,14 @@ One `agent_run` workflow per run:
   * returns a summary read back from the checkpointed final state.
 
 Durability: DBOS re-invokes agent_run after a crash/redeploy, and agent_run
-hands the graph its input again, so LangGraph runs it from START: every node
-body runs again and re-publishes its events after `run_restarted`. Only DBOS
-steps replay their recorded results instead of running: LLM calls
-(`llm_invoke`), tool calls (`tool_call:<name>`, graph/nodes/tool_executor.py),
-child workflows and DBOS.recv. So anything with a side effect must be a DBOS
-step, or idempotent on its own (a Coding agent job's id is derived from the run
-and step). A step cut off by the crash has no record and runs again.
+empties the run's checkpoint thread and hands the graph its input again, so
+LangGraph runs it from START: every node body runs again and re-publishes its
+events after `run_restarted`. Only DBOS steps replay their recorded results
+instead of running: LLM calls (`llm_invoke`), tool calls (`tool_call:<name>`,
+graph/nodes/tool_executor.py), child workflows and DBOS.recv. So anything with
+a side effect must be a DBOS step, or idempotent on its own (a Coding agent
+job's id is derived from the run and step). A step cut off by the crash has no
+record and runs again.
 
 Resuming from the LangGraph checkpoint instead (feeding the graph None) is not
 done: DBOS numbers steps in call order, so a run that skipped the nodes before
@@ -321,6 +322,10 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         # then arrive only as the terminal event's generated_response.
         restarted = await run_events.latest_seq(run_id) > 0
         if restarted:
+            # LangGraph merges the input into the state a thread holds. Left there, the first
+            # attempt's state would start a finished Coding agent step again, send the model
+            # each tool exchange twice and take an Approval step for its next round.
+            await run_cleanup.delete_checkpoints(run_id)
             await run_events.publish(run_id, {"run_restarted": True})
             count("agent_run_restarted_total", source=req.request_source or "conversation")
         # A For each step that needs more vendors with keys than the account
