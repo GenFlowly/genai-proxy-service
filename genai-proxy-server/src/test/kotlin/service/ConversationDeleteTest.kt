@@ -151,6 +151,10 @@ class UnreadStampTest {
     private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
     private val conversations = ConversationService(conversationRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
 
+    init {
+        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
+    }
+
     private fun message(author: String, role: String) = Message(
         conversationId = conv, text = "hi", client = "test", role = role, customerId = author,
         systemPrompt = "", aiConfig = listOf(AIConfig(AIVendor.OPENAI, "gpt-5.4-nano")), previousMessageId = null
@@ -187,7 +191,6 @@ class UnreadStampTest {
     @Test
     fun `a recipient's message never marks the owner's row read, but a reply still counts`() = runTest {
         coEvery { conversationRepo.touchConversation(recipient, conv, any(), any(), any()) } returns TouchResult.NO_ROW
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
         coEvery { conversationRepo.touchConversation(owner, conv, any(), any(), any()) } returns TouchResult.TOUCHED
 
         conversations.addMessageInConversation(message(recipient, "user"))
