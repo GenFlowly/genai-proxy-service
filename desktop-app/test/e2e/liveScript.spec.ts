@@ -366,7 +366,10 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await expect(dialog).toBeVisible({ timeout: 30_000 });
     await expect(dialog).toContainText('2');
     expect((await syncStatus(app())).offer).toMatchObject({ account: { id: USER.id }, conversations: 2 });
-    expect(sync.conversations.size).toBe(0);
+    // Nothing of This Mac's went up with the sign-in: that is what the question is about.
+    const sentUp = () => ({ chats: sync.conversations.size, messages: sync.messages.size, named: sync.pushes.filter((push) => JSON.stringify(push).includes(chatId)).length, key: sync.openVendorKey(USER.id, 'OPENAI') ?? null });
+    const NOTHING = { chats: 0, messages: 0, named: 0, key: null };
+    expect(sentUp()).toEqual(NOTHING);
     expect(server.requestsTo('/api/v1/devices').filter((r) => r.method === 'POST')).toHaveLength(2);
     // The offer names the key set on this Mac (I-9 rule 9): it goes to the account with the data (UA-666).
     await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.');
@@ -378,7 +381,13 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await page().goto(ACCOUNT_PAGE);
     await page().getByTestId('mac-account-attach').click();
     await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for OpenAI goes up with it.', { timeout: 15_000 });
-    expect([sync.conversations.size, vaultNames(profile, 'llm')]).toEqual([0, ['local/openai']]);
+    // Nor after Not now, through a run that the person asks for.
+    await page().getByTestId('attach-local-data-keep').click();
+    await syncNow(app(), page());
+    await expect.poll(async () => (await syncStatus(app())).phase, { timeout: 30_000 }).toBe('idle');
+    expect([sentUp(), vaultNames(profile, 'llm')]).toEqual([NOTHING, ['local/openai']]);
+    await page().getByTestId('mac-account-attach').click();
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
     await page().getByTestId('attach-local-data-attach').click();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
     // The key went with the sidecar's rows: the account's turns have it, This Mac keeps none.

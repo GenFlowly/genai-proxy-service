@@ -27,18 +27,17 @@ def prepare(launch, version: str):
     crash_reports.start(launch, host, version)
     db.migrate(launch.db_path)
     database = storage.open_database(launch.db_path)
-    mcp = HostMcp(host)
     blobs = FolderBlobs(launch.blobs_dir)
     vectors = SqliteVectors(database)
-    store = storage.SqliteStorage(database, mcp=mcp, vectors=vectors, blobs=blobs)
+    store = storage.SqliteStorage(database, vectors=vectors, blobs=blobs)
     ports.install("storage", store)
     from hosts.mac import sync
     from hosts.mac.sync import blobs as blob_sync
     from hosts.mac.sync.engine import SyncClient
-    from hosts.mac.sync.session import HostSession, HostStatus
+    from hosts.mac.sync.host import HostLink
     from hosts.mac.sync.state import SyncState
 
-    sync.install(SyncClient(storage=store, state=SyncState(database), session=HostSession(), status_sink=HostStatus()))
+    sync.install(SyncClient(storage=store, state=SyncState(database), app=HostLink()))
     store.add_listener(sync.client().changed)
     from hosts.mac.sync import keys as cloud_keys
 
@@ -57,7 +56,7 @@ def prepare(launch, version: str):
     ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
     ports.install("gateway", MacGateway(host))
-    ports.install("mcp", mcp)
+    ports.install("mcp", HostMcp(host))
 
     import durable_runtime
     import runs  # noqa: F401  (registers the workflows before launch)
@@ -87,13 +86,9 @@ def prepare(launch, version: str):
         await search.start(state.embedder)
 
     async def shutdown():
-        from turn_semantics import turn as turns
+        from hosts.mac import awake, turns
 
-        from hosts.mac import awake
-
-        from hosts.mac import turns as mac_turns
-
-        finalizers = list(turns._finalizers.values()) + list(mac_turns._keepers.values())
+        finalizers = turns.savers()
         for task in finalizers:
             task.cancel()
         await asyncio.gather(*finalizers, return_exceptions=True)

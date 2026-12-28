@@ -2,8 +2,11 @@
 import '@testing-library/jest-dom';
 // Initialize i18next so components using useTranslation render real English strings in tests.
 import '../i18n';
+import { refuseNetwork } from './noNetwork';
 import { TextEncoder, TextDecoder } from 'util';
 import { notifyManager } from '@tanstack/react-query';
+
+refuseNetwork();
 
 global.TextEncoder = TextEncoder;
 global.TextDecoder = TextDecoder;

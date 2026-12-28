@@ -29,7 +29,7 @@ jest.mock('../../context/ConversationContext', () => ({
         conversationSpace: global.mockContextSpace,
         conversationTitle: global.mockContextId ? 'Trip to Kyoto' : null,
         loadConversation: mockLoadConversation,
-        resetConversation: mockResetConversation,
+        resetConversation: global.mockAnotherReset ?? mockResetConversation,
     }),
     ConversationProvider: ({ children }: any) => <div>{children}</div>
 }));
@@ -52,6 +52,7 @@ describe('ChatPage Routing Logic', () => {
         mockResetConversation.mockClear();
         global.mockContextId = null;
         global.mockContextSpace = null;
+        global.mockAnotherReset = null;
         sessionStorage.clear();
 
         mockGetPageConfig.mockReturnValue({
@@ -156,6 +157,22 @@ describe('ChatPage Routing Logic', () => {
         await waitFor(() => {
             expect(mockLoadConversation).toHaveBeenCalledWith('123');
         });
+    });
+
+    test('asks once for a chat still on its way, also when the account becomes known meanwhile', () => {
+        const page = () => (
+            <MemoryRouter initialEntries={['/chat/123']}>
+                <Routes>
+                    <Route path="/chat/:conversationId" element={<ChatPage />} />
+                </Routes>
+            </MemoryRouter>
+        );
+        const { rerender } = render(page());
+        // A reset for that account
+        global.mockAnotherReset = jest.fn();
+        rerender(page());
+
+        expect(mockLoadConversation).toHaveBeenCalledTimes(1);
     });
 
     test('Does NOT load conversation if context ID matches URL ID', async () => {

@@ -28,6 +28,7 @@ jest.mock('../../../../hooks/useWindowSize', () => ({
     useWindowSize: jest.fn(),
 }))
 const mockScrollToTurn = jest.fn()
+const mockOpenOutline = jest.fn()
 const mockOutline = jest.fn()
 jest.mock('../../../../hooks/useConversationOutline', () => ({
     useConversationOutline: () => mockOutline(),
@@ -84,7 +85,7 @@ describe('ConversationHeader', () => {
         })
 
         mockModeration.mockReturnValue({ owner: undefined, ownerLabel: '', actions: [], dialogs: null })
-        mockOutline.mockReturnValue({ items: [], currentId: null, scrollToTurn: mockScrollToTurn })
+        mockOutline.mockReturnValue({ items: [], currentId: null, scrollToTurn: mockScrollToTurn, openOutline: mockOpenOutline })
 
         // Desktop viewport and no instruction selected by default
         mockUseWindowSize.mockReturnValue({ width: 1200, height: 800 })
@@ -317,6 +318,11 @@ describe('ConversationHeader', () => {
 
         fireEvent.click(screen.getByTestId('conversation-share-button'))
 
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load who can open this.")
+        ;(conversationService.getConversationSharedUsers as jest.Mock).mockResolvedValue([])
+        getAccessTokenSilentlyMock.mockResolvedValueOnce('token')
+        fireEvent.click(screen.getByText('Try again'))
+
         const saveButton = await screen.findByText('Save')
         fireEvent.click(saveButton)
 
@@ -338,6 +344,7 @@ describe('ConversationHeader', () => {
             ],
             currentId: 'b1',
             scrollToTurn: mockScrollToTurn,
+            openOutline: mockOpenOutline,
         })
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
@@ -348,8 +355,10 @@ describe('ConversationHeader', () => {
 
         fireEvent.click(screen.getByTestId('sub-bar-next'))
         expect(mockScrollToTurn).toHaveBeenLastCalledWith('b2')
+        expect(mockOpenOutline).not.toHaveBeenCalled()
 
         fireEvent.click(screen.getByTestId('sub-bar-crumb'))
+        expect(mockOpenOutline).toHaveBeenCalledTimes(1)
         fireEvent.click(screen.getByTestId('outline-row-b2'))
         expect(mockScrollToTurn).toHaveBeenLastCalledWith('b2')
     })
@@ -379,6 +388,7 @@ describe('ConversationHeader', () => {
             items: [{ id: 'b1', number: 1, prompt: 'What fails first?' }],
             currentId: 'b1',
             scrollToTurn: mockScrollToTurn,
+            openOutline: mockOpenOutline,
         })
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
@@ -387,7 +397,9 @@ describe('ConversationHeader', () => {
         expect(title).toContainElement(screen.getByTestId('mobile-header-turn'))
         expect(screen.queryByTestId('outline-sheet')).not.toBeInTheDocument()
         expect(title).toHaveAttribute('aria-expanded', 'false')
+        expect(mockOpenOutline).not.toHaveBeenCalled()
         fireEvent.click(title)
+        expect(mockOpenOutline).toHaveBeenCalledTimes(1)
         expect(screen.getByTestId('outline-sheet')).toBeInTheDocument()
         expect(title).toHaveAttribute('aria-expanded', 'true')
 
@@ -466,12 +478,12 @@ describe('ConversationHeader', () => {
     })
 
     test.each([
-        ['CONTENT_BLOCKED', "Can't share this. It contains language that breaks our content rules, so it stays private."],
+        ['CONTENT_BLOCKED', "This can't be shared because it contains language that breaks our content rules."],
         ['BLOCKED', "You can't share with this user."],
-    ])('a share refused with %s says why', async (code, message) => {
+    ])('a share refused with %s says whose access is not saved, and why', async (code, reason) => {
         mockUseConversation.mockReturnValue({ conversationId: '123', conversationTitle: 'Test', conversationRole: 'OWNER', resetConversation: jest.fn() })
         ;(conversationService.getConversationSharedUsers as jest.Mock).mockResolvedValue([])
-        ;(conversationService.shareConversation as jest.Mock).mockRejectedValue(new ModerationError('refused', code as 'BLOCKED'))
+        ;(conversationService.shareConversation as jest.Mock).mockRejectedValue(new ModerationError(reason, code as 'BLOCKED'))
         jest.spyOn(console, 'error').mockImplementation(() => undefined)
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
@@ -479,7 +491,8 @@ describe('ConversationHeader', () => {
         fireEvent.click(await screen.findByLabelText('Make public to everyone'))
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-        await waitFor(() => expect(showToastMock).toHaveBeenCalledWith(message))
+        await waitFor(() => expect(showToastMock).toHaveBeenCalledWith(`Access not saved: everyone. ${reason}`))
+        expect(showToastMock).toHaveBeenCalledTimes(1)
     })
 
     test("mobile: the slide-out menu is titled after the page's navbar item", () => {
@@ -543,6 +556,7 @@ describe('ConversationHeader', () => {
             ],
             currentId: 'b2',
             scrollToTurn: mockScrollToTurn,
+            openOutline: mockOpenOutline,
         })
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)

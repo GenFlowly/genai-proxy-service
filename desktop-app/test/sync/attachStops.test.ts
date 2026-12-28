@@ -155,9 +155,10 @@ class Mac {
       } as never,
       keys: vendorKeys(vault), held: (partition, vendorKey) => client.attach!.holds(partition, { vendorKey }), tokenRejected: async () => undefined, log: () => undefined,
     });
-    const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, notice: () => undefined, log: () => undefined });
+    const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, inUse: (partition) => account() === partition, notice: () => undefined, log: () => undefined });
     const vendorKind = attachableVendorKeys(written, {
       inCloud: async (partition) => ({ keys: this.vendorInCloud(partition), answered: true }),
+      quiet: async () => undefined,
       setHere: async (partition) => this.write(() => {
         if (this.refuseRow) throw new SyncError('ENGINE_STARTING');
         const [its, theirs] = [this.vendorRows.get(L), this.vendorRows.get(partition)];
@@ -166,9 +167,9 @@ class Mac {
     });
     const kind = attachableConnectorKeys(keys, now, (partition, ref) => uploader.cloudHasOne(partition, ref));
     const client: EngineSync = new EngineSync({
-      request: async () => ({ status: 200, headers: {}, body: Buffer.from('null') }), identity: () => this.identity, appVersion: '1', runnerId: 'r', deviceName: 'Mac', apiOrigin: 'https://api.example', log: () => undefined,
+      request: async () => ({ status: 200, headers: {}, body: Buffer.from('null') }), identity: () => this.identity, runnerId: 'r', deviceName: 'Mac', log: () => undefined,
       partitions: {
-        counts: async (partition: string) => ({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: rows.get(partition)!.length }),
+        counts: async (partition: string) => ({ conversations: 0, projects: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: rows.get(partition)!.length, onlyHere: null }),
         attach: async (from: string, to: string) => {
           const { answer } = this;
           this.answer = null;
@@ -656,7 +657,9 @@ describe("a vendor's key that \"Sync this Mac\" puts in the place of the account
     await mac.add(L, 'GITHUB', 'mac github');
     if (typedFirst) mac.typeOpenAi(L, 'mac openai');
     mac.openAiOnWebsite(A, 'a openai');
+    mac.identity = signedIn(A);
     await mac.vendorRun(A);
+    mac.identity = LOCAL;
     if (!typedFirst) mac.typeOpenAi(L, 'mac openai');
     // The account's row stays where its key left this Mac.
     if (!here) mac.vault.values.delete(`llm:${A}/openai`);

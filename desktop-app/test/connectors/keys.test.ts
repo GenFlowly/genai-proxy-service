@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { HeldConnectors } from '../../src/connectors/held';
 import { ConnectorKeys, type KeyChange, mayLeave, savedOrigins } from '../../src/connectors/keys';
-import { connectorOrigins, originsOf } from '../../src/connectors/origins';
+import { connectorOrigins, operationOrigins, originsOf } from '../../src/connectors/origins';
 import { MemoryVault, SECRETS_FILE, SecretVault } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
 import { copyKey } from '../helpers/connectorKeys';
@@ -308,6 +308,11 @@ describe('where a connector takes its key', () => {
     for (const odd of [undefined, 7, '', 'http://api.example.com/a', 'https://{{host}}/a', 'https://api.example.com{{tail}}', '{{url}}']) expect([odd, api(`${API}/a`, odd)]).toEqual([odd, null]);
     expect(api()).toBeNull();
     expect(connectorOrigins({ kind: 'openapi', ref: '', operations: [{ request: '{' }, null] })).toBeNull();
+  });
+
+  it("an API connector's operations name their origins once each; an operation that names none, or a plain http one, adds nothing", () => {
+    const urls = [`${API}/v1/{{args.id}}`, 'https://other.example.com/x', `${API}/b`, '{{args.base}}/x', 'http://plain.example.com/x'];
+    expect(operationOrigins(urls.map((url, i) => ({ request: i ? { url } : JSON.stringify({ url }) })))).toEqual([API, 'https://other.example.com']);
   });
 
   it('typed addresses give their origins once', () => {

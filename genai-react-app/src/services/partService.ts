@@ -8,11 +8,13 @@ import {
     PartListResponse,
     PartResponse,
     PartScope,
+    PartSnapshot,
 } from '../models/part.models'
 import { SearchUserResponse } from '../models/user.models'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
 import { moderationErrorFrom } from './moderationService'
+import { accessChange } from '../utils/accessCalls'
 
 const authHeaders = (token: string, body = false): HeadersInit => ({
     ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -67,11 +69,24 @@ export async function createPart(token: string, request: CreatePartRequest): Pro
 export async function createPartDraft(token: string, request: CreatePartDraftRequest = {}): Promise<CreatedDraftResponse> {
     const response = await fetchWithRetry(endpoints.partDraft, {
         method: HttpMethod.POST,
+        background: true,
         headers: authHeaders(token, true),
         body: JSON.stringify(request),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Create part draft failed')
     return (await response.json()) as CreatedDraftResponse
+}
+
+/**
+ * The part of the caller's own that a create of [sent] made without an answer: it holds the same and isn't one of
+ * [listedBefore]; [draft] for one that is only their draft. Null when there is none among their newest.
+ */
+export async function findCreatedPart(
+    token: string, sent: PartSnapshot, listedBefore: ReadonlySet<string>, draft: boolean,
+): Promise<PartResponse | null> {
+    const { parts } = await listParts(token, 'mine')
+    return parts.find(part => (part.version === 0) === draft && !listedBefore.has(part.id)
+        && part.name === sent.name && part.text === sent.text) ?? null
 }
 
 /** The instructions that use a part, as far as the caller may see them. */
@@ -98,6 +113,8 @@ export async function deletePart(token: string, partId: string, freezeOwn = fals
 export async function sharePart(token: string, partId: string, targetCustomerId: string, role: 'VIEW' | 'EDIT' = 'VIEW'): Promise<void> {
     const response = await fetchWithRetry(endpoints.partsShare, {
         method: HttpMethod.POST,
+        safeToRepeat: 'share',
+        ...accessChange('part', partId, targetCustomerId, role),
         headers: authHeaders(token, true),
         body: JSON.stringify({ partId, targetCustomerId, role }),
     })
@@ -106,7 +123,11 @@ export async function sharePart(token: string, partId: string, targetCustomerId:
 
 export async function unsharePart(token: string, partId: string, targetCustomerId: string): Promise<void> {
     const query = new URLSearchParams({ partId, targetCustomerId })
-    const response = await fetchWithRetry(`${endpoints.partsShare}?${query}`, { method: HttpMethod.DELETE, headers: authHeaders(token) })
+    const response = await fetchWithRetry(`${endpoints.partsShare}?${query}`, {
+        method: HttpMethod.DELETE,
+        ...accessChange('part', partId, targetCustomerId, null),
+        headers: authHeaders(token),
+    })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unshare part failed')
 }
 

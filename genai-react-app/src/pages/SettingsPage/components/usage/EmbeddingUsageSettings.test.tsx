@@ -5,6 +5,7 @@ import { useAuth } from '../../../../context/AuthContext'
 import { getEmbeddingUsage } from '../../../../services/getUsageService'
 import { withQueryClient } from '../../../../test/utils/queryWrapper'
 import { renderSettingsPage } from '../../settingsTestUtils'
+import { answerCalls } from '../../../../test/utils/answerCalls'
 
 jest.mock('../../../../context/AuthContext')
 jest.mock('../../../../services/getUsageService')
@@ -17,6 +18,7 @@ describe('EmbeddingUsageSettings', () => {
     const renderPage = () => renderSettingsPage(withQueryClient(<EmbeddingUsageSettings />))
 
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] } })
         jest.clearAllMocks()
         getAccessTokenSilently.mockResolvedValue('test-token')
         mockUseAuth.mockReturnValue({ isAuthenticated: true, getAccessTokenSilently, aiVendorAPIKeyStatusList: [] })

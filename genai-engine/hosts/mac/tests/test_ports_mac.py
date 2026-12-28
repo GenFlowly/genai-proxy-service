@@ -4,13 +4,15 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
-from hosts.mac import db
+from hosts.mac import cleanup, db
 from hosts.mac.blobs import FolderBlobs, UnsafeKey
-from hosts.mac.storage import SqliteStorage, host_mcp_record
+from hosts.mac.storage import SqliteStorage
 from hosts.mac.vectors import SqliteVectors
 from ports.blobs import BlobNotFound
 
@@ -39,6 +41,96 @@ class DatabaseTest(_Folder):
         conn = sqlite3.connect(path)
         for table in db.ACCOUNT_TABLES:
             self.assertIn("account_id", [r[1] for r in conn.execute(f"PRAGMA table_info({table})")])
+
+
+class EraseTest(unittest.IsolatedAsyncioTestCase):
+    """What was deleted leaves the file too (cleanup.erase): the route's part is test_partitions'."""
+    WORD = "quittenmus"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="engu")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "engine.sqlite")
+        waits = mock.patch.object(db, "BUSY_TIMEOUT_MS", 200)
+        waits.start()
+        self.addCleanup(waits.stop)
+        db.migrate(self.path)
+        self.database = db.Database(self.path)
+        self.addCleanup(self.database.close)
+        self.store = SqliteStorage(self.database)
+        patched = mock.patch.object(cleanup, "_database", lambda: self.database)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def in_the_files(self) -> list[str]:
+        found = []
+        for name in sorted(os.listdir(self.dir)):
+            with open(os.path.join(self.dir, name), "rb") as f:
+                if self.WORD.encode() in f.read():
+                    found.append(name)
+        return found
+
+    async def test_an_erase_that_something_held_up_is_due_until_it_is_done(self):
+        from hosts.mac import use_mac_bindings
+
+        use_mac_bindings()
+        import durable_runtime
+
+        for n in range(50):
+            self.store.put_item("cust-1", "Message", {"messageId": f"M{n}", "text": f"{self.WORD} " * 100})
+        self.store.remove_partition("cust-1", delete_workflows=lambda ids: None)
+        due = self.database.meta(db.ERASE_DUE)
+        self.assertTrue(due)
+        other = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(other.close)
+
+        async def runs(n):
+            return n
+
+        # A write that takes long, and a read of the file as it was before.
+        for held_by in ("BEGIN IMMEDIATE", "BEGIN"):
+            other.execute(held_by)
+            other.execute("SELECT COUNT(*) FROM items").fetchone()
+            with self.assertLogs(cleanup.logger, "WARNING"):
+                self.assertFalse(await cleanup.erase())
+            other.execute("ROLLBACK")
+            self.assertEqual((bool(self.in_the_files()), self.database.meta(db.ERASE_DUE)), (True, due), held_by)
+            if held_by == "BEGIN IMMEDIATE":
+                # Nor while a run is at it.
+                with mock.patch.object(durable_runtime, "pending_runs", lambda: runs(1)):
+                    self.assertEqual(await cleanup.maintain(3600), {"vacuumed": False})
+                self.assertEqual((bool(self.in_the_files()), self.database.meta(db.ERASE_DUE)), (True, due))
+        with mock.patch.object(durable_runtime, "pending_runs", lambda: runs(0)):
+            self.assertEqual(await cleanup.maintain(3600), {"vacuumed": True})
+        self.assertEqual((self.in_the_files(), self.database.meta(db.ERASE_DUE)), ([], None))
+
+    async def test_what_is_noted_about_an_account_beside_its_rows_goes_with_them(self):
+        from hosts.mac.sync.keys import META_SINCE
+        from hosts.mac.sync.vectors import META_MODEL
+
+        for partition in ("cust-1", "cust-2"):
+            for key in (META_SINCE, META_MODEL):
+                self.database.set_meta(key.format(partition=partition), "x")
+        self.store.remove_partition("cust-1", delete_workflows=lambda ids: None)
+        left = [r[0] for r in self.database.conn().execute("SELECT key FROM engine_meta WHERE key LIKE '%cust-%'")]
+        self.assertEqual(sorted(left), sorted(key.format(partition="cust-2") for key in (META_SINCE, META_MODEL)))
+
+    async def test_a_removal_that_comes_while_the_file_is_written_anew_is_still_due(self):
+        self.store.put_item("cust-1", "Message", {"messageId": "M1", "text": "x"})
+        self.store.put_item("cust-2", "Message", {"messageId": "M2", "text": "x"})
+        self.store.remove_partition("cust-1", delete_workflows=lambda ids: None)
+        forget = self.database.forget_meta
+
+        def after_another(*args):
+            self.store.remove_partition("cust-2", delete_workflows=lambda ids: None)
+            forget(*args)
+
+        with mock.patch.object(self.database, "forget_meta", after_another):
+            self.assertTrue(await cleanup.erase())
+        self.assertTrue(self.database.meta(db.ERASE_DUE))
+        self.assertTrue(await cleanup.erase())
+        self.assertIsNone(self.database.meta(db.ERASE_DUE))
+
 
 class StorageTest(_Folder):
     def setUp(self):
@@ -105,11 +197,15 @@ class StorageTest(_Folder):
         self.assertEqual([h["text"] for h in kept], ["a", "c"])
         self.assertEqual(kept[0]["conversation_title"], "t")
 
-    def test_a_mac_run_server_is_a_tool_record(self):
-        record = host_mcp_record({"id": "files", "name": "files", "tools": [{"name": "read_file"}]})
+    def test_a_mac_run_server_is_a_tool_record_of_its_own_partition(self):
         from graph.customer_tools import build_tools
 
-        self.assertEqual(list(build_tools(record)), ["files_read_file"])
+        self.store.put_item("local", "CustomerLocalMcpServers", {"serverId": "lms_1", "name": "files", "tools": [{"name": "read_file"}]})
+        self.store.put_item("cust-1", "CustomerLocalMcpServers", {"serverId": "lms_2", "name": "notes", "tools": [{"name": "read_note"}]})
+        [record] = self.store.tool_records("local")
+        [tool] = build_tools(record).values()
+        self.assertEqual((tool.name, tool.server_id, tool.asks_before_use), ("files_read_file", "lms_1", True))
+        self.assertEqual([r["serverId"] for r in self.store.tool_records("cust-1")], ["lms_2"])
 
     def test_attach_moves_this_macs_rows_and_remove_deletes_an_account(self):
         self.store.put_item("local", "Conversation", {"conversationId": "C1"})

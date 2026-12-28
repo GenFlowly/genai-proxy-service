@@ -4,7 +4,7 @@ import { identityHeader } from '../engine/contract';
 import type { EngineRequest } from '../engine/unixHttp';
 import type { EngineGate } from './facade';
 import { message } from './respond';
-import type { FacadeRequest, Handler, HostIdentity } from './types';
+import { FACADE_CODES, type FacadeRequest, type Handler, type HostIdentity } from './types';
 
 /** What the sidecar answers for an /api path it doesn't serve: the relay falls back to the TypeScript handler (UA-610). */
 export const ROUTE_UNKNOWN = 'ENGINE_ROUTE_UNKNOWN';
@@ -29,6 +29,10 @@ export interface RelayCall {
   headers: Headers;
   identity: HostIdentity;
   body: Buffer | null;
+  /** Asked once the sidecar can take the call: the refusal of one whose account isn't in use any more by then. */
+  refused?: () => Response | null;
+  /** What the app does of the call itself (vaultHalf.ts), once nothing but the sidecar's answer is left of it. */
+  commit?: () => Promise<void>;
 }
 
 /** Page headers that never reach the sidecar: the connection's own, the page's marker token, and what only Electron may say. */
@@ -117,19 +121,30 @@ export function notReady(gate: EngineGate): Response {
  * query, the page's headers but its marker token, X-Identity and the partition added, the token
  * handshake on the socket, the body as it came; the answer streamed back as it comes. A sidecar
  * that is starting is waited for up to `waitMs`, then the call answers ENGINE_STARTING; a failed one
- * ENGINE_FAILED. `'unknown'` when the sidecar doesn't serve the route (404 ENGINE_ROUTE_UNKNOWN), so
- * the caller answers it itself.
+ * ENGINE_FAILED. ENGINE_STARTING says that nothing was done, so the page may repeat the call: a
+ * change that reached the socket and got no answer, or that the app did its part of, is
+ * ENGINE_STOPPED instead (UA-847). `'unknown'` when the sidecar doesn't serve the route (404
+ * ENGINE_ROUTE_UNKNOWN), so the caller answers it itself.
  */
 export async function relay(link: EngineLink, call: RelayCall, waitMs = READY_WAIT_MS): Promise<Response | 'unknown'> {
   if (link.gate() && !(await link.ready(waitMs))) return notReady(link.gate() ?? { code: 'ENGINE_STARTING', retryAfterMs: 1_000 });
+  const refused = call.refused?.();
+  if (refused) return refused;
+  await call.commit?.();
   const who = identityHeader(call.identity);
+  const reads = call.method === 'GET' || call.method === 'HEAD';
+  const body = call.body && !reads ? call.body : null;
   const request: EngineRequest = {
     method: call.method,
+    ...(!reads && { fresh: true }),
     path: `${call.url.pathname}${call.url.search}`,
-    headers: relayHeaders(call.headers, call.identity),
+    // Node states no length for a DELETE's body, which the sidecar then reads as the next call.
+    headers: { ...relayHeaders(call.headers, call.identity), ...(body && { 'content-length': String(body.length) }) },
     partition: who?.partition ?? null,
   };
-  const starting = () => notReady(link.gate() ?? { code: 'ENGINE_STARTING', retryAfterMs: 1_000 });
+  const unanswered = (taken: boolean) => (taken || call.commit
+    ? message(502, FACADE_CODES.ENGINE_STOPPED)
+    : notReady(link.gate() ?? { code: 'ENGINE_STARTING', retryAfterMs: 1_000 }));
   return new Promise<Response | 'unknown'>((resolve) => {
     let settled = false;
     const settle = (answer: Response | 'unknown') => {
@@ -144,7 +159,7 @@ export async function relay(link: EngineLink, call: RelayCall, waitMs = READY_WA
       }
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
-      res.on('error', () => settle(starting()));
+      res.on('error', () => settle(unanswered(false)));
       res.on('end', () => {
         const body = Buffer.concat(chunks);
         settle(isUnknownRoute(404, body) ? 'unknown' : webResponse(res, req, body));
@@ -154,12 +169,16 @@ export async function relay(link: EngineLink, call: RelayCall, waitMs = READY_WA
     try {
       req = link.open(request, onResponse);
     } catch {
-      settle(starting());
+      settle(unanswered(false));
       return;
     }
-    // The socket gone before an answer: the sidecar is restarting, so the call is as one made while it starts.
-    req.on('error', () => settle(starting()));
-    req.end(call.body && call.method !== 'GET' && call.method !== 'HEAD' ? call.body : undefined);
+    let reached = false;
+    req.on('socket', (socket) => {
+      if (!socket.connecting) reached = true;
+      else socket.once('connect', () => { reached = true; });
+    });
+    req.on('error', () => settle(unanswered(reached && !reads)));
+    req.end(body ?? undefined);
   });
 }
 

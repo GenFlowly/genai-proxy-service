@@ -4,6 +4,7 @@ import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { CUSTOMER_AGENTS_QUERY_KEY, REQUEST_AGENTS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { agentFor, startChange } from '../utils/changeOrder'
 
 // Mapping writes also retag agents server-side (requestType / category), so
 // BOTH version-gated caches must refresh now rather than at the next /onboard
@@ -81,6 +82,8 @@ export async function putRequestAgentMapping(
 ): Promise<void> {
     const response = await fetchWithRetry(endpoints.requestAgentMapping(requestType), {
         method: HttpMethod.PUT,
+        safeToRepeat: 'setting',
+        changes: startChange(agentFor(requestType)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -99,6 +102,8 @@ export async function putRequestAgentMapping(
 export async function deleteRequestAgentMapping(token: string, requestType: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.requestAgentMapping(requestType), {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'setting',
+        changes: startChange(agentFor(requestType)),
         headers: {
             Authorization: `Bearer ${token}`,
         },

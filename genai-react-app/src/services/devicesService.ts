@@ -18,6 +18,7 @@ export async function listDevices(token: string): Promise<GetDevicesResponse> {
 export async function revokeDevice(token: string, deviceId: string): Promise<CustomerDevice> {
     const response = await fetchWithRetry(endpoints.revokeDevice(deviceId), {
         method: HttpMethod.POST,
+        safeToRepeat: 'mac-revoked',
         headers: { Authorization: `Bearer ${token}` },
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Failed to revoke the device')

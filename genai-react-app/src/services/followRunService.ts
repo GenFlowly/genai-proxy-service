@@ -67,7 +67,7 @@ export function waitUntilReachable(signal?: AbortSignal): Promise<void> {
     });
 }
 
-const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+export const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
     const timer = setTimeout(resolve, ms);
     signal?.addEventListener("abort", () => {
         clearTimeout(timer);

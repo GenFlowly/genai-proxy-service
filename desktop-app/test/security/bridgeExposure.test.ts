@@ -113,7 +113,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       removeTerminalSwitchFromShell: jest.fn(() => SWITCH),
     };
     const sync = {
-      partitions: jest.fn(async () => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 12, messages: 80, agents: 2, localAgents: 1, jobs: 4, instructions: 3, parts: 0, connectors: 5 }, unsynced: 0 }]),
+      partitions: jest.fn(async () => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 12, projects: 7, messages: 80, agents: 2, localAgents: 1, jobs: 4, instructions: 3, parts: 0, connectors: 5 }, unsynced: 0 }]),
       removeAccountData: jest.fn(async () => undefined),
     };
     const deps = {
@@ -157,7 +157,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       expect(t.asked[4].message).toContain('/Users/someone/.claude.json');
       expect(t.asked[4].message).toContain('GitHub tools');
       expect(t.asked[5].title).toBe(`Remove ${named('Neel K')}'s data from this Mac?`);
-      expect(t.asked[5].message).toContain('12 conversations, 2 agents, 4 coding jobs, 3 instructions and 5 connectors');
+      expect(t.asked[5].message).toContain('12 conversations, 7 projects, 2 agents, 4 coding jobs, 3 instructions and 5 connectors');
       expect(t.asked[5].message).toContain("are deleted, and the 3 keys this Mac keeps for the account too. 1 of them is only on this Mac, so you have to type it again. What is in Unbiase AI's cloud stays.");
       expect(t.asked[5].message).toContain('You are signed out.');
       expect(t.asked[5].details).toEqual(['GITHUB']);
@@ -187,7 +187,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
     }
   });
 
-  it('a yes is asked for again while either changed under the question: data that exists only here now, or a key; a yes to deleting the only copy holds (UA-830, UA-663)', async () => {
+  it('a yes is asked for again while either changed under the question: data that exists only here now, or a key; the box for the only copy is not taken as read (UA-829, UA-663)', async () => {
     const t = setup(true);
     try {
       let [unsynced, onlyHere] = [0, false];
@@ -203,7 +203,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
         },
       });
       await t.bridge.removeAccountData('cus_1');
-      expect(t.asked.map(({ loss, details }) => [loss?.warning.slice(0, 9), details])).toEqual([[undefined, undefined], ['2 changes', undefined], ['2 changes', ['GITHUB']]]);
+      expect(t.asked.map(({ loss, details }) => [loss?.warning.slice(0, 18), details])).toEqual([[undefined, undefined], ['At least 2 changes', undefined], ['At least 2 changes', ['GITHUB']]]);
       expect(t.sync.removeAccountData).toHaveBeenCalledTimes(1);
     } finally {
       t.cleanup();

@@ -87,11 +87,11 @@ class AuthTest(unittest.TestCase):
         client = httpx.Client(transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200)),
                               auth=EngineAuth(os.urandom(32)), base_url="http://engine-host")
         with self.assertRaises(NoPartition):
-            client.get("/mcp/servers")
+            client.post("/mcp/servers/files/call")
         from ports import partition
 
         with partition.use("cust-9"):
-            client.get("/mcp/servers")
+            client.post("/mcp/servers/files/call")
         self.assertEqual(sent[0].headers["x-engine-partition"], "cust-9")
 
 

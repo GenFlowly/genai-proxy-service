@@ -1,11 +1,14 @@
 import { getHostRefusal } from '../../stores/hostRefusalStore';
-import { generateTextStream, readNdjsonStream, REPLY_NOT_SAVED, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
+import { generateTextStream, readNdjsonStream, REPLY_NOT_SAVED, statusesToRepeatTurn, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
 import { mockGenerateTextStreamRequest } from '../fixtures/generateText';
 import { GenerateTextStreamRequest } from '../../models/generateText.models';
-import { getPaygo } from '../../stores/paygoStore';
+import { getPaygo, setPaygoCustomer } from '../../stores/paygoStore';
+import { reattachRun } from '../../services/reattachRunService';
+import { setPageAccount } from '../../utils/accountFetch';
+import { hostToken } from '../../utils/macBridge';
 import { localTime } from '../../utils/serverMessage';
 
 // Mock dependencies
@@ -621,6 +624,21 @@ describe('generateTextStreamService', () => {
 // Trigger coverage run
 // Trigger coverage run
 
+describe('statusesToRepeatTurn (UA-851)', () => {
+    test('a busy server has opened the chat of a first message, so that one is not sent again; every other turn is', () => {
+        expect(statusesToRepeatTurn({ conversationId: '' })).toEqual([429]);
+        expect(statusesToRepeatTurn({ conversationId: 'c1' })).toBeUndefined();
+        expect(statusesToRepeatTurn({ conversationId: '', testRun: true })).toBeUndefined();
+    });
+
+    test('a turn is sent with them', async () => {
+        mockFetchWithRetry.mockResolvedValue({ ok: false, status: 503, headers: new Map(), text: async () => '{"code":"SERVER_BUSY"}' });
+        const request = { ...mockGenerateTextStreamRequest, conversationId: '' } as GenerateTextStreamRequest;
+        await expect(generateTextStream('token', request, jest.fn())).rejects.toMatchObject({ code: 'SERVER_BUSY' });
+        expect(mockFetchWithRetry.mock.calls.pop()[1]).toMatchObject({ retryOn: [429], notice: false });
+    });
+});
+
 describe('readNdjsonStream, when the reply is stopped (UA-479)', () => {
     /** A body whose next read rejects the way fetch does once its controller is aborted. */
     const bodyThatRejects = (error: unknown) => {
@@ -744,5 +762,39 @@ describe('readNdjsonStream, resuming a durable run', () => {
         const offline = '{"t":"err","v":"OFFLINE","c":"OFFLINE","p":{"feature":"web-search"}}';
         await expect(readNdjsonStream(responseOf([offline]), { onDelta: jest.fn() }))
             .rejects.toThrow(/^Unbiase AI can't be reached right now, and web search needs it\.$/);
+    });
+});
+
+describe('a FREE limit that a turn is refused with after its account has left the page (UA-852)', () => {
+    const A = hostToken('cust-a');
+    const LIMIT = { error: 'x', code: 'LIMIT_REACHED', params: { cap: 'daily_usd', resetsAt: '2027-01-01T00:00:00Z' } };
+    const refusedAtOnce = () => ({ ok: false, status: 429, statusText: 'Too Many Requests', text: jest.fn().mockResolvedValue(JSON.stringify(LIMIT)) });
+    const refusedMidStream = (frame: object) => () => ({
+        ok: true,
+        status: 200,
+        headers: new Map(),
+        body: { getReader: () => ({ read: jest.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(`${JSON.stringify(frame)}\n`) }), releaseLock: jest.fn() }) },
+    });
+    const turn = () => generateTextStream(A, mockGenerateTextStreamRequest as GenerateTextStreamRequest, jest.fn());
+    const reattach = () => reattachRun(A, 'run_1', 'c1', { onDelta: jest.fn() });
+
+    beforeEach(() => setPaygoCustomer('cust-b'));
+    afterEach(() => {
+        setPageAccount(undefined);
+        setPaygoCustomer(null);
+    });
+
+    test.each<[string, () => object, () => Promise<unknown>]>([
+        ['at once', refusedAtOnce, turn],
+        ['while it streams', refusedMidStream({ t: 'err', v: 'x', c: LIMIT.code, p: LIMIT.params }), turn],
+        ['at its end', refusedMidStream({ t: 'done', status: 'error', m: 'x', c: LIMIT.code, p: LIMIT.params }), turn],
+        ['in a run that was picked up again', refusedMidStream({ t: 'err', v: 'x', c: LIMIT.code, p: LIMIT.params }), reattach],
+    ])("%s isn't the next account's, and is its own while it is on the page", async (_when, answer, call) => {
+        for (const [onPage, remembered] of [[hostToken('cust-b'), null], [A, 'LIMIT_REACHED']] as const) {
+            setPageAccount(onPage);
+            mockFetchWithRetry.mockResolvedValue(answer());
+            await expect(call()).rejects.toThrow(/^You've reached the free plan's usage limit\./);
+            expect(getPaygo().refusal?.code ?? null).toBe(remembered);
+        }
     });
 });

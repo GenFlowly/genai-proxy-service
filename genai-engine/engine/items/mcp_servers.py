@@ -1,7 +1,12 @@
 """Mac-run MCP servers (LocalMcpServerService): how to start each one and the
 names of its secrets, never a value; the tools a run last reported. Rows of
 CustomerLocalMcpServers keyed by serverId. Fields this module doesn't know
-(a setting another feature keeps on the server) are kept as they are."""
+(a setting another feature keeps on the server) are kept as they are.
+
+Such a server can reach the person's files and local databases, which a cloud
+agent never could. Whether an agent's call to one asks first is decided here
+(asks_before_use): it does unless the person turned the question off."""
+import json
 import re
 import uuid
 from typing import Optional
@@ -17,6 +22,8 @@ MAX_SECRETS = 32
 MAX_TOOLS = 500
 MAX_TOOL_NAME = 200
 MAX_TOOL_DESCRIPTION = 2_000
+MAX_TOOL_SCHEMA = 16_000
+ASKS = "askBeforeAgentUse"
 SECRET_NAME = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
 _FIELDS = ("serverId", "name", "command", "args", "secretNames", "tools", "toolsReportedAt", "macs",
            "createdAt", "updatedAt", "customerId")
@@ -26,6 +33,11 @@ def new_id() -> str:
     return f"lms_{uuid.uuid4().hex}"
 
 
+def asks_before_use(row: dict) -> bool:
+    """Whether an agent's call to one of the server's tools waits for the person: always, but for an explicit false."""
+    return row.get(ASKS) is not False
+
+
 def server_of(row: dict) -> dict:
     """LocalMcpServer as the proxy serializes it, with any extra setting the row keeps."""
     extra = {k: v for k, v in row.items() if k not in _FIELDS}
@@ -33,7 +45,15 @@ def server_of(row: dict) -> dict:
             "args": list(row.get("args") or []), "secretNames": list(row.get("secretNames") or []),
             "tools": [{"name": t.get("name"), "description": t.get("description")} for t in row.get("tools") or []],
             "toolsReportedAt": row.get("toolsReportedAt"), "createdAt": row.get("createdAt") or "",
-            "updatedAt": row.get("updatedAt") or "", "macs": list(row.get("macs") or []), **extra}
+            "updatedAt": row.get("updatedAt") or "", "macs": list(row.get("macs") or []), **extra,
+            ASKS: asks_before_use(row)}
+
+
+def tool_record(row: dict) -> dict:
+    """The server as a tool record agents bind (graph_tools/providers/host_mcp_tool.py): its tools are `<server>_<tool>`."""
+    return {"toolId": f"host_mcp:{row['serverId']}", "name": row.get("name") or row["serverId"], "provider": "host_mcp",
+            "status": "active", "serverId": row["serverId"], "discoveredTools": list(row.get("tools") or []),
+            ASKS: asks_before_use(row)}
 
 
 def _strings(value) -> Optional[list]:
@@ -140,8 +160,13 @@ def delete(storage, account_id: str, server_id: str) -> None:
     common.tombstone(storage, account_id, TABLE, server_id)
 
 
+def _is_schema(value) -> bool:
+    return isinstance(value, dict) and value.get("type") == "object" and len(json.dumps(value)) <= MAX_TOOL_SCHEMA
+
+
 def report_tools(storage, account_id: str, server_id: str, body) -> dict:
-    """PUT /local-mcp-servers/{id}/tools {tools: [{name, description?}]}: what the server offered on its last start."""
+    """PUT /local-mcp-servers/{id}/tools {tools: [{name, description?, inputSchema?}]}: what the server offered on its
+    last start. The schema is for the agents that call the tool: the page's list and sync go without it."""
     tools = body.get("tools") if isinstance(body, dict) else None
     if not isinstance(tools, list):
         raise Refused(400, "INVALID_REQUEST_FORMAT")
@@ -150,9 +175,10 @@ def report_tools(storage, account_id: str, server_id: str, body) -> dict:
         name = tool.get("name") if isinstance(tool, dict) else None
         if not isinstance(name, str) or not name.strip() or len(name) > MAX_TOOL_NAME:
             raise Refused(400, "LOCAL_MCP_SERVER_TOOLS_INVALID")
-        description = tool.get("description")
+        description, schema = tool.get("description"), tool.get("inputSchema")
         clean.append({"name": name.strip(),
-                      "description": description[:MAX_TOOL_DESCRIPTION] if isinstance(description, str) else None})
+                      "description": description[:MAX_TOOL_DESCRIPTION] if isinstance(description, str) else None,
+                      **({"inputSchema": schema} if _is_schema(schema) else {})})
     if len(clean) > MAX_TOOLS:
         raise Refused(400, "LOCAL_MCP_SERVER_TOOLS_INVALID")
     current = get(storage, account_id, server_id)

@@ -53,12 +53,46 @@ describe('versioningService', () => {
         const calls = (apiUtils.fetchWithRetry as jest.Mock).mock.calls;
         expect(calls[0][1]).toEqual({
             method: 'PUT',
+            safeToRepeat: 'draft-save',
             body: '{"baseVersion":3,"rev":null,"snapshot":{"name":"A"}}',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
         });
         expect(calls[1][0]).toBe(`${endpoints.versioning}/agents/G1/draft?rev=2`);
         expect(calls[2][0]).toBe(`${endpoints.versioning}/agents/G1/commit`);
         expect(committed).toEqual({ version: 4 });
+    });
+
+    test('a discard refused for the revision: done when the draft is gone, or the item that was only its draft; else refused', async () => {
+        const refusal = (status: number, code: string) => ({ ok: false, status, statusText: '', json: async () => ({ code }) });
+        const fetchMock = apiUtils.fetchWithRetry as jest.Mock;
+        const changed = refusal(409, 'VERSION_DRAFT_CHANGED');
+
+        fetchMock.mockResolvedValueOnce(changed).mockResolvedValueOnce(ok({ publishedVersion: 5, draft: null }));
+        expect(await discardDraft(token, 'agents', 'G1', 2)).toEqual({ publishedVersion: 5, draft: null });
+
+        fetchMock.mockResolvedValueOnce(changed).mockResolvedValueOnce(refusal(404, 'VERSION_ITEM_NOT_FOUND'));
+        expect(await discardDraft(token, 'parts', 'P1', 1)).toEqual({ publishedVersion: 0, draft: null });
+
+        fetchMock.mockResolvedValueOnce(changed).mockResolvedValueOnce(ok({ publishedVersion: 5, draft: { rev: 3 } }));
+        await expect(discardDraft(token, 'agents', 'G1', 2)).rejects.toMatchObject({ code: 'VERSION_DRAFT_CHANGED' });
+
+        fetchMock.mockResolvedValueOnce(changed).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await expect(discardDraft(token, 'agents', 'G1', 2)).rejects.toMatchObject({ code: 'VERSION_DRAFT_CHANGED' });
+    });
+
+    test('a restore is read back as done only with a new revision of the version asked for', async () => {
+        const fetchMock = apiUtils.fetchWithRetry as jest.Mock;
+        fetchMock.mockResolvedValueOnce(ok({ publishedVersion: 5, draft: { rev: 3 } }));
+        await restoreVersion(token, 'agents', 'G1', { version: 4, rev: 2 });
+        const { readBack } = call()[1];
+
+        const held = (rev: number, restoredFrom: number | null) => fetchMock.mockResolvedValueOnce(ok({ publishedVersion: 5, draft: { rev, restoredFrom }, snapshot: {} }));
+        held(3, 4);
+        expect(await readBack()).toMatchObject({ draft: { rev: 3 } });
+        held(2, 4);
+        expect(await readBack()).toBeNull();
+        held(3, null);
+        expect(await readBack()).toBeNull();
     });
 
     test('a refused request carries its status, code and translated message', async () => {

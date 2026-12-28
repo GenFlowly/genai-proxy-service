@@ -65,11 +65,11 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
         setBusy(true)
         try {
             await bridge.attachLocalData()
-            showToast(t('settingsPage.macAccount.attachedToast', { account: offer.account.name }))
+            showToast(t('settingsPage.macAccount.attachedToast', { account: offer.account.name }), { acrossAccounts: true })
             setOffer(null)
         } catch (error) {
             console.error(error)
-            showToast(bridgeErrorText(error, t('settingsPage.macAccount.errorToast')))
+            showToast(bridgeErrorText(error, t('settingsPage.macAccount.errorToast')), { acrossAccounts: true })
         } finally {
             setBusy(false)
         }

@@ -1,18 +1,21 @@
 // src/context/ConversationContext.tsx
 import React, { createContext, useContext, useState, ReactNode, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useLocation, NavigateOptions, useNavigate } from 'react-router'
 import { AIVendor } from '../constants/vendors'
 import { useAuth } from './AuthContext'
 import { AIConfig, useAI } from './AIContext'
 import { useToast } from './ToastContext'
 import { generateText } from '../services/generateTextService'
 import { generateTextStream, StreamMetadata, AwaitingInput, StreamCallbacks, StreamGenerationError, REPLY_NOT_SAVED, STOP_REASON_CANCELLED } from '../services/generateTextStreamService'
-import { followRun, newRunCursor, turnClockEvent } from '../services/followRunService'
+import { followRun, newRunCursor, sleep, turnClockEvent } from '../services/followRunService'
+import { attachmentIdsOf, findLostTurn, FoundTurn, isFromBefore, PageSearch, pageWith, ReplacedReply, sameFiles } from '../services/lostTurnService'
+import { loadHistoryCache } from '../components/widgets/ConversationHistoryWidget/historyCache'
 import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
 import { getAIUsageActivity } from '../services/getAIUsageService'
 import { usageByModelOf, withUsage } from '../utils/replyUsage'
-import { getConversation } from '../services/conversationService'
+import { getConversation, getConversationOutline } from '../services/conversationService'
+import { OlderTurnsContext, promptIdOf, useOlderTurnsLoader, withOlderTurns } from './OlderTurnsContext'
 import { cancelGeneration } from '../services/cancelGenerationService'
 import {
     ConversationBlock,
@@ -22,10 +25,12 @@ import {
     WebSource,
 } from '../models/conversation.models'
 import { ActivityEvent, appendActivity, RunAnswer } from '@genflowly/component-library'
+import { getTokenWithRetry, hasSessionEnded, sessionEndedError, TokenUnavailableError } from '../utils/sessionToken'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
 import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
 import { forkConversation as forkConversationApi, markConversationRead } from '../services/conversationHistoryService'
+import { engineReadyCount, useEngineReadyCount } from '../stores/engineStore'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
 import { Space } from '../models/conversationHistory.models'
 import { spaceOf, spacePath } from '../hooks/useSpace'
@@ -38,14 +43,33 @@ import { lacksAccount } from '../utils/macBridge'
 import { ServerMessageError } from '../utils/serverMessage'
 import i18n from '../i18n'
 
-/** A conversation the server refused to open: what it said, and whether asking again can help. */
+/** A conversation that didn't open: what to say about it, and whether asking again can help. */
 export interface OpenFailure {
     message: string
     canRetry: boolean
+    /** The engine's ready count the call was made at (engineStore.ts). */
+    madeAt: number
 }
 
 /** The refusals that say something about this conversation: too long to open, or no room for it right now. */
 const OPEN_REFUSALS = [413, 503]
+
+/**
+ * What to show in place of a chat that didn't open; null for a failure that shows nothing. One already
+ * on screen keeps its turns and the prompt being written when only the token couldn't be had.
+ */
+function openFailureOf(error: unknown, isOnScreen: boolean): Omit<OpenFailure, 'madeAt'> | null {
+    if (error instanceof ServerMessageError && OPEN_REFUSALS.includes(error.status)) {
+        return { message: error.message, canRetry: error.status === 503 }
+    }
+    if (error instanceof TokenUnavailableError && !isOnScreen) {
+        return { message: i18n.t('conversation.openFailure.noToken'), canRetry: true }
+    }
+    return null
+}
+
+/** The refusals of a turn that may be saved, and its reply on the way: the page looks for it once. */
+const LOST_TURN_CODES = ['ANSWER_LOST', 'ENGINE_STOPPED']
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
 export interface AppConversationContext extends IConversationContext {
@@ -53,7 +77,7 @@ export interface AppConversationContext extends IConversationContext {
     conversationSpace: Space | null
     /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
     contentWithheld: boolean
-    /** Why the conversation on screen didn't open (too long, or the server is busy); null once it did. */
+    /** Why the conversation on screen didn't open (too long, the server is busy, no token to ask with); null once it did. */
     openFailure: OpenFailure | null
     /**
      * Puts text into the composer, unsent: the prompt of the block the composer edits (the last
@@ -112,6 +136,16 @@ export interface RunHitlContextValue {
     /** Stop the run generating [messageId]. */
     stopRun: (messageId: string) => void
 }
+/** Where the server saves a reply. */
+interface SavedPlace {
+    conversationId: string
+    messageId: string
+    /** Of a reply made again: the message it answers, which can lie in an older part of the chat. */
+    promptId?: string
+    /** Of a reply made again: what may still be saved in this place until its end. */
+    replaced?: readonly ReplacedReply[]
+}
+
 const RunHitlContext = createContext<RunHitlContextValue | undefined>(undefined)
 export const useRunHitl = (): RunHitlContextValue => {
     const ctx = useContext(RunHitlContext)
@@ -132,39 +166,55 @@ export const useRunHitl = (): RunHitlContextValue => {
  * Poll the conversation until that message appears and return its text.
  * Timers are throttled while the tab is hidden, so in practice this
  * resumes polling the moment the user returns.
+ * Ends without it once [signal] aborts, and once the search for its message is over.
  */
 async function recoverPersistedResponse(
     token: string,
-    conversationId: string,
-    responseMessageId: string,
+    place: SavedPlace,
+    signal?: AbortSignal,
     maxAttempts = 36
 ): Promise<Message | null> {
     const POLL_INTERVAL_MS = 5000
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
-        const found = await fetchPersistedResponse(token, conversationId, responseMessageId)
+    const search: PageSearch = {}
+    for (let attempt = 0; attempt < maxAttempts && !search.isOver && !signal?.aborted; attempt++) {
+        await sleep(POLL_INTERVAL_MS, signal).catch(() => undefined)
+        if (signal?.aborted) return null
+        const found = await fetchPersistedResponse(token, place, search, signal)
         if (found) return found
     }
     return null
 }
 
-/** The saved copy of a reply, if it has text yet. */
+/**
+ * The saved copy of a reply, if it has text yet. The newest page has those of the latest turn; one made again is looked for
+ * on the page that holds its message, from where the [search] of the last look ended.
+ */
 async function fetchPersistedResponse(
     token: string,
-    conversationId: string,
-    responseMessageId: string
+    { conversationId, messageId, promptId, replaced = [] }: SavedPlace,
+    search: PageSearch = {},
+    signal?: AbortSignal
 ): Promise<Message | null> {
     try {
-        const data = await getConversation(token, conversationId)
-        const found = data?.blocks
+        const page = promptId
+            ? await pageWith(token, conversationId, promptId, search, signal)
+            : await getConversation(token, conversationId)
+        const found = page?.blocks
             ?.flatMap(b => b.responseMessages)
-            .find(m => m.messageId === responseMessageId)
-        return found?.text ? found : null
+            .find(m => m.messageId === messageId)
+        return found?.text && !isFromBefore(found, replaced) ? found : null
     } catch (e) {
         console.warn('Fetching the saved reply failed', e)
         return null
     }
 }
+
+/** Whether the server has named no reply for a card yet: it still has the id that the page gave it. */
+const isUnnamed = (card: Message) => card.messageId.startsWith('resp-')
+
+/** The composer's own block, while its prompt isn't sent. */
+const composerBlocks = (blocks: ConversationBlock[]) =>
+    blocks.slice(-1).filter(b => b.status === 'draft' && !b.isLoading && b.responseMessages.length === 0)
 
 const ConversationUIProvider = ({ children }: { children: ReactNode }) => {
     const [editorPrompt, setEditorPrompt] = useState<string>('')
@@ -197,7 +247,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         selectedAgentId,
         selectedCodeAgentId,
     } = useAI()
-    const navigate = useNavigate()
+    // False once this account's conversations have left the page, as at an account switch: an answer
+    // still on its way then opens and says nothing.
+    const onPageRef = useRef(true)
+    const goTo = useNavigate()
+    const navigate = useCallback((...args: [to: string, options?: NavigateOptions]) => {
+        if (onPageRef.current) goTo(...args)
+    }, [goTo])
     // The page's space. A turn's whole run reads the one of the render it
     // started from, so its navigations stay on that page.
     const { pathname, state: locationState } = useLocation()
@@ -311,10 +367,33 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationIdRef.current = conversationId
     }, [conversationId])
 
-    // Changes when the user leaves the conversation. A turn from an earlier
-    // session belongs to a conversation no longer on screen: it must not write
-    // into this one, and a new chat's first block reuses its block id.
+    // Changes when another conversation takes the screen, not when one is asked for:
+    // the user may come back before it is there. A turn from an earlier session
+    // belongs to a conversation no longer on screen: it must not write into this
+    // one, and a new chat's first block reuses its block id.
     const streamSessionRef = useRef(0)
+
+    // Counts what makes an opening answer still on its way out of date: a chat that came on
+    // screen, a turn sent.
+    const chatChangesRef = useRef(0)
+
+    // Every reply that the page has shown, also one that was made again since: the server keeps them all.
+    const shownRepliesRef = useRef(new Set<string>())
+    // What the server may have saved for a card made again, by chat, turn and model.
+    const replacedRepliesRef = useRef(new Map<string, readonly ReplacedReply[]>())
+    // The replies whose connection broke, which this page only looks for by now: their server needs nothing of it.
+    const soughtRepliesRef = useRef(new Set<AbortController>())
+
+    useEffect(() => {
+        const { current: soughtReplies } = soughtRepliesRef
+        onPageRef.current = true
+        return () => {
+            onPageRef.current = false
+            soughtReplies.forEach(controller => controller.abort())
+            streamSessionRef.current += 1
+            conversationIdRef.current = ''
+        }
+    }, [])
 
     const [conversationBlockList, setConversationBlockList] = useState<ConversationBlock[]>([
         {
@@ -421,8 +500,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             projectId: conversationIdRef.current ? undefined : pendingProjectIdRef.current,
         })
 
-        console.log('DEBUGGING response RECEVIEVED:', response)
-
         // ✅ Extract conversationId from the first result if missing at root
         const newConversationId =
             response.conversationId ??
@@ -434,13 +511,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             setConversationId(newConversationId)
             setConversationSpace(space)
             conversationIdRef.current = newConversationId
-            console.log('SET Conversation ID', newConversationId)
 
             // Sync URL
             navigate(spacePath(space, newConversationId))
         }
-
-        console.log('DEBUG response:', response)
 
         // ✅ Normalize single vs multi-response structure
         const rawResults = Array.isArray(response.results)
@@ -467,9 +541,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         instructionId: string,
         instructionVersion: string,
         onDelta: (chunk: string) => void,
-        onMetadata?: (metadata: StreamMetadata) => void,
-        // Added idOverride to support explicit conversation targeting (parallel streams)
-        idOverride?: string,
+        onMetadata: (metadata: StreamMetadata) => void,
+        // The chat it is sent in, or for the first message of a new one, the project that chat is born in
+        { conversationId, projectId }: { conversationId: string; projectId: string | null },
         onActivity?: (event: ActivityEvent) => void,
         signal?: AbortSignal,
         attachments: AttachmentRef[] = [],
@@ -492,11 +566,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 attachments,
             },
             selectedResponseId: selectedResponseId ?? '',
-            conversationId: idOverride || conversationIdRef.current,
+            conversationId,
             client: 'REACT_APP',
             agentId: spaceAgentId(),
-            // Starting fresh inside a project: the new conversation is born in it
-            projectId: (idOverride || conversationIdRef.current) ? undefined : pendingProjectIdRef.current,
+            projectId: conversationId ? undefined : projectId,
             regenerateMessageId,
             generationId,
             turnResponseCount,
@@ -518,24 +591,69 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             .finally(listChanged)
     }, [getAccessTokenSilently])
 
+    // The chat on screen that was opened with a token. No more of it is read without one: a guest's
+    // copy of a chat shared by link lacks its usage, among other things.
+    const signedInChatRef = useRef('')
+
+    // Auth0-level check, NOT strict isAuthenticated: right after the
+    // login redirect /onboard hasn't returned a customerId yet, and
+    // fetching anonymously here 403s and bounces straight back to
+    // login — an infinite loop on deep-linked logins.
+    const readToken = useCallback(async (id: string): Promise<string> => {
+        if (!isSessionAuthenticated) {
+            if (signedInChatRef.current === id) throw sessionEndedError()
+            return ''
+        }
+        return getTokenWithRetry(getAccessTokenSilently, () => pathnameRef.current === spacePath(spaceRef.current, id))
+    }, [isSessionAuthenticated, getAccessTokenSilently])
+
+    const signIn = useCallback(() => {
+        loginWithRedirect({ appState: { returnTo: window.location.pathname } })
+    }, [loginWithRedirect])
+
+    const accessRefused = useCallback(() => {
+        if (!isSessionAuthenticated) {
+            signIn()
+        } else {
+            // 403 with a live Auth0 session is "no access", not
+            // "logged out" — redirecting to login here would loop.
+            showToast(i18n.t('toasts.conversation.noAccess'))
+            navigate(spacePath(spaceRef.current))
+        }
+    }, [isSessionAuthenticated, signIn, showToast, navigate])
+
+    const { startOpening, value: olderTurnsValue } = useOlderTurnsLoader({
+        fetchPage: async (id, cursor) => {
+            const page = await getConversation(await readToken(id), id, cursor)
+            return { blocks: page?.blocks ?? [], older: page?.older ?? null }
+        },
+        prepend: turns => setConversationBlockList(prev => withOlderTurns(prev, turns)),
+        fetchOutline: async id => getConversationOutline(await readToken(id), id),
+        openAnew: async id => {
+            // Opening replaces every turn, the one being written included
+            if (!conversationBlockList.some(block => block.isLoading)) await loadConversation(id)
+        },
+        accessRefused,
+        signIn,
+    })
+
     const loadConversation = useCallback(async (id: string) => {
-        if (id !== conversationIdRef.current) streamSessionRef.current++
+        const changes = chatChangesRef.current
+        const askedAt = pathnameRef.current
+        // The user went elsewhere before the answer came, maybe back to the chat on screen
+        const isGivenUp = () => ![askedAt, spacePath('chat', id), spacePath('build', id)].includes(pathnameRef.current)
+        const madeAt = engineReadyCount()
         try {
-            let token = ''
-            // Auth0-level check, NOT strict isAuthenticated: right after the
-            // login redirect /onboard hasn't returned a customerId yet, and
-            // fetching anonymously here 403s and bounces straight back to
-            // login — an infinite loop on deep-linked logins.
-            if (isSessionAuthenticated) {
-                try {
-                    token = await getAccessTokenSilently()
-                } catch (e) {
-                    console.warn("Could not get access token", e)
-                }
-            }
+            const token = await readToken(id)
             const data = await getConversation(token, id)
+            if (isGivenUp()) return
+
+            // The server may have written this answer before the turn sent meanwhile
+            if (data?.conversationId === conversationIdRef.current && chatChangesRef.current !== changes) return
 
             if (data && data.blocks) {
+                chatChangesRef.current++
+                if (data.conversationId !== conversationIdRef.current) streamSessionRef.current++
                 const loadedSpace = data.space ?? 'chat'
                 // In the Mac app a conversation opens on its own space's page,
                 // when it was asked for on the other's. Same tick as the state
@@ -548,11 +666,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     // Keeps what the navigation asked for, e.g. a cited reply to show
                     navigate(spacePath(loadedSpace, data.conversationId), { replace: true, state: locationStateRef.current })
                 }
+                signedInChatRef.current = token ? data.conversationId : ''
                 setConversationId(data.conversationId)
                 setConversationSpace(loadedSpace)
                 setContentWithheld(!!data.contentWithheld)
                 setOpenFailure(null)
-                setConversationBlockList(data.blocks)
+                // The same chat opened again keeps the prompt being written
+                const isReopened = conversationIdRef.current === data.conversationId
+                setConversationBlockList(prev => isReopened ? [...data.blocks, ...composerBlocks(prev)] : data.blocks)
+                startOpening(data.conversationId, data.older ?? null)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
                     markConversationRead(token, data.conversationId).catch(e => console.warn('Mark read failed', e))
@@ -598,6 +720,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         generationIds.current.set(streamKey, targetId)
                         headersReceived.current.add(streamKey)
                         stopRequested.current.delete(streamKey)
+                        soughtRepliesRef.current.add(controller)
                         const cursor = newRunCursor(runId)
                         let acc = ''
                         let gotContent = false
@@ -617,9 +740,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 // pending set. One that ended with nothing streamed saves
                                 // it just after its stream closes.
                                 if (!runFailed && (!cursor.active || !gotContent)) {
+                                    const place = { conversationId: data.conversationId, messageId: targetId }
                                     const saved = cursor.active
-                                        ? await recoverPersistedResponse(token, data.conversationId, targetId, 3)
-                                        : await fetchPersistedResponse(token, data.conversationId, targetId)
+                                        ? await recoverPersistedResponse(token, place, controller.signal, 3)
+                                        : await fetchPersistedResponse(token, place)
                                     if (saved) patch(m => ({
                                         ...m,
                                         text: saved.text,
@@ -634,6 +758,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                     if (metrics) patch(m => withUsage(m, metrics))
                                 } catch (e) { console.warn('Usage fetch after reattach failed', e) }
                             }
+                            soughtRepliesRef.current.delete(controller)
                             setConversationBlockList(prev => prev.map(b =>
                                 b.conversationBlockId === bId
                                     ? { ...b, isLoading: b.responseMessages.some(m => m.messageId !== targetId && m.isLoading), responseMessages: b.responseMessages.map(m => m.messageId === targetId ? { ...m, isLoading: false } : m) }
@@ -696,31 +821,39 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
             }
         } catch (err: any) {
+            if (isGivenUp()) return
+            // Only while the address still asks for it: another chat may have opened meanwhile.
+            const isAskedFor = pathnameRef.current === spacePath(spaceRef.current, id)
             if (err?.status === 403) {
-                if (!isSessionAuthenticated) {
-                    loginWithRedirect({ appState: { returnTo: window.location.pathname } })
-                } else {
-                    // 403 with a live Auth0 session is "no access", not
-                    // "logged out" — redirecting to login here would loop.
-                    showToast(i18n.t('toasts.conversation.noAccess'))
-                    navigate(spacePath(spaceRef.current))
-                }
+                if (!isSessionAuthenticated || isAskedFor) accessRefused()
+            } else if (hasSessionEnded(err)) {
+                if (isAskedFor) signIn()
             } else {
                 console.error("Failed to load conversation", err)
-                // Only while the address still asks for it: another chat may have opened meanwhile.
-                if (err instanceof ServerMessageError && OPEN_REFUSALS.includes(err.status)
-                    && pathnameRef.current === spacePath(spaceRef.current, id)) {
+                const failure = openFailureOf(err, id === conversationIdRef.current)
+                if (failure && isAskedFor) {
+                    if (id !== conversationIdRef.current) streamSessionRef.current++
                     setConversationId(id)
                     setConversationSpace(null)
                     setContentWithheld(false)
                     setConversationBlockList([])
+                    startOpening(id, null)
                     setConversationTitle(null)
                     setConversationRole('VIEW')
-                    setOpenFailure({ message: err.message, canRetry: err.status === 503 })
+                    setOpenFailure({ ...failure, madeAt })
                 }
             }
         }
-    }, [isSessionAuthenticated, getAccessTokenSilently, showToast, navigate, setSelectedInstructionId, loginWithRedirect, replyEnded])
+    }, [readToken, accessRefused, isSessionAuthenticated, signIn, startOpening, getAccessTokenSilently, navigate, setSelectedInstructionId, replyEnded])
+
+    // In the Mac app a conversation that didn't open while the engine started opens once it is ready.
+    const engineReady = useEngineReadyCount()
+    const reopenedAtRef = useRef(0)
+    useEffect(() => {
+        if (!openFailure?.canRetry || openFailure.madeAt >= engineReady || reopenedAtRef.current >= engineReady) return
+        reopenedAtRef.current = engineReady
+        void loadConversation(conversationIdRef.current)
+    }, [openFailure, engineReady, loadConversation])
 
     // Deliver the person's answer to the durable run generating [messageId]. The
     // run resumes from its checkpoint; the still-open stream delivers what follows.
@@ -731,15 +864,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             console.warn('No run id for awaiting message', messageId)
             return false
         }
-        let token = ''
-        try {
-            token = await getAccessTokenSilently()
-        } catch (e) {
+        const token = await getAccessTokenSilently().catch(e => {
             console.warn('Could not get access token', e)
-        }
-        const ok = await resumeRunApi(token, runId, conversationIdRef.current, answer)
+            return null
+        })
+        const ok = token ? await resumeRunApi(token, runId, conversationIdRef.current, answer) : false
         if (!ok) {
-            showToast(i18n.t('conversation.approval.notSent'))
+            if (ok === false) showToast(i18n.t('conversation.approval.notSent'))
             return false
         }
         // Clear only the request answered: the stream may already carry the next one.
@@ -776,6 +907,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         try {
             const token = await getAccessTokenSilently()
             const fork = await forkConversationApi(token, sourceConversationId, messageId)
+            if (!onPageRef.current) return
             window.dispatchEvent(new CustomEvent(CONVERSATION_FORKED_EVENT, { detail: fork }))
             showToast(i18n.t('conversation.conversationHistory.forkedToast'))
             // A fork stays in its parent's space, the page it was made on
@@ -816,11 +948,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 status: 'draft',
             },
         ])
+        signedInChatRef.current = ''
+        startOpening('', null)
         setSelectedResponseByBlock({})
         setConversationTitle(null)
         setConversationRole('OWNER')
         setPendingProjectId(null)
-    }, [navigate, customerId, setPendingProjectId])
+    }, [navigate, customerId, setPendingProjectId, startOpening])
 
     /**
      * Start a fresh conversation that will be created inside the given
@@ -880,6 +1014,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             showToast(i18n.t('sidebar.agentPickerWidget.noCodeAgents'))
             return null
         }
+
+        chatChangesRef.current++
 
         const index = conversationBlockList.findIndex(c => c.conversationBlockId === id)
         let parentResponseId = ''
@@ -970,13 +1106,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // Regeneration resends the turn's original attachments as part of the input
         const attachmentsToUse = attachments ?? prep.conversationBlock.attachments ?? []
 
-        // Regenerate reuses the turn's existing user message — its id travels
-        // on every response in the block as previousMessageId — instead of
-        // letting the backend guess from prompt text, which only works while
-        // the original send is still mid-flight, never for a later Regenerate.
-        const regenerateMessageId = vendorToRegenerate
-            ? prep.conversationBlock.responseMessages.find(m => m.previousMessageId)?.previousMessageId
-            : undefined
+        // Regenerate reuses the turn's existing user message instead of letting
+        // the backend guess from prompt text, which only works while the
+        // original send is still mid-flight, never for a later Regenerate.
+        const regenerateMessageId = vendorToRegenerate ? promptIdOf(prep.conversationBlock) : undefined
 
         if (vendorToRegenerate) {
              aiConfigs = aiConfigs.filter(c => c.aiVendor === vendorToRegenerate)
@@ -991,6 +1124,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         
         const session = streamSessionRef.current
         const onScreen = () => streamSessionRef.current === session
+        const sentFrom = pathnameRef.current
 
         const turnControllers = new Map<string, AbortController>()
         aiConfigs.forEach(c => {
@@ -1012,7 +1146,27 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         }
 
         const timestamp = Date.now()
-        
+        conversationBlockList.forEach(b => b.responseMessages.forEach(m => shownRepliesRef.current.add(m.messageId)))
+        const shownMessageIds = new Set(shownRepliesRef.current)
+        const history = loadHistoryCache(customerId, space)
+        const knownConversationIds = new Set(
+            [...(history?.items ?? []), ...(history?.pinned ?? []), ...Object.values(history?.projectItems ?? {}).flat()]
+                .map(c => c.conversationId))
+        const firstSentAt = (vendorToRegenerate && prep.conversationBlock.sentAt) || timestamp
+        const attachmentIds = attachmentIdsOf({ attachments: attachmentsToUse })
+        const sameWordsSentAt = conversationBlockList
+            .filter(b => b.conversationBlockId !== id && b.prompt === promptToUse && sameFiles(attachmentIdsOf(b), attachmentIds) && !b.responseMessages.some(m => m.previousMessageId))
+            .flatMap(b => b.sentAt ?? [])
+        const cardMadeAgain = vendorToRegenerate && prep.conversationBlock.responseMessages.find(m => m.aiVendor === vendorToRegenerate)
+        const cardKey = `${conversationIdRef.current}-${id}-${vendorToRegenerate}`
+        if (cardMadeAgain && !isUnnamed(cardMadeAgain)) {
+            // One that failed or was stopped may not have been saved: then the server has the one before it still.
+            const isSaved = !cardMadeAgain.error && cardMadeAgain.stopReason !== STOP_REASON_CANCELLED
+            const before = isSaved ? [] : replacedRepliesRef.current.get(cardKey) ?? []
+            replacedRepliesRef.current.set(cardKey, [...before.filter(m => m.messageId === cardMadeAgain.messageId), cardMadeAgain])
+        }
+        const replaced = replacedRepliesRef.current.get(cardKey) ?? []
+
         // Ensure we conditionally scope message injections (avoid overriding siblings)
         let initialResponseMessages: Message[] = []
         
@@ -1027,6 +1181,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                          model: aiConfigs[0]?.model ?? null,
                          text: '',
                          messageId: `resp-${timestamp}-regen`,
+                         // The turn keeps the id of its prompt when this try fails too
+                         previousMessageId: regenerateMessageId,
                          isLoading: true
                      }
                      if (existingIndex !== -1) {
@@ -1052,11 +1208,19 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
              return block
         }))
 
+        // The chat it was sent in; empty for the first message of a new one. Another chat can be on screen soon.
+        const currentConversationId = conversationIdRef.current
+        const projectId = pendingProjectIdRef.current
+        // How many models this turn's message went to.
+        let asked = 0
+
         try {
             const token = await getAccessTokenSilently()
 
-            const currentConversationId = conversationIdRef.current
-            // Helper to perform the fetch for a specific config
+            // What a first message was answered with that may have opened a chat which the page can't find:
+            // another model's request would open a second one.
+            let unsureAnswer: string | null = null
+            // Helper to perform the fetch for a specific config; the chat it ran in, when the server named one
             const runStream = async (conf: AIConfig, msgId: string, onIdResolved?: (id: string) => void, explicitConversationId?: string, index: number = 0) => {
                 let resolvedConversationId: string | undefined
                 const noteId = (cid: string) => {
@@ -1066,9 +1230,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 try {
                     await streamVendor(conf, msgId, noteId, explicitConversationId, index)
                 } finally {
+                    const controller = turnControllers.get(`${id}-${conf.aiVendor}`)
+                    if (controller) soughtRepliesRef.current.delete(controller)
                     releaseStream(`${id}-${conf.aiVendor}`)
                     replyEnded(explicitConversationId || resolvedConversationId, space)
                 }
+                return resolvedConversationId
             }
             const streamVendor = async (conf: AIConfig, msgId: string, onIdResolved?: (id: string) => void, explicitConversationId?: string, index: number = 0) => {
                 const streamKey = `${id}-${conf.aiVendor}`
@@ -1077,8 +1244,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 let currentMsgId = msgId
                 const cursor = newRunCursor()
 
-                // Use explicit ID if provided (for parallel launches), otherwise ref (for first launch)
-                const idToUse = explicitConversationId || conversationIdRef.current
+                const idToUse = explicitConversationId || currentConversationId
+                // The chat it is in, also once another one is on screen: the server names a new one.
+                let chatId = idToUse
 
                 const instruction = customerInstructions.find(i => i.id === selectedInstructionId)
                 const instructionVersion = instruction ? instruction.version.toString() : ""
@@ -1192,6 +1360,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     }))
                 }
 
+                const savedPlace = (): SavedPlace => ({ conversationId: chatId, messageId: currentMsgId, promptId: regenerateMessageId, replaced })
+
                 // Finish THIS vendor's message only — on failure the streamed
                 // text is kept and the reason is attached; other vendors'
                 // streams are untouched
@@ -1218,7 +1388,69 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     }))
                 }
 
+                const handleMetadata = (metadata: StreamMetadata) => {
+                    const newConversationId = metadata.conversationId
+                    const sanitizedId = newConversationId?.split(',')[0].trim()
+
+                    if (sanitizedId) {
+                        chatId = sanitizedId
+                        if (onScreen()) conversationIdRef.current = sanitizedId
+                    }
+
+                    // The server may have applied the customer's default
+                    // instruction to a request that sent none — reflect it
+                    // so the header badge appears without a reload
+                    if (metadata.instructionId && metadata.instructionId !== selectedInstructionId) {
+                        setSelectedInstructionId(metadata.instructionId)
+                        const applied = customerInstructions.find(i => i.id === metadata.instructionId)
+                        if (applied) setSystemPrompt(applied.instruction)
+                    }
+
+                    // Capture currentMsgId BEFORE updating it later in this callback.
+                    // Essential because the functional state update below executes asynchronously/later, 
+                    // and if we don't capture it here, the closure might see the updated value!
+                    const targetId = currentMsgId
+
+                    // Update metadata in the conversation block
+                    setConversationBlockList(prev =>
+                        prev.map(block => {
+                            if (block.conversationBlockId === id) {
+                                const msgs = block.responseMessages.map(m => {
+                                    // 1. Link to User Message (previousMessageId)
+                                    // 2. Update to Real Assistant Message ID (metadata.responseMessageId)
+                                    if (m.messageId === targetId) {
+                                        const updates: any = {}
+                                        if (metadata.messageId) updates.previousMessageId = metadata.messageId
+                                        if (metadata.responseMessageId) updates.messageId = metadata.responseMessageId
+                                        if (metadata.inputTokens != null) updates.inputTokens = metadata.inputTokens
+                                        if (metadata.outputTokens != null) updates.outputTokens = metadata.outputTokens
+                                        if (metadata.totalTokens != null) updates.totalTokens = metadata.totalTokens
+                                        if (metadata.tokensReadFromCache != null) updates.tokensReadFromCache = metadata.tokensReadFromCache
+                                        return { ...m, ...updates }
+                                    }
+                                    return m
+                                })
+                                return { ...block, responseMessages: msgs }
+                            }
+                            return block
+                        })
+                    )
+
+                    // Update local reference so subsequent chunks target the new ID
+                    if (metadata.responseMessageId) {
+                        currentMsgId = metadata.responseMessageId
+                    }
+
+                    if (onIdResolved && newConversationId) onIdResolved(newConversationId)
+
+                    headersReceived.current.add(streamKey)
+                    // Stopped before the headers: the request stayed
+                    // open only for the ids passed on above.
+                    if (stopRequested.current.has(streamKey)) turnControllers.get(streamKey)?.abort()
+                }
+
                 try {
+                    asked += 1
                     await fetchVendorResponseStream(
                         token,
                         conf,
@@ -1227,69 +1459,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         instructionId,
                         instructionVersion,
                         handleDelta,
-                        (metadata: StreamMetadata) => {
-                            const newConversationId = metadata.conversationId
-
-                            if (newConversationId && newConversationId !== conversationIdRef.current) {
-                                const sanitizedId = newConversationId.split(',')[0].trim()
-
-                                if (sanitizedId && sanitizedId !== conversationIdRef.current && onScreen()) {
-                                    conversationIdRef.current = sanitizedId
-                                }
-                            }
-
-                            // The server may have applied the customer's default
-                            // instruction to a request that sent none — reflect it
-                            // so the header badge appears without a reload
-                            if (metadata.instructionId && metadata.instructionId !== selectedInstructionId) {
-                                setSelectedInstructionId(metadata.instructionId)
-                                const applied = customerInstructions.find(i => i.id === metadata.instructionId)
-                                if (applied) setSystemPrompt(applied.instruction)
-                            }
-
-                            // Capture currentMsgId BEFORE updating it later in this callback.
-                            // Essential because the functional state update below executes asynchronously/later, 
-                            // and if we don't capture it here, the closure might see the updated value!
-                            const targetId = currentMsgId
-
-                            // Update metadata in the conversation block
-                            setConversationBlockList(prev =>
-                                prev.map(block => {
-                                    if (block.conversationBlockId === id) {
-                                        const msgs = block.responseMessages.map(m => {
-                                            // 1. Link to User Message (previousMessageId)
-                                            // 2. Update to Real Assistant Message ID (metadata.responseMessageId)
-                                            if (m.messageId === targetId) {
-                                                const updates: any = {}
-                                                if (metadata.messageId) updates.previousMessageId = metadata.messageId
-                                                if (metadata.responseMessageId) updates.messageId = metadata.responseMessageId
-                                                if (metadata.inputTokens != null) updates.inputTokens = metadata.inputTokens
-                                                if (metadata.outputTokens != null) updates.outputTokens = metadata.outputTokens
-                                                if (metadata.totalTokens != null) updates.totalTokens = metadata.totalTokens
-                                                if (metadata.tokensReadFromCache != null) updates.tokensReadFromCache = metadata.tokensReadFromCache
-                                                return { ...m, ...updates }
-                                            }
-                                            return m
-                                        })
-                                        return { ...block, responseMessages: msgs }
-                                    }
-                                    return block
-                                })
-                            )
-
-                            // Update local reference so subsequent chunks target the new ID
-                            if (metadata.responseMessageId) {
-                                currentMsgId = metadata.responseMessageId
-                            }
-
-                            if (onIdResolved && newConversationId) onIdResolved(newConversationId)
-
-                            headersReceived.current.add(streamKey)
-                            // Stopped before the headers: the request stayed
-                            // open only for the ids passed on above.
-                            if (stopRequested.current.has(streamKey)) turnControllers.get(streamKey)?.abort()
-                        },
-                        idToUse,
+                        handleMetadata,
+                        { conversationId: idToUse, projectId },
                         handleActivity,
                         turnControllers.get(streamKey)?.signal,
                         attachmentsToUse,
@@ -1305,13 +1476,16 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     )
                 } catch (err: any) {
                     // Session problems affect every vendor — let the outer
-                    // handler deal with logout
+                    // handler deal with logout. Under a host identity that logout
+                    // does nothing, and the turn stays: its card says it.
                     if (
                         err?.error === 'login_required' ||
                         err?.error === 'consent_required' ||
                         err?.message?.includes('Login required')
                     ) {
-                        throw err
+                        if (!hostIdentity) throw err
+                        finishVendorMessage(i18n.t('errors.ai.signInRefused'))
+                        return
                     }
                     if (err?.name === 'AbortError') {
                         // User stopped this vendor — keep whatever streamed, no
@@ -1323,12 +1497,44 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         finishVendorMessage(null, STOP_REASON_CANCELLED)
                         return
                     }
+                    if (!onPageRef.current) return
+                    const controller = turnControllers.get(streamKey)
+                    const signal = controller?.signal
+                    if (controller) soughtRepliesRef.current.add(controller)
+                    let found: FoundTurn | null = null
+                    if (!headersReceived.current.has(streamKey)
+                        && (LOST_TURN_CODES.includes(err?.code) || (err?.code === 'SERVER_BUSY' && !idToUse))) {
+                        found = await findLostTurn(getAccessTokenSilently, {
+                            conversationId: idToUse, space, prompt: promptToUse, attachmentIds, customerId, vendor: conf.aiVendor,
+                            sentAt: firstSentAt, sameWordsSentAt, knownConversationIds, shownMessageIds,
+                            messageId: regenerateMessageId, replaced,
+                            siblingsAtWork: Array.from(abortControllers.current.keys()).some(key => key !== streamKey && key.startsWith(`${id}-`)),
+                        }, signal).catch(() => null)
+                        if (found) {
+                            if (found.runId) cursor.runId = found.runId
+                            handleMetadata({
+                                conversationId: found.conversationId,
+                                messageId: found.reply?.previousMessageId ?? null,
+                                responseMessageId: found.reply?.messageId ?? null,
+                                aiVendor: conf.aiVendor,
+                                instructionId: null,
+                                inputTokens: null,
+                                outputTokens: null,
+                                totalTokens: null,
+                                tokensReadFromCache: null,
+                            })
+                        }
+                        if (signal?.aborted || stopRequested.current.has(streamKey)) {
+                            finishVendorMessage(null, STOP_REASON_CANCELLED)
+                            return
+                        }
+                        if (!found && !idToUse) unsureAnswer = err.message
+                    }
                     if (cursor.runId && !(err instanceof StreamGenerationError)) {
                         // The run keeps generating without this page (tab hidden,
                         // network dropped): pick its stream up after the last event applied.
-                        const targetConversation = explicitConversationId || conversationIdRef.current
                         try {
-                            await followRun(getAccessTokenSilently, cursor, targetConversation, {
+                            await followRun(getAccessTokenSilently, cursor, chatId, {
                                 onDelta: handleDelta,
                                 onContentReset: handleContentReset,
                                 onStopReason: handleStopReason,
@@ -1338,7 +1544,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 onAwaitingInput: handleAwaitingInput,
                                 onRun: handleRun,
                                 onSeq: handleSeq,
-                            }, turnControllers.get(streamKey)?.signal)
+                            }, signal)
                         } catch (resumeErr: any) {
                             if (resumeErr?.name === 'AbortError') {
                                 finishVendorMessage(null, STOP_REASON_CANCELLED)
@@ -1351,7 +1557,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                             return
                         }
                         if (!cursor.active) {
-                            const saved = await fetchPersistedResponse(token, targetConversation, currentMsgId)
+                            const saved = await fetchPersistedResponse(token, savedPlace())
                             if (saved) {
                                 accumulatedText = saved.text
                                 setConversationBlockList(prev => prev.map(block => {
@@ -1369,6 +1575,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                     })
                                     return { ...block, responseMessages: msgs }
                                 }))
+                            } else {
+                                finishVendorMessage(err?.message || i18n.t('errors.ai.generateTextStreamFailed'))
+                                return
                             }
                         }
                     } else {
@@ -1385,12 +1594,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         const isFinal = err instanceof StreamGenerationError
                         const isLost = isFinal && err.code === REPLY_NOT_SAVED
                         if (currentMsgId !== msgId && !isLost && (!isFinal || accumulatedText)) {
-                            const recovered = await recoverPersistedResponse(
-                                token,
-                                explicitConversationId || conversationIdRef.current,
-                                currentMsgId,
-                                isFinal ? 1 : undefined
-                            )
+                            const recovered = found?.reply && !found.reply.isLoading ? found.reply
+                                : await recoverPersistedResponse(token, savedPlace(), signal, isFinal ? 1 : undefined)
+                            if (signal?.aborted) {
+                                finishVendorMessage(null, STOP_REASON_CANCELLED)
+                                return
+                            }
                             if (recovered) {
                                 setConversationBlockList(prev => prev.map(block => {
                                     if (block.conversationBlockId !== id) return block
@@ -1422,7 +1631,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 // generation kept running, as with a backgrounded
                                 // mobile tab) recovered a real, complete answer —
                                 // stay silent.
-                                finishVendorMessage(err instanceof StreamGenerationError ? err.message : null)
+                                finishVendorMessage(err instanceof StreamGenerationError ? err.message : found?.reply?.error ?? null)
                                 return
                             }
                         }
@@ -1435,11 +1644,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // even when no one answered (the run moved on without a reply).
                 setAwaitingInputs(prev => withoutRequest(withoutRequest(prev, currentMsgId), msgId))
 
-                const finalConversationId = explicitConversationId || conversationIdRef.current
-
-                if (currentMsgId && finalConversationId) {
+                if (currentMsgId && chatId) {
                     try {
-                        const metrics = await getAIUsageActivity(token, finalConversationId, currentMsgId)
+                        const metrics = await getAIUsageActivity(token, chatId, currentMsgId)
                         if (metrics) {
                             setConversationBlockList(prev => prev.map(block => {
                                 if (block.conversationBlockId === id) {
@@ -1506,16 +1713,18 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     // Race: Wait for ID or Stream Completion (in case of error/no-ID)
                     const result = await Promise.race([
                         idPromise.then(id => ({ type: 'id', value: id })),
-                        starterPromise.then(() => ({ type: 'done', value: null }))
+                        starterPromise.then(id => ({ type: 'done', value: id }))
                     ])
                     pendingPromises.push(starterPromise)
 
-                    if (result.type === 'id' && result.value) {
+                    if (result.value) {
                         establishedId = result.value
                     } else if (stopRequested.current.has(`${id}-${aiConfigs[starterIndex].aiVendor}`)) {
                         // Stopped before the server answered: the stopped
                         // request may already have opened the conversation, so
                         // another starter would open a second one.
+                        break
+                    } else if (unsureAnswer || !onPageRef.current) {
                         break
                     } else {
                         // Stream ended without a conversation ID (it failed
@@ -1525,13 +1734,14 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
 
                 if (!establishedId) {
-                    // Vendors that never launched: the turn was stopped.
+                    // Vendors that never launched: the turn was stopped, or its chat may exist.
                     const unlaunched = new Set(aiConfigs.slice(starterIndex + 1).map(c => c.aiVendor))
                     setConversationBlockList(prev => prev.map(block =>
                         block.conversationBlockId !== id ? block : {
                             ...block,
                             responseMessages: block.responseMessages.map(m =>
-                                m.isLoading && unlaunched.has(m.aiVendor) ? markStopped(m) : m),
+                                !m.isLoading || !unlaunched.has(m.aiVendor) ? m
+                                    : unsureAnswer ? { ...m, isLoading: false, error: unsureAnswer } : markStopped(m)),
                         }))
                 }
 
@@ -1576,6 +1786,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             })
             setSelectedResponseForBlock(id, '')
 
+            // Another chat was asked for and is on its way: the end of this turn doesn't undo that
+            const { current: address } = pathnameRef
+            if (address !== sentFrom && address.startsWith(`${spacePath(spaceRef.current)}/`)) return
+
             // Navigate securely after all streams are done to avoid cancellation
             if (conversationIdRef.current && conversationIdRef.current !== id) {
                 // Sync state so ChatPage knows we match
@@ -1596,10 +1810,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 err?.error === 'consent_required' ||
                 err?.message?.includes('Login required')
             ) {
-                // Session expired mid-use. Draft is already persisted to localStorage by the
-                // editor (Request.tsx). Reset block state then logout so the Login button appears.
+                // Session expired mid-use. Reset block state then logout so the Login button appears. The logout
+                // clears what this browser holds of the account, the draft too.
                 updateConversationBlock(id, { isLoading: false, status: 'draft' })
-                showToast(i18n.t('toasts.auth.sessionExpiredDraftSaved'))
+                // Another model may take the message still, and one made again without its id may have been sent before.
+                const answered = aiConfigs.some(c => headersReceived.current.has(`${id}-${c.aiVendor}`))
+                showToast(i18n.t(regenerateMessageId ? 'toasts.auth.sessionExpiredNotRegenerated'
+                    : answered ? 'toasts.auth.sessionExpiredMessageSent'
+                    : asked > 1 || vendorToRegenerate ? 'toasts.auth.sessionExpiredMessageUnsure'
+                    : 'toasts.auth.sessionExpiredMessageLost'))
                 logout({ returnTo: window.location.origin, localOnly: true })
             } else {
                 // Per-vendor failures are handled inside runStream; this only
@@ -1731,7 +1950,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     return (
         <ConversationContext.Provider value={value}>
             <RunHitlContext.Provider value={hitlValue}>
-                {children}
+                <OlderTurnsContext.Provider value={olderTurnsValue}>
+                    {children}
+                </OlderTurnsContext.Provider>
             </RunHitlContext.Provider>
         </ConversationContext.Provider>
     )

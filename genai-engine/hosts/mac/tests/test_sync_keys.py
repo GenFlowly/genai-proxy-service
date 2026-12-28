@@ -6,23 +6,22 @@ name to seal and upload, once. Against the fake sync server with a fake keys
 route and the harness's fake host. Run with
 `python -m unittest hosts.mac.tests.test_sync_keys`."""
 import asyncio
-import os
 import re
-import secrets
 import sqlite3
-import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 from fastapi.responses import JSONResponse
 
-from hosts.mac import hostclient
 from hosts.mac import keys as vault_keys
 from hosts.mac.sync import keys as cloud_keys
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
-from hosts.mac.tests.harness import FakeHost, Script
-from hosts.mac.tests.test_sync import NOW, P, USER, Harness
+from hosts.mac.tests.test_sync import NOW, P, Harness
+
+load_tests = sandbox.whole_module(__name__)
 
 MAC = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
 _KEYS = re.compile(r"^/api/v1/devices/([^/]+)/keys$")
@@ -44,6 +43,7 @@ class FakeKeysServer(FakeSyncServer):
         super().__init__(clock)
         self.asks: list[dict] = []
         self.keys_reply = (200, {"keys": [], "now": "2026-12-24T12:00:00Z"})
+        self.while_asked = lambda: None
 
     def respond(self, method, path, query, headers, text):
         match = _KEYS.match(path)
@@ -51,21 +51,15 @@ class FakeKeysServer(FakeSyncServer):
             return super().respond(method, path, query, headers, text)
         self.asks.append({"deviceId": match.group(1), "since": query.get("since"), "auth": headers.get("authorization"),
                           "userAgent": headers.get("user-agent")})
+        self.while_asked()
         return self.keys_reply
 
 
 class _KeysTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.h = Harness(self)
-        self.server = FakeKeysServer(clock=self.h.clock).start()
-        self.addCleanup(self.server.stop)
-        self.script = Script()
+        self.h = Harness(self, server=FakeKeysServer, runner_id=MAC)
+        self.server, self.script = self.h.server, self.h.script
         self.script.default_keys = set()
-        socket_dir = tempfile.mkdtemp(prefix="engk", dir="/tmp")
-        token = secrets.token_bytes(16)
-        self.host = FakeHost(os.path.join(socket_dir, "h.sock"), token, self.script).start()
-        self.addCleanup(self.host.stop)
-        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
         vault_keys._cache.clear()
         cloud_keys.register(self.h.client)
 
@@ -73,8 +67,7 @@ class _KeysTest(unittest.IsolatedAsyncioTestCase):
         await self.h.client.stop()
 
     def sign_in(self):
-        self.h.client.account(mode="signedIn", partition=P, user=USER, app_version="1.0.0", runner_id=MAC,
-                              api_origin=self.server.url)
+        self.h.sign_in()
 
     async def settled(self):
         await self.h.settle()
@@ -198,6 +191,97 @@ class KeysComeDownTest(_KeysTest):
         self.assertEqual(self.h.status()["phase"], "idle", "the keys pull is no part of the sync's health")
 
 
+class KeysAfterAnAttachTest(_KeysTest):
+    """"Sync this Mac" deletes the account's key of a vendor before This Mac's takes its place, and may stop there."""
+
+    async def asyncSetUp(self):
+        self.script.wrapped_answer = self.accept_into_vault
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI"), key("llm", "CLAUDE")], "now": "2026-12-24T12:00:00Z"})
+        self.sign_in()
+        await self.settled()
+        self.assertEqual(self.asked_from(), [None])
+
+    def asked_from(self) -> list:
+        return [ask["since"] for ask in self.server.asks]
+
+    async def deleted_and_asked_again(self):
+        del self.script.vault[(P, "llm", "openai")]
+        vault_keys._cache.clear()
+        await self.h.client.sync_now()
+        await self.settled()
+
+    async def test_a_key_deleted_on_the_way_comes_down_again_though_the_account_has_another(self):
+        self.h.storage.attach_partition("local", P)
+        await self.deleted_and_asked_again()
+        self.assertEqual(self.asked_from(), [None, None])
+        self.assertEqual({vendor for (partition, _, vendor) in self.script.vault if partition == P}, {"openai", "anthropic"})
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual(self.asked_from()[2:], ["2026-12-24T12:00:00Z"], "only once")
+
+    async def test_an_ask_that_runs_meanwhile_doesnt_keep_the_cursor(self):
+        self.server.keys_reply = (200, {"keys": [], "now": "2026-12-24T13:00:00Z"})
+        self.server.while_asked = lambda: self.h.storage.attach_partition("local", P)
+        await self.h.client.sync_now()
+        await self.settled()
+        self.server.while_asked = lambda: None
+        await self.deleted_and_asked_again()
+        self.assertEqual(self.asked_from(), [None, "2026-12-24T12:00:00Z", None])
+
+    async def test_another_accounts_attach_leaves_the_cursor(self):
+        self.h.storage.attach_partition("local", "cust-other")
+        await self.h.client.sync_now()
+        await self.settled()
+        self.assertEqual(self.asked_from(), [None, "2026-12-24T12:00:00Z"])
+
+
+class AskedOnceMoreTest(_KeysTest):
+    """The question of "Sync this Mac" says which keys it replaces: also one set on the website since the last pull."""
+
+    async def test_a_key_set_on_the_website_a_moment_ago_is_known(self):
+        self.script.wrapped_answer = self.accept_into_vault
+        self.sign_in()
+        self.assertIsNone(await cloud_keys.answered_now(P), "the first ask is on its way: nobody waits for it here")
+        await self.settled()
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI")], "now": "2026-12-24T12:05:00Z"})
+        self.assertTrue(cloud_keys.answered(P))
+        self.assertEqual(cloud_keys.in_cloud(self.h.storage, P), [])
+        self.assertIs(await cloud_keys.answered_now(P), True)
+        self.assertEqual(cloud_keys.in_cloud(self.h.storage, P), [{"namespace": "llm", "vendor": "openai"}])
+        self.assertEqual(len(self.server.asks), 2)
+
+    async def test_an_ask_that_runs_and_had_its_answer_before_doesnt_stand_for_it(self):
+        self.script.wrapped_answer = self.accept_into_vault
+        self.sign_in()
+        await self.settled()
+        ask = cloud_keys._cloud_keys
+        ask._task = asyncio.ensure_future(asyncio.sleep(0.05))
+        ask._task.add_done_callback(ask._done)
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI")], "now": "2026-12-24T12:05:00Z"})
+        self.assertIs(await cloud_keys.answered_now(P), True)
+        self.assertEqual(cloud_keys.in_cloud(self.h.storage, P), [{"namespace": "llm", "vendor": "openai"}])
+
+    async def test_a_cloud_that_doesnt_say_now_may_have_one(self):
+        self.sign_in()
+        await self.settled()
+        self.server.keys_reply = (503, {"code": "UNAVAILABLE"})
+        self.assertIs(await cloud_keys.answered_now(P), False)
+        self.assertTrue(cloud_keys.answered(P), "what it said before stands for everything else")
+        await self.settled()
+        never = cloud_keys._cloud_keys._task = asyncio.ensure_future(asyncio.sleep(60))
+        self.addCleanup(never.cancel)
+        with patch.object(cloud_keys, "ASK_WAIT_S", 0.05):
+            self.assertIs(await asyncio.wait_for(cloud_keys.answered_now(P), 5), False)
+        self.assertFalse(never.done(), "the ask goes on")
+        never.cancel()
+        cloud_keys._cloud_keys._task = None
+        asked = len(self.server.asks)
+        self.assertIs(await cloud_keys.answered_now("cust-other"), False)
+        self.assertEqual(len(self.server.asks), asked, "an account that isn't in use is asked for nothing")
+        self.h.sign_in("cached")
+        self.assertIs(await cloud_keys.answered_now(P), False, "offline")
+
+
 class KeysGoUpTest(_KeysTest):
     async def test_a_key_set_on_this_mac_the_cloud_lacks_goes_up_once_and_the_time_it_went_is_kept(self):
         self.set_here("llm", "openai", aiVendor="OPENAI")
@@ -293,6 +377,7 @@ class KeysGoUpTest(_KeysTest):
         never = cloud_keys._cloud_keys._task = asyncio.ensure_future(asyncio.sleep(60))
         self.addCleanup(never.cancel)
         with patch.object(cloud_keys, "SET_HERE_WAIT_S", 0.05):
+            self.assertFalse(await asyncio.wait_for(cloud_keys.quiet(), 5), "the app hears so before it deletes the account's key")
             self.assertFalse(await asyncio.wait_for(cloud_keys.set_here(P, "llm", "openai"), 5))
         self.assertEqual(self.meta("llm", "openai"), before)
         self.assertFalse(never.done(), "the ask goes on")
@@ -320,7 +405,7 @@ class KeysGoUpTest(_KeysTest):
         return status["keysAsked"], cloud_keys.answered(P), status["unregistered"]
 
     def leave(self):
-        self.h.client.account(mode="local", partition=None, user=None, app_version="1.0.0", runner_id=MAC, api_origin=self.server.url)
+        self.h.client.account(mode="local", partition=None, user=None, runner_id=MAC)
 
     async def test_what_the_cloud_has_is_known_from_the_first_ask_after_each_sign_in_and_the_app_hears_of_it(self):
         asking, known = (False, None, False), (True, True, False)
@@ -371,12 +456,12 @@ class KeysGoUpTest(_KeysTest):
         self.assertEqual(self.told(), (True, True, False), "what the cloud said stands")
 
         self.leave()
-        self.server.stop()
+        self.server.drops = 1_000
         self.sign_in()
         self.assertEqual(self.told(), (False, None, False))
         await self.h.settle()
         self.assertEqual(self.told(), (True, False, False), "no run got through")
-        self.h.client.account(mode="cached", partition=P, user=USER, app_version="1.0.0", runner_id=MAC, api_origin=self.server.url)
+        self.h.sign_in("cached")
         self.assertEqual(self.told(), (True, False, False))
         self.assertIs(cloud_keys.answered("cust-other"), False, "an account that isn't in use")
 
@@ -419,9 +504,36 @@ class KeysGoUpTest(_KeysTest):
             held.execute("ROLLBACK")
         await running
 
+    async def test_a_removal_of_the_account_ends_the_ask_that_runs_and_nothing_of_it_is_written_afterwards(self):
+        writing, go_on = threading.Event(), threading.Event()
+        write = vault_keys._write_meta
+
+        def slow(*args, **fields):
+            writing.set()
+            go_on.wait(10)
+            write(*args, **fields)
+
+        self.script.wrapped_answer = self.accept_into_vault
+        self.server.keys_reply = (200, {"keys": [key("llm", "OPENAI"), key("llm", "CLAUDE")], "now": "2026-12-24T12:00:00Z"})
+        with patch.object(vault_keys, "_write_meta", slow):
+            self.sign_in()
+            await asyncio.to_thread(writing.wait, 10)
+            # Signed out first or not, the ask is still the account's.
+            self.leave()
+            leaving = asyncio.ensure_future(self.h.client.leave(P))
+            await asyncio.sleep(0.05)
+            self.assertFalse(leaving.done(), "the row being written is waited for")
+            go_on.set()
+            await leaving
+        self.h.storage.remove_partition(P, delete_workflows=lambda ids: None)
+        await self.settled()
+        self.assertEqual(self.h.storage.query(P, vault_keys.TABLE), [])
+        self.assertIsNone(self.h.storage.db.meta(cloud_keys.META_SINCE.format(partition=P)))
+        self.assertEqual(len(self.server.asks), 1)
+
     async def test_a_cursor_that_cant_be_kept_is_asked_from_again_and_the_keys_go_up_all_the_same(self):
         self.set_here("llm", "openai", aiVendor="OPENAI")
-        with patch.object(self.h.storage.db, "set_meta", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch.object(self.h.storage.db, "swap_meta", side_effect=sqlite3.OperationalError("database is locked")):
             self.sign_in()
             await self.settled()
         self.assertEqual((self.told(), len(self.script.uploaded_keys)), ((True, True, False), 1))

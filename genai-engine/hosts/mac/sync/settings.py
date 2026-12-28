@@ -5,8 +5,8 @@ preferences go up last, after everything they may name, and this Mac's
 it changed. A pull answers all three as one snapshot whenever its hash isn't
 the one this Mac sent: the snapshot is applied whole, and a row missing from it
 was removed, unless it is pending here, this Mac's own (a bundled agent's
-preference) or one the server refused (`syncRefused` on the row, until it is
-changed here again). Key values never come this way: the cloud's connector
+preference) or one the server refused (its mark says so, until it is changed
+here again). Key values never come this way: the cloud's connector
 keys are Electron's to upload, sealed, and the snapshot only says which
 connectors have one (`cloud`, kept on the row for Electron to read).
 """
@@ -22,7 +22,6 @@ CONNECTORS, SERVERS, PREFERENCES = sync_state.SETTINGS_TABLES
 WIRE = {CONNECTORS: "connectors", SERVERS: "localMcpServers", PREFERENCES: "codingPreferences"}
 TABLE_OF_WIRE = {wire: table for table, wire in WIRE.items()}
 MAC_KEYS = "macKeys"
-REFUSED = "syncRefused"
 # The snapshot's word for a connector whose key the cloud holds.
 CLOUD = "cloud"
 BUNDLED_PREFERENCE = "agent#bundled:"
@@ -116,7 +115,10 @@ def add_settings(storage, state, account: str, requeued: set, fits: Callable[[ob
     for pk in state.pending(account, CONNECTORS):
         row = storage.get_item(account, CONNECTORS, key_of(CONNECTORS, pk))
         connector_id = connector_id_of(row) if row is not None else None
-        if connector_id is None:
+        if row is not None and connector_id is None:
+            state.refuse(account, [(CONNECTORS, pk)], sync_state.NO_PLACE)
+            continue
+        if row is None:
             stale.append((CONNECTORS, pk))
             continue
         if connector_id in sent:
@@ -189,22 +191,6 @@ def rows_of_refusal(storage, account: str, table: str, item_id: str) -> list[tup
     if table == CONNECTORS:
         return [(CONNECTORS, r["toolId"]) for r in connector_rows(storage, account, item_id)]
     return [(table, item_id)]
-
-
-def keep_refused(storage, account: str, keys: list[tuple[str, str]], code: str) -> None:
-    """A row the server won't take stays on this Mac, marked with the code: a snapshot without it doesn't remove it."""
-    for table, pk in keys:
-        row = storage.get_item(account, table, key_of(table, pk))
-        if row is not None:
-            storage.put_item(account, table, {**row, REFUSED: code})
-
-
-def clear_refused(storage, account: str, keys: list[tuple[str, str]]) -> None:
-    for table, pk in keys:
-        if table in sync_state.SETTINGS_TABLES:
-            row = storage.get_item(account, table, key_of(table, pk))
-            if row is not None and REFUSED in row:
-                storage.put_item(account, table, {k: v for k, v in row.items() if k != REFUSED})
 
 
 def rename_connectors(storage, state, account: str, id_map: dict) -> None:
@@ -285,7 +271,6 @@ def _apply_connector(storage, state, account: str, pulled: dict) -> int:
                "version": int((local[0] if local else {}).get("version") or 0) + 1, "origin": "manual", "originRef": ref,
                "lastDryRunAt": "", "discoveredTools": json.dumps(tools, separators=(",", ":")), "label": label,
                "createdAt": created_at, "updatedAt": updated_at, CLOUD_KEY: cloud}
-        row.pop(REFUSED, None)
         storage.put_item(account, CONNECTORS, row)
         state.unmark(account, [(CONNECTORS, connector_id)])
         return 1
@@ -307,7 +292,6 @@ def _apply_connector(storage, state, account: str, pulled: dict) -> int:
                "credentialRef": credential_ref, "responseTransform": text(operation.get("responseTransform")), "status": "active",
                "version": int(before.get("version") or 0) + 1, "origin": "openapi", "originRef": ref, "lastDryRunAt": "",
                "discoveredTools": "", "createdAt": before.get("createdAt") or updated_at, "updatedAt": updated_at, CLOUD_KEY: cloud}
-        row.pop(REFUSED, None)
         storage.put_item(account, CONNECTORS, row)
     for row in local:
         if row["name"] not in kept:
@@ -331,14 +315,17 @@ def _apply_server(storage, state, account: str, pulled: dict) -> int:
     if _keeps(state, account, [(SERVERS, server_id)], [local] if local else [], updated_at):
         storage.put_item(account, SERVERS, {**local, "macs": macs})
         return 0
-    tools = [{"name": t["name"], "description": t.get("description") if isinstance(t.get("description"), str) else None}
+    # The wire has no argument schemas: the ones reported on this Mac stay with the tools of the same command.
+    same = local and [local.get("command"), local.get("args") or []] == [pulled["command"], pulled.get("args") or []]
+    schemas = {t["name"]: {"inputSchema": t["inputSchema"]} for t in local.get("tools") or [] if "inputSchema" in t} if same else {}
+    tools = [{"name": t["name"], "description": t.get("description") if isinstance(t.get("description"), str) else None,
+              **schemas.get(t["name"], {})}
              for t in pulled.get("tools") or [] if isinstance(t, dict) and _text(t.get("name"))]
     row = {**(local or {}), "serverId": server_id, "name": connectors.short_label(pulled["name"]), "command": pulled["command"],
            "args": [a for a in pulled.get("args") or [] if isinstance(a, str)],
            "secretNames": [n for n in pulled.get("secretNames") or [] if isinstance(n, str)], "tools": tools,
            "toolsReportedAt": _text(pulled.get("toolsReportedAt")), "macs": macs,
            "createdAt": (local or {}).get("createdAt") or updated_at, "updatedAt": updated_at}
-    row.pop(REFUSED, None)
     storage.put_item(account, SERVERS, row)
     state.unmark(account, [(SERVERS, server_id)])
     return 1
@@ -364,8 +351,8 @@ def _apply_preference(storage, state, account: str, pulled: dict) -> int:
     return 1
 
 
-def _removable(storage, state, account: str, table: str, pk: str, row: dict) -> bool:
-    return not state.is_pending(account, table, pk) and REFUSED not in row
+def _removable(state, account: str, table: str, pk: str) -> bool:
+    return not state.is_marked(account, table, pk)
 
 
 def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
@@ -384,7 +371,7 @@ def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
         removed_refs = set()
         for row in storage.query(account, CONNECTORS):
             connector_id = connector_id_of(row)
-            if connector_id is None or connector_id in seen or not _removable(storage, state, account, CONNECTORS, row["toolId"], row):
+            if connector_id is None or connector_id in seen or not _removable(state, account, CONNECTORS, row["toolId"]):
                 continue
             storage.delete_item(account, CONNECTORS, {"toolId": row["toolId"]})
             if row.get("credentialRef"):
@@ -400,7 +387,7 @@ def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
                 seen.add(pulled["id"])
                 out["written"] += _apply_server(storage, state, account, pulled)
         for row in storage.query(account, SERVERS):
-            if row["serverId"] in seen or not _removable(storage, state, account, SERVERS, row["serverId"], row):
+            if row["serverId"] in seen or not _removable(state, account, SERVERS, row["serverId"]):
                 continue
             storage.delete_item(account, SERVERS, {"serverId": row["serverId"]})
             out["removedServers"].append({"id": row["serverId"], "secretNames": list(row.get("secretNames") or [])})
@@ -412,7 +399,7 @@ def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
                 out["written"] += _apply_preference(storage, state, account, pulled)
         for row in storage.query(account, PREFERENCES):
             pk = row["scope"]
-            if pk in seen or pk.startswith(BUNDLED_PREFERENCE) or not _removable(storage, state, account, PREFERENCES, pk, row):
+            if pk in seen or pk.startswith(BUNDLED_PREFERENCE) or not _removable(state, account, PREFERENCES, pk):
                 continue
             storage.delete_item(account, PREFERENCES, {"scope": pk})
             out["removed"] += 1

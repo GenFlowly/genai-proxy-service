@@ -26,6 +26,9 @@ import {
     Space,
 } from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
+import { engineReadyCount, useEngineReadyCount } from '../../../stores/engineStore'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
+import { isReplaced } from '../../../utils/changeOrder'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
 import {
@@ -56,6 +59,14 @@ const PAGE_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000]
 // The server pages the pinned list at 50; the Pinned section shows them all,
 // so the fetch follows the cursor, this many pages at most
 const PINNED_MAX_PAGES = 10
+
+/** The lists of the sidebar, as what failed to load is noted by; a project's members by its id. */
+const RECENTS = 'recents'
+const PINNED = 'pinned'
+const PROJECTS = 'projects'
+
+/** The project a chat is in; both null for none. */
+type ProjectPlace = Record<'projectId' | 'projectName', string | null>
 
 /** A project with its own pinned and recent conversations. */
 export interface ProjectBucket {
@@ -142,8 +153,23 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     const [pageRetries, setPageRetries] = useState(0)
 
+    // The lists that couldn't be loaded, each with the engine's ready count its call was made at:
+    // in the Mac app they are asked for again once the engine is ready
+    const [failures, setFailures] = useState<Record<string, number>>({})
+    const noteLoad = useCallback((list: string, failedAt: number | null) => setFailures(prev => {
+        if (failedAt !== null) return { ...prev, [list]: failedAt }
+        if (!(list in prev)) return prev
+        return Object.fromEntries(Object.entries(prev).filter(([name]) => name !== list))
+    }), [])
+
+    // What became of a refused change is said by its own notice (HostRefusalNotice)
+    const showFailure = (err: unknown, text: string) => {
+        if (!noticeSaid(err) && !isReplaced(err)) showToast(text)
+    }
+
     const fetchPage = useCallback(async (startKey?: string | null) => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         setIsLoading(true)
         setError(false)
         try {
@@ -154,12 +180,14 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             setLastKey(resp.lastEvaluatedKey)
             setHasMore(!!resp.lastEvaluatedKey)
             setPageRetries(0)
+            noteLoad(RECENTS, null)
         } catch {
             setError(true)
+            noteLoad(RECENTS, madeAt)
         } finally {
             setIsLoading(false)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // The whole pinned list, page by page (one page for nearly everyone); the
     // server is the source of truth for which conversations belong in the
@@ -168,6 +196,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // any page was on its way may be missing from the list.
     const fetchPinned = useCallback(async () => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
@@ -182,25 +211,30 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             }
             const unseen = pinChangesUnseenBy(space, requestedAt)
             setPinned(prev => withUnseenPins(fetched, unseen, prev))
+            noteLoad(PINNED, null)
         } catch {
             // Keep whatever pinned state we already have (cache or optimistic);
             // a failed pinned refresh must not take down the history list
+            noteLoad(PINNED, madeAt)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // The user's projects; they render in the Projects widget even while
     // empty, so a project is visible from the moment it is created
     const fetchProjects = useCallback(async () => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         try {
             const token = await getAccessTokenSilently()
             const resp = await getProjects(token, space)
             setProjects(resp.projects)
+            noteLoad(PROJECTS, null)
         } catch {
             // Keep whatever projects state we already have; a failed projects
             // refresh must not take down the history list
+            noteLoad(PROJECTS, madeAt)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // Ids of the conversations assigned to a project THIS session, keyed by
     // projectId. A members fetch landing right after an assignment can predate
@@ -214,6 +248,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // expanded project always shows all of them (there is no Load more row)
     const fetchProjectConversations = useCallback(async (projectId: string, startKey?: string | null) => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
@@ -238,11 +273,13 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
                 if (nextCursor === cursor) break
                 cursor = nextCursor
             } while (cursor)
+            noteLoad(projectId, null)
         } catch {
             // Keep the cached members; a failed project refresh must not take
             // down the sidebar
+            noteLoad(projectId, madeAt)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // Fetch a project's members at most once per mount; expanding it again
     // reuses the loaded list (mutations keep it patched locally)
@@ -308,6 +345,18 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         fetchPinned()
         fetchProjects()
     }, [fetchPage, fetchPinned, fetchProjects])
+
+    const engineReady = useEngineReadyCount()
+    useEffect(() => {
+        for (const [list, failedAt] of Object.entries(failures)) {
+            if (failedAt >= engineReady) continue
+            noteLoad(list, null)
+            if (list === RECENTS) void fetchPage(null)
+            else if (list === PINNED) void fetchPinned()
+            else if (list === PROJECTS) void fetchProjects()
+            else void fetchProjectConversations(list, null)
+        }
+    }, [failures, engineReady, noteLoad, fetchPage, fetchPinned, fetchProjects, fetchProjectConversations])
 
     // The active conversation's project, resolved from whatever list already
     // carries it (recents page, pinned) — members may not be fetched yet, and
@@ -447,12 +496,13 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     // A reply that finished (here or anywhere else) can leave a chat unread: the
     // list is refreshed when one of its space ends and whenever the tab comes
-    // back into view.
+    // back into view. A change that names no space can be of anything, a project too.
     useEffect(() => {
         const refresh = () => { fetchPage(); fetchPinned() }
         const onChanged = (e: Event) => {
             const changed = (e as CustomEvent<ConversationListChange | undefined>).detail?.space
             if (!changed || changed === space) refresh()
+            if (!changed) fetchProjects()
         }
         const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
         window.addEventListener(CONVERSATION_LIST_CHANGED_EVENT, onChanged)
@@ -461,7 +511,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             window.removeEventListener(CONVERSATION_LIST_CHANGED_EVENT, onChanged)
             document.removeEventListener('visibilitychange', onVisible)
         }
-    }, [fetchPage, fetchPinned, space])
+    }, [fetchPage, fetchPinned, fetchProjects, space])
 
     const loadMore = useCallback(() => { fetchPage(lastKey) }, [fetchPage, lastKey])
 
@@ -551,7 +601,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } catch (err) {
             console.error('Failed to pin conversation:', err)
             revertPinChange(conv.conversationId, change)
-            showToast(t('conversation.conversationHistory.pinFailed'))
+            showFailure(err, t('conversation.conversationHistory.pinFailed'))
         }
     }
 
@@ -575,7 +625,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         } catch (err) {
             console.error('Failed to unpin conversation:', err)
             revertPinChange(conv.conversationId, change)
-            showToast(t('conversation.conversationHistory.unpinFailed'))
+            showFailure(err, t('conversation.conversationHistory.unpinFailed'))
         }
     }
 
@@ -608,7 +658,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             showToast(t('conversation.conversationHistory.projectCreated'))
         } catch (err) {
             console.error('Failed to create project:', err)
-            showToast(t('conversation.conversationHistory.createProjectFailed'))
+            showFailure(err, t('conversation.conversationHistory.createProjectFailed'))
         } finally {
             setIsCreatingProject(false)
         }
@@ -639,7 +689,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             showToast(t('conversation.conversationHistory.projectRenamed'))
         } catch (err) {
             console.error('Failed to rename project:', err)
-            showToast(t('conversation.conversationHistory.renameProjectFailed'))
+            showFailure(err, t('conversation.conversationHistory.renameProjectFailed'))
         } finally {
             setIsRenamingProject(false)
         }
@@ -684,41 +734,55 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         }
     }
 
-    const moveToProject = async (conv: ConversationSummary, project: Project) => {
+    // The chats with a move on its way: where each is on the server as far as is known, and its newest move.
+    const moves = useRef(new Map<string, { at: ProjectPlace; known: number; newest: number; waiting: number }>())
+
+    /** Shows [conv] at [to] at once; one that fails goes back to where it is on the server, unless a newer move decides. */
+    const moveConversation = async (conv: ConversationSummary, to: ProjectPlace, send: (token: string) => Promise<unknown>, said: string, failed: string) => {
         setMoveTarget(null)
-        const previous = { projectId: conv.projectId ?? null, projectName: conv.projectName ?? null }
-        // Optimistic: regroup immediately; assign overwrites any previous
-        // assignment server-side, so this is also the move-between-projects path
-        applyProjectLocally(conv, project.projectId, project.name)
-        setExpandedProject(project.projectId, true)
+        const convId = conv.conversationId
+        const chat = moves.current.get(convId)
+            ?? { at: { projectId: conv.projectId ?? null, projectName: conv.projectName ?? null }, known: 0, newest: 0, waiting: 0 }
+        moves.current.set(convId, chat)
+        const move = ++chat.newest
+        chat.waiting++
+        applyProjectLocally(conv, to.projectId, to.projectName)
         try {
-            const token = await getAccessTokenSilently()
-            await assignConversationToProject(token, conv.conversationId, project.projectId)
-            // No immediate members refetch: the projectIndex GSI may not have
-            // caught up yet and would clobber the optimistic entry. The real
-            // membership loads on the next expand.
-            showToast(t('conversation.conversationHistory.movedToProject', { name: project.name }))
+            await send(await getAccessTokenSilently())
+            if (move > chat.known) Object.assign(chat, { at: to, known: move })
+            showToast(said)
         } catch (err) {
-            console.error('Failed to move conversation to project:', err)
-            applyProjectLocally(conv, previous.projectId, previous.projectName)
-            showToast(t('conversation.conversationHistory.moveToProjectFailed'))
+            if (isReplaced(err)) return
+            console.error('Failed to move conversation:', err)
+            if (move === chat.newest) applyProjectLocally(conv, chat.at.projectId, chat.at.projectName)
+            showFailure(err, failed)
+        } finally {
+            if (--chat.waiting === 0) moves.current.delete(convId)
         }
     }
 
-    const removeFromProject = async (conv: ConversationSummary) => {
-        setMoveTarget(null)
-        const previous = { projectId: conv.projectId ?? null, projectName: conv.projectName ?? null }
-        applyProjectLocally(conv, null, null)
-        try {
-            const token = await getAccessTokenSilently()
-            await unassignConversationFromProject(token, conv.conversationId)
-            showToast(t('conversation.conversationHistory.removedFromProject'))
-        } catch (err) {
-            console.error('Failed to remove conversation from project:', err)
-            applyProjectLocally(conv, previous.projectId, previous.projectName)
-            showToast(t('conversation.conversationHistory.removeFromProjectFailed'))
-        }
+    const moveToProject = async (conv: ConversationSummary, project: Project) => {
+        setExpandedProject(project.projectId, true)
+        // Assign overwrites any previous assignment server-side, so this is
+        // also the move-between-projects path. No immediate members refetch:
+        // the projectIndex GSI may not have caught up yet and would clobber
+        // the optimistic entry. The real membership loads on the next expand.
+        await moveConversation(
+            conv,
+            { projectId: project.projectId, projectName: project.name },
+            token => assignConversationToProject(token, conv.conversationId, project.projectId),
+            t('conversation.conversationHistory.movedToProject', { name: project.name }),
+            t('conversation.conversationHistory.moveToProjectFailed'),
+        )
     }
+
+    const removeFromProject = (conv: ConversationSummary) => moveConversation(
+        conv,
+        { projectId: null, projectName: null },
+        token => unassignConversationFromProject(token, conv.conversationId),
+        t('conversation.conversationHistory.removedFromProject'),
+        t('conversation.conversationHistory.removeFromProjectFailed'),
+    )
 
     // Start a fresh conversation that will be born inside the project on its
     // first message; keep the project open so it is visible once it appears

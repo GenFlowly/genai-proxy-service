@@ -290,6 +290,24 @@ describe('the Build store', () => {
       expect(store.accounts()).toEqual([]);
     });
 
+    it("nothing a removed account wrote can be read in the store's files afterwards (UA-841)", () => {
+      const file = path.join(fs.mkdtempSync(path.join(dir, 'removal-')), 'index.sqlite');
+      const kept = new BuildStore(file);
+      const held = () => fs.readdirSync(path.dirname(file)).filter((name) => fs.readFileSync(path.join(path.dirname(file), name)).includes('quittenmus'));
+      try {
+        kept.upsertAccount({ id: other, kind: 'customer', displayName: 'Them' });
+        const c = kept.createConversation(other, { title: 'quittenmus' });
+        for (let i = 0; i < 40; i++) kept.appendMessage(other, { conversationId: c.id, role: 'user', content: 'quittenmus '.repeat(200) });
+        kept.createConversation(local, { title: 'mine' });
+        expect(held()).not.toEqual([]);
+        kept.removePartition(other);
+        expect(held()).toEqual([]);
+        expect(kept.listConversations(local).items.map((i) => i.title)).toEqual(['mine']);
+      } finally {
+        kept.close();
+      }
+    });
+
     it('removes a partition holding messages, job events and diff chunks, which stay append-only to everything else', () => {
       for (const partition of [local, other]) {
         const c = store.createConversation(partition, { title: partition });
@@ -786,12 +804,12 @@ describe('the Build store', () => {
         expect(migrated.agent(local, 'a1')!.spec).toEqual({ graphId: 'a1', name: 'Fixer' });
         expect(migrated.versions(local, 'a1')).toHaveLength(1);
         expect(migrated.syncState(local)!.cursor).toBe('c-9');
-        expect(migrated.counts(local)).toEqual({ conversations: 1, messages: 1, agents: 1, localAgents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 1 });
+        expect(migrated.counts(local)).toEqual({ conversations: 1, projects: 1, messages: 1, agents: 1, localAgents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 1 });
         expect(() => migrated.raw(`update build_messages set content = 'changed' where id = 'm1'`)).toThrow(/append-only/);
         migrated.putInstruction(local, { id: INS, snapshot: instructionSnapshot(INS, 'New', [textBlock('x')]), origin: 'local' });
         expect(migrated.instructions(local).map((i) => i.id)).toEqual([INS]);
         migrated.removePartition(local);
-        expect(migrated.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
+        expect(migrated.counts(local)).toEqual({ conversations: 0, projects: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
         migrated.close();
       }
       store = new BuildStore(file, { now: ticking() });
@@ -966,7 +984,7 @@ describe('the Build store', () => {
       expect(store.counts(local)).toMatchObject({ instructions: 2, parts: 2 });
       store.deleteInstruction(local, INS);
       store.deletePart(local, PART_2);
-      expect(store.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 });
+      expect(store.counts(local)).toEqual({ conversations: 0, projects: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 });
     });
 
     it('never marks an item with version 0 for sync, and marks it once its first commit gives it v1', () => {

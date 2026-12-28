@@ -292,7 +292,9 @@ export async function previewSpecConnector(
     payload: PreviewSpecConnectorRequest
 ): Promise<SpecPreviewResult> {
     const response = await fetchWithRetry(endpoints.connectorOpenApiPreview, {
+        background: true,
         method: HttpMethod.POST,
+        safeToRepeat: 'check',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -343,7 +345,9 @@ export async function discoverMcpConnector(
     payload: DiscoverMcpConnectorRequest
 ): Promise<McpDiscoveryResult> {
     const response = await fetchWithRetry(endpoints.connectorMcpDiscover, {
+        background: true,
         method: HttpMethod.POST,
+        safeToRepeat: 'check',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

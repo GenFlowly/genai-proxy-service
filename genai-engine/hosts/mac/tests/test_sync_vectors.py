@@ -8,24 +8,22 @@ the fake sync server with the vectors routes, a fake gateway and the
 harness's fake host. Run with `python -m unittest hosts.mac.tests.test_sync_vectors`."""
 import asyncio
 import json
-import os
-import secrets
-import tempfile
 import unittest
 
 import httpx
 
 import ports
-from hosts.mac import hostclient, search
+from hosts.mac import search
 from hosts.mac import keys as vault_keys
 from hosts.mac.sync import vectors as cloud_vectors
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
-from hosts.mac.tests.harness import FakeHost, Script
 from hosts.mac.tests.test_search import FakeEmbedder
-from hosts.mac.tests.test_sync import P, USER, Harness
+from hosts.mac.tests.test_sync import P, Harness
 from hosts.mac.vectors import SqliteVectors
 
-MAC = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+load_tests = sandbox.whole_module(__name__)
+
 VOYAGE = "voyage/voyage-4-large"
 
 
@@ -77,16 +75,9 @@ class FakeVectorsServer(FakeSyncServer):
 
 class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.h = Harness(self)
-        self.server = FakeVectorsServer(clock=self.h.clock).start()
-        self.addCleanup(self.server.stop)
-        self.script = Script()
+        self.h = Harness(self, server=FakeVectorsServer)
+        self.server, self.script = self.h.server, self.h.script
         self.script.default_keys = {("llm", "openai"), ("embedding", "voyage")}
-        socket_dir = tempfile.mkdtemp(prefix="engv", dir="/tmp")
-        token = secrets.token_bytes(16)
-        self.host = FakeHost(os.path.join(socket_dir, "h.sock"), token, self.script).start()
-        self.addCleanup(self.host.stop)
-        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
         vault_keys._cache.clear()
         self.vectors = SqliteVectors(self.h.database)
         self.index = search.install(self.h.database, self.vectors, self.h.storage)
@@ -97,13 +88,13 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = FakeGateway()
         ports.install("gateway", self.gateway)
         self.sync = cloud_vectors.register(self.h.client, self.index)
+        self.addCleanup(vault_keys.embedding_key_listeners.remove, self.sync.keys_changed)
 
     async def asyncTearDown(self):
         await self.h.client.stop()
 
     def sign_in(self):
-        self.h.client.account(mode="signedIn", partition=P, user=USER, app_version="1.0.0", runner_id=MAC,
-                              api_origin=self.server.url)
+        self.h.sign_in()
 
     async def settled(self):
         await self.h.settle()

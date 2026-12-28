@@ -16,13 +16,14 @@ import { call, fakeRequest, FakeRequestInit, tempStore } from './fakeRequest';
 const { startFakeMcpHttp } = require('../../fake-mcp/http-server.js') as { startFakeMcpHttp(options?: { token?: string }): Promise<{ url: string; calls: { tool: string }[]; close(): Promise<void> }> };
 
 const DEVICE = { id: 'runner-1', name: 'Studio' };
-const SIGNED_IN: HostIdentity = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel' } };
+const SIGNED_IN = { mode: 'signedIn', user: { id: 'cus_1', name: 'Neel' } } satisfies HostIdentity;
 const MCP_AUTH = { Authorization: 'Bearer {{credential.token}}' };
 
 /** Our API as the handlers see it: canned answers by method and path, every call kept. */
 function fakeServer(answers: Record<string, (body: unknown) => Response | null>) {
   const calls: { method: string; path: string; body: unknown }[] = [];
-  const server: ServerCall = async (method, path, body) => {
+  const server: ServerCall = async (account, method, path, body) => {
+    expect(account).toBe(SIGNED_IN.user.id);
     calls.push({ method, path, body });
     const answer = answers[`${method} ${path}`];
     return answer ? answer(body) : new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 });

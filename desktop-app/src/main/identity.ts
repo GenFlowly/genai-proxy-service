@@ -140,15 +140,21 @@ export class IdentityService {
     return this.token();
   }
 
-  /**
-   * The signed-in account's token with when it expires (ms since the epoch), refreshed first when it
-   * is about to; null unless signed in with one of its own (the live site's page token is the page's).
-   */
-  async accessSession(): Promise<{ token: string; expiresAt: number } | null> {
-    if (this.current.mode !== 'signedIn') return null;
+  /** Whether the app is signed in to this account at this moment. */
+  signedInTo(account: string): boolean {
+    return this.current.mode === 'signedIn' && this.current.user.id === account;
+  }
+
+  /** Whether this account is the one in use at this moment: signed in to, or remembered while it can't be. */
+  inUse(account: string): boolean {
+    return (this.current.mode === 'signedIn' || this.current.mode === 'cached') && this.current.user.id === account;
+  }
+
+  /** This account's own token, refreshed first when it is about to expire; null unless the app is signed in to it, before and after (the live site's page token is the page's). */
+  async accountToken(account: string): Promise<string | null> {
+    if (!this.signedInTo(account)) return null;
     const token = await this.accessToken();
-    const tokens = this.tokens;
-    return token !== null && tokens && token === tokens.accessToken && this.current.mode === 'signedIn' ? { token, expiresAt: tokens.expiresAt } : null;
+    return this.signedInTo(account) && token === this.tokens?.accessToken ? token : null;
   }
 
   /**
@@ -202,6 +208,11 @@ export class IdentityService {
     return effects;
   }
 
+  /** Our API refused this account's token: a new one is asked for, unless the app is on another account by now. */
+  async accountTokenRejected(account: string): Promise<void> {
+    if (this.signedInTo(account)) await this.tokenRejected(this.token());
+  }
+
   /** Our API refused this token: a new one is asked for, once, if it is still the one held. */
   async tokenRejected(token: string | null): Promise<void> {
     if (this.current.mode !== 'signedIn' || !this.tokens || (token !== null && token !== this.tokens.accessToken)) return;
@@ -209,10 +220,10 @@ export class IdentityService {
     await this.refreshNow();
   }
 
-  /** The server said of a good token that its account is gone (saysAccountGone): it was deleted there. */
-  accountGone(): void {
+  /** The server said of this account's good token that the account is gone (saysAccountGone): it was deleted there. Nothing when another one is in use by now. */
+  accountGone(account: string): void {
     const user = this.record.user;
-    if (this.record.detached || !user) return;
+    if (this.record.detached || !user || user.id !== account) return;
     this.record = { ...this.record, detached: true };
     this.deps.record.write(this.record);
     this.detach(user);

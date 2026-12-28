@@ -37,10 +37,15 @@ function harness(values: Record<string, string>, held?: jest.Mock<Promise<boolea
   const log = jest.fn();
   const tokenRejected = jest.fn(async () => undefined);
   let sealingReply: ApiReply = { status: 200, body: SEALING_KEY };
+  const accounts: string[] = [];
   const uploader = new VendorKeyUploader({
     client: {
-      sealingKey: async () => sealingReply,
-      post: async (path, body) => {
+      sealingKey: async (account) => {
+        accounts.push(account);
+        return sealingReply;
+      },
+      post: async (path, body, account) => {
+        accounts.push(account);
         posts.push({ path, body: body as Record<string, unknown> });
         return replies[path]?.shift() ?? { status: 200, body: {} };
       },
@@ -51,7 +56,7 @@ function harness(values: Record<string, string>, held?: jest.Mock<Promise<boolea
     log,
     now: () => '2026-12-24T12:30:00.000Z',
   });
-  return { uploader, posts, replies, log, tokenRejected, noSealingKey: () => { sealingReply = { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }; } };
+  return { uploader, posts, accounts, replies, log, tokenRejected, noSealingKey: () => { sealingReply = { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }; } };
 }
 
 describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
@@ -130,6 +135,7 @@ describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
     h.replies['/api/v1/store-api-key'] = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }, { status: 200, body: { apiKeyStatus: { updateSuccessful: true } } }, { status: 401, body: null }];
     await expect(h.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai'), item('llm', 'xai', 'llm', 'xai')])).rejects.toBeInstanceOf(SyncError);
     expect(h.posts.map((p) => p.path)).toEqual(['/api/v1/store-api-key', '/api/v1/store-api-key', '/api/v1/store-api-key']);
-    expect(h.tokenRejected).toHaveBeenCalledTimes(1);
+    expect(h.tokenRejected.mock.calls).toEqual([[P]]);
+    expect(new Set(h.accounts)).toEqual(new Set([P]));
   });
 });

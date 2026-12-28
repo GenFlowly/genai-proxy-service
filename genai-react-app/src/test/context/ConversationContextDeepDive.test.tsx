@@ -3,6 +3,7 @@ import { render, act, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import { AIVendor } from '../../constants/vendors';
+import { answerCalls } from '../utils/answerCalls';
 
 // Mocks for dependencies
 jest.mock('../../context/AuthContext', () => ({
@@ -56,10 +57,17 @@ const TestComponent = () => {
 
 describe('ConversationContext Deep Dive', () => {
     beforeEach(() => {
+        answerCalls({
+            'GET /api/v1/message/usage': {},
+            'POST /api/v1/conversation/title': { title: 'Hello' },
+            'POST /api/v1/conversation/read': {},
+        });
         jest.clearAllMocks();
     });
 
     test('normalizes API response results correctly (branch coverage)', async () => {
+        const printed = ['log', 'info', 'debug', 'warn', 'error']
+            .map(method => jest.spyOn(console, method as 'log').mockImplementation(() => undefined));
         // Case: Results is not an array (fallback case in Line 153)
         mockGenerateText.mockResolvedValue({
             aiVendor: 'OPENAI',
@@ -86,6 +94,10 @@ describe('ConversationContext Deep Dive', () => {
             const count = document.querySelector('[data-testid="msg-count"]');
             expect(count).toHaveTextContent('1');
         });
+        // A chat's text never reaches the console
+        const lines = JSON.stringify(printed.flatMap(spy => spy.mock.calls));
+        printed.forEach(spy => spy.mockRestore());
+        expect(lines).not.toContain('Hello world');
     });
 
     test('generateResponsesStream - Scenario A: existing conversation (Line 466)', async () => {

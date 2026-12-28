@@ -1,8 +1,12 @@
 import React from 'react'
-import { render, screen, act, fireEvent, within } from '@testing-library/react'
+import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react'
+import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { ToastProvider } from '../context/ToastContext'
 import { installMacBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
 import type { MacEngineState } from '../utils/macBridge'
+import { CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
+import { queryClient } from '../queryClient'
+import { noteLostChange } from '../stores/engineStore'
 import { useMacEngine } from './useMacEngine'
 
 function Probe(): null {
@@ -53,6 +57,54 @@ describe('useMacEngine', () => {
         expect(screen.getByRole('status')).toHaveTextContent('Starting the engine…')
         send({ kind: 'ready', version: '1.0.0' })
         expect(screen.queryAllByRole('status')).toHaveLength(0)
+    })
+
+    it('asks again for what the page shows and could not get while it started, and for nothing else (UA-823)', async () => {
+        const failing = jest.fn().mockRejectedValueOnce(new Error('ENGINE_STARTING')).mockResolvedValue('the catalog')
+        const fine = jest.fn().mockResolvedValue('the list')
+        const gone = jest.fn().mockRejectedValue(new Error('ENGINE_STARTING'))
+        const Shown = () => {
+            const { data } = useQuery({ queryKey: ['shown'], queryFn: failing, staleTime: Infinity })
+            useQuery({ queryKey: ['fine'], queryFn: fine })
+            return <p>{data ?? 'nothing yet'}</p>
+        }
+        await queryClient.prefetchQuery({ queryKey: ['gone'], queryFn: gone })
+        const { send } = installEngine({ kind: 'starting' })
+        render(<QueryClientProvider client={queryClient}><ToastProvider><Probe /><Shown /></ToastProvider></QueryClientProvider>)
+        await waitFor(() => expect(queryClient.getQueryState(['shown'])?.status).toBe('error'))
+        send({ kind: 'degraded', restarts: 1 })
+        expect(failing).toHaveBeenCalledTimes(1)
+        send({ kind: 'ready', version: '1.0.0' })
+        expect(await screen.findByText('the catalog')).toBeInTheDocument()
+        expect([failing, fine, gone].map(asked => asked.mock.calls.length)).toEqual([2, 1, 1])
+        queryClient.clear()
+    })
+
+    it('after a change it may have done, asks again for everything the page shows, the chat lists too, once (UA-847)', async () => {
+        const list = jest.fn().mockResolvedValue('the list')
+        const changed = jest.fn()
+        window.addEventListener(CONVERSATION_LIST_CHANGED_EVENT, changed)
+        const Shown = () => {
+            useQuery({ queryKey: ['shown'], queryFn: list, staleTime: Infinity })
+            return null
+        }
+        const { send } = installEngine({ kind: 'ready', version: '1.0.0' })
+        render(<QueryClientProvider client={queryClient}><ToastProvider><Probe /><Shown /></ToastProvider></QueryClientProvider>)
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+
+        noteLostChange()
+        send({ kind: 'degraded', restarts: 1 })
+        expect([list.mock.calls.length, changed.mock.calls.length]).toEqual([1, 0])
+        send({ kind: 'ready', version: '1.0.0' })
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+        expect(changed).toHaveBeenCalledTimes(1)
+
+        send({ kind: 'degraded', restarts: 2 })
+        send({ kind: 'ready', version: '1.0.0' })
+        await act(async () => {})
+        expect([list.mock.calls.length, changed.mock.calls.length]).toEqual([2, 1])
+        window.removeEventListener(CONVERSATION_LIST_CHANGED_EVENT, changed)
+        queryClient.clear()
     })
 
     it('says it is starting again while it restarts', async () => {

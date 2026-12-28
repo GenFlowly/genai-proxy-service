@@ -3,7 +3,6 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { SECRETS_FILE } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
@@ -14,7 +13,7 @@ import { FakeSyncServer } from '../sync/fakeSyncServer';
 import { clickMenuItem, closeApp, goOn, launchApp, LaunchedApp, LIVE, refuse, screenshot, screenshotOnFailure, screenshotsDir, windowPresence, windowTitled } from './app';
 import { ACCOUNT_PAGE, mountApi, syncNow as syncNowOn } from './syncApi';
 import { clickTray } from './updates';
-import { fakeCliEnv, hasWebBuild, identityOf, pageReady, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP, WITH_ENGINE } from './webBuild';
+import { fakeCliEnv, hasWebBuild, identityOf, pageReady, pageToken, rows, splashGone, syncStatus, testSignIn, WEB_BUILD, WEB_BUILD_HELP, WITH_ENGINE } from './webBuild';
 
 /*
  * The signed-in sync (UA-466), CI mode: the Mac web build against the fake server, whose sync
@@ -53,15 +52,15 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
 
   const app = () => launched!.app;
   const page = () => launched!.window;
-  const setTitle = (conversationId: string, title: string) => page().evaluate(async (args) => {
-    const r = await fetch('/api/v1/conversation/title', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: 'Bearer host-identity' }, body: JSON.stringify(args) });
+  const setTitle = async (conversationId: string, title: string) => page().evaluate(async ([args, auth]) => {
+    const r = await fetch('/api/v1/conversation/title', { method: 'POST', headers: { 'content-type': 'application/json', Authorization: auth }, body: JSON.stringify(args) });
     return r.status;
-  }, { conversationId, title });
-  const api = (method: string, apiPath: string, body?: unknown) => page().evaluate(async ([m, p, b, auth]) => {
+  }, [{ conversationId, title }, await pageToken(page())] as const);
+  const api = async (method: string, apiPath: string, body?: unknown) => page().evaluate(async ([m, p, b, auth]) => {
     const r = await fetch(`/api${p}`, { method: m, headers: { 'content-type': 'application/json', Authorization: auth }, ...(b !== undefined && { body: JSON.stringify(b) }) });
     const text = await r.text();
     return { status: r.status, body: text ? JSON.parse(text) : null };
-  }, [method, apiPath, body, `Bearer ${HOST_TOKEN_MARKER}`] as const);
+  }, [method, apiPath, body, await pageToken(page())] as const);
   const device = () => page().evaluate(() => (window as unknown as { unbiaseCode: { device(): Promise<{ id: string; name: string }> } }).unbiaseCode.device());
   const vaultNames = () => Object.keys((JSON.parse(fs.readFileSync(path.join(profile, SECRETS_FILE), 'utf8')) as { namespaces: Record<string, Record<string, unknown>> }).namespaces['connector-key'] ?? {});
   const syncNow = () => syncNowOn(app(), page());

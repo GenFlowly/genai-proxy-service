@@ -103,8 +103,8 @@ type Fetch = (url: string, init: { method: string; headers: Record<string, strin
 
 export interface DeviceRegistrarDeps {
   apiOrigin: string;
-  /** The account's access token, refreshed when about to expire; null when there is none to be had. */
-  token: () => Promise<string | null>;
+  /** This account's access token, refreshed when about to expire; null when the app isn't signed in to it, or there is none to be had. */
+  token: (account: string) => Promise<string | null>;
   /** Sent as the User-Agent: the server reads the runner id from it, so this Mac is `current` in its own list. */
   userAgent: string;
   /** The app's own secrets: the device key's private half lives there. */
@@ -179,7 +179,7 @@ export class DeviceRegistrar {
 
   private async send(user: HostUser): Promise<RegisterOutcome> {
     const publicKey = await this.publicKey();
-    const token = await this.deps.token();
+    const token = await this.deps.token(user.id);
     if (!token) return 'no-token';
     const body = JSON.stringify({ deviceId: this.deps.device.id, name: this.deps.device.name, publicKey, alg: DEVICE_KEY_ALG, appVersion: this.deps.appVersion });
     let response;

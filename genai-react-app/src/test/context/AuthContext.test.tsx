@@ -400,6 +400,36 @@ test('refreshInstructions calls service and updates state', async () => {
     });
 });
 
+test('refreshInstructions without a token leaves the list as it is: a signed-in person never gets a guest\'s', async () => {
+    const { getCustomerInstructions } = require('../../services/instructionService');
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => { });
+    getCustomerInstructions.mockResolvedValue({ instructions: [] });
+    const getToken = jest.fn().mockResolvedValue('token');
+    mockUseAuth0.mockReturnValue({
+        isLoading: false, isAuthenticated: true, user: MOCK_USER, getAccessTokenSilently: getToken, logout: jest.fn(),
+    });
+    (onboardCustomer as jest.Mock).mockResolvedValue({
+        customerId: 'cust-list', customerInstructions: [{ id: '1', version: 1, content: 'mine' }],
+        aiVendorAPIKeyStatusList: [], aiConfigPreferences: null,
+    });
+    const TestRefresh = () => {
+        const { refreshInstructions, customerInstructions, isInstructionsLoaded } = useAuth();
+        return (
+            <button onClick={refreshInstructions} data-testid="refresh-btn">
+                {`${customerInstructions.length} ${isInstructionsLoaded}`}
+            </button>
+        );
+    };
+    render(<MemoryRouter><LayoutProvider><AuthProvider><TestRefresh /></AuthProvider></LayoutProvider></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('refresh-btn')).toHaveTextContent('1'));
+
+    getToken.mockRejectedValue(new Error('Timeout'));
+    await act(async () => { screen.getByTestId('refresh-btn').click(); });
+    expect(getCustomerInstructions).not.toHaveBeenCalled();
+    expect(screen.getByTestId('refresh-btn')).toHaveTextContent('1 true');
+    consoleSpy.mockRestore();
+});
+
 test('refreshInstructions handles error during fetch', async () => {
     const { getCustomerInstructions } = require('../../services/instructionService');
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => { });
@@ -688,4 +718,25 @@ test('checkSession logs out on visibilitychange with login_required', async () =
     await waitFor(() => {
         expect(mockLogout).toHaveBeenCalledWith({ logoutParams: { returnTo: window.location.origin }, openUrl: false });
     });
+});
+
+test('a change of Auth0\'s state leaves its functions as they are: opening a chat depends on them, and would ask twice', () => {
+    const auth0Functions = {
+        getAccessTokenSilently: jest.fn(), logout: jest.fn(), loginWithRedirect: jest.fn(), revokeRefreshToken: jest.fn(),
+    };
+    mockUseAuth0.mockImplementation(() => ({ isLoading: false, isAuthenticated: false, user: null, ...auth0Functions }));
+    const seen: ReturnType<typeof useAuth>[] = [];
+    const Reader = () => {
+        seen.push(useAuth());
+        return null;
+    };
+    const page = () => <MemoryRouter><AuthProvider><Reader /></AuthProvider></MemoryRouter>;
+    const { rerender } = render(page());
+    const before = seen[seen.length - 1];
+    rerender(page());
+
+    const after = seen[seen.length - 1];
+    expect(after).not.toBe(before);
+    expect(after.loginWithRedirect).toBe(before.loginWithRedirect);
+    expect(after.getAccessTokenSilently).toBe(before.getAccessTokenSilently);
 });

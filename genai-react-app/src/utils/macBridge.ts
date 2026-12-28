@@ -514,8 +514,21 @@ export type HostIdentityMode = HostIdentity['mode']
 /** The identity of this Mac before any sign-in. */
 export const LOCAL_IDENTITY: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } }
 
-/** What the page's token getter yields under a host identity; the host swaps it for the real token, or answers locally. */
+/** What the page's token getter yields under a host identity starts with this; the host swaps it for the real token, or answers locally. */
 export const HOST_TOKEN_MARKER = 'host-identity'
+
+/**
+ * The token of a call made for this account: the marker and the account's id (desktop-app/src/facade/types.ts makes the
+ * same one). The host compares it with the account in use at each try and refuses another one's call (UA-846).
+ */
+export function hostToken(account: string): string {
+    return `${HOST_TOKEN_MARKER}.${encodeURIComponent(account)}`
+}
+
+/** Whether it is the token of a call made for a host's account. */
+export function isHostToken(token: string): boolean {
+    return token.startsWith(`${HOST_TOKEN_MARKER}.`)
+}
 
 /**
  * Version 3 of the bridge: who the app is. Any host can announce one, the Mac app beside the rest of
@@ -670,7 +683,8 @@ export interface MacPartition {
     displayName: string | null
     attachedAt: string | null
     current: boolean
-    counts: { conversations: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number }
+    /** Null when the Mac app can't say what the account has on this Mac right now. */
+    counts: { conversations: number; projects?: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number } | null
 }
 
 /** The Mac app's bridge with the sync calls (UA-461), within version 3; feature-detected. */

@@ -6,11 +6,13 @@ the server applies an operation once by id). Every pull asks for the kind
 the order they happened (memory.MemoryStore.apply_remote_op): the first such
 pull brings one CREATE per live memory, so a Mac pushes nothing before that
 history is in (`memory_history_pulled` in sync_state). A refusal (an edit of a
-memory the server deleted, a lost race) is logged and the operation counted as
-pushed; the pull settles what stands. This Mac's own partition never syncs.
+memory the server deleted, a lost race) counts the operation as pushed; the
+pull settles what stands. Any other one does too, and marks the memory refused:
+it isn't in the cloud as it is here until a later operation on it is taken.
+This Mac's own partition never syncs.
 """
 import logging
-from typing import Callable
+from typing import Callable, Optional
 
 from hosts.mac import memory
 from hosts.mac.sync.state import applying
@@ -20,6 +22,7 @@ logger = logging.getLogger(__name__)
 TABLE = memory.TABLE
 WIRE = "memoryOps"
 KIND = "memoryOps"
+SETTLED_BY_PULL = "MEMORY_CHANGED"
 _WIRE_FIELDS = ("op", "target", "version", "type", "createdAt", "text", "placements", "kind", "category", "previousText",
                 "from", "to", "sourceType", "conversationId", "messageId", "noteKey", "reason", "runId")
 
@@ -50,11 +53,20 @@ def add_ops(storage, state, account: str, fits: Callable[[object, int], bool], b
         rows += 1
 
 
-def mark_pushed(storage, account: str, op_ids: list[str]) -> None:
-    for op_id in op_ids:
+def settle(storage, state, account: str, answers: list[tuple[str, Optional[str]]]) -> None:
+    """The operations the server saw, in the order they went, each with its refusal (None: taken).
+    All are pushed; the last one on a memory says whether the cloud has it as it is here."""
+    for op_id, code in answers:
         row = storage.get_item(account, TABLE, {"memoryId": op_id})
-        if row is not None and not row.get(memory.SYNC_PUSHED):
+        if row is None:
+            continue
+        if not row.get(memory.SYNC_PUSHED):
             storage.put_item(account, TABLE, {**row, memory.SYNC_PUSHED: True})
+        key = (TABLE, str(row.get("target")))
+        if code is None:
+            state.unmark(account, [key])
+        elif code != SETTLED_BY_PULL:
+            state.refuse(account, [key], code)
 
 
 def apply_page(storage, account: str, page: dict) -> int:

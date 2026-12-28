@@ -304,7 +304,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     expect(h.store.conversation(P, theirs.id)).toBeNull();
     expect(h.store.pendingCount(OTHER.id, PUSHED_TABLES)).toBe(1);
     expect(h.store.pendingCount(LOCAL_PARTITION, PUSHED_TABLES)).toBe(1);
-    expect(h.engine.partitions().map((p) => ({ id: p.id, current: p.current, conversations: p.counts.conversations }))).toEqual([{ id: P, current: true, conversations: 1 }]);
+    expect(h.engine.partitions().map((p) => ({ id: p.id, current: p.current, conversations: p.counts?.conversations }))).toEqual([{ id: P, current: true, conversations: 1 }]);
   });
 
   it('Remove this account’s data deletes that partition alone, signing out when it is the one in use, and refuses an unknown account', async () => {
@@ -336,7 +336,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
   });
 
   describe('with the engine sidecar running (UA-630)', () => {
-    const ENGINE_COUNTS: EngineCounts = { conversations: 5, agents: 2, jobs: 0, instructions: 1, parts: 3, connectors: 1 };
+    const ENGINE_COUNTS: EngineCounts = { onlyHere: null, conversations: 5, projects: 1, agents: 2, jobs: 0, instructions: 1, parts: 3, connectors: 1 };
 
     function fakeEngine(options: { refuse?: string; countsFail?: boolean } = {}) {
       const calls: string[] = [];
@@ -356,6 +356,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
           if (options.countsFail) throw new SyncError('ENGINE_STARTING');
           return ENGINE_COUNTS;
         }),
+        keysQuiet: jest.fn(async () => undefined),
         keySet: jest.fn(async () => undefined),
       };
       return { engine, calls };
