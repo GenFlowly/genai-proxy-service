@@ -717,6 +717,8 @@
 "editor.toolbar.examplesAlt" = "Examples";
 "editor.toolbar.stepsAlt" = "Steps";
 "errors.ai.generateTextFailed" = "Error generating text.";
+"common.changeReplaced" = "A newer change took the place of this one.";
+"errors.answerLost" = "Something went wrong. This may have been done, so check before you try again.";
 "errors.ai.generateTextStreamFailed" = "Error generating text stream.";
 "errors.user.updateUsernameFailed" = "Update Username failed: {{status}} {{statusText}}";
 "errors.user.usernameTaken" = "Username is already taken";
@@ -1516,7 +1518,10 @@
 "toasts.ai.selectValidModelForVendor" = "Please select a valid model for {{vendor}} first.";
 "toasts.ai.selectVendorAndModel" = "Select at least one vendor and model.";
 "toasts.auth.loginFirst" = "Please log in first.";
-"toasts.auth.sessionExpiredDraftSaved" = "Session expired. Your draft is saved — log in to continue.";
+"toasts.auth.sessionExpiredMessageLost" = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.";
+"toasts.auth.sessionExpiredMessageSent" = "Session expired before every model answered. Your message is in the chat. Log in to see it.";
+"toasts.auth.sessionExpiredMessageUnsure" = "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there.";
+"toasts.auth.sessionExpiredNotRegenerated" = "Session expired. The response wasn't regenerated. Log in to try again.";
 "toasts.conversation.noAccess" = "You do not have access to this conversation";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyHint" = "API Key";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyPlaceholder" = "sk-...";
@@ -1863,6 +1868,9 @@
 "versionDraft.keepDraft" = "Keep my draft";
 "versionDraft.nothingToCommit" = "Nothing to commit: your draft is the same as v{{version}}.";
 "versionDraft.commitFailed" = "Couldn't commit your draft. Try again.";
+"versionDraft.discardedForOther" = "What you typed here is discarded. This is your draft as it was saved somewhere else.";
+"versionDraft.notSaved" = "This isn't saved yet. What you typed is still here.";
+"versionDraft.tryAgain" = "Try again";
 "versionHistory.title" = "History";
 "versionHistory.intro" = "Every committed version, newest first. Tick two to compare them, or restore one into your draft.";
 "versionHistory.message" = "Message";
@@ -2001,6 +2009,15 @@
 "common.shareModal.blockConfirm" = "Block {{name}}? Shares between you are removed.";
 "common.shareModal.blocked" = "Blocked {{name}}.";
 "common.shareModal.blockFailed" = "Couldn't block {{name}}. Please try again.";
+"common.shareModal.loadFailed" = "Couldn't load who can open this.";
+"common.shareModal.tryAgain" = "Try again";
+"common.shareFailure.canStillOpen" = "Can still open it: {{names}}.";
+"common.shareFailure.mayStillOpen" = "May still be able to open it: {{names}}.";
+"common.shareFailure.notSaved" = "Access not saved: {{names}}.";
+"common.shareFailure.mayNotBeSaved" = "Access may not be saved: {{names}}.";
+"common.shareFailure.everyone" = "everyone";
+"common.shareFailure.ownersOnly" = "Only the owner can change that.";
+"common.shareFailure.partGone" = "This part doesn't exist any more, or you can't see it.";
 "common.shareModal.rulesNote" = "By sharing you agree to the <rules>content rules</rules>.";
 "moderation.postRefusedByFilter" = "This can't be posted because it contains language that breaks our content rules.";
 
@@ -2029,6 +2046,11 @@
 "conversation.outline.responses_one" = "{{count}} response";
 "conversation.outline.responses_other" = "{{count}} responses";
 "conversation.outline.openFor" = "Outline: {{title}}";
+"conversation.olderTurns.loading" = "Loading earlier messages";
+"conversation.olderTurns.failed" = "Couldn't load earlier messages.";
+"conversation.openFailure.title" = "Couldn't open this chat";
+"conversation.openFailure.noToken" = "Your sign-in couldn't be checked. Check your connection and try again.";
+"conversation.openFailure.retry" = "Try again";
 "sidebar.tokenCounter.title" = "Tokens";
 "sidebar.tokenCounter.promptEstimated" = "Prompt, estimated";
 "sidebar.tokenCounter.thisConversation" = "This conversation";

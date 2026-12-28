@@ -74,7 +74,7 @@ struct SupportView: View {
     @EnvironmentObject var auth: AuthStore
 
     private enum Phase: Equatable {
-        case idle, sending, failed
+        case idle, sending, failed(String)
         case sent(email: String)
     }
 
@@ -220,9 +220,9 @@ struct SupportView: View {
         if case .sent = phase { return nil }
         return AnyView(
             VStack(alignment: .leading, spacing: 12) {
-                if phase == .failed {
+                if case .failed(let reason) = phase {
                     Text(SupportForm.linked(
-                        L("supportPage.failed", ["email": SupportForm.supportEmail]),
+                        reason,
                         tag: "mail",
                         to: URL(string: "mailto:\(SupportForm.supportEmail)")!
                     ))
@@ -271,7 +271,7 @@ struct SupportView: View {
             form.message = ""
             emailTouched = false
         } catch {
-            phase = .failed
+            phase = .failed(error.changeFailure(L("supportPage.failed", ["email": SupportForm.supportEmail])))
         }
     }
 }

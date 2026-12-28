@@ -16,9 +16,14 @@ struct PartPageTests {
         #expect(PartPageLabels.sharing(part(visibility: .private), shares: []) == "Only you")
         #expect(PartPageLabels.sharing(part(visibility: .shared), shares: [alex]) == "Shared with 1 person")
         #expect(PartPageLabels.sharing(part(visibility: .shared), shares: nil) == "Shared")
+        #expect(PartPageLabels.sharing(part(visibility: .shared), shares: []) == "Shared", "the list was read before the last change")
         #expect(PartPageLabels.sharing(part(visibility: .public), shares: nil) == "In the Library")
         #expect(PartPageLabels.sharing(part(visibility: .shared), shares: [everyone]) == "In the Library")
         #expect(PartPageLabels.sharing(part(visibility: .shared, role: "VIEW"), shares: nil) == "Shared with you")
+        #expect(PartPageLabels.sharing(part(visibility: .shared, role: "VIEW"), shares: nil, isKnown: false) == "Shared with you")
+        for visibility in [PartVisibility.private, .shared, .public] {
+            #expect(PartPageLabels.sharing(part(visibility: visibility), shares: [], isKnown: false) == "Couldn't load who can open this.")
+        }
     }
 
     @Test func usedInCountsTheInstructionsSeenAndUnseen() {

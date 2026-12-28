@@ -135,7 +135,7 @@ enum ToolsService {
                 takesAddresses = key.takesAddresses == true
             }
             let body = StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: takesAddresses)
-            return try await APIClient.requestJSON(Endpoints.toolCredentials, method: .post, token: token, body: body, as: StoreToolCredentialsResponse.self).toolCredentialStatus
+            return try await APIClient.requestJSON(Endpoints.toolCredentials, method: .post, token: token, body: body, safeToRepeat: .providerKey, as: StoreToolCredentialsResponse.self).toolCredentialStatus
         } catch let error as UserFacingError {
             throw error
         } catch {
@@ -147,7 +147,7 @@ enum ToolsService {
 
     static func deleteCredentials(token: String, toolType: String) async throws {
         do {
-            _ = try await APIClient.request(Endpoints.toolCredential(toolType), method: .delete, token: token)
+            _ = try await APIClient.request(Endpoints.toolCredential(toolType), method: .delete, token: token, safeToRepeat: .providerKey)
         } catch {
             throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.builtInGenericError")))
         }
@@ -193,7 +193,7 @@ enum ConnectorsService {
     static func previewSpec(token: String, specUrl: String, credentialRef: String) async throws -> JSONValue {
         struct Body: Encodable { let specUrl: String; let credentialRef: String }
         do {
-            let (data, _) = try await APIClient.request(Endpoints.connectorOpenApiPreview, method: .post, token: token, body: Body(specUrl: specUrl, credentialRef: credentialRef), retries: 0)
+            let (data, _) = try await APIClient.request(Endpoints.connectorOpenApiPreview, method: .post, token: token, body: Body(specUrl: specUrl, credentialRef: credentialRef), retries: 0, safeToRepeat: .check)
             guard let json = JSONValue.parse(data) else { throw UserFacingError(message: L("settingsPage.connectorsSettings.previewErrorToast")) }
             return json
         } catch {
@@ -214,7 +214,7 @@ enum ConnectorsService {
     static func discoverMcp(token: String, serverUrl: String, credentialRef: String, headers: [String: String]) async throws -> JSONValue {
         struct Body: Encodable { let serverUrl: String; let credentialRef: String; let headers: [String: String] }
         do {
-            let (data, _) = try await APIClient.request(Endpoints.connectorMcpDiscover, method: .post, token: token, body: Body(serverUrl: serverUrl, credentialRef: credentialRef, headers: headers), retries: 0)
+            let (data, _) = try await APIClient.request(Endpoints.connectorMcpDiscover, method: .post, token: token, body: Body(serverUrl: serverUrl, credentialRef: credentialRef, headers: headers), retries: 0, safeToRepeat: .check)
             guard let json = JSONValue.parse(data) else { throw UserFacingError(message: L("settingsPage.connectorsSettings.discoverErrorToast")) }
             return json
         } catch {
@@ -242,7 +242,7 @@ enum EmbeddingService {
     static func storeKey(token: String, customerId: String?, vendor: String, apiKey: String) async throws -> EmbeddingKeyStatus {
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: vendor) }
-            return try await APIClient.requestJSON(Endpoints.storeEmbeddingKey, method: .post, token: token, body: StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), as: StoreEmbeddingKeyResponse.self).keyStatus
+            return try await APIClient.requestJSON(Endpoints.storeEmbeddingKey, method: .post, token: token, body: StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreEmbeddingKeyResponse.self).keyStatus
         } catch let error as APIError {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText]))
@@ -252,7 +252,7 @@ enum EmbeddingService {
     /// The backend only allows HUGGINGFACE; the OpenAI and Voyage keys aren't deletable.
     static func deleteKey(token: String, vendor: String) async throws {
         do {
-            _ = try await APIClient.request(Endpoints.deleteEmbeddingKey(vendor), method: .delete, token: token)
+            _ = try await APIClient.request(Endpoints.deleteEmbeddingKey(vendor), method: .delete, token: token, safeToRepeat: .providerKey)
         } catch let error as APIError {
             throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.deleteKeyFailed", ["status": error.status, "reason": error.statusText]))
         }
@@ -272,7 +272,7 @@ enum RequestAgentsService {
     static func putMapping(token: String, requestType: String, graphId: String) async throws {
         struct Body: Encodable { let graphId: String }
         do {
-            _ = try await APIClient.request(Endpoints.requestAgentMapping(requestType), method: .put, token: token, body: Body(graphId: graphId))
+            _ = try await APIClient.request(Endpoints.requestAgentMapping(requestType), method: .put, token: token, body: Body(graphId: graphId), safeToRepeat: .setting)
         } catch {
             throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.defaultAgents.saveErrorToast")))
         }
@@ -280,7 +280,7 @@ enum RequestAgentsService {
 
     static func deleteMapping(token: String, requestType: String) async throws {
         do {
-            _ = try await APIClient.request(Endpoints.requestAgentMapping(requestType), method: .delete, token: token)
+            _ = try await APIClient.request(Endpoints.requestAgentMapping(requestType), method: .delete, token: token, safeToRepeat: .setting)
         } catch let error as APIError where error.status == 404 {
             return
         }
@@ -290,12 +290,12 @@ enum RequestAgentsService {
 /// First-run onboarding completion flag.
 enum OnboardingService {
     static func completeOnboarding(token: String) async throws {
-        _ = try await APIClient.request(Endpoints.completeOnboarding, method: .post, token: token)
+        _ = try await APIClient.request(Endpoints.completeOnboarding, method: .post, token: token, safeToRepeat: .setting)
     }
 
     /// Records agreement to the AI data consent screen and returns when, ISO-8601 UTC.
     static func acceptAiDataConsent(token: String) async throws -> String {
-        try await APIClient.requestJSON(Endpoints.aiDataConsent, method: .post, token: token, as: AiDataConsentResponse.self).aiDataConsentAt
+        try await APIClient.requestJSON(Endpoints.aiDataConsent, method: .post, token: token, safeToRepeat: .setting, as: AiDataConsentResponse.self).aiDataConsentAt
     }
 }
 
@@ -309,6 +309,6 @@ struct DevicesClient {
 
     static let live = DevicesClient(
         list: { token in try await APIClient.requestJSON(Endpoints.devices, token: token, as: ListDevicesResponse.self).devices },
-        revoke: { token, id in try await APIClient.requestJSON(Endpoints.revokeDevice(id), method: .post, token: token, as: CustomerDevice.self) }
+        revoke: { token, id in try await APIClient.requestJSON(Endpoints.revokeDevice(id), method: .post, token: token, safeToRepeat: .macRevoked, as: CustomerDevice.self) }
     )
 }

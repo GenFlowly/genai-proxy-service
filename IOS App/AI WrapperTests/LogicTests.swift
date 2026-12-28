@@ -2130,7 +2130,7 @@ struct RefreshModelsTests {
         #expect(store.modelsByVendor[.openai] == ["stale"])
         store.setSelectedModel(for: .openai, model: "gpt-saved")
 
-        await store.refreshModels(token: "t", vendors: [])
+        await store.refreshModels(vendors: [])
 
         #expect(store.modelsByVendor.isEmpty)
         #expect(CacheStore.shared.read([AIVendorModelList].self, key: key) == nil)
@@ -2613,16 +2613,19 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
-    @Test func signingOutReturnsToTheLandingPage() {
-        let router = AppRouter()
-        router.openWithL2Menu(.settings(.account))
+    @Test func anInstructionIsAwaitedWhileAPartIsPickedAndUntilItGoesIn() {
+        let router = AppRouter(signedIn: true)
+        #expect(!router.isAwaited(instruction: "i"))
+        router.addingPartTo = .instruction("i")
+        #expect(router.isAwaited(instruction: "i"))
+        #expect(!router.isAwaited(instruction: "j"))
 
-        router.showLanding()
-
-        #expect(router.route == .chat)
-        #expect(!router.hasEnteredPage)
-        #expect(router.isAppMenuOpen)
-        #expect(!router.isMobileMenuOpen)
+        let part = PartResponse(id: "p", version: 1, name: "Tone", text: "", role: "OWNER", creatorId: "CU", visibility: .private)
+        router.partToAdd = AppRouter.PartToAdd(target: .instruction("i"), part: part, library: false)
+        router.addingPartTo = nil
+        #expect(router.isAwaited(instruction: "i"))
+        router.partToAdd = nil
+        #expect(!router.isAwaited(instruction: "i"))
     }
 
     @Test func theL1MenuIsADrawerOverAPageAndTheWholeScreenSignedOut() {
@@ -2632,9 +2635,6 @@ struct MenuFlowTests {
         router.openWithL2Menu(.chat)
         router.isAppMenuOpen = true
         #expect(router.l1MenuIsDrawer)
-
-        router.showLanding()
-        #expect(!router.l1MenuIsDrawer)
     }
 
     @Test func aTapBesideTheDrawerLeavesTheL2MenuUnderneathOpen() {

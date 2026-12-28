@@ -80,8 +80,7 @@ struct OnboardingWizard: View {
         error = nil
         defer { finishing = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await OnboardingService.completeOnboarding(token: token)
+            guard try await auth.ask({ try await OnboardingService.completeOnboarding(token: $0) })?.get() != nil else { return }
             auth.onboardingCompleted = true
         } catch {
             self.error = L("onboarding.completeError")
@@ -275,8 +274,9 @@ private struct StepLlmApiKey: View {
         message = nil
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVendorApiKey(token: token, customerId: auth.customerId, aiVendor: vendor, apiKey: key)
+            guard let response = try await auth.ask({
+                try await StoreConfigService.storeVendorApiKey(token: $0, customerId: auth.customerId, aiVendor: vendor, apiKey: key)
+            })?.get() else { return }
             if response.apiKeyStatus.updateSuccessful == true {
                 auth.updateVendorApiKeyStatus(response.apiKeyStatus)
                 onNext()
@@ -366,12 +366,13 @@ private struct StepZillizConfig: View {
         message = nil
         defer { busy = false }
         do {
-            let accessToken = try await auth.getAccessTokenSilently()
-            let response = try await StoreConfigService.storeVectorDBConfig(
-                token: accessToken,
-                customerId: auth.customerId,
-                request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpointValue, token: tokenValue)
-            )
+            guard let response = try await auth.ask({
+                try await StoreConfigService.storeVectorDBConfig(
+                    token: $0,
+                    customerId: auth.customerId,
+                    request: StoreCustomerVectorDBConfigRequest(vendor: "Zilliz", endpoint: endpointValue, token: tokenValue)
+                )
+            })?.get() else { return }
             if response.configStatus.updateSuccessful == true {
                 auth.updateVectorDBConfigStatus(response.configStatus)
                 onNext()

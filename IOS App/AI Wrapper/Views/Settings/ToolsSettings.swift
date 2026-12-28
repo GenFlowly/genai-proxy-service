@@ -544,6 +544,7 @@ struct ToolsSettingsView: View {
             if let tool = toolToDelete { Task { await delete(tool) } }
         }
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .changeUnconfirmed)) { _ in Task { await load() } }
     }
 
     private func emptyState(_ text: String) -> some View {

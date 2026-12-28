@@ -231,11 +231,11 @@ struct InstructionPickerModal: View {
         let key = auth.customerId.map { StorageSuffix.customerKey($0, StorageSuffix.recentInstructions) }
         let cached = key.flatMap { CacheStore.shared.read([InstructionResponse].self, key: $0) }
         if let cached { recent = cached }
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
         isLoading = true
         defer { isLoading = false }
+        guard let answer = await auth.ask({ try await InstructionService.recentInstructions(token: $0, limit: 3) }) else { return }
         do {
-            let response = try await InstructionService.recentInstructions(token: token, limit: 3)
+            let response = try answer.get()
             recent = response
             if let key { CacheStore.shared.write(response, key: key) }
         } catch {

@@ -6,20 +6,20 @@ import Testing
 @MainActor
 struct AgentsPageLoadTests {
     @Test func beforeTheAccountIdArrivesThePageLoadsNothingAndKeepsLoading() async {
-        var fetched: [String] = []
-        let stillLoading = await AgentsPageView.loadAgents(signedIn: true, customerId: nil, token: { "token" }, fetch: { fetched.append($0) })
+        var fetches = 0
+        let stillLoading = await AgentsPageView.loadAgents(signedIn: true, customerId: nil, fetch: { fetches += 1 })
         #expect(stillLoading)
-        #expect(fetched.isEmpty)
+        #expect(fetches == 0)
         #expect(AgentsPageView.phase(accountKnown: false, isLoading: stillLoading, loadFailed: false, hasAgents: false) == .loading)
         #expect(AgentsPageView.phase(accountKnown: false, isLoading: false, loadFailed: false, hasAgents: false) == .loading,
                 "never the empty state while the account id is on its way")
     }
 
     @Test func onceTheAccountIdArrivesThePageLoadsAndShowsTheAgents() async {
-        var fetched: [String] = []
-        let stillLoading = await AgentsPageView.loadAgents(signedIn: true, customerId: "CU-1", token: { "token" }, fetch: { fetched.append($0) })
+        var fetches = 0
+        let stillLoading = await AgentsPageView.loadAgents(signedIn: true, customerId: "CU-1", fetch: { fetches += 1 })
         #expect(!stillLoading)
-        #expect(fetched == ["token"])
+        #expect(fetches == 1)
         #expect(AgentsPageView.phase(accountKnown: true, isLoading: stillLoading, loadFailed: false, hasAgents: true) == .agents)
     }
 
@@ -31,10 +31,9 @@ struct AgentsPageLoadTests {
                 "a refresh keeps the cached list on screen")
     }
 
-    @Test func signedOutOrWithoutATokenNothingLoads() async {
-        var fetched: [String] = []
-        #expect(!(await AgentsPageView.loadAgents(signedIn: false, customerId: "CU-1", token: { "token" }, fetch: { fetched.append($0) })))
-        #expect(!(await AgentsPageView.loadAgents(signedIn: true, customerId: "CU-1", token: { nil }, fetch: { fetched.append($0) })))
-        #expect(fetched.isEmpty)
+    @Test func signedOutNothingLoads() async {
+        var fetches = 0
+        #expect(!(await AgentsPageView.loadAgents(signedIn: false, customerId: "CU-1", fetch: { fetches += 1 })))
+        #expect(fetches == 0)
     }
 }

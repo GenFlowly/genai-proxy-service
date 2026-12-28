@@ -18,7 +18,8 @@ enum AgentOwnership {
 enum MenuLayer { case l1, l2 }
 
 /// Mirrors react-router routes + LayoutContext below isNarrow: navigation happens through
-/// the MobileHeader and the full-screen menu overlay.
+/// the MobileHeader and the full-screen menu overlay. A person who signs out leaves theirs behind: the app goes on with a
+/// new one, which starts on the landing page, and a page of the last person can't take the next one anywhere.
 @MainActor
 final class AppRouter: ObservableObject {
     /// A Settings page (settingsNav.ts). Tools keeps its page but isn't in the menu.
@@ -112,13 +113,6 @@ final class AppRouter: ObservableObject {
         isMobileMenuOpen = true
     }
 
-    /// Back to the signed-out landing page.
-    func showLanding() {
-        navigate(.chat)
-        hasEnteredPage = false
-        isAppMenuOpen = true
-    }
-
     /// Over a page (or its L2 Menu) the L1 Menu is a drawer three quarters wide beside a scrim;
     /// signed out it is the landing page and takes the whole screen.
     var l1MenuIsDrawer: Bool { hasEnteredPage }
@@ -151,6 +145,9 @@ final class AppRouter: ObservableObject {
     /// this instruction.
     @Published var addingPartTo: PartTarget?
     @Published var partToAdd: PartToAdd?
+
+    /// A part is being picked for the instruction, or goes into it next.
+    func isAwaited(instruction id: String) -> Bool { [addingPartTo, partToAdd?.target].contains(.instruction(id)) }
 
     /// Each New instruction is a sheet of its own, even from the one not saved yet.
     @Published private(set) var newInstructionSession = 0
