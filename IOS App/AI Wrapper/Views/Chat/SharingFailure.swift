@@ -8,6 +8,8 @@ struct SharingFailure {
     /// Whether it may have been changed all the same.
     var mayBeDone: Bool
 
+    var isPartGone: Bool { (error as? APIError)?.code == "PART_NOT_FOUND" }
+
     private var name: String {
         user.customerId == PublicShare.customerId ? L("common.shareFailure.everyone") : "@\(user.username)"
     }
@@ -24,7 +26,7 @@ struct SharingFailure {
     /// Whose access a change didn't change, those who can still open the item first, and each reason after those it is for.
     /// Of a part that is gone nobody can say who still opens it.
     static func text(_ failures: [SharingFailure]) -> String {
-        if failures.contains(where: { ($0.error as? APIError)?.code == "PART_NOT_FOUND" }) { return L("common.shareFailure.partGone") }
+        if failures.contains(where: \.isPartGone) { return L("common.shareFailure.partGone") }
         let sentences = [(true, false, "canStillOpen"), (true, true, "mayStillOpen"), (false, false, "notSaved"), (false, true, "mayNotBeSaved")]
         var reasons: [String] = []
         for failure in failures where !reasons.contains(failure.reason) { reasons.append(failure.reason) }

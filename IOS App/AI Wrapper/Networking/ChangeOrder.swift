@@ -26,7 +26,7 @@ final class ChangeOrder {
     /// Whom this app gave access to an item, by their customer id, until it is taken away again. The list of an item's
     /// people doesn't show them while their grant is on its way.
     var granted: [SharedItem: [String: SearchUserResponse]] = [:]
-    private var newest: [Thing: (number: Int, stay: Int)] = [:]
+    private var newest: [Thing: (number: Int, stay: Int, save: Int?)] = [:]
     private var last = 0
     /// The customer ids that the server told of the owners of items, by the item's stand-in.
     private var owners: [String: String] = [:]
@@ -37,14 +37,15 @@ final class ChangeOrder {
     }
 
     func begin(_ things: [Thing], access: Access? = nil) -> Change {
-        let author = Self.goesOnFor ?? author
+        let author = Self.save?.author ?? author
         last += 1
-        things.forEach { newest[$0] = (last, author.stay) }
+        things.forEach { newest[$0] = (last, author.stay, Self.save?.number) }
         return Change(things: things, access: access, number: last, author: author, order: self)
     }
 
-    /// Whose save it is that begins these changes. It goes on after they have signed out.
-    @TaskLocal static var goesOnFor: Author?
+    /// The save that the changes begun now are part of. It goes on for its person after they have signed out, and its own
+    /// parts are no newer changes.
+    @TaskLocal static var save: Change?
 
     /// Blocks or unblocks the person that `id` names: a customer id, or the stand-in of an item of theirs, who is then also
     /// known by their customer id once the server has told it.
@@ -72,7 +73,7 @@ final class ChangeOrder {
     fileprivate func isNewest(_ change: Change, of thing: Thing) -> Bool {
         if change.access?.role != nil, change.author.stay != author.stay { return false }
         if case .access(let item, _) = thing, let save = newest[.sharing(item)], save.stay == change.author.stay, save.number > change.number { return false }
-        return newest[thing]?.number == change.number
+        return newest[thing].map { $0.number == change.number || $0.save == change.number } ?? false
     }
 
     fileprivate func olderEnd(than access: Access, by author: Author) async {

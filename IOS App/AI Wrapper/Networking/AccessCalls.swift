@@ -30,7 +30,7 @@ final class AccessCalls {
 
     /// The longest that a change waits for the answer to an older one, from the moment that one went out.
     private let longestWait: Duration
-    /// How long the server may still make a change that got no answer.
+    /// How long after it went out the server may still make a change that got no answer.
     private let timeAtWork: Duration
     private var calls: [Call] = []
     private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -83,7 +83,7 @@ final class AccessCalls {
     }
 
     private func older(than access: Access, by account: String?) -> [Call] {
-        calls.removeAll { $0.sentAt + timeAtWork <= .now }
+        calls.removeAll { !$0.isOut && $0.sentAt + timeAtWork <= .now }
         return calls.filter { $0.access.thing == access.thing && $0.account == account }
     }
 }

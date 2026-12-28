@@ -300,6 +300,141 @@ extension RepeatedChangesTests {
             }
         }
 
+        /// However long it is out, as in an app that was asleep. The two minutes are for one that got no answer.
+        @Test func aCallThatIsStillOutIsNotForgotten() async {
+            let calls = AccessCalls(longestWait: .milliseconds(10), timeAtWork: .milliseconds(30))
+            func access(_ role: String?) -> Access { Access(item: Self.item, customerId: Self.everyone, role: role) }
+            let call = calls.goesOut(access("VIEW"), by: "a")
+            await pass()
+            #expect(calls.mayUndo(access(nil), by: "a"))
+            calls.end(call, isDone: false)
+            #expect(!calls.mayUndo(access(nil), by: "a"))
+        }
+
+        /// Published again while the save still has somebody to give access to. Its own removal was done by then, or refused.
+        @Test(arguments: [true, false]) func aSaveSaysNothingOnceAnAccessOfItHasANewerChange(isRefused: Bool) async {
+            let server = AccessServer(access: ["PUBLIC": "VIEW"], failures: [
+                "unshare PUBLIC": isRefused ? [.notDone(.status(403))] : [], "share ada VIEW": [.notDone(.status(502))],
+            ])
+            let sheet = Sheet(.part("p"))
+            await overtaken(on: server) {
+                await sheet.model.load(auth: chat.auth)
+                sheet.model.mode = .specific
+                sheet.model.selectedUsers = [person("ada")]
+                await save(sheet)
+            } by: {
+                #expect(server.calls == ["unshare PUBLIC", "share ada VIEW"])
+                _ = await set(Self.everyone, role: "VIEW")
+            }
+            #expect(server.access == ["PUBLIC": "VIEW", "ada": "VIEW"])
+            #expect(told.isEmpty && sheet.saved == 0 && sheet.closed == 1)
+        }
+
+        private static func part(_ visibility: PartVisibility) -> PartResponse {
+            PartResponse(id: "p", version: 1, name: "Tone", text: "", role: "OWNER", creatorId: "CU", visibility: visibility)
+        }
+
+        /// Presses Publish or Unpublish on the page of a part, which then reads the part.
+        private func press(isIn: Bool, on server: AccessServer) async -> (reads: Int, inList: PartVisibility?) {
+            var reads = 0
+            chat.auth.myParts = [Self.part(isIn ? .private : .public)]
+            defer { chat.auth.myParts = [] }
+            await onServer(server.answer) {
+                await PartLibrary.set(Self.part(isIn ? .private : .public), isIn: isIn, auth: chat.auth, toasts: chat.toasts) {
+                    reads += 1
+                    return Self.part(server.access["PUBLIC"] == nil ? .private : .public)
+                }
+            }
+            return (reads, chat.auth.myParts.first?.visibility)
+        }
+
+        /// It was made, and only the answer is missing, or it wasn't.
+        private static let noAnswers: [AccessServer.Failure] = [
+            .done, .notDone(.status(500)), .notDone(.status(502)), .notDone(.status(503)), .notDone(.status(504)), .notDone(.lost(.networkConnectionLost)),
+        ]
+
+        @Test(arguments: [true, false]) func aPublishThatGotNoAnswerIsNotSaidToHaveFailedAndThePartIsReadAgain(isIn: Bool) async {
+            for failure in Self.noAnswers {
+                let call = isIn ? "share PUBLIC VIEW" : "unshare PUBLIC"
+                let server = AccessServer(
+                    access: isIn ? [:] : ["PUBLIC": "VIEW"], failures: [call: Array(repeating: failure, count: APIClient.defaultRetries + 1)]
+                )
+                let (reads, inList) = await press(isIn: isIn, on: server)
+                #expect(told == [isIn ? "Access may not be saved: everyone." : "May still be able to open it: everyone."], "\(failure)")
+                #expect(reads == 1)
+                #expect(inList == (server.access.isEmpty ? .private : .public))
+                chat.toasts.clear()
+            }
+        }
+
+        /// The person signs out while the page still reads it.
+        @Test func aPartThatIsReadLateIsNotInTheNextPersonsList() async {
+            chat.auth.wipeDevice = {}
+            await onServer(AccessServer().answer) {
+                await PartLibrary.set(Self.part(.private), isIn: true, auth: chat.auth, toasts: chat.toasts) {
+                    chat.auth.logout()
+                    chat.signIn(as: "second")
+                    return Self.part(.public)
+                }
+            }
+            #expect(chat.auth.myParts.isEmpty)
+        }
+
+        /// Its only try fails after that.
+        @Test func anUnpublishThatFailsSaysNothingOnceANewerChangeHasBegun() async {
+            let server = AccessServer(access: ["PUBLIC": "VIEW"], failures: ["unshare PUBLIC": [.notDone(.status(500))]])
+            var reads = 0
+            await onServer(server.answer) {
+                StubServer.isHolding = true
+                let older = Task {
+                    await PartLibrary.set(Self.part(.public), isIn: false, auth: chat.auth, toasts: chat.toasts) { reads += 1; return nil }
+                }
+                await settle { StubServer.asked("/share") == 1 }
+                let newer = Task { await set(Self.everyone, role: "VIEW") }
+                await pass()
+                StubServer.release()
+                await older.value
+                _ = await newer.value
+            }
+            #expect(server.calls == ["unshare PUBLIC", "share PUBLIC VIEW"])
+            #expect(told.isEmpty && reads == 0)
+        }
+
+        /// The save of the sheet that came after it says who has access now.
+        @Test func aPublishSaysNothingOnceANewerChangeHasBegun() async {
+            let server = AccessServer(failures: ["share PUBLIC VIEW": [.notDone(.status(502)), .notDone(.status(502))]])
+            var pressed: (reads: Int, inList: PartVisibility?)?
+            let pause = Pause()
+            await onServer(server.answer, wait: { _ in await pause.wait() }) {
+                let older = Task {
+                    await PartLibrary.set(Self.part(.private), isIn: true, auth: chat.auth, toasts: chat.toasts) { pressed = (1, nil); return nil }
+                }
+                await settle { pause.isOn }
+                _ = await set(Self.everyone, role: nil)
+                chat.toasts.clear()
+                pause.end()
+                await older.value
+            }
+            #expect(told.isEmpty && pressed == nil)
+        }
+
+        @Test func aPublishThatWasRefusedChangesNothingOnThePage() async {
+            let blocked = StubServer.Answer.status(403, #"{"code":"PART_SHARE_FORBIDDEN","error":"No"}"#)
+            let gone = StubServer.Answer.status(404, #"{"code":"PART_NOT_FOUND","params":{"name":"p"},"error":"No"}"#)
+            for (answer, says) in [(blocked, "Couldn't change who can use the part."), (gone, "This part doesn't exist any more, or you can't see it.")] {
+                let (reads, inList) = await press(isIn: true, on: AccessServer(failures: ["share PUBLIC VIEW": [.notDone(answer)]]))
+                #expect(told == [says])
+                #expect(reads == 0 && inList == .private)
+                chat.toasts.clear()
+            }
+        }
+
+        @Test func aPublishThatWasMadeSaysSoAndIsInTheList() async {
+            let (reads, inList) = await press(isIn: true, on: AccessServer())
+            #expect(told == ["Tone is in the Library now. Anyone can use it."])
+            #expect(reads == 1 && inList == .public)
+        }
+
         /// The owner's word, whatever the list says; an editor's would be refused.
         @Test(arguments: [true, false]) func onlyTheOwnersSaveTakesEveryonesAccessAwayUnasked(isOwner: Bool) async {
             let server = AccessServer(access: ["ben": "VIEW"])
@@ -407,6 +542,27 @@ extension RepeatedChangesTests {
             #expect(told == [Self.updated])
         }
 
+        /// Nor does the next one's save take it away: it was never given.
+        @Test func whomTheLastPersonWasAboutToGiveAccessIsNoConcernOfTheNextOne() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ben": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened(isOwner: false)
+                sheet.model.selectedUsers = [person("ada")]
+                StubServer.isHolding = true
+                let saving = Task { await save(sheet) }
+                await settle { StubServer.asked("/share") == 1 }
+                chat.auth.logout()
+                chat.signIn(as: "second")
+                StubServer.release()
+                await saving.value
+                let next = await opened(isOwner: false)
+                next.model.mode = .privateMode
+                await save(next)
+            }
+            #expect(server.calls == ["unshare ben"])
+        }
+
         /// Everyone's access is the owner's to take away: for anybody else it isn't asked, and the sheet says who can.
         @Test(arguments: items) func anEditorIsToldThatEveryonesAccessIsTheOwnersToTakeAway(item: SharedItem) async {
             let server = AccessServer(access: ["PUBLIC": "VIEW", "ben": "VIEW"])
@@ -494,8 +650,9 @@ extension RepeatedChangesTests {
                     await pass()
                     #expect(server.calls.isEmpty)
                     chat.auth.logout()
-                    await newer?.value
+                    await settle { !server.calls.isEmpty }
                     #expect(server.calls == ["unshare PUBLIC"])
+                    await newer?.value
                 }
             }
             #expect(told.isEmpty)
@@ -589,7 +746,7 @@ extension RepeatedChangesTests {
                 try? await ConversationService.unshareConversation(token: "t", conversationId: "c", targetCustomerId: "ben")
             }
             #expect(server.access == ["ada": "VIEW", "cleo": "VIEW"])
-            #expect(sheet.saved == 1 && sheet.closed == 1)
+            #expect(sheet.saved == 0 && sheet.closed == 1 && told.isEmpty, "the newer change says how it went")
         }
 
         @Test func aChangeOfSomethingElseLeavesTheWaitingOneBe() async {

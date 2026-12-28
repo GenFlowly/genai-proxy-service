@@ -10,13 +10,14 @@ enum SharingService {
         }
     }
 
-    /// Gives `user` access to an item with a role, or takes it away, for `author`. The failure when it wasn't done, or when an
-    /// older change may still undo it. Throws only when a newer change decides.
-    static func setAccess(_ access: Access, of user: SearchUserResponse, by author: ChangeOrder.Author? = nil, token: String) async throws -> SharingFailure? {
+    /// Gives `user` access to an item with a role, or takes it away, on its own or as a part of `save`. The failure when it
+    /// wasn't done, or when an older change may still undo it. Throws only when a newer change decides.
+    static func setAccess(_ access: Access, of user: SearchUserResponse, in save: Change? = nil, token: String) async throws -> SharingFailure? {
         let changes = APIClient.transport.changes
+        let save = save ?? changes.begin([access.thing])
         let wasOnline = APIClient.transport.isOnline()
         do {
-            try await ChangeOrder.$goesOnFor.withValue(author ?? changes.author) {
+            try await ChangeOrder.$save.withValue(save) {
                 if let role = access.role {
                     changes.granted[access.item, default: [:]][user.customerId] = user
                     try await share(token: token, item: access.item, customerId: user.customerId, role: role)
@@ -26,9 +27,8 @@ enum SharingService {
                 }
             }
             return nil
-        } catch where error.isReplaced {
-            throw error
         } catch {
+            guard !error.isReplaced, save.isNewest(of: access.thing) else { throw ChangeReplaced() }
             let mayBeDone = error.mayBeDone && !(error is URLError && APIClient.neverLeft(wasOnline: wasOnline))
             return SharingFailure(user: user, isRemoval: access.role == nil, error: error, mayBeDone: mayBeDone)
         }

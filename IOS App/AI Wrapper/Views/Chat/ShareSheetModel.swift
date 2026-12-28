@@ -45,6 +45,7 @@ final class ShareSheetModel: ObservableObject {
     /// be sent, gives way. A person whose access is changed again meanwhile is left to that change. Access is taken away
     /// before any is given, and what fails doesn't keep the rest from being done; only everyone's comes before that, and
     /// when it isn't given, nobody loses theirs. `onSaved` hears that all of it was, and whether somebody has access now.
+    /// Of an access whose change isn't the newest any more nothing is said: the newer one says how it went.
     ///
     /// The list doesn't show a grant that is on its way. So whom this app gave access loses it too, and so does everyone by
     /// the owner's save that isn't for everyone. Nobody else's save asks for that.
@@ -71,7 +72,6 @@ final class ShareSheetModel: ObservableObject {
             return
         }
         let changes = APIClient.transport.changes
-        let author = changes.author
         let steps = steps(to: given, changes)
         let change = changes.begin([.sharing(item)] + steps.map { access($0).thing })
         var failures: [SharingFailure] = []
@@ -87,7 +87,7 @@ final class ShareSheetModel: ObservableObject {
                 continue
             }
             do {
-                guard var failure = try await SharingService.setAccess(access, of: step.user, by: author, token: token) else { continue }
+                guard var failure = try await SharingService.setAccess(access, of: step.user, in: change, token: token) else { continue }
                 // An editor may take away only the access they gave: this grant of theirs gave none, and never will.
                 if !isOwner, !step.isListed, failure.error.isRefusal, !changes.mayUndo(access) { continue }
                 if !step.isListed { failure.mayBeDone = true }
@@ -95,9 +95,10 @@ final class ShareSheetModel: ObservableObject {
             } catch {}
         }
         guard session == auth.session else { return }
+        failures.removeAll { !change.isNewest(of: .access(item, customerId: $0.user.customerId)) }
         if !failures.isEmpty {
             toasts.showToast(SharingFailure.text(failures), duration: 8)
-        } else if change.isNewest(of: .sharing(item)) {
+        } else if change.isNewest {
             onSaved(!given.isEmpty)
         }
         if isOpen { onClose() }

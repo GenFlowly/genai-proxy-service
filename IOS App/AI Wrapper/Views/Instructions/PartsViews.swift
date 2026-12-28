@@ -487,20 +487,24 @@ struct PartDetailView: View {
         opened = true
     }
 
-    private func reload() async {
-        guard let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
+    /// The part as the server has it now; nil when it couldn't be read.
+    @discardableResult
+    private func reload() async -> PartResponse? {
+        guard let currentId, let token = try? await auth.getAccessTokenSilently() else { return nil }
+        let fresh: PartResponse
         do {
-            let fresh = try await PartService.get(token: token, partId: currentId)
+            fresh = try await PartService.get(token: token, partId: currentId)
             part = fresh
             draft.setPublished(Self.published(fresh), version: fresh.version)
             loadFailed = false
         } catch {
             if part == nil { loadFailed = true }
-            return
+            return nil
         }
-        guard committed else { return }
+        guard committed else { return fresh }
         followers = try? await PartService.followers(token: token, partId: currentId)
         if canEdit { shares = try? await PartService.sharedUsers(token: token, partId: currentId) }
+        return fresh
     }
 
     private func committed(_ version: Int) {
@@ -523,28 +527,11 @@ struct PartDetailView: View {
         router.navigate(.parts(.mine))
     }
 
-    /// Publish to the Library is a share with everyone; Unpublish takes it back.
     private func setPublished(_ publish: Bool) async {
-        guard let currentId, let name = part?.name else { return }
+        guard let part else { return }
         publishing = true
         defer { publishing = false }
-        do {
-            let session = auth.session
-            let access = Access(item: .part(currentId), customerId: PublicShare.customerId, role: publish ? "VIEW" : nil)
-            guard let answer = await auth.ask({ try await SharingService.setAccess(access, of: PublicShare.user, token: $0) }) else { return }
-            if let failure = try answer.get() {
-                guard failure.mayBeDone else { throw failure.error }
-                toasts.showToast(SharingFailure.text([failure]))
-                await reload()
-                return
-            }
-            toasts.showToast(L(publish ? "instructionsPage.part.published" : "instructionsPage.part.unpublished", ["name": name]))
-            await reload()
-            if let part, session == auth.session { auth.updatePart(part) }
-        } catch where error.isReplaced {
-        } catch {
-            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? L("instructionsPage.partPage.publishFailed"))
-        }
+        await PartLibrary.set(part, isIn: publish, auth: auth, toasts: toasts, read: reload)
     }
 
     private func delete() async {
