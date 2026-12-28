@@ -1048,7 +1048,8 @@
     "errors": {
         "ai": {
             "generateTextFailed": "Error generating text.",
-            "generateTextStreamFailed": "Error generating text stream."
+            "generateTextStreamFailed": "Error generating text stream.",
+            "signInRefused": "Your sign-in wasn't accepted, so there is no response. Try again, or log out and log in."
         },
         "user": {
             "updateUsernameFailed": "Update Username failed: {{status}} {{statusText}}",
@@ -3020,7 +3021,8 @@
         },
         "auth": {
             "loginFirst": "Please log in first.",
-            "sessionExpiredDraftSaved": "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again."
+            "sessionExpiredMessageLost": "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.",
+            "sessionExpiredNotRegenerated": "Session expired. The response wasn't regenerated. Log in to try again."
         },
         "conversation": {
             "noAccess": "You do not have access to this conversation"

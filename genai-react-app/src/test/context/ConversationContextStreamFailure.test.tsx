@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { AIVendor } from '../../constants/vendors';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import {
     generateTextStream,
@@ -14,12 +15,18 @@ import { fetchWithRetry } from '../../utils/apiUtils';
 import { localTime } from '../../utils/serverMessage';
 import { getPaygo, setPaygoCustomer } from '../../stores/paygoStore';
 
+const mockLogout = jest.fn();
+const mockShowToast = jest.fn();
+let mockHostIdentity: { mode: string } | null = null;
+
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
         customerId: 'user123',
         isAuthenticated: true,
         isSessionAuthenticated: true,
         getAccessTokenSilently: jest.fn().mockResolvedValue('token'),
+        logout: mockLogout,
+        hostIdentity: mockHostIdentity,
     }),
 }));
 
@@ -45,7 +52,7 @@ jest.mock('../../context/LayoutContext', () => ({
     }),
 }));
 
-jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }));
+jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }));
 
 jest.mock('../../services/generateTextStreamService', () => ({
     ...jest.requireActual('../../services/generateTextStreamService'),
@@ -79,6 +86,7 @@ const Tester = () => {
             <div data-testid="loading">{String(!!message?.isLoading)}</div>
             <div data-testid="activity">{(message?.activity ?? []).map(e => e.type).join(',')}</div>
             <button data-testid="stream" onClick={() => conversation.generateResponsesStream('conv-default')}>stream</button>
+            <button data-testid="regenerate" onClick={() => conversation.generateResponsesStream('conv-default', undefined, null, AIVendor.OPENAI)}>regenerate</button>
             <button data-testid="load" onClick={() => conversation.loadConversation('c1')}>load</button>
         </div>
     );
@@ -205,6 +213,41 @@ describe('ConversationContext after a failed stream', () => {
         await pollIntervals(1);
 
         expect(getByTestId('activity')).toHaveTextContent('turn.start');
+    });
+
+    describe('the sign-in is refused', () => {
+        beforeEach(() => {
+            mockLogout.mockClear();
+            mockShowToast.mockClear();
+            mockGenerate.mockImplementation(realGenerateTextStream);
+            mockFetchWithRetry.mockResolvedValue(new Response('{}', { status: 401 }));
+        });
+        afterEach(() => { mockHostIdentity = null; });
+
+        const press = async (what: 'stream' | 'regenerate') => {
+            const rendered = renderTester();
+            await act(async () => { rendered.getByTestId(what).click(); });
+            await act(async () => {});
+            return rendered;
+        };
+
+        test.each([
+            ['stream', "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again."],
+            ['regenerate', "Session expired. The response wasn't regenerated. Log in to try again."],
+        ] as const)('in a browser the session is over, and it says what became of that: %s', async (what, text) => {
+            await press(what);
+            expect(mockShowToast.mock.calls).toEqual([[text]]);
+            expect(mockLogout).toHaveBeenCalledWith(expect.objectContaining({ localOnly: true }));
+        });
+
+        test.each(['stream', 'regenerate'] as const)('in the Mac app the message stays, and its card says why it has no response: %s', async what => {
+            mockHostIdentity = { mode: 'signedIn' };
+            const { getByTestId } = await press(what);
+            expect(getByTestId('error').textContent).toBe("Your sign-in wasn't accepted, so there is no response. Try again, or log out and log in.");
+            expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(mockShowToast).not.toHaveBeenCalled();
+            expect(mockLogout).not.toHaveBeenCalled();
+        });
     });
 
     describe('a PAYGO refusal', () => {

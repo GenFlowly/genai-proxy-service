@@ -1358,13 +1358,16 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     )
                 } catch (err: any) {
                     // Session problems affect every vendor — let the outer
-                    // handler deal with logout
+                    // handler deal with logout. Under a host identity that logout
+                    // does nothing, and the turn stays: its card says it.
                     if (
                         err?.error === 'login_required' ||
                         err?.error === 'consent_required' ||
                         err?.message?.includes('Login required')
                     ) {
-                        throw err
+                        if (!hostIdentity) throw err
+                        finishVendorMessage(i18n.t('errors.ai.signInRefused'))
+                        return
                     }
                     if (err?.name === 'AbortError') {
                         // User stopped this vendor — keep whatever streamed, no
@@ -1682,7 +1685,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 // Session expired mid-use. Reset block state then logout so the Login button appears. The logout
                 // clears what this browser holds of the account, the draft too.
                 updateConversationBlock(id, { isLoading: false, status: 'draft' })
-                showToast(i18n.t('toasts.auth.sessionExpiredDraftSaved'))
+                showToast(i18n.t(vendorToRegenerate ? 'toasts.auth.sessionExpiredNotRegenerated' : 'toasts.auth.sessionExpiredMessageLost'))
                 logout({ returnTo: window.location.origin, localOnly: true })
             } else {
                 // Per-vendor failures are handled inside runStream; this only
