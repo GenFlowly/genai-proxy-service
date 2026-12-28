@@ -81,7 +81,6 @@ struct ContentView: View {
     private var mainShell: some View {
         ZStack {
             PersonsPage(toasts: toasts, auth: auth) { pageContent }
-                .id(auth.session)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppTheme.background)
                 .environment(\.allowsEdgeSwipe, !isDialogShown)
@@ -298,16 +297,24 @@ struct ContentView: View {
 
 /// What a page holds goes with the person it is of, such as a message being written or an open sheet, and so does what it
 /// still has to say.
-private struct PersonsPage<Page: View>: View {
-    @StateObject private var toasts: PageToasts
-    private let page: () -> Page
+struct PersonsPage<Page: View>: View {
+    let toasts: ToastCenter
+    @ObservedObject var auth: AuthStore
+    @ViewBuilder let page: () -> Page
 
-    init(toasts: ToastCenter, auth: AuthStore, @ViewBuilder page: @escaping () -> Page) {
-        _toasts = StateObject(wrappedValue: PageToasts(app: toasts, auth: auth))
-        self.page = page
+    var body: some View { Shown(toasts: toasts, auth: auth, page: page).id(auth.session) }
+
+    private struct Shown: View {
+        @StateObject private var toasts: PageToasts
+        private let page: () -> Page
+
+        init(toasts: ToastCenter, auth: AuthStore, page: @escaping () -> Page) {
+            _toasts = StateObject(wrappedValue: PageToasts(app: toasts, auth: auth))
+            self.page = page
+        }
+
+        var body: some View { page().environmentObject(toasts as ToastCenter) }
     }
-
-    var body: some View { page().environmentObject(toasts as ToastCenter) }
 }
 
 /// Web equivalent: ProtectedRoute → loginWithRedirect. Shows a login prompt.

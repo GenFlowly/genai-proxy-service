@@ -1,4 +1,5 @@
 import Combine
+import QuickLook
 import SwiftUI
 import Testing
 import UIKit
@@ -136,6 +137,72 @@ extension RepeatedChangesTests {
             #expect(next.route == .chat && next.isAppMenuOpen && !next.hasEnteredPage && !next.isMobileMenuOpen)
             #expect(next.memoryScope == .profileCore && next.addingPartTo == nil && next.revealAgentId == nil && next.agentsOwnership == .all)
             #expect(phone.chat.toasts.toasts.isEmpty)
+        }
+
+        /// They lie over the page.
+        @Test(arguments: [true, false]) func anOpenSheetOrFileGoesWithItsPerson(isFile: Bool) async throws {
+            struct Page: View {
+                let file: URL?, isTheirs: Bool
+                @State private var isOpen = false
+                @State private var preview: URL?
+
+                var body: some View {
+                    Color.clear
+                        .sheet(isPresented: $isOpen) { Text(verbatim: "Only mine") }
+                        .quickLookPreview($preview)
+                        .onAppear {
+                            guard isTheirs else { return }
+                            preview = file
+                            isOpen = file == nil
+                        }
+                }
+            }
+            struct App: View {
+                let toasts: ToastCenter, file: URL?
+                @ObservedObject var auth: AuthStore
+                var body: some View { PersonsPage(toasts: toasts, auth: auth) { Page(file: file, isTheirs: auth.customerId == "first") } }
+            }
+            let chat = PagedChat([:])
+            chat.auth.wipeDevice = {}
+            chat.signIn(as: "first")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("SignedOutPagesTests-\(UUID().uuidString).txt")
+            try Data("Only mine".utf8).write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
+            let page = UIHostingController(rootView: App(toasts: chat.toasts, file: isFile ? file : nil, auth: chat.auth))
+            window.rootViewController = page
+            window.makeKeyAndVisible()
+            await settle { page.presentedViewController != nil }
+            #expect(page.presentedViewController != nil)
+            // One that is still on its way in can't be taken away.
+            await pass(700)
+
+            chat.auth.logout()
+            chat.signIn(as: "second")
+            await settle { page.presentedViewController == nil }
+            #expect(page.presentedViewController == nil)
+        }
+
+        /// The card with them lies on the window, over every page.
+        @Test func theSourcesOfAReplyGoWithItsPerson() async throws {
+            let phone = try Phone()
+            defer { phone.close() }
+            let text = MarkdownUITextView(frame: CGRect(x: 20, y: 200, width: 300, height: 100))
+            text.attributedText = NSAttributedString(string: "Only mine 1")
+            phone.window.addSubview(text)
+            defer { text.removeFromSuperview() }
+            let sources = CitationLookup(sources: [1: WebSource(index: 1, title: "Only mine", url: "https://example.com")])
+            CitationTooltipPresenter.shared.toggle(
+                url: try #require(URL(string: "\(CitationText.scheme)://1")), range: NSRange(location: 10, length: 1), in: text, lookup: sources
+            )
+            let card = try #require(phone.window.subviews.last)
+            #expect(card !== text)
+
+            phone.chat.auth.logout()
+            await settle { card.superview == nil }
+            #expect(card.superview == nil)
         }
 
         /// A page that hears late that something failed, or was done.

@@ -13,6 +13,8 @@ extension AuthStore {
             ai.attach(customerId: nil)
             nextRouter(AppRouter())
             toasts.clear()
+            // It lies on the window, over every page.
+            CitationTooltipPresenter.shared.close()
         }
     }
 }
