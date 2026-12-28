@@ -1,9 +1,10 @@
-"""A Mac-run server's tools in the hands of a Chat agent, on a real sidecar
-(UA-626, UA-831). The sidecar has them from its own rows: the fake host answers
+"""The tools of a Mac-run server and of remote connectors in the hands of a Chat
+agent, on a real sidecar (UA-626, UA-831, UA-832). The sidecar has them from its own rows: the fake host answers
 no list, as the app doesn't. The LLM step's call parks the run on a
 `tool_approval` request unless the person turned that off, Approve runs it and
 records it in the activity, Reject ends the step with TOOL_CALL_DENIED and the
-server is never called."""
+server is never called. A remote connector's call is the app's to make: the
+sidecar says which tool, and never has an address or a key to say."""
 import json
 import sqlite3
 import unittest
@@ -14,13 +15,13 @@ from hosts.mac.tests.test_durability import _Durable
 GRAPH = "GRfiles"
 
 
-def _graph() -> dict:
+def _graph(tool: str = "files_read_file") -> dict:
     nodes = [
         {"nodeId": "agent", "nodeType": "RESPONSE_GENERATOR", "name": "Answer", "config": json.dumps(
             {"input_template": "{original_query}", "output_key": "generated_response", "is_streaming": True,
-             "include_conversation_history": False, "tools": ["files_read_file"]})},
+             "include_conversation_history": False, "tools": [tool]})},
         {"nodeId": "tools", "nodeType": "TOOL_EXECUTOR", "name": "Tools", "config": json.dumps(
-            {"tools": ["files_read_file"]})},
+            {"tools": [tool]})},
     ]
     return {"graphId": GRAPH, "customerId": "local", "name": "Files", "isDefault": False, "entryPoint": "agent",
             "maxIterations": 10, "nodes": nodes, "edges": json.dumps({
@@ -113,6 +114,60 @@ class ToolApprovalOnTheMacTest(_Durable):
         wanted = FILES_TOOLS[0]["inputSchema"]
         self.assertEqual(offered["properties"]["path"], wanted["properties"]["path"])
         self.assertLessEqual(set(wanted["required"]), set(offered["required"]))
+
+
+NOTES_URL = "https://notes.example.com/mcp"
+SPEC_URL = "https://api.example.com/openapi.json"
+CONNECTOR_ARGS = {"purpose": "Find it", "q": "fences"}
+
+
+class ConnectorToolsOnTheMacTest(_Durable):
+    """Remote connectors that need a key (UA-832), added as the web app does it."""
+
+    def setUp(self):
+        super().setUp()
+        self.post("/api/v1/tool-credentials", {"toolType": "NOTES", "authType": "api_key"})
+        schema = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}
+        notes = self.post("/api/v1/connectors/mcp/connect", {
+            "serverUrl": NOTES_URL, "label": "Notes", "credentialRef": "NOTES", "headers": {"Authorization": "Bearer {{credential.token}}"},
+            "tools": [{"name": "find-notes", "description": "Finds notes.", "inputSchema": schema}]})
+        items = self.post("/api/v1/connectors/openapi/import", {"specUrl": SPEC_URL, "credentialRef": "NOTES", "operations": [{
+            "name": "find_items", "description": "Finds items.", "parameters": schema,
+            "request": {"method": "GET", "url": "https://api.example.com/v1/items", "query": {"q": "{{args.q}}"},
+                        "headers": {"X-Key": "{{credential.token}}"}}}]})
+        self.kinds = {"notes_find_notes": (notes["connector"]["id"], "find-notes"), "find_items": (items["connector"]["id"], "find_items")}
+
+    def post(self, path: str, body: dict) -> dict:
+        response = self.sidecar.post(path, json=body, headers={"X-Identity": IDENTITY})
+        response.raise_for_status()
+        return response.json()
+
+    def test_the_app_makes_the_call_and_the_sidecar_names_the_connector_the_tool_and_the_arguments_only(self):
+        for tool, (connector, remote) in self.kinds.items():
+            with self.subTest(tool):
+                graph_id = f"GR{tool}"
+                self.sidecar_graph(graph_id, tool)
+                self.script.tool_calls[f"USE {tool}"] = [{"id": "call_1", "type": "function", "function": {
+                    "name": tool, "arguments": json.dumps(CONNECTOR_ARGS)}}]
+                self.script.answers[f"USE {tool}"] = "Two fences."
+                self.script.connector_calls.clear()
+                self.script.partitions.clear()
+                end = self.done(self.turn(f"USE {tool}", graph=graph_id), timeout=60)
+                self.assertEqual((end["event"]["status"], end["event"]["generated_response"]), ("completed", "Two fences."), end)
+                [call] = self.script.connector_calls
+                self.assertEqual({k: v for k, v in call.items() if k != "arguments"},
+                                 {"connector": connector, "tool": remote, "agentName": "Files"})
+                self.assertEqual(call["arguments"]["q"], "fences")
+                self.assertIn("local", self.script.partitions)
+                read = [c for c in self.script.calls if c["prompt"].startswith(f"USE {tool}")][-1]
+                self.assertIn("found fences", json.dumps(read["messages"]))
+
+    def sidecar_graph(self, graph_id: str, tool: str) -> None:
+        conn = sqlite3.connect(f"{self.sidecar.data_dir}/engine.sqlite", timeout=30)
+        conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'CustomerGraphs', ?, ?)",
+                     (graph_id, json.dumps({**_graph(tool), "graphId": graph_id})))
+        conn.commit()
+        conn.close()
 
 
 if __name__ == "__main__":

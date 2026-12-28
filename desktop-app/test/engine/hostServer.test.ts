@@ -44,9 +44,9 @@ describe('the coding and MCP ports on the host socket', () => {
     temp.store.setLocalServerTools(LOCAL_PARTITION, server.id, [{ name: 'read', description: 'Reads a file' }]);
     await secrets.set('files', 'FILES_TOKEN', 'files-secret-123456');
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: localCodingPort({ jobs, store: temp.store, stopJob: (jobId) => stopped.push(jobId), newId: () => 'job_from_port_1' }),
-      mcp: localMcpPort({
+      mcp: { connector: async () => null, ...localMcpPort({
         store: temp.store,
         secrets,
         env: async () => ({ PATH: '/usr/bin:/bin' }),
@@ -55,7 +55,7 @@ describe('the coding and MCP ports on the host socket', () => {
           calls.push({ env, tool, args });
           return { content: [{ type: 'text', text: 'contents' }], isError: false };
         },
-      }),
+      }) },
       agents: { get: (p, graphId) => (graphId === 'bundled:codex' ? { graph: { graphId, customerId: 'System', name: 'Codex' }, nodes: [{ nodeId: 'code', nodeType: 'CODING_AGENT' }] } : p === 'cus_other' && graphId === 'g-mine' ? { graph: { graphId, customerId: p }, nodes: [] } : null) },
       runActive: (value) => active.push(value),
       crashReport: (envelope) => reports.push(envelope),
@@ -338,9 +338,9 @@ describe('the keys port on the host socket (UA-615)', () => {
     partition = LOCAL_PARTITION;
     const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: noCoding,
-      mcp: { call: async () => null },
+      mcp: { call: async () => null, connector: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
       uploadKeys: async (p, items) => {
         uploads.push({ partition: p, items });
@@ -416,9 +416,9 @@ describe('the keys port on the host socket (UA-615)', () => {
 
     const bareSocket = path.join(dir, 'bare.sock');
     const bare = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false },
-      mcp: { call: async () => null },
+      mcp: { call: async () => null, connector: async () => null },
       runActive: () => undefined,
       knownPartition: () => true,
       log: () => undefined,

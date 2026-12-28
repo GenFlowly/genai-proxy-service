@@ -119,9 +119,9 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-keys-'));
       socket = path.join(dir, 'host.sock');
       host = new EngineHost({
-        gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+        gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
         coding: { start: async () => ({ status: 404, code: 'NOT_FOUND' }), get: () => null, events: () => null, questions: () => [], ended: () => null, answer: () => false, stop: () => false, watch: () => () => undefined } as never,
-        mcp: { call: async () => null } as never,
+        mcp: { call: async () => null, connector: async () => null } as never,
         wrappedKeys: port(),
         runActive: () => undefined,
         knownPartition: (p) => p === ACCOUNT,

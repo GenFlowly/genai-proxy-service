@@ -58,6 +58,8 @@ export interface McpCallResult {
 export interface McpPort {
   /** `caller` is aborted once the sidecar no longer waits for the answer; `by` is the agent that calls, when the sidecar names it. */
   call(partition: string, serverId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
+  /** The same for a remote connector of the partition (engine/connectorCalls.ts), called by the app with its key. */
+  connector(partition: string, connectorId: string, tool: string, args: Record<string, unknown>, from?: { caller?: AbortSignal; by?: AskedBy }): Promise<McpCallResult | null>;
 }
 
 /** A vendor key the vault holds for a partition: its namespace and vendor, never its value. */
@@ -179,7 +181,7 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
-/** `/vendor/<vendor>/<rest>`: the vendor (which may be `connector:<id>`) and the rest, still as sent. */
+/** `/vendor/<vendor>/<rest>`: the vendor and the rest, still as sent. */
 /** One key as the sidecar hands it over: a known namespace and vault name, a cloud vendor, a blob of the right shape. */
 function isWrappedKeyItem(value: unknown): value is WrappedKeyItem {
   const item = value as WrappedKeyItem | null;
@@ -206,7 +208,7 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
 /**
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
- * port (`/coding/jobs…`), the MCP port (`/mcp/servers/<id>/call`), the keys port (`/host/keys…`, values in only:
+ * port (`/coding/jobs…`), the MCP port (`/mcp/servers/<id>/call`, `/mcp/connectors/<id>/call`), the keys port (`/host/keys…`, values in only:
  * a key never leaves this process), our API for the sync (`/cloud/…`, the account's token added here),
  * the agents Electron holds (`/agents/<id>`), `/host/run-active` and `/host/crash-report`.
  */
@@ -290,7 +292,7 @@ export class EngineHost implements HostSocket {
     }
     if (partition && (url.pathname === '/host/keys' || url.pathname.startsWith('/host/keys/'))) return this.keys(req, res, url, method, partition);
     if (partition && url.pathname.startsWith('/coding/jobs')) return this.coding(req, res, url, method, partition);
-    if (partition && url.pathname.startsWith('/mcp/servers')) return this.mcp(req, res, url, method, partition);
+    if (partition && url.pathname.startsWith('/mcp/')) return this.mcp(req, res, url, method, partition);
     const agent = /^\/agents\/([^/]+)$/.exec(url.pathname);
     if (partition && agent && method === 'GET' && this.options.agents) {
       req.resume();
@@ -495,7 +497,8 @@ export class EngineHost implements HostSocket {
 
   private async mcp(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
     const parts = url.pathname.split('/').filter(Boolean);
-    if (parts.length === 4 && parts[3] === 'call' && method === 'POST') {
+    const kind = parts[1] === 'servers' ? 'call' : parts[1] === 'connectors' ? 'connector' : null;
+    if (kind && parts.length === 4 && parts[3] === 'call' && method === 'POST') {
       const serverId = decodeURIComponent(parts[2]);
       const body = await readJson(req).catch(() => undefined) as { tool?: unknown; arguments?: unknown; agentName?: unknown } | null | undefined;
       if (!body || typeof body.tool !== 'string' || (body.arguments !== undefined && (typeof body.arguments !== 'object' || body.arguments === null || Array.isArray(body.arguments)))) {
@@ -505,13 +508,13 @@ export class EngineHost implements HostSocket {
       const left = new AbortController();
       res.once('close', () => left.abort());
       try {
-        const result = await this.options.mcp.call(partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
+        const result = await this.options.mcp[kind](partition, serverId, body.tool, (body.arguments ?? {}) as Record<string, unknown>, {
           caller: left.signal, ...(typeof body.agentName === 'string' && body.agentName && { by: { agentName: body.agentName, stepName: null } }),
         });
-        this.options.log('engine mcp call', { ok: !!result && !result.isError, ms: Date.now() - started });
+        this.options.log('engine mcp call', { kind: parts[1], ok: !!result && !result.isError, ms: Date.now() - started });
         return result ? send(res, 200, result) : refuse(res, 404, 'MCP_SERVER_NOT_FOUND');
       } catch {
-        this.options.log('engine mcp call', { ok: false, ms: Date.now() - started });
+        this.options.log('engine mcp call', { kind: parts[1], ok: false, ms: Date.now() - started });
         return refuse(res, 502, 'MCP_SERVER_FAILED');
       }
     }

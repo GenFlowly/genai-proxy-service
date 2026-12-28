@@ -226,7 +226,7 @@ export function localMcpPort(deps: {
   env(): Promise<Record<string, string>>;
   gate: Pick<LocalServerGate, 'allow'>;
   call: LocalToolCall;
-}): McpPort {
+}): Pick<McpPort, 'call'> {
   const items = deps.items ?? storeItems(deps.store!);
   return {
     async call(partition, serverId, tool, args, { caller, by } = {}) {

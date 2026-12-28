@@ -72,7 +72,7 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     fileOrigins = ['https://*.s3.amazonaws.com'];
     const stub = <T>() => ({}) as T;
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: stub<CodingPort>(),
       mcp: stub<McpPort>(),
       cloud: new CloudGateway({

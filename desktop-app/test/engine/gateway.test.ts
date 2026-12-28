@@ -6,15 +6,13 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { authHeaders, newToken } from '../../src/engine/auth';
-import { ConnectorCallError } from '../../src/connectors/mcpRemote';
-import { ConnectorTarget, namespaceFor, operationOrigins, targetUrl, VendorGateway, VENDORS, vendorBases } from '../../src/engine/gateway';
-import { CodingPort, EngineHost, McpPort, vendorRoute } from '../../src/engine/hostServer';
+import { namespaceFor, targetUrl, VendorGateway, VENDORS, vendorBases } from '../../src/engine/gateway';
+import { CodingPort, EngineHost, McpPort } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
 
 /** Fake keys, made of repeats so no secret scanner takes them for real ones. */
 const KEY = `sk-test-${'a'.repeat(24)}`;
 const OTHER_KEY = `sk-other-${'b'.repeat(24)}`;
-const CONNECTOR_KEY = `ck-connector-${'c'.repeat(20)}`;
 
 interface Seen {
   method: string;
@@ -26,7 +24,7 @@ interface Seen {
 const noCoding: CodingPort = {
   start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false,
 };
-const noMcp: McpPort = { call: async () => null };
+const noMcp: McpPort = { call: async () => null, connector: async () => null };
 
 /** A vendor on this Mac's loopback: records each call, streams SSE, fails with the key echoed, and upgrades /v1/realtime. */
 const upgraded = new Set<{ destroy(): void }>();
@@ -85,7 +83,6 @@ describe('the vendor gateway (UA-607)', () => {
   const seen: Seen[] = [];
   const lines: string[] = [];
   const keys = new Map<string, string>();
-  let connector: ConnectorTarget | null;
 
   beforeAll(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-gw-'));
@@ -95,7 +92,6 @@ describe('the vendor gateway (UA-607)', () => {
     const base = new URL(`http://127.0.0.1:${port}`);
     gateway = new VendorGateway({
       key: async (namespace, part, name) => keys.get(`${namespace}:${part}/${name}`) ?? null,
-      connector: async (_part, id) => (id === 'notion' ? connector : null),
       log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
       bases: { ...vendorBases({}, false), openai: base, voyage: base, anthropic: base, google: base },
       allowLoopbackHttp: true,
@@ -113,7 +109,6 @@ describe('the vendor gateway (UA-607)', () => {
     keys.set('llm:local/google', KEY);
     seen.length = 0;
     lines.length = 0;
-    connector = { base: new URL(`http://127.0.0.1:${port}/mcp`), origins: [`http://127.0.0.1:${port}`], headers: { 'x-mcp-auth': CONNECTOR_KEY }, credentials: { token: CONNECTOR_KEY }, reach: async () => ['127.0.0.1'] };
   });
 
   afterAll(async () => {
@@ -226,7 +221,6 @@ describe('the vendor gateway (UA-607)', () => {
     expect(targetUrl(base, '../../x', '').host).toBe('api.openai.com');
     expect(targetUrl(new URL('https://api.groq.com/openai'), 'v1/chat', '?a=1').toString()).toBe('https://api.groq.com/openai/v1/chat?a=1');
     expect(targetUrl(base, '@evil.example', '').host).toBe('api.openai.com');
-    expect(vendorRoute('/vendor/connector%3Anotion/mcp')).toEqual({ vendor: 'connector:notion', rest: 'mcp' });
   });
 
   it('streams SSE through as it comes, without the vendor\'s cookies', async () => {
@@ -265,49 +259,15 @@ describe('the vendor gateway (UA-607)', () => {
     expect(gateway.keysSeen()).toContain(KEY);
   });
 
-  it("a connector's call goes to its own address with its headers, and {{credential.x}} filled in", async () => {
-    await call('POST', '/vendor/connector:notion/tools?key={{credential.token}}', '{}', { 'x-extra': 'Bearer {{credential.token}}' });
-    expect(seen[0].url).toBe(`/mcp/tools?key=${CONNECTOR_KEY}`);
-    expect(seen[0].headers['x-mcp-auth']).toBe(CONNECTOR_KEY);
-    expect(seen[0].headers['x-extra']).toBe(`Bearer ${CONNECTOR_KEY}`);
-    const elsewhere = await call('GET', '/vendor/connector:notion/x', undefined, { 'x-engine-origin': 'https://evil.example' });
-    expect(JSON.parse(elsewhere.body.toString()).code).toBe('VENDOR_NOT_ALLOWED');
-    expect(JSON.parse((await call('GET', '/vendor/connector:gone/x')).body.toString()).code).toBe('VENDOR_KEY_MISSING');
-    expect(JSON.parse((await call('GET', '/vendor/connector:notion/x', undefined, { 'x-a': '{{credential.nope}}' })).body.toString()).code).toBe('VENDOR_KEY_MISSING');
-    expect(lines.join('\n')).not.toContain(CONNECTOR_KEY);
-  });
-
-  it("a connector's call opens only to the addresses that were checked, and none is made when it may not be reached (UA-801)", async () => {
-    connector!.base = new URL(`http://localhost:${port}/mcp`);
-    connector!.origins = [connector!.base.origin];
-    const reached: string[] = [];
-    connector!.reach = async (origin) => {
-      reached.push(origin.origin);
-      return ['::1'];
-    };
-    // Nothing listens on ::1 there: with the name looked up again the call would have found 127.0.0.1.
-    expect(JSON.parse((await call('GET', '/vendor/connector:notion/x')).body.toString()).code).toBe('VENDOR_UNREACHABLE');
-    connector!.reach = async () => ['127.0.0.1'];
-    expect((await call('GET', '/vendor/connector:notion/x')).status).toBe(200);
-    expect(reached).toEqual([`http://localhost:${port}`]);
-    seen.length = 0;
-    connector!.reach = async () => { throw new ConnectorCallError('CONNECTOR_ADDRESS_NOT_ALLOWED', { address: 'https://nas.local' }); };
-    const refused = await call('GET', '/vendor/connector:notion/x');
-    expect([refused.status, JSON.parse(refused.body.toString()).code]).toEqual([403, 'CONNECTOR_ADDRESS_NOT_ALLOWED']);
+  it('a connector is no vendor: its key is added to a call of one of its tools only (connectorCalls.ts), never to a request the sidecar put together', async () => {
+    const reply = await call('POST', '/vendor/connector:notion/tools?key={{credential.token}}', '{}', { authorization: 'Bearer {{credential.token}}' });
+    expect([reply.status, JSON.parse(reply.body.toString()).code]).toEqual([404, 'VENDOR_UNKNOWN']);
     expect(seen).toEqual([]);
-  });
-
-  it("keeps a connector's auth header that names a credential, filled in, and drops one that names none", async () => {
-    connector = { base: new URL(`http://127.0.0.1:${port}/api`), origins: [`http://127.0.0.1:${port}`], headers: {}, credentials: { token: CONNECTOR_KEY }, reach: async () => ['127.0.0.1'] };
-    await call('GET', '/vendor/connector:notion/items', undefined, { authorization: 'Bearer {{credential.token}}', 'x-api-key': 'typed-by-the-sidecar', cookie: 'a=b' });
-    expect(seen[0].headers.authorization).toBe(`Bearer ${CONNECTOR_KEY}`);
-    expect(seen[0].headers['x-api-key']).toBeUndefined();
-    expect(seen[0].headers.cookie).toBeUndefined();
   });
 
   it('survives a sidecar that hangs up in the middle of an upgrade', async () => {
     const slow = new VendorGateway({
-      key: () => new Promise((resolve) => setTimeout(() => resolve(KEY), 100)), connector: async () => null, log: () => undefined,
+      key: () => new Promise((resolve) => setTimeout(() => resolve(KEY), 100)), log: () => undefined,
       bases: { ...vendorBases({}, false), openai: new URL(`http://127.0.0.1:${port}`) }, allowLoopbackHttp: true,
     });
     const slowSocket = path.join(dir, 'slow.sock');
@@ -324,15 +284,6 @@ describe('the vendor gateway (UA-607)', () => {
       await slowHost.stop();
       slow.close();
     }
-  });
-
-  it('reads the origins an OpenAPI connector may call from its operations', () => {
-    expect(operationOrigins([
-      { request: JSON.stringify({ url: 'https://api.example.com/v1/{{args.id}}' }) },
-      { request: { url: 'https://other.example.com/x' } },
-      { request: { url: '{{args.base}}/x' } },
-      { request: { url: 'http://plain.example.com/x' } },
-    ])).toEqual(['https://api.example.com', 'https://other.example.com']);
   });
 
   it('upgrades the realtime path to a WebSocket, the key added, and pipes both ways', async () => {
@@ -416,7 +367,7 @@ describe("the vendor gateway's TLS", () => {
     const socket = path.join(dir, `h-${Math.random().toString(16).slice(2, 8)}.sock`);
     const token = newToken();
     const gateway = new VendorGateway({
-      key: async () => KEY, connector: async () => null, log: () => undefined,
+      key: async () => KEY, log: () => undefined,
       bases: { ...vendorBases({}, false), openai: new URL(`https://127.0.0.1:${port}`) }, ...(ca && { ca }),
     });
     const host = new EngineHost({ gateway, coding: noCoding, mcp: noMcp, runActive: () => undefined, knownPartition: () => true, log: () => undefined });

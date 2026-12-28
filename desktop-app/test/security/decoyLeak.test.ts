@@ -157,9 +157,6 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     const log = (event: string, fields?: Record<string, string | number | boolean | null | undefined>) => engineLog.write(event, fields);
     gateway = new VendorGateway({
       key: (namespace, partition, name) => keys.get(namespace, partition, name),
-      connector: async (_partition, id) => (id === 'notion'
-        ? { base: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}/mcp`), origins: [`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`], headers: { 'x-mcp-auth': connectorSet.key }, credentials: { api_key: connectorSet.key }, reach: async () => ['127.0.0.1'] }
-        : null),
       log,
       bases: { ...vendorBases({}, false), openai: new URL(`http://127.0.0.1:${(vendor.address() as AddressInfo).port}`) },
       allowLoopbackHttp: true,
@@ -178,6 +175,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       },
       mcp: {
         call: async () => ({ content: [{ type: 'text', text: 'contents' }], isError: false }),
+        connector: async () => null,
       },
       keys: vaultKeysPort(vault, (value) => gateway.scrubAlso(value)),
       cloud: new CloudGateway({

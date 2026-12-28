@@ -47,6 +47,7 @@ class Script:
         self.answers_to_questions: list[dict] = []
         self.stopped: list[str] = []
         self.mcp_calls: list[dict] = []
+        self.connector_calls: list[dict] = []
         self.crash_reports: list[bytes] = []
         self.partitions: list = []
         self.run_active: list = []
@@ -467,6 +468,13 @@ def build_fake_host(token: bytes, script: Script):
         script.partitions.append(request.headers.get("x-engine-partition"))
         return {"content": [{"type": "text", "text": f"contents of {body['arguments'].get('path')}"}],
                 "isError": False}
+
+    @app.post("/mcp/connectors/{connector_id}/call")
+    async def connector_call(connector_id: str, request: Request):
+        body = await request.json()
+        script.connector_calls.append({"connector": connector_id, **body})
+        script.partitions.append(request.headers.get("x-engine-partition"))
+        return {"content": [{"type": "text", "text": f"found {body['arguments'].get('q')}"}], "isError": False}
 
     return auth.AuthMiddleware(app, auth.Verifier(token), require_partition=True)
 

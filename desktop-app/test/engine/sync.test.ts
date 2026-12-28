@@ -290,7 +290,7 @@ describe('the host routes the sync client calls (UA-630)', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-sync-'));
     socket = path.join(dir, 'host.sock');
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: stub<CodingPort>(),
       mcp: stub<McpPort>(),
       syncStatus: (status) => void statuses.push(status),

@@ -158,7 +158,7 @@ Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Messa
 
 **Vendor gateway:** `ANY /vendor/{vendor}/<vendor-relative path>`.
 
-* `vendor` is one of: openai, anthropic, google, xai, mistral, groq, deepseek, cohere, perplexity, together_ai, fireworks_ai, nvidia_nim, voyage, tavily, or `connector:<connectorId>`.
+* `vendor` is one of: openai, anthropic, google, xai, mistral, groq, deepseek, cohere, perplexity, together_ai, fireworks_ai, nvidia_nim, voyage, tavily.
 * The gateway injects the partition's key and forwards to the vendor's host over TLS. Request and response bodies and SSE pass through unchanged.
 * The sidecar sends the literal key `gateway` where an SDK puts the key (`Authorization: Bearer gateway`, `x-api-key: gateway`, `?key=gateway`). The gateway replaces it.
 * WebSocket upgrade is used on `/vendor/openai/v1/realtime` and on the Gemini Live path.
@@ -251,6 +251,7 @@ Vendor endpoints the gateway must pass through (paths below `/vendor/<vendor>`).
 * The Mac-run servers and their tools are the engine's own rows (`CustomerLocalMcpServers`, `items/mcp_servers.py`): it never asks Electron which there are, since that question would need this same engine to answer. A server's tools are offered to agents as `<name>_<tool>`, with the arguments the Mac reported (`PUT /api/v1/local-mcp-servers/{id}/tools`, `inputSchema` up to 16,000 characters).
 * `askBeforeAgentUse` is the person's setting on the row. Unless it is `false`, the engine parks an agent's call to the server's tools on a `tool_approval` request (`label` is `<server> · <tool>`, `args` the call's arguments, `can_change` false) and calls the server only after Approve. Any other answer ends the step with `TOOL_CALL_DENIED`. Electron asks its own question besides, by the server's command line.
 * `POST /mcp/servers/{id}/call` with `{"tool", "arguments", "agentName"?}` (the agent that calls, for the question the person may get) returns the MCP result, `{"content": [...], "isError", "structuredContent"?}`.
+* `POST /mcp/connectors/{id}/call`, the same for a remote connector of the partition: an MCP server's approved tool (`id` is the row's name) or an operation of an imported API (`id` as `/api/v1/connectors` lists it). The engine sends the tool and its arguments and nothing else: Electron adds the address, the headers and the key, asks the person before a server on a private network, and takes the key out of the answer. 404 `MCP_SERVER_NOT_FOUND` when the partition has no such connector.
 
 **Keys (UA-615):** values go in, never out. The sidecar never asks for a key's value. The page's Settings save a key through the sidecar's `/store-api-key` and the other key routes; the sidecar hands the value on at once and keeps only its name.
 

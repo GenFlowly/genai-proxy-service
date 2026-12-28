@@ -798,6 +798,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
     connectors: heldConnectors,
+    connectorRemote: remote,
+    connectorFetch: specFetch,
     serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
     localServerGate,
     addressGate,
