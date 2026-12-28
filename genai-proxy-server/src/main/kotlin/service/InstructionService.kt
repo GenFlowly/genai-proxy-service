@@ -1006,7 +1006,7 @@ class InstructionService(
         appScope.launch {
             try {
                 for ((id, version) in missing) {
-                    val text = instructionRepository.getInstruction(id, version)?.instructions ?: continue
+                    val text = instructionRepository.getInstruction(id, version)?.takeIf { it.creator == customerId }?.instructions ?: continue
                     instructionRepository.updatePersona(id, version, generateInstructionPersona(text, customerId))
                     changed(id, customerId)
                     logger.info { "AI backfilled instruction $id for $customerId" }

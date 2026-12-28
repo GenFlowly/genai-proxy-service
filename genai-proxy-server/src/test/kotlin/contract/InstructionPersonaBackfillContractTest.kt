@@ -134,6 +134,20 @@ class InstructionPersonaBackfillContractTest {
     }
 
     @Test
+    fun `an instruction somebody else made is left alone even when it is listed as the reader's own`() = runBlocking {
+        seed("INS-edit", owner)
+        shares.shareEntityWithCustomer("INS-edit", reader, owner, ShareRole.EDIT)
+        val before = stored()
+        answer.complete(Unit)
+
+        service.backfillInstructionsAsync(reader, service.getLatestCustomerInstructions(reader).map { it.copy(role = ShareRole.OWNER) })
+        backgroundWorkDone()
+
+        assertEquals(1 to before, before.size to stored())
+        assertEquals(emptyList(), asked.toList())
+    }
+
+    @Test
     fun `an instruction deleted while its persona is generated stays deleted`() = runBlocking {
         seed("INS-own", owner)
         signIn(owner)
