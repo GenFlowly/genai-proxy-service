@@ -13,6 +13,10 @@ written to the model's collection with its metadata; the account's rows in
 the old collection go once the type is through. The collections are shared
 by every customer on the cluster, so only the account's rows ever go.
 
+An instructions collection holds parts too (ports.cloud.vectors): each of the
+two moves by itself, and only its own rows go. The rows of a `parts_…`
+collection move to the model's instructions collection.
+
 Chats move only while the account indexes its chats (CustomerPreferences.indexChats),
 read here, by the run itself, because every way to start one ends here, and again before
 each item: turned off in the middle, the run stops there. Otherwise their vectors stay
@@ -182,12 +186,19 @@ class Reembed:
         stale = [c for c in self.vectors.collections(self.account_id)
                  if c["model_name"] != model_name
                  or not cloud_vectors.collection_matches(c["meta"], params["model_revision"], chunker.PARAMS)]
+        # A parts collection's rows go into an instructions collection: after that one's own rewrite, so
+        # they are embedded once.
+        stale.sort(key=lambda c: c["type"] == cloud_vectors.PARTS)
+        rewritten = {c["name"] for c in stale}
         unread: Optional[PreferenceUnreadable] = None
         for collection in stale:
             if collection["type"] not in cloud_vectors.GROUP_FIELDS:
                 continue
             try:
-                self._move(client, collection, embedder, params)
+                through = [self._move(client, collection, data_type, embedder, params, rewritten)
+                           for data_type in cloud_vectors.data_types_in(collection["type"])]
+                if all(through):
+                    self.collections += 1
             except PreferenceUnreadable as e:
                 unread = e
         if unread is not None:
@@ -200,23 +211,26 @@ class Reembed:
         logger.info("Chats of %s stay in %s: chat indexing is off", self.account_id, collection["name"])
         return False
 
-    def _move(self, client, collection: dict, embedder, params: dict) -> None:
+    def _move(self, client, collection: dict, type_token: str, embedder, params: dict, rewritten: set[str]) -> bool:
+        """The account's rows of one data type, out of one collection; whether all of them are through.
+        `rewritten`: the collections this run brings to the current revision and chunking."""
         from graph import chunker
 
         if not self._may_move(collection):
-            return
-        type_token, field = collection["type"], item_field(collection["type"])
-        target = shared_collection_name(type_token, cloud_vectors.model_parts(self.model)[1])
+            return False
+        target_type = cloud_vectors.collection_type_of(type_token)
+        target = shared_collection_name(target_type, cloud_vectors.model_parts(self.model)[1])
         same_collection = target == collection["name"]
         if same_collection:
             # The same name at another revision or chunking: its rows are rewritten in place, item by item.
             logger.info("Re-embedding %s of %s in place (%s)", type_token, self.account_id, collection["name"])
-        done = set() if same_collection else self._items_in(client, target, field)
-        for item, chunks in self._items(client, collection["name"], field).items():
+        in_place = same_collection or (type_token == cloud_vectors.PARTS and target in rewritten)
+        done = set() if same_collection else self._items_in(client, target, target_type, type_token)
+        for item, chunks in self._items(client, collection["name"], collection["type"], type_token).items():
             if item in done:
                 continue
             if not self._may_move(collection):
-                return
+                return False
             text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: _chunk_number(c["id"]))])
             first = chunks[0]
             meta = {"title": first.get("title"), "client": first.get("client"), "createdAt": first.get("created_at"),
@@ -226,32 +240,36 @@ class Reembed:
             vectors = embedder.embed([p["text"] for p in pieces]) if pieces else []
             rows = [{"id": p["id"], "item_id": item, "chunk": p["chunk"], "data_type": type_token, "text": p["text"],
                      "metadata": meta, "vector": v} for p, v in zip(pieces, vectors)]
-            if same_collection:
-                self._rewrite_in_place(client, collection["name"], type_token, item, rows, params)
+            if in_place:
+                self._rewrite_in_place(client, target, type_token, item, rows)
             elif rows:
                 self.vectors.upsert(self.model, rows, model_revision=params["model_revision"], chunk_params=chunker.PARAMS,
                                     account_id=self.account_id)
             self.items += 1
         if not same_collection:
-            client.delete(collection_name=collection["name"], filter=customer_filter(self.account_id))
-        self.collections += 1
+            client.delete(collection_name=collection["name"],
+                          filter=customer_filter(self.account_id, cloud_vectors.rows_of(collection["type"], type_token)))
+        return True
 
-    def _rewrite_in_place(self, client, name: str, type_token: str, item: str, rows: list[dict], params: dict) -> None:
+    def _rewrite_in_place(self, client, name: str, type_token: str, item: str, rows: list[dict]) -> None:
         field = item_field(type_token)
         client.delete(collection_name=name, filter=cloud_vectors.keyed_filter(self.account_id, field, [item]))
         if rows:
             client.insert(collection_name=name, data=[cloud_vectors.record_for(type_token, r, self.account_id) for r in rows])
 
-    def _items_in(self, client, name: str, field: str) -> set[str]:
+    def _items_in(self, client, name: str, collection_type: str, type_token: str) -> set[str]:
         if not client.has_collection(name):
             return set()
-        return set(self._items(client, name, field, fields=[field]))
+        return set(self._items(client, name, collection_type, type_token, fields=[item_field(type_token)]))
 
-    def _items(self, client, name: str, field: str, fields: Optional[list[str]] = None) -> dict[str, list[dict]]:
-        """The account's rows of a collection grouped by item, read in batches."""
+    def _items(self, client, name: str, collection_type: str, type_token: str,
+               fields: Optional[list[str]] = None) -> dict[str, list[dict]]:
+        """The account's rows of one data type in a collection, grouped by item, read in batches."""
         out: dict[str, list[dict]] = {}
+        field = item_field(type_token)
         wanted = (fields or _OUTPUT_FIELDS) + [field] + (["conversation_key"] if field == "message_key" else [])
-        for row in self._rows(client, name, customer_filter(self.account_id), sorted(set(wanted))):
+        scope = customer_filter(self.account_id, cloud_vectors.rows_of(collection_type, type_token))
+        for row in self._rows(client, name, scope, sorted(set(wanted))):
             key = row.get(field)
             if key:
                 out.setdefault(str(key), []).append(row)

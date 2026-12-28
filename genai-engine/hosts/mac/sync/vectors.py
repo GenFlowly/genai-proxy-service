@@ -44,7 +44,7 @@ META_MODEL = "account_embedding_model:{partition}"
 PUSH_ROWS_PER_CALL = env_int("ENGINE_VECTOR_PUSH_ROWS", 100)
 PUSH_ROWS_PER_PASS = env_int("ENGINE_VECTOR_PUSH_PASS_ROWS", 500)
 DELETE_ITEMS_PER_CALL = env_int("ENGINE_VECTOR_DELETE_ITEMS", 200)
-# The index kinds that go to the account's vector DB, as the cloud names their collections. Imported
+# The index kinds that go to the account's vector DB, as the cloud names their data types. Imported
 # turns and notes (agent-data) are not here and never are.
 DATA_TYPES = {"message": "conversation", "memory": "memory", "instruction": "instructions", "part": "parts"}
 

@@ -124,7 +124,8 @@ class ProcessorSharedSchemaTests(unittest.TestCase):
         "MEMORY": "memory_voyage_4_large",
         "CONVERSATION": "conversation_voyage_4_large",
         "INSTRUCTION": "instructions_voyage_4_large",
-        "PART": "parts_voyage_4_large",
+        # A part's rows live among the instructions'.
+        "PART": "instructions_voyage_4_large",
     }
 
     def test_collection_names_are_shared_not_per_customer(self):
@@ -151,7 +152,7 @@ class PartProcessorTests(unittest.TestCase):
         records = processor.prepare_for_vector_db(
             state, [{"vector": [0.1], "text": "a"}, {"vector": [0.2], "text": "b"}]
         )
-        self.assertEqual([r["id"] for r in records], ["PRT-1_0", "PRT-1_1"])
+        self.assertEqual([r["id"] for r in records], ["part:PRT-1_0", "part:PRT-1_1"])
         self.assertEqual({(r["part_key"], r["version"], r["customer_id"], r["title"]) for r in records},
                          {("PRT-1", 3, "cust-1", "Citations")})
 
@@ -174,9 +175,35 @@ class PartProcessorTests(unittest.TestCase):
         self.assertEqual(processor.prepare_for_vector_db(state, [{"vector": [0.1], "text": "t"}])[0]["part_key"], "PRT-2")
         self.assertNotIn("text", processor.get_retained_raw_data(_state("PART", self.RAW)))
 
-    def test_the_schema_has_a_part_key_field(self):
-        schema, _index = ProcessorFactory.get_processor(_state("PART")).get_collection_schema(dim=4)
-        self.assertIn("part_key", [f.name for f in schema.fields])
+    def test_a_part_written_first_makes_the_collection_an_instruction_would(self):
+        def fields(data_type):
+            schema, _index = ProcessorFactory.get_processor(_state(data_type)).get_collection_schema(dim=4, description="d")
+            self.assertTrue(schema.enable_dynamic_field)
+            return schema.description, [f.to_dict() for f in schema.fields]
+
+        self.assertEqual(fields("PART"), fields("INSTRUCTION"))
+
+    def test_a_row_says_whether_it_is_a_part_or_an_instruction(self):
+        # The same id for both: nothing about their rows may be shared.
+        part = _state("PART", {**self.RAW, "part_id": "X-1"})
+        instruction = _state("INSTRUCTION", {"instruction_id": "X-1", "version": 3, "name": "Coach",
+                                             "instructions": "Be brief.", "created_at": "t1"})
+        [part_row], [instruction_row] = (
+            ProcessorFactory.get_processor(state).prepare_for_vector_db(state, [{"vector": [0.1], "text": "a"}])
+            for state in (part, instruction)
+        )
+
+        self.assertEqual((part_row["instruction_key"], part_row["part_key"]), ("", "X-1"))
+        self.assertEqual(instruction_row["instruction_key"], "X-1")
+        self.assertNotIn("part_key", instruction_row)
+        self.assertNotEqual(part_row["id"], instruction_row["id"])
+
+    def test_a_part_row_has_every_field_the_collection_requires(self):
+        state = _state("PART", self.RAW)
+        processor = ProcessorFactory.get_processor(state)
+        schema, _index = processor.get_collection_schema(dim=1)
+        [row] = processor.prepare_for_vector_db(state, [{"vector": [0.1], "text": "a"}])
+        self.assertEqual([f.name for f in schema.fields if f.name not in row], [])
 
 
 class ProcessorRecordStampingTests(unittest.TestCase):

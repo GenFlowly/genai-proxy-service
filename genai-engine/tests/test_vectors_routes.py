@@ -13,6 +13,7 @@ from graph import chunker
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
 from routes import vectors as route
+from tests import row_filter
 from tests.service_auth_support import guarded_app, signed_client
 
 CUSTOMER = "cust-1"
@@ -45,7 +46,7 @@ class FakeIndexParams:
 
 
 class FakeMilvus:
-    """Collections as dicts of rows by id, with the filters the engine writes."""
+    """Collections as dicts of rows by id: rows that share an id are one, as Milvus deletes them."""
 
     def __init__(self):
         self.collections: dict[str, dict] = {}
@@ -80,28 +81,22 @@ class FakeMilvus:
 
     def delete(self, collection_name, filter=None):
         rows = self.collections[collection_name]["rows"]
-        gone = [rid for rid, row in rows.items() if self._matches(row, filter)]
+        gone = [rid for rid, row in rows.items() if row_filter.matches(row, filter)]
         for rid in gone:
             del rows[rid]
         self.calls.append(("delete", collection_name, filter))
         return {"delete_count": len(gone)}
 
     def query(self, collection_name, filter=None, output_fields=None, limit=1000, offset=0):
-        rows = [r for r in self.collections[collection_name]["rows"].values() if self._matches(r, filter)]
+        rows = [r for r in self.collections[collection_name]["rows"].values() if row_filter.matches(r, filter)]
         rows.sort(key=lambda r: r["id"])
         return [dict(r) for r in rows[offset:offset + limit]]
 
-    @staticmethod
-    def _matches(row, expression):
-        """customer_id == "x" and (<field> in ["a", "b"]): the two shapes the engine writes."""
-        customer = expression.split('customer_id == "', 1)[1].split('"', 1)[0]
-        if row.get("customer_id") != customer:
-            return False
-        if " and (" not in expression:
-            return True
-        inner = expression.split(" and (", 1)[1].rstrip(")")
-        field, listed = inner.split(" in ", 1)
-        return str(row.get(field.strip())) in json.loads(listed)
+    def search(self, collection_name, data, filter=None, limit=10, output_fields=None):
+        """The nearest by dot product."""
+        rows = self.query(collection_name, filter, limit=len(self.collections[collection_name]["rows"]))
+        hits = [{"id": r["id"], "distance": sum(a * b for a, b in zip(data[0], r["vector"])), "entity": r} for r in rows]
+        return [sorted(hits, key=lambda h: -h["distance"])[:limit]]
 
 
 def fake_vectors(client: FakeMilvus) -> cloud_vectors.ZillizVectors:
@@ -210,11 +205,12 @@ class UpsertTest(_Routes):
 class DeleteTest(_Routes):
     def test_items_go_from_every_collection_of_the_model_and_only_the_customers_rows(self):
         self.upsert([row("message:M1#0", "M1", "conversation", "a", parent="C1"), row("part:P1#0", "P1", "parts", "b")])
-        self.milvus.collections["parts_voyage_4_large"]["rows"]["theirs"] = {"id": "theirs", "customer_id": "cust-2", "part_key": "P1"}
+        parts = self.milvus.collections["instructions_voyage_4_large"]["rows"]
+        parts["theirs"] = {"id": "theirs", "customer_id": "cust-2", "instruction_key": "", "part_key": "P1"}
         response = self.post("/vectors/delete", {"model": MODEL, "itemIds": ["M1", "P1"]})
         self.assertEqual(response.json(), {"deleted": 2})
         self.assertEqual(self.milvus.collections["conversation_voyage_4_large"]["rows"], {})
-        self.assertEqual(sorted(self.milvus.collections["parts_voyage_4_large"]["rows"]), ["theirs"])
+        self.assertEqual(sorted(parts), ["theirs"])
 
     def test_a_delete_names_its_items(self):
         self.assertEqual(self.post("/vectors/delete", {"model": MODEL, "itemIds": []}).status_code, 400)

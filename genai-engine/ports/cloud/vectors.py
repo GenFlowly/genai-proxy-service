@@ -2,6 +2,12 @@
 collections (encoding_library.utils.vector_db), each row under the customer's
 partition key.
 
+A part's rows live in the instructions collections, as the library's
+PartProcessor writes them, and the row says which of the two it is: a part's
+`instruction_key` is empty and its `part_key`, a dynamic field, names the part.
+A `parts_{model}` collection is an earlier one: its rows are still found, moved
+and deleted, but none is made.
+
 A collection the engine creates describes itself as the library's
 collections do (model_type, model_name, dim) plus the model's
 `model_revision` and the chunker's `chunk_params` (graph.embedder.index_params):
@@ -29,6 +35,12 @@ logger = logging.getLogger(__name__)
 CUSTOMER_ID_FIELD = "customer_id"
 CUSTOMER_ID_MAX_LENGTH = 64
 KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
+
+INSTRUCTIONS = "instructions"
+PARTS = "parts"
+# In front of a part's row ids (encoding_library's PartProcessor). Milvus deletes a filter's matches
+# by their primary key, so a part and an instruction must never share one.
+PART_ID_PREFIX = "part:"
 
 # The cloud's data types and the field that groups a type's chunks into one item.
 GROUP_FIELDS = {"conversation": "conversation_key", "notes": "note_key", "memory": "memory_key",
@@ -67,6 +79,32 @@ def shared_collection_name(type_token: str, model_name: str) -> str:
 def collection_data_type(name: str) -> Optional[str]:
     token = name.split("_", 1)[0]
     return token if token in KNOWN_TYPE_TOKENS else None
+
+
+def collection_type_of(data_type: str) -> str:
+    """The type of the collections a data type's rows are written to."""
+    return INSTRUCTIONS if data_type == PARTS else data_type
+
+
+def data_types_in(collection_type: Optional[str]) -> tuple[str, ...]:
+    """The data types whose rows a collection of this type can hold."""
+    if collection_type is None:
+        return ()
+    return (INSTRUCTIONS, PARTS) if collection_type == INSTRUCTIONS else (collection_type,)
+
+
+def rows_of(collection_type: str, data_type: str) -> Optional[str]:
+    """The condition that picks a data type's rows out of a collection; None where every row is one.
+    It asks `instruction_key`, which each row there has: a condition on `part_key` is never met by a
+    row without that field, not even a negated one."""
+    if collection_type != INSTRUCTIONS:
+        return None
+    return 'instruction_key == ""' if data_type == PARTS else 'instruction_key != ""'
+
+
+def row_data_type(collection_type: str, row: dict) -> str:
+    """What a row is, by the row itself."""
+    return PARTS if collection_type == INSTRUCTIONS and row.get("part_key") else collection_type
 
 
 def _data_type():
@@ -112,7 +150,7 @@ def collection_matches(meta: Optional[dict], model_revision: Optional[str], chun
 def schema_for(client, type_token: str, dim: int, description: str):
     """The type's schema and index, as encoding_library's processors and
     routes/notes.py make them (kept in step by hand): the common fields, the
-    type's group key, and the version (and category) of an instruction or part."""
+    type's group key, and an instruction's version and category."""
     DataType = _data_type()
     schema = client.create_schema(auto_id=False, enable_dynamic_field=True, description=description)
     schema.add_field(field_name="id", datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS, is_primary=True)
@@ -122,9 +160,8 @@ def schema_for(client, type_token: str, dim: int, description: str):
     schema.add_field(field_name=GROUP_FIELDS[type_token], datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS)
     if type_token == "conversation":
         schema.add_field(field_name="message_key", datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS)
-    if type_token in ("instructions", "parts"):
+    if type_token == INSTRUCTIONS:
         schema.add_field(field_name="version", datatype=DataType.INT64)
-    if type_token == "instructions":
         schema.add_field(field_name="category", datatype=DataType.VARCHAR, max_length=MAX_KEY_CHARS)
     schema.add_field(field_name="client", datatype=DataType.VARCHAR, max_length=MAX_CLIENT_CHARS)
     schema.add_field(field_name="created_at", datatype=DataType.VARCHAR, max_length=64)
@@ -154,13 +191,16 @@ def record_for(type_token: str, row: dict, account_id: str) -> dict:
         # A message's chunks group under their conversation; the message is the key the Mac and the web share.
         record["conversation_key"] = str(meta.get("parent") or item)[:MAX_KEY_CHARS]
         record["message_key"] = item
-    if type_token in ("instructions", "parts"):
+    if type_token in (INSTRUCTIONS, PARTS):
         try:
             record["version"] = int(meta.get("version") or 0)
         except (TypeError, ValueError):
             record["version"] = 0
-    if type_token == "instructions":
         record["category"] = str(meta.get("category") or "")[:MAX_KEY_CHARS]
+    if type_token == PARTS:
+        record["instruction_key"] = ""
+        if not record["id"].startswith(PART_ID_PREFIX):
+            record["id"] = f"{PART_ID_PREFIX}{record['id']}"[:MAX_KEY_CHARS]
     return record
 
 
@@ -169,7 +209,17 @@ def item_field(type_token: str) -> str:
     return "message_key" if type_token == "conversation" else GROUP_FIELDS[type_token]
 
 
+def deleted_count(result) -> int:
+    """How many rows a delete took: pymilvus answers with the count or, where the server names them,
+    with the rows' keys."""
+    return int(result.get("delete_count", 0)) if hasattr(result, "get") else len(result or ())
+
+
 def keyed_filter(account_id: str, field: str, keys: list[str]) -> str:
+    """The account's rows of these items. An empty key names no item: it is what the parts have for
+    `instruction_key`, all of them."""
+    if not all(str(k) for k in keys):
+        raise ValueError("an item's key is empty")
     quoted = ", ".join(f'"{escape_filter_value(str(k))}"' for k in keys)
     return customer_filter(account_id, f"{field} in [{quoted}]")
 
@@ -212,9 +262,10 @@ class ZillizVectors:
 
     def ensure_collection(self, client, type_token: str, model: str, dim: int, model_revision: Optional[str],
                           chunk_params: Optional[dict]) -> str:
-        """The type's collection for the model, created with its metadata when
+        """The collection the type's rows go to for the model, created with its metadata when
         missing; CollectionStale when it exists at another revision or chunking."""
         model_type, model_name = model_parts(model)
+        type_token = collection_type_of(type_token)
         name = shared_collection_name(type_token, model_name)
         description = collection_description(model_type, model_name, dim, model_revision, chunk_params)
         if client.has_collection(name):
@@ -234,7 +285,8 @@ class ZillizVectors:
 
     def upsert(self, model, rows, *, model_revision=None, chunk_params=None, account_id: Optional[str] = None):
         """Rows grouped by their data_type into the model's collections; every
-        chunk of the items they belong to is replaced."""
+        chunk of the items they belong to is replaced, a part's also in the
+        `parts_…` collections."""
         if not rows:
             return 0
         if not account_id:
@@ -249,13 +301,26 @@ class ZillizVectors:
         for type_token, typed in by_type.items():
             dim = len(typed[0]["vector"])
             name = self.ensure_collection(client, type_token, model, dim, model_revision, chunk_params)
-            items = sorted({str(r["item_id"]) for r in typed})
-            for start in range(0, len(items), DELETE_KEYS_PER_CALL):
-                client.delete(collection_name=name,
-                              filter=keyed_filter(account_id, item_field(type_token), items[start:start + DELETE_KEYS_PER_CALL]))
+            items = {str(r["item_id"]) for r in typed}
+            self._delete_items(client, name, account_id, type_token, items)
             result = client.insert(collection_name=name, data=[record_for(type_token, r, account_id) for r in typed])
             written += int((result or {}).get("insert_count", len(typed)))
+            if type_token == PARTS:
+                for earlier in client.list_collections():
+                    if collection_data_type(earlier) == PARTS:
+                        self._delete_items(client, earlier, account_id, PARTS, items)
         return written
+
+    @staticmethod
+    def _delete_items(client, collection: str, account_id: str, data_type: str, items) -> int:
+        """The rows of a data type's items in one collection; how many went."""
+        keys = sorted({str(i) for i in items})
+        removed = 0
+        for start in range(0, len(keys), DELETE_KEYS_PER_CALL):
+            removed += deleted_count(client.delete(
+                collection_name=collection,
+                filter=keyed_filter(account_id, item_field(data_type), keys[start:start + DELETE_KEYS_PER_CALL])))
+        return removed
 
     def search(self, model, vector, *, account_id, top_k=10, data_types=None, item_ids=None,
                exclude_item_ids=None, min_score=None):
@@ -279,18 +344,16 @@ class ZillizVectors:
         _, model_name = model_parts(model)
         removed = 0
         for collection in self.collections(account_id):
-            if collection["model_name"] != model_name or (data_type and collection["type"] != data_type):
+            if collection["model_name"] != model_name:
                 continue
-            field = item_field(collection["type"])
-            if item_ids is None:
-                result = client.delete(collection_name=collection["name"], filter=customer_filter(account_id))
-                removed += int((result or {}).get("delete_count", 0))
-                continue
-            keys = sorted({str(i) for i in item_ids})
-            for start in range(0, len(keys), DELETE_KEYS_PER_CALL):
-                result = client.delete(collection_name=collection["name"],
-                                       filter=keyed_filter(account_id, field, keys[start:start + DELETE_KEYS_PER_CALL]))
-                removed += int((result or {}).get("delete_count", 0))
+            for held in data_types_in(collection["type"]):
+                if data_type and held != data_type:
+                    continue
+                if item_ids is None:
+                    removed += deleted_count(client.delete(
+                        collection_name=collection["name"], filter=customer_filter(account_id, rows_of(collection["type"], held))))
+                else:
+                    removed += self._delete_items(client, collection["name"], account_id, held, item_ids)
         return removed
 
     def count(self, model, *, account_id):
