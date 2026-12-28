@@ -497,10 +497,7 @@ class ConversationService(
         val conversation = conversationRepository.getConversationById(conversationId)
         val role = conversation?.let { roleOn(conversationId, it, customerId) }
         if (conversation == null || role == null || !role.canEdit) {
-            throw ConversationAccessDeniedException(
-                ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
-                params("customerId" to customerId, "conversationId" to conversationId)
-            )
+            throw writeForbidden(customerId, conversationId)
         }
         requireInput(conversation.space == space, ConversationMessage.AGENT_NOT_IN_CONVERSATION_SPACE)
         if (role == ShareRole.EDIT && prompt != null) {
@@ -540,7 +537,7 @@ class ConversationService(
      * words (UA-514), so even the author reads them through the scrub.
      */
     private fun opened(message: Message, viewerIsAuthor: Boolean): Message = message.copy(
-        errorJson = message.errorJson?.let { StoredJson.rewritten(it, StoredTextScrub::error) },
+        errorJson = message.errorJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it, StoredTextScrub::error) else SharedMessageView.errorJson(it) },
         activityJson = message.activityJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it, StoredTextScrub::activity) else SharedMessageView.activityJson(it) },
         learnedFactsJson = message.learnedFactsJson?.takeIf { viewerIsAuthor }?.let { StoredJson.rewritten(it) { fact -> fact } },
         webSourcesJson = message.webSourcesJson?.let { if (viewerIsAuthor) StoredJson.rewritten(it) { source -> source } else SharedMessageView.sourcesJson(it) },
@@ -553,10 +550,20 @@ class ConversationService(
         }
     }
 
-    /** [requireRoom] for a turn the engine runs and stores itself; it checks [customerId]'s access, so someone without any learns nothing here. */
+    /**
+     * [requireRoom] for a turn the engine runs and stores itself, refused (CONVERSATION_WRITE_FORBIDDEN) in
+     * another account's conversation that [customerId] may not write to. Any other is left to the engine,
+     * which takes it only from the account that has its row.
+     */
     suspend fun requireRoomForTurn(conversationId: String, customerId: String) {
-        if (getConversationRole(conversationId, customerId)?.canEdit == true) requireRoom(conversationId)
+        if (getConversationRole(conversationId, customerId)?.canEdit == true) return requireRoom(conversationId)
+        if (conversationRepository.isAnotherAccounts(customerId, conversationId)) throw writeForbidden(customerId, conversationId)
     }
+
+    private fun writeForbidden(customerId: String, conversationId: String) = ConversationAccessDeniedException(
+        ConversationMessage.CONVERSATION_WRITE_FORBIDDEN,
+        params("customerId" to customerId, "conversationId" to conversationId)
+    )
 
     /**
      * The project the conversation is in, when [customerId] owns it. Null for

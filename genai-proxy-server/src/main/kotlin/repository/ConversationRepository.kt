@@ -652,23 +652,11 @@ class ConversationRepository(
     }
 
     /**
-     * Looks up a Conversation row by conversationId alone via the [CONVERSATION_ID_GSI_KEY] GSI.
-     * Needed for users who have a conversation shared with them and therefore don't
-     * know the owner's customerId.
+     * The conversation [conversationId] on the row of the account it belongs to, by its id alone: an
+     * account it is shared with doesn't know the owner's customerId.
      */
     suspend fun getConversationById(conversationId: String): Conversation? = withContext(Dispatchers.IO) {
-        val request = QueryRequest.builder()
-            .tableName(CONVERSATION_TABLE)
-            .indexName(CONVERSATION_ID_GSI_KEY)
-            .keyConditionExpression("$CONVERSATION_ID_KEY = :cid")
-            .expressionAttributeValues(mapOf(
-                ":cid" to AttributeValue.builder().s(conversationId).build()
-            ))
-            .limit(1)
-            .build()
-
-        val response = dynamoDbClient.query(request)
-        val item = response.items().firstOrNull() ?: return@withContext null
+        val item = ownersRow(conversationId, rowsOf(conversationId)) ?: return@withContext null
         val ownerCustomerId = item[CUSTOMER_ID_KEY]?.s() ?: return@withContext null
         val client = item["client"]?.s() ?: return@withContext null
         Conversation(
@@ -677,6 +665,55 @@ class ConversationRepository(
             client = client,
             space = spaceOf(item)
         )
+    }
+
+    /**
+     * Whether the conversation [conversationId] is another account's than [customerId]'s; an id nothing
+     * is stored by is nobody's. A row takes a moment to reach the index, so while it lists none the
+     * account's own row and the messages decide, both read consistently.
+     */
+    suspend fun isAnotherAccounts(customerId: String, conversationId: String): Boolean = withContext(Dispatchers.IO) {
+        val rows = rowsOf(conversationId)
+        if (rows.isNotEmpty()) return@withContext ownersRow(conversationId, rows)?.get(CUSTOMER_ID_KEY)?.s() != customerId
+        getConversationRow(customerId, conversationId) == null && hasMessages(conversationId)
+    }
+
+    private fun hasMessages(conversationId: String): Boolean = dynamoDbClient.query(
+        QueryRequest.builder()
+            .tableName(MESSAGE_TABLE)
+            .keyConditionExpression("$CONVERSATION_ID_KEY = :cid")
+            .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
+            .projectionExpression(CONVERSATION_ID_KEY)
+            .limit(1)
+            .consistentRead(true)
+            .build()
+    ).items().isNotEmpty()
+
+    /** Every account's row by the id [conversationId], from the [CONVERSATION_ID_GSI_KEY] index. */
+    private fun rowsOf(conversationId: String): List<Map<String, AttributeValue>> = dynamoDbClient.query(
+        QueryRequest.builder()
+            .tableName(CONVERSATION_TABLE)
+            .indexName(CONVERSATION_ID_GSI_KEY)
+            .keyConditionExpression("$CONVERSATION_ID_KEY = :cid")
+            .expressionAttributeValues(mapOf(":cid" to s(conversationId)))
+            .build()
+    ).items()
+
+    /**
+     * The row among [rows] of the account the conversation belongs to: the only one there is, or, of
+     * several, the one that what no client can choose names: a fork's own row names its parent, and any
+     * other conversation is the account's whose message the server received first. Null when neither
+     * names one.
+     */
+    private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>): Map<String, AttributeValue>? {
+        if (rows.size <= 1) return rows.firstOrNull()
+        rows.firstOrNull { it.containsKey(PARENT_CONVERSATION_ID_KEY) }?.let { return it }
+        fun receivedAt(message: Map<String, AttributeValue>) = message["updatedAt"]?.s().orEmpty()
+        var first: Map<String, AttributeValue>? = null
+        forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt")) { message ->
+            if (first.let { it == null || receivedAt(message) < receivedAt(it) }) first = message
+        }
+        return first?.let { message -> rows.firstOrNull { it[CUSTOMER_ID_KEY] == message[CUSTOMER_ID_KEY] } }
     }
 
     /**
@@ -913,6 +950,7 @@ class ConversationRepository(
         vendorsAttr: AttributeValue?
     ): List<String>? {
         vendorsAttr?.ss()?.takeIf { it.isNotEmpty() }?.let { return it.sorted() }
+        if (isAnotherAccounts(customerId, conversationId)) return null
 
         val found = sortedSetOf<String>()
         forEachRow(conversationId, listOf("aiConfig")) { row ->
