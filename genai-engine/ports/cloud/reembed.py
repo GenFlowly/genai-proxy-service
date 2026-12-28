@@ -20,6 +20,9 @@ An instructions collection holds parts too (ports.cloud.vectors): each of the
 two moves by itself, and only its own rows go. The rows of a `parts_…`
 collection move to the new model's instructions collection.
 
+Notes don't move: no app has any. Their rows stay where they are until the
+account's vectors are deleted (routes/notes.py, every collection of every model).
+
 Chats move only while the account indexes its chats (CustomerPreferences.indexChats),
 read here, by the run itself, because every way to start one ends here, and again before
 each item: turned off in the middle, the run stops there. Otherwise their vectors stay
@@ -50,6 +53,7 @@ READ_BATCH = 1000
 EMBED_BATCH = 64
 # The one type an account opts into.
 CHATS = "conversation"
+MOVED_TYPES = frozenset(cloud_vectors.GROUP_FIELDS) - {"notes"}
 PREFERENCES_TABLE = os.environ.get("CUSTOMER_PREFERENCES_TABLE", "CustomerPreferences")
 PREFERENCE_READS = 3
 PREFERENCE_RETRY_SECONDS = 1.0
@@ -187,7 +191,7 @@ class Reembed:
         # By its name, which every collection has: a description can be missing or fail to be read, and what
         # is taken for another model's loses the account's rows at the end.
         others = [c for c in self.vectors.collections(self.account_id)
-                  if c["type"] in cloud_vectors.GROUP_FIELDS and c["name"] != shared_collection_name(c["type"], model_name)]
+                  if c["type"] in MOVED_TYPES and c["name"] != shared_collection_name(c["type"], model_name)]
         # Parts collections last: a part that is in an instructions collection too is newer there.
         others.sort(key=lambda c: c["type"] == cloud_vectors.PARTS)
         unread: Optional[PreferenceUnreadable] = None
@@ -232,7 +236,7 @@ class Reembed:
             meta = {"title": first.get("title"), "client": first.get("client"), "createdAt": first.get("created_at"),
                     "version": first.get("version"), "category": first.get("category"),
                     "parent": first.get("conversation_key")}
-            pieces = chunker.chunk_item(item, text, "note" if type_token == "notes" else "turn")
+            pieces = chunker.chunk_item(item, text)
             vectors = embedder.embed([p["text"] for p in pieces]) if pieces else []
             rows = [{"id": p["id"], "item_id": item, "chunk": p["chunk"], "data_type": type_token, "text": p["text"],
                      "metadata": meta, "vector": v} for p, v in zip(pieces, vectors)]

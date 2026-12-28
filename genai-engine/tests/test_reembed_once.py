@@ -10,12 +10,14 @@ from unittest.mock import patch
 from encoding_library.utils.vector_db import TenantGuardedClient
 from graph import chunker
 from ports.cloud import reembed
+from routes import notes as notes_routes
+from tests.service_auth_support import signed_call
 from tests.test_vectors_routes import MODEL, _Routes, row
 
 ME, THEM = "CU1", "CU2"
 NEW, OLD = "voyage_4_large", "text_embedding_3_small"
 OTHER_CHUNKING = {**chunker.PARAMS, "overlap": 200}
-FIELDS = {"memory": "memory_key", "instructions": "instruction_key"}
+FIELDS = {"memory": "memory_key", "instructions": "instruction_key", "notes": "note_key"}
 
 
 class CutShort(Exception):
@@ -97,6 +99,22 @@ class AnotherModelTest(_Counted):
         self.assertEqual(sorted(self.paid), sorted([*self.mine, "answer in haiku"]))
         self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
         self.assertEqual(self.texts(f"memory_{OLD}", THEM), [f"{THEM} memory {n}" for n in (1, 2, 3)])
+
+    def test_notes_stay_where_they_are_until_the_account_is_deleted(self):
+        """No app has notes; in a full database a collection for them would hold up everything else."""
+        self.collection(f"notes_{OLD}", *[pipeline_row("notes", f"NOTE-{who}", who, f"{who} note") for who in (ME, THEM)],
+                        model=("openai", "text-embedding-3-small"))
+        with patch.object(self.milvus, "create_collection", side_effect=RuntimeError("exceeded the limit number of collections")):
+            status = self.reembed()
+        self.assertEqual((status["state"], status["items"], status["collections"]), ("done", 4, 2))
+        self.assertEqual(sorted(self.paid), sorted([*self.mine, "answer in haiku"]))
+        self.assertNotIn(f"notes_{NEW}", self.milvus.collections)
+        self.assertEqual(self.texts(f"notes_{OLD}", ME), [f"{ME} note"])
+
+        with patch.object(notes_routes, "get_milvus_clients_for_delete", return_value=[self.milvus]):
+            signed_call(notes_routes.delete_customer_vectors, notes_routes.DeleteCustomerVectorsRequest(customer_id=ME))
+        self.assertEqual((self.texts(f"notes_{OLD}", ME), self.texts(f"memory_{NEW}", ME)), ([], []))
+        self.assertEqual(self.texts(f"notes_{OLD}", THEM), [f"{THEM} note"])
 
     def test_one_customers_finished_run_says_nothing_of_anothers(self):
         self.reembed(ME)
