@@ -25,6 +25,8 @@ struct SavedReplyLook {
     var replaced: Set<String>?
     /// Where the last look ended.
     var cursor: String?
+    /// The message lies further back than is worth waiting for, and the parts of a chat before it only get more.
+    var isTooFarBack = false
 
     /// Nobody has stopped the reply that is looked for: a stopped one is the one before.
     func isWanted(_ saved: Message) -> Bool {

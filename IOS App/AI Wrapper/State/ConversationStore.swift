@@ -718,7 +718,15 @@ final class ConversationStore: ObservableObject {
         let task = Task<Void, Error> { [weak self] in
             guard let self else { return }
             let background = BackgroundTime("reply")
-            defer { background.end() }
+            defer {
+                background.end()
+                // Until the look for its saved copy is over too: Stop and leaving the chat end that as well.
+                if self.generationIds[key] == messageId {
+                    self.streamTasks.removeValue(forKey: key)
+                    self.generationIds.removeValue(forKey: key)
+                    self.headersReceived.remove(key)
+                }
+            }
             var runFailure: String?
             var stopped = false
             do {
@@ -728,11 +736,6 @@ final class ConversationStore: ObservableObject {
             } catch {
                 AppObservability.capture(error, context: ["where": "replyRecoveryFailed"])
                 runFailure = (error as? StreamGenerationError)?.message ?? L("errors.ai.generateTextStreamFailed")
-            }
-            if self.generationIds[key] == messageId {
-                self.streamTasks.removeValue(forKey: key)
-                self.generationIds.removeValue(forKey: key)
-                self.headersReceived.remove(key)
             }
             // The run's stream is over: nothing is waiting on the person any more.
             self.awaitingInputs.removeValue(forKey: messageId)
@@ -748,16 +751,11 @@ final class ConversationStore: ObservableObject {
             if !synthetic, !stopped {
                 // A run already over saved its reply before it left the pending set. One that
                 // ended with nothing streamed saves it just after its stream closes.
-                let saved: Message?
-                if runFailure != nil {
-                    saved = nil
-                } else if !cursor.active {
-                    var look = SavedReplyLook(conversationId: conversationId, messageId: messageId)
-                    saved = await self.fetchPersistedResponse(token: token, &look)
-                } else if !gotContent {
-                    saved = await self.recoverPersistedResponse(token: token, SavedReplyLook(conversationId: conversationId, messageId: messageId), maxAttempts: 3)
-                } else {
-                    saved = nil
+                var saved: Message?
+                if runFailure == nil, !cursor.active || !gotContent {
+                    let look = SavedReplyLook(conversationId: conversationId, messageId: messageId)
+                    saved = try? await self.recoverPersistedResponse(token: token, look, maxAttempts: cursor.active ? 3 : 0, startsNow: !cursor.active)
+                    guard self.streamSession == session else { return }
                 }
                 if let saved {
                     self.updateMessage(blockId: blockId, matching: ids) {
@@ -766,11 +764,12 @@ final class ConversationStore: ObservableObject {
                         $0.webSources = saved.webSources ?? $0.webSources
                         $0.generatedAttachments = saved.generatedAttachments ?? $0.generatedAttachments
                         $0.stopReason = saved.stopReason ?? $0.stopReason
+                        $0.error = saved.error ?? $0.error
                     }
                 }
-                if let metrics = await AIUsageService.getAIUsageActivity(token: token, conversationId: conversationId, messageId: messageId) {
-                    self.updateMessage(blockId: blockId, matching: ids) { self.apply(metrics, to: &$0) }
-                }
+                let metrics = await AIUsageService.getAIUsageActivity(token: token, conversationId: conversationId, messageId: messageId)
+                guard self.streamSession == session else { return }
+                if let metrics { self.updateMessage(blockId: blockId, matching: ids) { self.apply(metrics, to: &$0) } }
             }
             self.updateBlock(blockId) { block in
                 for index in block.responseMessages.indices where block.responseMessages[index].messageId == messageId {
@@ -1297,6 +1296,19 @@ final class ConversationStore: ObservableObject {
             )
         }
 
+        /// Looks for the saved copy of this reply. Stop, leaving the chat and a sign-out end that as they end its stream.
+        func lookForSaved(in conversationId: String, maxAttempts: Int, startsNow: Bool = false) async throws -> Message? {
+            guard streamSession == session, !stopRequested.contains(key) else { throw CancellationError() }
+            let look = newLook(in: conversationId)
+            var saved: Message?
+            let task = Task<Void, Error> {
+                saved = try await recoverPersistedResponse(token: token, look, maxAttempts: maxAttempts, startsNow: startsNow)
+            }
+            streamTasks[key] = task
+            try await task.value
+            return saved
+        }
+
         /// Finish THIS vendor's message only — on failure the streamed text is kept and
         /// the reason attached; other vendors' streams are untouched.
         func finish(error reason: String?, stopReason: String? = nil) {
@@ -1402,29 +1414,29 @@ final class ConversationStore: ObservableObject {
         } catch where cursor.runId != nil && !(error is StreamGenerationError) {
             // The run keeps generating without this client (the app was suspended, the
             // network dropped): pick its stream up after the last event applied.
+            guard streamSession == session else { return false }
             replyText.flush(everywhere: true)
             let targetConversation = explicitConversationId ?? conversationId
             let resume = Task<Void, Error> { [weak self] in
                 try await self?.follow(cursor, conversationId: targetConversation, callbacks: callbacks)
             }
             streamTasks[key] = resume
+            var saved: Message?
             do {
                 try await resume.value
+                if !cursor.active { saved = try await lookForSaved(in: targetConversation, maxAttempts: 3, startsNow: true) }
             } catch is CancellationError {
                 guard streamSession == session else { return false }
                 finish(error: nil, stopReason: StopReasonNote.cancelled)
                 return false
             } catch {
                 AppObservability.capture(error, context: ["where": "replyRecoveryFailed"])
+                guard streamSession == session else { return false }
                 finish(error: (error as? StreamGenerationError)?.message ?? L("errors.ai.generateTextStreamFailed"))
                 return false
             }
             guard streamSession == session else { return false }
             if !cursor.active {
-                var look = newLook(in: targetConversation)
-                var saved = await fetchPersistedResponse(token: token, &look)
-                if saved == nil { saved = await recoverPersistedResponse(token: token, look, maxAttempts: 3) }
-                guard streamSession == session else { return false }
                 guard let saved else {
                     // What streamed isn't all of it.
                     finish(error: L("errors.ai.generateTextStreamFailed"))
@@ -1436,16 +1448,27 @@ final class ConversationStore: ObservableObject {
                     message.webSources = saved.webSources ?? message.webSources
                     message.generatedAttachments = saved.generatedAttachments ?? message.generatedAttachments
                     message.stopReason = saved.stopReason ?? message.stopReason
+                    message.error = saved.error
                 }
             }
         } catch {
+            guard streamSession == session else { return error.isAnswerLost }
             replyText.flush(everywhere: true)
             // No durable run to reattach to (the server fell back to a direct stream): it
             // still saves the reply, so poll for it once its response id is known.
             if currentMessageId != placeholderMessageId {
                 let targetConversation = explicitConversationId ?? conversationId
                 let attempts = Self.recoveryAttempts(after: error, streamedText: !replyText.text.isEmpty)
-                if let recovered = await recoverPersistedResponse(token: token, newLook(in: targetConversation), maxAttempts: attempts) {
+                let recovered: Message?
+                do {
+                    recovered = try await lookForSaved(in: targetConversation, maxAttempts: attempts)
+                } catch {
+                    guard streamSession == session else { return false }
+                    finish(error: nil, stopReason: StopReasonNote.cancelled)
+                    return false
+                }
+                guard streamSession == session else { return false }
+                if let recovered {
                     replyText.text = recovered.text
                     update { message in
                         message.activity = Self.savedActivity(recovered, over: message.activity)
@@ -1460,8 +1483,9 @@ final class ConversationStore: ObservableObject {
                     }
                     // A StreamGenerationError is the server saying generation failed: the
                     // text is whatever was salvaged, so still flag it. Anything else (a
-                    // dropped connection while the run kept going) recovered a real answer.
-                    finish(error: (error as? StreamGenerationError)?.message)
+                    // dropped connection while the run kept going) recovered a real answer,
+                    // or one that failed later.
+                    finish(error: (error as? StreamGenerationError)?.message ?? recovered.error)
                     return false
                 }
             }
@@ -1502,13 +1526,16 @@ final class ConversationStore: ObservableObject {
     }
 
     /// Background recovery: the server keeps generating after a cut stream and persists
-    /// the response under its deterministic id. Polls every 5s for up to 3 minutes.
-    private func recoverPersistedResponse(token: String, _ look: SavedReplyLook, maxAttempts: Int = 36) async -> Message? {
+    /// the response under its deterministic id. Polls every 5s for up to 3 minutes. The task it
+    /// runs in ends it.
+    private func recoverPersistedResponse(token: String, _ look: SavedReplyLook, maxAttempts: Int, startsNow: Bool = false) async throws -> Message? {
         guard !look.conversationId.isEmpty else { return nil }
         var look = look
-        for _ in 0..<maxAttempts {
-            try? await retrySleep(.seconds(5))
-            if let found = await fetchPersistedResponse(token: token, &look) { return found }
+        for attempt in (startsNow ? 0 : 1)..<(maxAttempts + 1) where !look.isTooFarBack {
+            if attempt > 0 { try await retrySleep(.seconds(5)) }
+            let found = await fetchPersistedResponse(token: token, &look)
+            try Task.checkCancellation()
+            if let found { return found }
         }
         return nil
     }
@@ -1518,7 +1545,10 @@ final class ConversationStore: ObservableObject {
     func fetchPersistedResponse(token: String, _ look: inout SavedReplyLook) async -> Message? {
         guard !look.conversationId.isEmpty else { return nil }
         for _ in 0..<Self.mostPartsOfALook {
-            guard let page = try? await fetchPage(token, look.conversationId, look.cursor) else { break }
+            guard let page = try? await fetchPage(token, look.conversationId, look.cursor) else {
+                look.cursor = nil
+                return nil
+            }
             if let saved = page.blocks.lazy.flatMap(\.responseMessages).first(where: { $0.messageId == look.messageId }) {
                 return look.isWanted(saved) ? saved : nil
             }
@@ -1526,7 +1556,7 @@ final class ConversationStore: ObservableObject {
                   let older = page.older, older.cursor != look.cursor else { return nil }
             look.cursor = older.cursor
         }
-        look.cursor = nil
+        look.isTooFarBack = true
         return nil
     }
 

@@ -400,6 +400,168 @@ struct PagedChatSendingTests {
         #expect(chat.server.asked[before...].map(\.cursor) == [nil, "35", "10", "10"], "the second look starts where the first one ended")
     }
 
+    @Test func aReplyTooFarBackIsLookedForOnce() async throws {
+        let (chat, stream) = await opened(["a": 400])
+        while chat.store.older != nil { #expect(await chat.store.loadOlderTurns()) }
+        let before = chat.server.asked.count
+        let reply = try await makeAgain(5, streaming: "A new", in: chat, stream)
+        #expect(reply.text == "A new" && reply.error != nil && !reply.isLoading)
+        #expect(chat.server.asked.count - before == 10)
+        #expect(chat.waits.count == 1)
+    }
+
+    /// It was saved with as much as there was of it.
+    @Test(arguments: [nil, "run"]) func aReplyThatFailedOnTheServerSaysWhy(run: String?) async throws {
+        let (chat, stream) = await opened(["a": 60])
+        chat.store.reattachRun = { _, _, _, _, _ in false }
+        chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+            var page = try await server.page(id, cursor, token: token)
+            if let index = page.blocks.firstIndex(where: { $0.turnId == "a-p60" }) {
+                page.blocks[index].responseMessages[0].text = "Half of it"
+                page.blocks[index].responseMessages[0].error = "The model broke off."
+            }
+            return page
+        }
+        let reply = try await makeAgain(streaming: "Half", of: run, in: chat, stream)
+        #expect(reply.text == "Half of it" && reply.error == "The model broke off." && !reply.isLoading)
+    }
+
+    // MARK: The end of a look for a saved reply
+
+    enum End: CaseIterable { case stop, leaving, signOut }
+
+    private func end(_ block: String, by end: End, in chat: PagedChat) async {
+        switch end {
+        case .stop: chat.store.stopGenerating(blockId: block)
+        case .leaving: await chat.store.loadConversation("b")
+        case .signOut: chat.signOut()
+        }
+    }
+
+    /// What is there of a look that was ended while it waited. Without its end it would go on for minutes.
+    private func expect(_ block: String, endedBy end: End, saying text: String, in chat: PagedChat) throws {
+        guard end == .stop else {
+            #expect(chat.store.conversationId == (end == .leaving ? "b" : ""))
+            #expect(chat.store.blocks.allSatisfy { !$0.isLoading && $0.responseMessages.allSatisfy { $0.error == nil } })
+            return
+        }
+        let card = try #require(chat.store.blocks.first { $0.conversationBlockId == block })
+        let reply = try #require(card.responseMessages.first)
+        #expect(reply.text == text && reply.error == nil && reply.stopReason == StopReasonNote.cancelled)
+        #expect(!card.isLoading && !reply.isLoading)
+    }
+
+    @Test(arguments: [nil, "run"], End.allCases) func whatEndsAReplyEndsTheLookForItToo(run: String?, by end: End) async throws {
+        let (chat, stream) = await opened(["a": 60, "b": 60])
+        var isLooking = false, isOver = false
+        chat.store.cancelOnServer = { _ in }
+        chat.store.reattachRun = { _, _, _, _, _ in false }
+        // The first look of a run that is over doesn't wait.
+        chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+            if id == "a" { throw URLError(.networkConnectionLost) }
+            return try await server.page(id, cursor, token: token)
+        }
+        chat.store.retrySleep = { _ in
+            isLooking = true
+            try await Task.sleep(for: .seconds(60))
+        }
+        let block = try #require(chat.store.lastResponseBlockId)
+        try await onEmptyServer {
+            Task {
+                await chat.store.generateResponsesStream(blockId: block, vendorToRegenerate: .openai)
+                isOver = true
+            }
+            await settle { stream.sent.count == 1 }
+            let sent = try #require(stream.sent.first)
+            sent.onMetadata(StreamMetadata(conversationId: "a", messageId: "a-p60", responseMessageId: "a-r60"))
+            if let run { sent.callbacks.onRun(run, nil) }
+            sent.callbacks.onDelta("A new")
+            sent.end.resume(throwing: URLError(.networkConnectionLost))
+            await settle { isLooking }
+            #expect(isLooking && !isOver)
+
+            await self.end(block, by: end, in: chat)
+            await settle { isOver }
+            #expect(isOver)
+            try expect(block, endedBy: end, saying: "A new", in: chat)
+            #expect(chat.store.streamTasks.isEmpty && chat.store.generationIds.isEmpty, "it can be made again at once")
+        }
+    }
+
+    @Test(arguments: End.allCases) func whatEndsAReplyThatIsFollowedEndsTheLookForItToo(by end: End) async throws {
+        let chat = PagedChat(["a": 60, "b": 60])
+        chat.signIn()
+        var isLooking = false
+        chat.store.cancelOnServer = { _ in }
+        chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+            var page = try await server.page(id, cursor, token: token)
+            if id == "a" { page.pendingRuns = [PendingRunRef(messageId: "a-r60", runId: "run")] }
+            return page
+        }
+        // It ended without a word: its reply is saved in a moment.
+        chat.store.reattachRun = { _, _, _, _, _ in true }
+        chat.store.retrySleep = { _ in
+            isLooking = true
+            try await Task.sleep(for: .seconds(60))
+        }
+        try await onEmptyServer {
+            await chat.store.loadConversation("a")
+            await settle { isLooking }
+            #expect(isLooking)
+            let block = try #require(chat.store.lastResponseBlockId)
+            await self.end(block, by: end, in: chat)
+            await settle { chat.store.generationIds.isEmpty }
+            #expect(chat.store.streamTasks.isEmpty && chat.store.generationIds.isEmpty)
+            try expect(block, endedBy: end, saying: "", in: chat)
+        }
+    }
+
+    /// How far a reply had come when its chat was left.
+    enum Late: CaseIterable { case streamed, streamedByARun, followedRun, lookedFor }
+
+    /// Its card has the same ids again.
+    @Test(arguments: Late.allCases) func whatEndsLateLeavesTheChatThatWasOpenedAgainAlone(late: Late) async throws {
+        let (chat, stream) = await opened(["a": 60])
+        let answer = Pause()
+        var isOver = false
+        chat.store.reattachRun = { _, _, _, _, _ in
+            await answer.wait()
+            throw StreamGenerationError(message: "The model broke off.")
+        }
+        chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+            let page = try await server.page(id, cursor, token: token)
+            if late == .lookedFor, !answer.isOn { await answer.wait() }
+            return page
+        }
+        let block = try #require(chat.store.lastResponseBlockId)
+        try await onEmptyServer {
+            Task {
+                await chat.store.generateResponsesStream(blockId: block, vendorToRegenerate: .openai)
+                isOver = true
+            }
+            await settle { stream.sent.count == 1 }
+            let sent = try #require(stream.sent.first)
+            sent.onMetadata(StreamMetadata(conversationId: "a", messageId: "a-p60", responseMessageId: "a-r60"))
+            if late == .streamedByARun || late == .followedRun { sent.callbacks.onRun("run", nil) }
+            sent.callbacks.onDelta("A new")
+            let breaksOff = { sent.end.resume(throwing: URLError(.networkConnectionLost)) }
+            if late == .followedRun || late == .lookedFor {
+                breaksOff()
+                await settle { answer.isOn }
+                #expect(answer.isOn)
+            }
+            chat.store.resetConversation()
+            await chat.store.loadConversation("a")
+            #expect(chat.store.lastResponseBlockId == block)
+            if late == .streamed || late == .streamedByARun { breaksOff() }
+            answer.end()
+            await settle { isOver }
+            #expect(isOver)
+        }
+        let reply = try #require(chat.store.blocks.first { $0.conversationBlockId == block }?.responseMessages.first)
+        #expect(reply.text == "Answer 60" && reply.error == nil && reply.stopReason == nil)
+    }
+
     /// Opened again, the card shows what the server has, and only that is the reply before.
     @Test func whatACardHasShownGoesWithItsChat() async throws {
         let (chat, stream) = await opened(["a": 60])
