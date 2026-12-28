@@ -30,6 +30,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -77,6 +78,8 @@ class ToolCredentialsRoutesTest {
         assertEquals("arn:key", field(body, "keyId"))
         assertEquals("RSAES_OAEP_SHA_256", field(body, "algorithm"))
         assertEquals("TUlJ", field(body, "publicKey"))
+        // The apps name the addresses a key is for only to a server that says it takes them (UA-810).
+        assertEquals("true", field(body, "takesAddresses"))
     }
 
     @Test
@@ -98,6 +101,28 @@ class ToolCredentialsRoutesTest {
 
         assertEquals(HttpStatusCode.OK, status)
         coVerify { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed) }
+    }
+
+    @Test
+    fun `the addresses a key is for reach the service as they were sent, and their refusal the app (UA-810)`() {
+        val withAddresses = sealedBody.dropLast(1) + ",\"addresses\":[\"https://mcp.linear.app\"]}"
+        coEvery { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed, listOf("https://mcp.linear.app")) } returns
+            StoreToolCredentialsResponse(
+                ToolCredentialStatus(toolType = "LINEAR", authType = "api_key", connected = true, addresses = listOf("https://mcp.linear.app")),
+            )
+
+        val (status, body) = call(get = false, path = "/api/v1/tool-credentials", body = withAddresses)
+
+        assertEquals(HttpStatusCode.OK, status)
+        val stored = Json.parseToJsonElement(body).jsonObject.getValue("toolCredentialStatus").jsonObject.getValue("addresses").jsonArray
+        assertEquals(listOf("https://mcp.linear.app"), stored.map { it.jsonPrimitive.content })
+
+        coEvery { service.storeToolCredentials(any(), any(), any(), any(), any(), any(), any()) } throws
+            InvalidInputException(KeyMessage.KEY_ADDRESS_INVALID, mapOf("address" to "https://nas.local"))
+        val (refused, why) = call(get = false, path = "/api/v1/tool-credentials", body = withAddresses)
+        assertEquals(HttpStatusCode.BadRequest, refused)
+        assertEquals("KEY_ADDRESS_INVALID", field(why, "code"))
+        assertEquals("https://nas.local", Json.parseToJsonElement(why).jsonObject.getValue("params").jsonObject.getValue("address").jsonPrimitive.content)
     }
 
     @Test

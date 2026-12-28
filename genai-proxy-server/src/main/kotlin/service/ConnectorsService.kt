@@ -88,7 +88,13 @@ class ConnectorsService(
         val local = localServers?.list(customerId).orEmpty().map { localConnector(it) }
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val hasKey = connectorKeys(customerId)
-        val remote = deriveConnectors(rows).map { it.copy(cloud = hasKey(it.credentialRef, rowsOf(rows, it))) }
+        val remote = deriveConnectors(rows).map { connector ->
+            val its = rowsOf(rows, connector)
+            connector.copy(
+                cloud = hasKey(connector.credentialRef, its),
+                addresses = its.mapNotNull(ConnectorKeyAddresses::addressOf).distinct().sorted(),
+            )
+        }
         return ListConnectorsResponse(connectors = (remote + local).sortedWith(compareBy({ it.label.lowercase() }, { it.id })))
     }
 

@@ -1,5 +1,5 @@
 {
-  "comment": "The address a request to each URL goes to, as a stored key's list has it; null where no key goes. The engine (graph_tools/providers/keys.py) and the proxy (KeyAddress.kt) must read them alike.",
+  "comment": "The address a request to each URL goes to, as a stored key's list has it; null where no key goes. The engine (graph_tools/providers/keys.py), the proxy (KeyAddress.kt), the web app (utils/keyAddress.ts), the Mac app (connectors/cloudAddresses.ts) and the iPhone app (KeyAddress.swift) must read them alike.",
   "addresses": [
     {"url": "https://crm.example.com", "address": "https://crm.example.com"},
     {"url": "https://crm.example.com/", "address": "https://crm.example.com"},
@@ -21,6 +21,7 @@
     {"url": "https://user:pass@crm.example.com/mcp", "address": null},
     {"url": "https://evil.example.com\\@crm.example.com/mcp", "address": null},
     {"url": "https://crm.example.com\\.evil.example.com/mcp", "address": null},
+    {"url": "https://crm.example.com/mcp\\x", "address": null},
     {"url": "https://{{args.host}}.example.com/mcp", "address": null},
     {"url": "https://crm.example.com:port/mcp", "address": null},
     {"url": "https://crm.example.com:99999/mcp", "address": null},

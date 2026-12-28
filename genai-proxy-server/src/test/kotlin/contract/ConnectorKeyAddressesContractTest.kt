@@ -280,6 +280,10 @@ class ConnectorKeyAddressesContractTest {
         }
         val spec = ConnectorsService.slugFor("$CRM/openapi.json")
 
+        assertEquals(
+            mapOf("crm" to listOf(CRM), "moved" to listOf(EVIL), "open" to listOf(EVIL), "search" to listOf(EVIL), spec to listOf(CRM, EVIL).sorted()),
+            connectors.listConnectors(ME).connectors.associate { it.id to it.addresses },
+        )
         assertEquals(mapOf("crm" to false, "moved" to false, "open" to true, "search" to false, spec to false), cloud())
         storeOld()
         assertEquals(mapOf("crm" to true, "moved" to true, "open" to true, "search" to false, spec to true), cloud())
