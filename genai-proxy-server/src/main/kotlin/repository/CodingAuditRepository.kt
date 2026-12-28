@@ -1,11 +1,14 @@
 package com.genflowly.repository
 
+import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.CODING_ITEM_KEY
 import com.genflowly.DynamoDBConstants.CODING_JOBS_CONVERSATION_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_RUN_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_ID_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,12 +26,17 @@ import software.amazon.awssdk.core.SdkBytes
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.ConditionCheck
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import java.time.Instant
@@ -62,7 +70,10 @@ class CodingAuditRepository(
     private val now: () -> Instant = Instant::now,
 ) {
 
-    /** The runner took the job: what the step asked for. Written once; a repeat changes nothing. */
+    /**
+     * The runner took the job: what the step asked for. Written once; a repeat changes nothing, and
+     * neither does a job whose conversation its owner deleted: it is kept nowhere.
+     */
     suspend fun recordClaim(customerId: String, runnerId: String, job: JsonObject) = withContext(Dispatchers.IO) {
         val jobId = job.str("jobId") ?: return@withContext
         val settings = job["settings"] as? JsonObject
@@ -86,14 +97,38 @@ class CodingAuditRepository(
             preferences?.str("level")?.let { put("resolvedLevel", s(it)) }
             preferences?.str("source")?.let { put("resolvedFrom", s(it)) }
         }
-        try {
-            dynamoDbClient.putItem(
-                PutItemRequest.builder().tableName(CODING_JOBS_TABLE).item(item)
-                    .conditionExpression("attribute_not_exists(#j)")
-                    .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
-                    .build()
+        putNewJob(customerId, item)
+    }
+
+    /**
+     * Stores the new job [item] unless its id is taken or its conversation is one [customerId]
+     * deleted, all in one transaction, so no record outlives its conversation's deletion. True when
+     * it stored it.
+     */
+    private fun putNewJob(customerId: String, item: Map<String, AttributeValue>): Boolean {
+        val put = Put.builder().tableName(CODING_JOBS_TABLE).item(item)
+            .conditionExpression("attribute_not_exists(#j)")
+            .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
+            .build()
+        val notDeleted = item[CONVERSATION_ID_KEY]?.s()?.let { conversationId ->
+            ConditionCheck.builder().tableName(CONVERSATION_TABLE)
+                .key(mapOf(CUSTOMER_ID_KEY to s(customerId), CONVERSATION_ID_KEY to s(conversationId)))
+                .conditionExpression("attribute_not_exists(#aa)")
+                .expressionAttributeNames(mapOf("#aa" to ARCHIVED_AT_KEY))
+                .build()
+        }
+        return try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder().transactItems(
+                    listOfNotNull(
+                        TransactWriteItem.builder().put(put).build(),
+                        notDeleted?.let { TransactWriteItem.builder().conditionCheck(it).build() },
+                    )
+                ).build()
             )
-        } catch (_: ConditionalCheckFailedException) {
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
         }
     }
 
@@ -155,7 +190,8 @@ class CodingAuditRepository(
 
     /**
      * The job ended: finished with its result and diff, failed with its code, or stopped. An
-     * ended job stays as it ended.
+     * ended job stays as it ended, and a job without a record gets none: a result on its own
+     * names no conversation, so its deletion would never find it.
      */
     suspend fun recordEnd(
         customerId: String,
@@ -164,7 +200,8 @@ class CodingAuditRepository(
         result: JsonObject? = null,
         code: String? = null,
         params: JsonElement? = null,
-    ) = withContext(Dispatchers.IO) {
+    ): Unit = withContext(Dispatchers.IO) {
+        getJob(customerId, jobId) ?: return@withContext
         val values = mutableMapOf(":s" to s(status), ":t" to s(now().toString()), ":running" to s(RUNNING))
         val sets = mutableListOf("#status = :s", "endedAt = :t")
         fun set(name: String, value: AttributeValue) {
@@ -189,8 +226,8 @@ class CodingAuditRepository(
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
                     .updateExpression("SET ${sets.joinToString(", ")}")
-                    .conditionExpression("attribute_not_exists(#status) OR #status = :running")
-                    .expressionAttributeNames(names)
+                    .conditionExpression("attribute_exists(#j) AND (attribute_not_exists(#status) OR #status = :running)")
+                    .expressionAttributeNames(names + ("#j" to CODING_JOB_ID_KEY))
                     .expressionAttributeValues(values)
                     .build()
             )
@@ -204,8 +241,9 @@ class CodingAuditRepository(
     /**
      * The record of a job that ran on the Mac without the server (source "mac"), as the Mac
      * pushes it: written once under the account, with no claim before it; a jobId already
-     * present changes nothing (false). The record's own fields are kept as they come, apart from
-     * the keys, the source and the event count, which the server owns.
+     * present changes nothing (false), and neither does a job of a conversation the account
+     * deleted. The record's own fields are kept as they come, apart from the keys, the source
+     * and the event count, which the server owns.
      */
     suspend fun putLocalJob(customerId: String, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
         val jobId = record.str("jobId") ?: return@withContext false
@@ -229,18 +267,7 @@ class CodingAuditRepository(
             if (record.str("status") == null) put("status", s(RUNNING))
             if (record.str("claimedAt") == null) put("claimedAt", s(record.str("startedAt") ?: now().toString()))
         }
-        try {
-            dynamoDbClient.putItem(
-                PutItemRequest.builder().tableName(CODING_JOBS_TABLE).item(item)
-                    .conditionExpression("attribute_not_exists(#j)")
-                    .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
-                    .build()
-            )
-            logger.info("Coding job $jobId of $customerId mirrored from the Mac")
-            true
-        } catch (_: ConditionalCheckFailedException) {
-            false
-        }
+        putNewJob(customerId, item).also { if (it) logger.info("Coding job $jobId of $customerId mirrored from the Mac") }
     }
 
     /** The account's job [jobId] when the Mac ran it (source "mac"); null for any other job or account. */

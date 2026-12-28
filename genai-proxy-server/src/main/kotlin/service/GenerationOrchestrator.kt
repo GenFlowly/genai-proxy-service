@@ -381,6 +381,15 @@ class GenerationOrchestrator(
         }
     }
 
+    /** Saves [reply]; false when its conversation was deleted while it was written: the caller still gets it, and nothing of it is kept. */
+    private suspend fun saveReply(reply: Message): Boolean = try {
+        conversationService.addMessageInConversation(reply)
+        true
+    } catch (e: ConversationRefusedException) {
+        if (!e.isDeleted) throw e
+        false
+    }
+
     /**
      * Keeps the saved reply's llm step texts for its author, when any step sent
      * them. Best effort: the reply is already saved, and without the record
@@ -681,7 +690,7 @@ class GenerationOrchestrator(
                 ?.let { costCalculationService.otherKeysUsage(it) },
         )
 
-        conversationService.addMessageInConversation(responseMessage)
+        saveReply(responseMessage)
         return responseMessage
     }
     
@@ -1214,8 +1223,7 @@ class GenerationOrchestrator(
                 // or error and its activity log survive a reload.
                 val answered = responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted
                 if (!testRun && (cancelled || (success && (answered || capturedError != null)))) {
-                    conversationService.addMessageInConversation(responseMessage)
-                    saveActivityDetails(responseMessage, capturedDetails)
+                    if (saveReply(responseMessage)) saveActivityDetails(responseMessage, capturedDetails)
                     if (success && !cancelled && answered) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
                 }
                 // A test run's reply isn't saved, but its calls cost what a

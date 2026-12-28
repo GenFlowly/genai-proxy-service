@@ -61,7 +61,16 @@ data class PurgeJob(
 class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
 
     /** Stores [job] unless one already exists under its key. Returns true when it stored it. */
-    suspend fun createIfAbsent(job: PurgeJob, dueAt: Instant): Boolean = withContext(Dispatchers.IO) {
+    suspend fun createIfAbsent(job: PurgeJob, dueAt: Instant): Boolean = create(job, dueAt, restartFinished = false)
+
+    /**
+     * Stores [job] unless one still to finish exists under its key; it replaces a finished one, so
+     * whatever came back since is deleted too. One conditional write: of any requests at once, on
+     * any instance, one gets true and starts the job.
+     */
+    suspend fun createOrRestart(job: PurgeJob, dueAt: Instant): Boolean = create(job, dueAt, restartFinished = true)
+
+    private suspend fun create(job: PurgeJob, dueAt: Instant, restartFinished: Boolean): Boolean = withContext(Dispatchers.IO) {
         val item = buildMap {
             put(JOB_KEY, s(job.jobKey))
             put(TYPE, s(job.type.name))
@@ -82,7 +91,13 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
                 PutItemRequest.builder()
                     .tableName(TABLE)
                     .item(item)
-                    .conditionExpression("attribute_not_exists($JOB_KEY)")
+                    .apply {
+                        if (restartFinished) {
+                            conditionExpression("attribute_not_exists($JOB_KEY) OR #state = :done")
+                            expressionAttributeNames(mapOf("#state" to STATE))
+                            expressionAttributeValues(mapOf(":done" to s(STATE_DONE)))
+                        } else conditionExpression("attribute_not_exists($JOB_KEY)")
+                    }
                     .build()
             )
             true

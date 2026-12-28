@@ -3,26 +3,91 @@ updates (hosts/cloud/turn_store.py, UA-582). Run with
 `python -m unittest tests.test_cloud_turn_store`."""
 import unittest
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import turn_store
+from botocore.exceptions import ClientError
+from turn_semantics.turn import TurnRefused
 from turn_store import DynamoTurnStore
+
+LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
+
+
+def cancelled(*reasons):
+    return ClientError({"Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
+                        "CancellationReasons": [{"Code": r} for r in reasons]}, "TransactWriteItems")
 
 
 class CloudTurnStoreTest(unittest.TestCase):
     def setUp(self):
         self.tables = {}
+
+        def table(name):
+            if name not in self.tables:
+                self.tables[name] = MagicMock()
+                self.tables[name].name = name
+            return self.tables[name]
+
         db = MagicMock()
-        db.Table.side_effect = lambda name: self.tables.setdefault(name, MagicMock(name=name))
+        db.Table.side_effect = table
         db.meta.client.exceptions.ConditionalCheckFailedException = KeyError
-        self.store = DynamoTurnStore(db)
+        self.write = db.meta.client.transact_write_items
+        self.s3 = MagicMock()
+        self.store = DynamoTurnStore(db, self.s3)
+        sleep = patch.object(turn_store.time, "sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
 
     def test_a_message_is_keyed_by_conversation_and_its_floats_are_decimals(self):
         self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "customerId": "cust-1",
                                           "costUsd": 0.5, "aiConfig": [{"aiVendor": "OPENAI", "model": "x"}]})
-        item = self.tables["Message"].put_item.call_args.kwargs["Item"]
-        self.assertEqual((item["conversationId"], item["messageId"]), ("c", "m"))
+        put = self.write.call_args.kwargs["TransactItems"][1]["Put"]
+        item = put["Item"]
+        self.assertEqual((put["TableName"], item["conversationId"], item["messageId"]), ("Message", "c", "m"))
         self.assertEqual(item["costUsd"], Decimal("0.5"))
         self.assertIn("createdAt", item)
+
+    def test_a_message_is_stored_only_with_a_live_row_of_its_accounts_conversation(self):
+        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "customerId": "cust-1"})
+        check = self.write.call_args.kwargs["TransactItems"][0]["ConditionCheck"]
+        self.assertEqual((check["TableName"], check["Key"], check["ConditionExpression"], check["ExpressionAttributeNames"]),
+                         ("Conversation", {"customerId": "cust-1", "conversationId": "c"}, LIVE_ROW,
+                          {"#cid": "conversationId", "#aa": "archivedAt"}))
+        self.assertNotIn("Message", [name for name, t in self.tables.items() if t.put_item.called])
+
+    def test_a_deleted_conversation_refuses_the_reply_and_its_files_expire(self):
+        self.write.side_effect = cancelled("ConditionalCheckFailed", "None")
+        reply = {"conversationId": "c", "messageId": "m", "customerId": "cust-1", "role": "assistant",
+                 "attachments": [{"s3Key": "customers/cust-1/attachments/a"}, {"s3Key": "customers/cust-2/attachments/b"}]}
+        with patch.dict("os.environ", {"ATTACHMENTS_BUCKET": "files"}), self.assertRaises(TurnRefused) as refused:
+            self.store.put_message("cust-1", reply)
+        self.assertEqual((refused.exception.status, refused.exception.code), (403, "CONVERSATION_DELETED"))
+        self.s3.put_object_tagging.assert_called_once_with(
+            Bucket="files", Key="customers/cust-1/attachments/a",
+            Tagging={"TagSet": [{"Key": "retention", "Value": "scratch"}]})
+        self.s3.put_object_tagging.reset_mock()
+        with self.assertRaises(TurnRefused):
+            self.store.put_message("cust-1", {**reply, "role": "user"})
+        self.s3.put_object_tagging.assert_not_called()
+
+    def test_a_write_that_met_another_on_the_same_row_is_made_again(self):
+        self.write.side_effect = [cancelled("TransactionConflict", "None"), None]
+        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+        self.assertEqual(self.write.call_count, 2)
+
+        conflict = ClientError({"Error": {"Code": "TransactionConflictException", "Message": "m"}}, "UpdateItem")
+        update = self.store._conversations().update_item
+        update.side_effect = [conflict, None]
+        self.store.add_pending_run("cust-1", "c", "entry")
+        self.assertEqual(update.call_count, 2)
+
+    def test_a_write_that_fails_for_another_reason_is_no_deletion(self):
+        self.write.side_effect = cancelled("ThrottlingError", "None")
+        with self.assertRaises(ClientError):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
+        self.write.side_effect = cancelled("TransactionConflict", "None")
+        with self.assertRaises(ClientError):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
 
     def test_pending_runs_and_vendors_change_atomically(self):
         self.store.add_pending_run("cust-1", "c", "entry")
@@ -32,6 +97,7 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.assertEqual([c["UpdateExpression"] for c in calls],
                          ["ADD #pr :e", "DELETE #pr :e", "SET #ua = :now, #st = :now ADD #v :vendors"])
         self.assertTrue(all(c["Key"] == {"customerId": "cust-1", "conversationId": "c"} for c in calls))
+        self.assertTrue(all(c["ConditionExpression"] == LIVE_ROW for c in calls))
         self.assertEqual(calls[2]["ExpressionAttributeNames"]["#st"], "lastReplyAt")
         self.assertEqual(calls[2]["ExpressionAttributeValues"][":vendors"], {"OPENAI"})
 

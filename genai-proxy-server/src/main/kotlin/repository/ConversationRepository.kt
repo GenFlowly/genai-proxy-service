@@ -1,6 +1,7 @@
 package com.genflowly.repository
 
 import com.genflowly.config.ConversationReads
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.utils.HeapWeight
 import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.DynamoDBConstants.BUILD_CUSTOMER_ID_KEY
@@ -46,6 +47,7 @@ import com.genflowly.models.toCostShare
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionCheck
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
@@ -106,7 +108,7 @@ data class PendingRun(
 /** What a conditional touch of a conversation row found. */
 enum class TouchResult {
     TOUCHED,
-    /** No row under that key: the conversation is gone, or the key isn't the owner's. */
+    /** No live row under that key: the conversation was deleted, or the key isn't the owner's. */
     NO_ROW,
     /** The update failed for another reason; the row may well exist. */
     FAILED
@@ -289,9 +291,9 @@ class ConversationRepository(
      * String Set in the same write — list endpoints render vendor badges from
      * that set instead of reading the Message table.
      *
-     * Guarded by attribute_exists so a wrong (customerId, conversationId) pair —
-     * e.g. a sender who isn't the owner of a shared conversation — never
-     * creates a phantom row. Returns false in that case instead of throwing.
+     * Guarded so a wrong (customerId, conversationId) pair — e.g. a sender who
+     * isn't the owner of a shared conversation — never creates a phantom row,
+     * and a deleted conversation's row stays as the deletion left it: NO_ROW.
      */
     suspend fun touchConversation(
         customerId: String,
@@ -300,7 +302,7 @@ class ConversationRepository(
         stamp: ReadStamp? = null
     ): TouchResult = withContext(Dispatchers.IO) {
         try {
-            val attrNames = mutableMapOf("#ua" to "updatedAt", "#cid" to CONVERSATION_ID_KEY)
+            val attrNames = (LIVE_ROW_NAMES + ("#ua" to "updatedAt")).toMutableMap()
             val attrValues = mutableMapOf<String, AttributeValue>(
                 ":now" to AttributeValue.builder().s(Instant.now().toString()).build()
             )
@@ -323,7 +325,7 @@ class ConversationRepository(
                         CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                     ))
                     .updateExpression(updateExpression)
-                    .conditionExpression("attribute_exists(#cid)")
+                    .conditionExpression(LIVE_ROW)
                     .expressionAttributeNames(attrNames)
                     .expressionAttributeValues(attrValues)
                     .build()
@@ -370,7 +372,7 @@ class ConversationRepository(
      * multi-vendor turn fans out to N concurrent runs, so this is a String Set —
      * each parallel vendor request ADDs its own entry atomically without clobbering
      * the others. Best-effort: a failure must never fail the generation. Returns
-     * false if the conversation row doesn't exist.
+     * false if the conversation doesn't exist or was deleted.
      */
     suspend fun addPendingRun(
         customerId: String,
@@ -386,8 +388,8 @@ class ConversationRepository(
                         CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                     ))
                     .updateExpression("ADD #pr :e")
-                    .conditionExpression("attribute_exists(#cid)")
-                    .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY, "#cid" to CONVERSATION_ID_KEY))
+                    .conditionExpression(LIVE_ROW)
+                    .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY) + LIVE_ROW_NAMES)
                     .expressionAttributeValues(mapOf(":e" to AttributeValue.builder().ss(run.encode()).build()))
                     .build()
             )
@@ -475,10 +477,10 @@ class ConversationRepository(
                     CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
                 ))
                 .updateExpression("SET #t = :title")
-                // A title generated after the conversation was deleted must not
-                // bring its row back.
-                .conditionExpression("attribute_exists(#cid)")
-                .expressionAttributeNames(mapOf("#t" to "title", "#cid" to CONVERSATION_ID_KEY))
+                // A title generated after the conversation was deleted must neither
+                // bring its row back nor stay on its tombstone.
+                .conditionExpression(LIVE_ROW)
+                .expressionAttributeNames(mapOf("#t" to "title") + LIVE_ROW_NAMES)
                 .expressionAttributeValues(mapOf(":title" to AttributeValue.builder().s(title).build()))
                 .returningBuildRow()
                 .build()
@@ -487,7 +489,7 @@ class ConversationRepository(
             // Title text is derived from the user's conversation — id only.
             logger.info("Updated title for conversation $conversationId")
         } catch (e: ConditionalCheckFailedException) {
-            logger.info("Not titling conversation $conversationId: it no longer exists")
+            logger.info("Not titling conversation $conversationId: it was deleted")
         } catch (e: Exception) {
             logger.error("Failed to update conversation title in DynamoDB", e)
         }
@@ -675,7 +677,8 @@ class ConversationRepository(
             conversationId = conversationId,
             customerId = ownerCustomerId,
             client = client,
-            space = spaceOf(item)
+            space = spaceOf(item),
+            deleted = item.containsKey(ARCHIVED_AT_KEY)
         )
     }
 
@@ -1523,30 +1526,31 @@ class ConversationRepository(
             } else stamped
         }
 
+    /**
+     * Stores [message] while its conversation is live, and refuses it
+     * ([ConversationRefusedException.deleted]) once the conversation was deleted. One transaction
+     * checks the row and writes the message, so a deletion comes either before it, and nothing is
+     * stored, or after it, and removes the message with the others. The row is [owner]'s; without
+     * one it is the author's own or, for someone the conversation is shared with, its owner's.
+     */
     suspend fun createMessage(
         message: Message,
-        preserveCreatedAt: Boolean = false
+        preserveCreatedAt: Boolean = false,
+        owner: String? = null
     ) = withContext(Dispatchers.IO) {
         try {
             val item = messageItem(message, preserveCreatedAt)
+            val stored = putInLiveConversation(item, owner ?: message.customerId, message.conversationId) ||
+                (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId) } == true)
 
-            val putReq = PutItemRequest.builder()
-                .tableName(MESSAGE_TABLE)
-                .item(item)
-                .build()
-
-            dynamoDbClient.putItem(putReq)
-
-            logger.info(
-                "Saved message for conversation {} to DynamoDB",
-                message.conversationId
-            )
+            if (stored) logger.info("Saved message for conversation {} to DynamoDB", message.conversationId)
 
             // Fans the turn's cost/tokens into the Cost and Usage rollup.
             // Skipped for preserveCreatedAt copies (conversation forks) —
             // those replay an already-counted historical message, so fanning
             // them in again would double-count it. Best-effort: never let a
-            // rollup failure fail the message save.
+            // rollup failure fail the message save. A refused reply counts too:
+            // its model was paid.
             if (!preserveCreatedAt) {
                 try {
                     usageRollupRepository.incrementLlmUsage(message)
@@ -1554,11 +1558,42 @@ class ConversationRepository(
                     logger.warn("Failed to record usage rollup for message {}", message.messageId, e)
                 }
             }
+            if (!stored) throw ConversationRefusedException.deleted()
+        } catch (e: ConversationRefusedException) {
+            throw e
         } catch (e: Exception) {
             logger.error("Failed to create Message in DynamoDB", e)
             throw e
         }
     }
+
+    /** Writes the message [item] if [owner]'s row of [conversationId] is live, both in one transaction; false if it isn't. */
+    private fun putInLiveConversation(item: Map<String, AttributeValue>, owner: String, conversationId: String): Boolean {
+        val live = ConditionCheck.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(conversationKey(owner, conversationId))
+            .conditionExpression(LIVE_ROW)
+            .expressionAttributeNames(LIVE_ROW_NAMES)
+            .build()
+        val put = Put.builder().tableName(MESSAGE_TABLE).item(item).build()
+        return try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder()
+                    .transactItems(
+                        TransactWriteItem.builder().conditionCheck(live).build(),
+                        TransactWriteItem.builder().put(put).build()
+                    )
+                    .build()
+            )
+            true
+        } catch (e: TransactionCanceledException) {
+            if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
+        }
+    }
+
+    /** Who owns [message]'s conversation when its author doesn't; null when they do or nobody does. */
+    private suspend fun otherOwnerOf(message: Message): String? =
+        getConversationById(message.conversationId)?.customerId?.takeIf { it != message.customerId }
 
     private fun itemToMessage(item: Map<String, AttributeValue>): Message? {
         val text = item["text"]?.s() ?: return null
@@ -2083,6 +2118,9 @@ class ConversationRepository(
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024
         /** A condition's clause for a row of the chat space: no space, or not the build one. */
         const val CHAT_ROW = "(attribute_not_exists(#sp) OR #sp <> :build)"
+        /** The condition for a conversation that exists and wasn't deleted, with its [LIVE_ROW_NAMES]. Only a deletion sets archivedAt. */
+        const val LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
+        val LIVE_ROW_NAMES = mapOf("#cid" to CONVERSATION_ID_KEY, "#aa" to ARCHIVED_AT_KEY)
 
         val MESSAGE_ATTRIBUTES = listOf(
             "messageId", "conversationId", "sequence", "client", "role", "customerId", "text", "aiConfig", "previousMessageId", "attachments",

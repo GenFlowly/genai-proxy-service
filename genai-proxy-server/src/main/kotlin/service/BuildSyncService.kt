@@ -1007,7 +1007,12 @@ class BuildSyncService(
             val created = audit.putLocalJob(context.customerId, withServerInstruction(context, record))
             if (!created) {
                 val existing = audit.getLocalJob(context.customerId, jobId)
-                if (existing == null) { context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId"); continue }
+                if (existing == null) {
+                    val conversation = record.string("conversationId")?.let { conversations.getConversationRow(context.customerId, it) }
+                    if (conversation?.containsKey(ARCHIVED_AT_KEY) == true) context.reject(JOBS, jobId, SyncMessage.SYNC_UNKNOWN_CONVERSATION)
+                    else context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
+                    continue
+                }
                 val status = record.string("status")
                 if (existing.fields["status"]?.s() == CodingAuditRepository.RUNNING && status != null && status != CodingAuditRepository.RUNNING) {
                     audit.recordEnd(

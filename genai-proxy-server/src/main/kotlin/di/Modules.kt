@@ -139,6 +139,7 @@ fun appModule(): Module = module {
     single {
         DynamoDbClient.builder()
             .region(Region.of(get<AppConfig>().awsRegion))
+            .overrideConfiguration { it.retryPolicy(com.genflowly.repository.DynamoDbRetries.policy) }
             .build()
     }
 
@@ -337,7 +338,7 @@ fun appModule(): Module = module {
             reads = get(), limits = get<AppConfig>().serving.items,
         )
     }
-    single { ConversationService(get(), get(), get(), get(), get(), get()) }
+    single { ConversationService(get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single {
         com.genflowly.service.ContentReportService(

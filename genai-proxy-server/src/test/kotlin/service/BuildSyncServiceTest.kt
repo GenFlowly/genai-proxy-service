@@ -893,6 +893,21 @@ class BuildSyncServiceTest {
         assertEquals(2, audit.events(job).events.size)
     }
 
+    @Test
+    fun `a job of a deleted conversation is refused and stored nowhere, also in the push that deletes it`() = runBlocking {
+        val refused = listOf(BuildSyncService.Rejected("jobs", job, SyncMessage.SYNC_UNKNOWN_CONVERSATION))
+        val pushed = """{"record":${jobRecord()},"events":[${event(1)}],"diffChunks":["diff"]}"""
+        service.push(cid, body("conversations" to listOf(conversation(c1, "A", at(1)))))
+
+        assertEquals(refused, service.push(cid, body("tombstones" to listOf(tombstone("conversations", c1)), "jobs" to listOf(pushed))).rejected)
+        assertEquals(refused, service.push(cid, body("jobs" to listOf(pushed))).rejected)
+        assertNull(audit.getJob(cid, job))
+        assertEquals(emptyList(), audit.events(job).events)
+        assertEquals("", audit.diff(job))
+
+        assertEquals(emptyList(), service.push("CU-grace", body("jobs" to listOf(pushed))).rejected, "another account's job is its own")
+    }
+
     // ─── The Chat space ───────────────────────────────────────────────────────
 
     private fun engineMessage(conversationId: String, role: String, previous: String?, text: String = "From the engine", sequence: Int = 0) = Message(

@@ -2695,6 +2695,7 @@
 "serverMessages.AGENT_NOT_IN_CONVERSATION_SPACE" = "This agent can't be used in this chat. Code agents run on the Build page in Unbiase Code; other agents run in Chat.";
 "serverMessages.CONVERSATION_TOO_LARGE" = "This chat is too long to open here. If it's yours, it still opens in Unbiase Code on your Mac. To keep going, start a new chat.";
 "serverMessages.CONVERSATION_FULL" = "This chat has reached its maximum length. Start a new chat to keep going.";
+"serverMessages.CONVERSATION_DELETED" = "This chat was deleted. Start a new chat to keep going.";
 "serverMessages.CONVERSATION_FORK_LIMIT" = "You've copied a lot of long chats in a short time. Try again in {{minutes}} minutes.";
 "serverMessages.CONVERSATION_OPENS_IN_MAC_APP" = "Open in Unbiase Code.";
 "serverMessages.CODING_AGENT_NO_RUNNER" = "Open the Mac app to run this step.";

@@ -2,15 +2,25 @@
 (ConversationRepository): Conversation by (customerId, conversationId),
 Message by (conversationId, messageId), pendingRuns and vendors as String
 Sets changed atomically, and the admin's model catalog over the bundled
-price map for cost."""
+price map for cost. Only a deletion sets a Conversation row's archivedAt: such
+a row takes no message, run or activity again."""
+import logging
 import os
+import random
 import time
 from decimal import Decimal
 
 from ports.cloud.lazy import boto3
-from turn_semantics.turn import now_iso
+from turn_semantics.turn import conversation_deleted, now_iso
+
+logger = logging.getLogger(__name__)
 
 _CATALOG_TTL_SEC = 300.0
+_LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
+_LIVE_ROW_NAMES = {"#cid": "conversationId", "#aa": "archivedAt"}
+# A write that meets a transaction on the same row is made again, as the proxy's DynamoDbRetries does.
+_CONFLICT_ATTEMPTS = 8
+_CONFLICT_BASE_SEC = 0.025
 _RATE_FIELDS = {
     "input": "inputCostPerMTok", "output": "outputCostPerMTok", "cache_read": "cacheReadCostPerMTok",
     "cache_write": "cacheWriteCostPerMTok", "input_audio": "inputAudioCostPerMTok",
@@ -43,15 +53,45 @@ def _plain(value):
     return value
 
 
+def _reasons(error) -> set:
+    """Why a transaction was cancelled; empty for any other error."""
+    return {r.get("Code") for r in (getattr(error, "response", None) or {}).get("CancellationReasons", [])}
+
+
+def _conflicted(error) -> bool:
+    """Whether a write failed only because another transaction held one of its rows."""
+    code = (getattr(error, "response", None) or {}).get("Error", {}).get("Code")
+    reasons = _reasons(error)
+    return code == "TransactionConflictException" or (
+        "TransactionConflict" in reasons and "ConditionalCheckFailed" not in reasons)
+
+
+def _written(write):
+    """What `write` returns, made again while it conflicts."""
+    for attempt in range(_CONFLICT_ATTEMPTS):
+        try:
+            return write()
+        except Exception as e:
+            if attempt == _CONFLICT_ATTEMPTS - 1 or not _conflicted(e):
+                raise
+            time.sleep(random.uniform(0, _CONFLICT_BASE_SEC * 2 ** attempt))
+
+
 class DynamoTurnStore:
-    def __init__(self, dynamodb=None):
+    def __init__(self, dynamodb=None, s3=None):
         self._dynamodb = dynamodb
+        self._s3_client = s3
         self._catalog: dict = {}
 
     def _db(self):
         if self._dynamodb is None:
             self._dynamodb = boto3.resource("dynamodb", region_name=os.getenv("AWS_REGION", "us-east-1"))
         return self._dynamodb
+
+    def _s3(self):
+        if self._s3_client is None:
+            self._s3_client = boto3.client("s3")
+        return self._s3_client
 
     def _conversations(self):
         return self._db().Table(os.getenv("CONVERSATION_TABLE", "Conversation"))
@@ -81,17 +121,48 @@ class DynamoTurnStore:
             kwargs["ExclusiveStartKey"] = last
 
     def put_message(self, account_id, item):
+        """The message and the check of its conversation's row are one transaction, as the proxy's
+        createMessage: a deletion comes before both or after both."""
         stamp = now_iso()
-        self._messages().put_item(Item=_dynamo({**item, "createdAt": stamp, "updatedAt": stamp}))
+        client = self._db().meta.client
+        writes = [
+            {"ConditionCheck": {
+                "TableName": self._conversations().name,
+                "Key": {"customerId": account_id, "conversationId": item["conversationId"]},
+                "ConditionExpression": _LIVE_ROW, "ExpressionAttributeNames": _LIVE_ROW_NAMES,
+            }},
+            {"Put": {"TableName": self._messages().name, "Item": _dynamo({**item, "createdAt": stamp, "updatedAt": stamp})}},
+        ]
+        try:
+            _written(lambda: client.transact_write_items(TransactItems=writes))
+        except Exception as e:
+            if "ConditionalCheckFailed" not in _reasons(e):
+                raise
+            self._expire_files(account_id, item)
+            raise conversation_deleted() from e
+
+    def _expire_files(self, account_id, reply):
+        """The files a refused reply made: no message names them, so no deletion finds them. This
+        host may not delete objects, so the bucket's rule for scratch files expires them."""
+        if reply.get("role") != "assistant":
+            return
+        for file in reply.get("attachments") or []:
+            if not str(file.get("s3Key") or "").startswith(f"customers/{account_id}/"):
+                continue
+            try:
+                self._s3().put_object_tagging(Bucket=os.environ.get("ATTACHMENTS_BUCKET", ""), Key=file["s3Key"],
+                                              Tagging={"TagSet": [{"Key": "retention", "Value": "scratch"}]})
+            except Exception as e:
+                logger.warning("A file of a refused reply could not be set to expire: %s", type(e).__name__)
 
     def _update(self, account_id, conversation_id, expression, names, values):
         try:
-            self._conversations().update_item(
+            _written(lambda: self._conversations().update_item(
                 Key={"customerId": account_id, "conversationId": conversation_id},
-                UpdateExpression=expression, ConditionExpression="attribute_exists(#cid)",
-                ExpressionAttributeNames={**names, "#cid": "conversationId"},
+                UpdateExpression=expression, ConditionExpression=_LIVE_ROW,
+                ExpressionAttributeNames={**names, **_LIVE_ROW_NAMES},
                 ExpressionAttributeValues=values,
-            )
+            ))
         except self._db().meta.client.exceptions.ConditionalCheckFailedException:
             pass
 

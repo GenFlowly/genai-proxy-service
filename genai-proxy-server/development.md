@@ -328,7 +328,7 @@ Deleting a conversation or a note is permanent and reaches everywhere it is stor
 
 - `service/ContentDeletionService.kt` deletes one conversation or note.
 - `service/AccountDeletionService.kt` deletes an account.
-- Each deletion is a job in the `PurgeJobs` table, with one row per account, conversation or note. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later.
+- Each deletion is a job in the `PurgeJobs` table, with one row per account, conversation or note. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation, note or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is.
 
 Rules for new code:
 
@@ -337,7 +337,8 @@ Rules for new code:
   - Attachment files.
   - Vectors in the customer's vector DB, and on the platform vector DB cluster a PAYGO customer is assigned to (`get_milvus_clients_for_delete` reaches both; account deletion then gives the assignment back with `PlatformVectorDbAssignmentRepository.release`).
   - Batch-mode note documents.
-- **A write must never bring a deleted row back.** An `UpdateItem` on a missing key creates the item. So a write to a row that might have been deleted (anything after the request that created it, such as a title, a pending-run cleanup, a learned-facts marker, or an encoding-pipeline "synced" flag) needs `attribute_exists(<key>)` in its condition, and must treat the conditional failure as "deleted". A message saved into a deleted conversation is removed again by `ConversationService.addMessageInConversation`.
+- **A write must never bring a deleted row back.** An `UpdateItem` on a missing key creates the item. So a write to a row that might have been deleted (anything after the request that created it, such as a title, a pending-run cleanup, a learned-facts marker, or an encoding-pipeline "synced" flag) needs `attribute_exists(<key>)` in its condition, and must treat the conditional failure as "deleted".
+- **A deleted conversation stores nothing.** Its row stays as a tombstone: `archivedAt` is set, and only a deletion sets it. So "the row exists" isn't enough. Every write of a message, a run, a title or a coding record checks in the same transaction or condition that the row is live (`LIVE_ROW` in `ConversationRepository`, `_LIVE_ROW` in the engine's `turn_store.py`), since the deletion can come between a turn's start and its reply. A turn is refused with 403 `CONVERSATION_DELETED` before a model is called; a reply that ends later is dropped with the files it made, and only its cost is counted. Reads treat the row as no conversation (403).
 - **A search must check each hit against its source row.** Vectors can outlive their source until a delete reaches the customer's vector DB:
   - The search screen checks rows in `UnifiedSearchService`.
   - Agent knowledge search checks them in `genai-engine/graph/visibility.py`.

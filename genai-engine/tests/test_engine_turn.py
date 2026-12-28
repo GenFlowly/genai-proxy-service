@@ -12,6 +12,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from items import conversations
 from turn_semantics import ids
 from turn_semantics import turn as turns
 
@@ -37,6 +38,9 @@ class MemoryStorage:
         if row is not None:
             row.update(changes)
         return row
+
+    def delete_item(self, account_id, table, key):
+        self.rows.pop((account_id, table, self._pk(table, key)), None)
 
     def conversation_messages(self, account_id, conversation_id):
         return [r for (a, t, _), r in self.rows.items() if a == account_id and t == "Message"
@@ -190,6 +194,47 @@ class EngineTurnTest(EngineTurnCase):
             await turns.start(self.store, turns.Identity("cust-1"), body("hi", "nope"), body("hi")["aiConfig"])
         self.assertEqual((refused.exception.status, refused.exception.code), (403, "CONVERSATION_WRITE_FORBIDDEN"))
         self.assertEqual(self.started, [])
+
+    async def test_a_turn_in_a_deleted_conversation_is_refused_before_anything_is_stored_or_run(self):
+        first = await self._turn(body("hi"), [{"content": "Hi"}, {"status": "completed", "run_id": "r1"}], "r1")
+        self._conversation(first.conversation_id)["archivedAt"] = "2026-12-28T00:00:00Z"
+        before = dict(self.storage.rows)
+        for request in (body("and now?", first.conversation_id),
+                        body("hi", first.conversation_id, regenerateMessageId=first.message_id)):
+            with self.assertRaises(turns.TurnRefused) as refused:
+                await turns.start(self.store, turns.Identity("cust-1"), request, request["aiConfig"])
+            self.assertEqual((refused.exception.status, refused.exception.code), (403, "CONVERSATION_DELETED"))
+        self.assertEqual(self.storage.rows, before)
+        self.assertEqual(len(self.started), 1)
+
+    async def test_a_conversation_deleted_as_its_turn_starts_starts_no_run(self):
+        first = await self._turn(body("hi"), [{"content": "Hi"}, {"status": "completed", "run_id": "r1"}], "r1")
+        read = self.store.conversation_messages
+
+        def deleted_meanwhile(account, conversation_id):
+            messages = read(account, conversation_id)
+            conversations.delete(self.storage, account, conversation_id)
+            return messages
+
+        with patch.object(self.store, "conversation_messages", deleted_meanwhile), self.assertRaises(turns.TurnRefused) as refused:
+            await turns.start(self.store, turns.Identity("cust-1"), body("and now?", first.conversation_id), body("hi")["aiConfig"])
+        self.assertEqual(refused.exception.code, "CONVERSATION_DELETED")
+        self.assertEqual(self.storage.conversation_messages("cust-1", first.conversation_id), [])
+        self.assertEqual(len(self.started), 1)
+
+    async def test_a_reply_that_ends_after_the_deletion_leaves_only_its_cost(self):
+        heard = []
+        started = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id="r1", rates=rates)
+        conversations.delete(self.storage, "cust-1", started.conversation_id)
+        self.run.add("r1", [{"content": "Hi"}, {"usage": {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}},
+                            {"status": "completed", "run_id": "r1"}])
+        with patch.object(turns, "turn_finished", [lambda turn, outcome: heard.append(turn)]):
+            await turns.finalized(self.store, started)
+        self.assertEqual(self.storage.conversation_messages("cust-1", started.conversation_id), [])
+        self.assertIsNone(self._conversation(started.conversation_id))
+        self.assertEqual(heard, [])
+        usage = [r for (_, table, _), r in self.storage.rows.items() if table == "CustomerAIUsage"]
+        self.assertEqual([(r["requestCount"], r["costUsd"]) for r in usage], [(1, 1.0)])
 
     async def test_the_request_checks(self):
         cases = [({**body("hi"), "aiConfig": {"model": "m"}}, "GENERATION_NO_AI_VENDOR"),

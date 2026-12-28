@@ -136,7 +136,7 @@ class RequestBodyRefusedException private constructor(
 
 /**
  * A conversation too large to read or to add to, too much of one copied, or no room to read one now
- * ([com.genflowly.config.ConversationLimits]).
+ * ([com.genflowly.config.ConversationLimits]); or one that was deleted, which takes nothing more.
  */
 class ConversationRefusedException private constructor(
     status: HttpStatusCode,
@@ -144,9 +144,14 @@ class ConversationRefusedException private constructor(
     params: Map<String, String> = emptyMap(),
     retryAfterSeconds: Long? = null,
 ) : RefusedException(status, serverMessage, params, retryAfterSeconds) {
+    /** Whether the conversation was deleted ([deleted]). */
+    val isDeleted: Boolean get() = serverMessage == ConversationMessage.CONVERSATION_DELETED
+
     companion object {
         fun tooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TOO_LARGE)
         fun full() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FULL)
+        /** 403, the status whose text every app shows on the turn it refuses. */
+        fun deleted() = ConversationRefusedException(HttpStatusCode.Forbidden, ConversationMessage.CONVERSATION_DELETED)
         fun busy(retryAfterSeconds: Long) =
             ConversationRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = retryAfterSeconds)
         fun forkLimit(retryAfterSeconds: Long) = ConversationRefusedException(

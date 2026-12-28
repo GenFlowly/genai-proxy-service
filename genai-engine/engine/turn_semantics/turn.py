@@ -71,6 +71,11 @@ class TurnRefused(Exception):
         return {"code": self.code, **({"params": self.params} if self.params else {})}
 
 
+def conversation_deleted() -> TurnRefused:
+    """The proxy's refusal (ConversationRefusedException.deleted) of a conversation that takes nothing more."""
+    return TurnRefused(403, "CONVERSATION_DELETED")
+
+
 class TurnStore(Protocol):
     """The rows a turn reads and writes, in the proxy's shapes."""
 
@@ -80,7 +85,8 @@ class TurnStore(Protocol):
 
     def conversation_messages(self, account_id: str, conversation_id: str) -> list[dict]: ...
 
-    def put_message(self, account_id: str, item: dict) -> None: ...
+    def put_message(self, account_id: str, item: dict) -> None:
+        """Stores a message; raises conversation_deleted(), with nothing stored, once its conversation was deleted."""
 
     def touch_conversation(self, account_id: str, conversation_id: str, vendors: set[str], replied: bool) -> None: ...
 
@@ -121,6 +127,10 @@ class PortTurnStore:
     def put_message(self, account_id, item):
         stamp = now_iso()
         self.storage.put_item(account_id, "Message", {**item, "createdAt": stamp, "updatedAt": stamp})
+        # Looked at after the write: a deletion takes the row, then the messages written before that.
+        if self.conversation(account_id, item["conversationId"]) is None:
+            self.storage.delete_item(account_id, "Message", {"messageId": item["messageId"]})
+            raise conversation_deleted()
 
     def _edit(self, account_id, conversation_id, edit: Callable[[dict], dict]):
         row = self.conversation(account_id, conversation_id)
@@ -353,6 +363,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         row = await asyncio.to_thread(store.conversation, account, conversation_id)
         if row is None:
             raise TurnRefused(403, "CONVERSATION_WRITE_FORBIDDEN")
+        if row.get("archivedAt"):
+            raise conversation_deleted()
         project_id = row.get("projectId") or None
     else:
         conversation_id = str(uuid.uuid4())
@@ -726,13 +738,19 @@ def finalize_in_background(store: TurnStore, turn: Turn, rates: Optional[cost.Ra
 async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None,
                    ended: Optional[asyncio.Event] = None) -> dict:
     """Writes the reply once the run ends, and the conversation's bookkeeping. `ended` makes it
-    look at once instead of at its next turn."""
+    look at once instead of at its next turn. In a conversation deleted meanwhile only the usage
+    is recorded: the model was paid."""
     collected, status = await follow(turn.run_id, ended)
+    deleted = False
     answered = bool(collected.text or collected.tool_calls or status == "interrupted")
     try:
         if status == "cancelled" or answered or collected.error is not None:
             item = reply_item(turn, collected, status, rates or cost.bundled_rates)
-            await asyncio.to_thread(store.put_message, turn.account_id, item)
+            try:
+                await asyncio.to_thread(store.put_message, turn.account_id, item)
+            except TurnRefused:
+                deleted = True
+                logger.info("Reply %s is not kept: its conversation was deleted", turn.response_message_id)
             try:
                 from turn_semantics.usage import llm_rollup
 
@@ -740,13 +758,14 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
                 await asyncio.to_thread(store.add_usage, turn.account_id, llm_rollup(item, shares, now_iso()[:10]))
             except Exception:
                 logger.warning("Usage of reply %s not recorded", turn.response_message_id, exc_info=True)
-            await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
-                                    {turn.ai_vendor}, status != "cancelled")
+            if not deleted:
+                await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
+                                        {turn.ai_vendor}, status != "cancelled")
     finally:
         if turn.pending_entry:
             await asyncio.to_thread(store.remove_pending_run, turn.account_id, turn.conversation_id, turn.pending_entry)
     outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
-    if not turn.test_run and collected.text and collected.error is None and status not in ("cancelled", "error"):
+    if not turn.test_run and not deleted and collected.text and collected.error is None and status not in ("cancelled", "error"):
         for listener in list(turn_finished):
             try:
                 listener(turn, outcome)
