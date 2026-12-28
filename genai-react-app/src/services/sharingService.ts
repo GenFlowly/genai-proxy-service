@@ -25,6 +25,7 @@ export class SharingError extends Error {
     }
 }
 
+const EVERYONE: SearchUserResponse = { customerId: PUBLIC, username: 'Public' }
 const isEveryone = ({ customerId }: SearchUserResponse) => customerId === PUBLIC
 
 /** Whether the server refused a change and says why: nothing was done of it. */
@@ -47,6 +48,10 @@ function mayBeMade(error: unknown, removes: boolean): boolean {
  * nobody keeps access because somebody else's couldn't be changed. Only access for everyone comes before that, and when
  * it isn't given, nobody loses theirs: it is what replaces it. A person whose access is changed again while this is
  * going on is left to that newer change: a grant that waits must not bring back access taken away since.
+ *
+ * The owner's save that isn't for everyone takes everyone's access away, also when [removed] doesn't name it: a grant on
+ * its way isn't in the list that [removed] comes from. The server lets nobody else change that access.
+ *
  * Rejects with a [SharingError] that names everybody whose access didn't change.
  */
 export async function saveSharing(
@@ -54,7 +59,8 @@ export async function saveSharing(
     kind: 'conversation' | 'instruction' | 'part',
     itemId: string,
     users: SearchUserResponse[],
-    removed: SearchUserResponse[]
+    removed: SearchUserResponse[],
+    isOwner: boolean
 ): Promise<void> {
     const [share, unshare] = {
         conversation: [shareConversation, unshareConversation] as const,
@@ -73,10 +79,13 @@ export async function saveSharing(
         },
     })
     const failures: SharingFailure[] = []
+    const unlisted = isOwner && ![...users, ...removed].some(isEveryone) ? [EVERYONE] : []
     await changeEach([
         ...users.filter(isEveryone).map(user => stepFor(user, false)),
-        ...removed.map(user => stepFor(user, true)),
+        ...[...unlisted, ...removed].map(user => stepFor(user, true)),
         ...users.filter(user => !isEveryone(user)).map(user => stepFor(user, false)),
-    ], (error, { user, removes }) => { failures.push({ user, removed: removes, unsure: mayBeMade(error, removes), error }) })
+    ], (error, { user, removes }) => {
+        failures.push({ user, removed: removes, unsure: unlisted.includes(user) || mayBeMade(error, removes), error })
+    })
     if (failures.length > 0) throw new SharingError(failures)
 }

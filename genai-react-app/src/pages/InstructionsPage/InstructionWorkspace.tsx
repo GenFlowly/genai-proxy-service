@@ -243,7 +243,7 @@ export default function InstructionWorkspace({
         if (!instructionId) return
         try {
             const token = await getAccessTokenSilently()
-            await saveSharing(token, 'instruction', instructionId, users, removed)
+            await saveSharing(token, 'instruction', instructionId, users, removed, role === 'OWNER')
             showToast(t('instructionsPage.sharing.updated'))
         } catch (error) {
             console.error('Failed to share instruction', error)

@@ -339,7 +339,7 @@ describe('the dock', () => {
 
     test('someone who could not be removed: it says who can still use it, saves the rest, and reads the list again', async () => {
         jest.spyOn(console, 'error').mockImplementation(() => { })
-        ;(instructionService.unshareInstruction as jest.Mock).mockRejectedValueOnce(new Error('network'))
+        ;(instructionService.unshareInstruction as jest.Mock).mockImplementation(async (_t, _id, customerId) => { if (customerId === 'c2') throw new Error('network') })
         renderAt('/instructions/INS-VC')
         await userEvent.click(await screen.findByTestId('instruction-manage-sharing'))
         const read = (instructionService.getInstructionSharedUsers as jest.Mock).mock.calls.length

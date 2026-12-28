@@ -45,9 +45,9 @@ describe('what a save of sharing did, and what it says', () => {
         }) as unknown as typeof fetch
         return has
     }
-    const save = async (kind: 'conversation' | 'instruction' | 'part', users: string[], removed: string[]) => {
+    const save = async (kind: 'conversation' | 'instruction' | 'part', users: string[], removed: string[], isOwner = false) => {
         let text: string | null = null
-        void saveSharing('tok', kind, 'I1', users.map(person), removed.map(person)).catch(error => { text = sharingFailureText(i18n.t, error) })
+        void saveSharing('tok', kind, 'I1', users.map(person), removed.map(person), isOwner).catch(error => { text = sharingFailureText(i18n.t, error) })
         for (let i = 0; i < 12; i++) {
             for (let j = 0; j < 30; j++) await Promise.resolve()
             jest.advanceTimersByTime(4000)
@@ -77,6 +77,13 @@ describe('what a save of sharing did, and what it says', () => {
         const has = serve([], () => answer)
         expect(await save('conversation', ['ann'], [])).toBe(text)
         expect(has).not.toContain('CU-ann')
+    })
+
+    const LIMITED = { status: 429, code: 'RATE_LIMITED' }
+    test("everyone's access that the list didn't show and that can't be taken away: they may have it", async () => {
+        const has = serve(['CU-ann'], (_method, customerId) => customerId === 'PUBLIC' ? LIMITED : 200)
+        expect(await save('part', [], ['ann'], true)).toBe('May still be able to open it: everyone. Too many requests. Try again shortly.')
+        expect(Array.from(has)).toEqual([])
     })
 
     test('from some people to everyone, and everyone is refused: they keep their access, and it says so', async () => {

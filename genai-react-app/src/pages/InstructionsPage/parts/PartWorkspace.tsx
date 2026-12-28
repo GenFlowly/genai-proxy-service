@@ -299,7 +299,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         if (!partId) return
         try {
             const token = await getAccessTokenSilently()
-            await saveSharing(token, 'part', partId, users, removed)
+            await saveSharing(token, 'part', partId, users, removed, role === 'OWNER')
             showToast(t('instructionsPage.sharing.updated'))
             if (part && part.visibility !== 'public') showPartInLists(queryClient, { ...part, visibility: users.length > 0 ? 'shared' : 'private' })
         } catch (error) {

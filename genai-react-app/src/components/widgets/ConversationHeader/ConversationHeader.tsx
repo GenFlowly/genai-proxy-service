@@ -63,7 +63,7 @@ export default function ConversationHeader(): React.ReactElement | null {
         if (isNewChat) return
         try {
             const token = await getAccessTokenSilently()
-            await saveSharing(token, 'conversation', conversationId, users, removedUsers)
+            await saveSharing(token, 'conversation', conversationId, users, removedUsers, conversationRole === 'OWNER')
             showToast(t('conversation.conversationHeader.shareSettingsUpdated'))
             if (mode !== 'PRIVATE') {
                 // The link is what the user shares next — put it on the
