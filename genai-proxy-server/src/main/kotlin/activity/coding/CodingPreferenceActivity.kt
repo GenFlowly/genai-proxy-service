@@ -3,8 +3,10 @@ package com.genflowly.activity.coding
 import com.genflowly.Routes
 import com.genflowly.messages.CodingMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.CodingPreference
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetCodingPreferencesResponse
@@ -119,6 +121,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, CodingMessage.CODING_PREFERENCE_NOT_FOUND, "scope" to call.parameters["scope"])
     } catch (e: Exception) {
+        e.refusal()?.let { return call.respondRefusal(it) }
         logger.error("Coding preference request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }

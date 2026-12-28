@@ -2,6 +2,7 @@ package com.genflowly.di
 
 import com.genflowly.config.AppConfig
 import com.genflowly.config.ConversationReads
+import com.genflowly.config.timeLimited
 import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerCredentialsRepository
@@ -139,6 +140,7 @@ fun appModule(): Module = module {
     single {
         DynamoDbClient.builder()
             .region(Region.of(get<AppConfig>().awsRegion))
+            .timeLimited(get<AppConfig>().database)
             .build()
     }
 

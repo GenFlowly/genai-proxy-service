@@ -27,6 +27,7 @@ import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.VENDORS_KEY
+import com.genflowly.messages.refusal
 import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
@@ -626,6 +627,7 @@ class ConversationRepository(
             val response = dynamoDbClient.getItem(getReq)
             response.item()?.containsKey(ARCHIVED_AT_KEY) == true
         } catch (e: Exception) {
+            e.refusal()?.let { throw it }
             logger.error("Failed to check archive status for conversation $conversationId", e)
             false
         }
@@ -646,6 +648,7 @@ class ConversationRepository(
             val response = dynamoDbClient.getItem(getReq)
             response.item()?.get("title")?.s()
         } catch (e: Exception) {
+            e.refusal()?.let { throw it }
             logger.error("Failed to get conversation title from DynamoDB", e)
             null
         }

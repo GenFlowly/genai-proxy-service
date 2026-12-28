@@ -1,0 +1,393 @@
+package com.genflowly.config
+
+import com.genflowly.messages.DatabaseBusyException
+import com.genflowly.messages.refusal
+import com.genflowly.observability.Metrics
+import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.DeveloperApiKeyRepository
+import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.NotesRepository
+import com.genflowly.service.DeveloperApiKeyCheck
+import com.genflowly.service.DeveloperApiKeyService
+import com.sun.net.httpserver.HttpServer
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.bearer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValue
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.URI
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * A database that takes a call and doesn't answer: the caller is told to try again, nothing is
+ * stored twice, and a request that stored something isn't refused for time.
+ */
+class DatabaseTimeLimitsTest {
+
+    private val limits = DatabaseTimeLimits(tryLimit = 500.milliseconds, readLimit = 1.seconds)
+    private val database = SilentDatabase()
+    private val dynamo: DynamoDbClient = DynamoDbClient.builder()
+        .region(Region.US_EAST_1)
+        .endpointOverride(database.address)
+        .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+        .timeLimited(limits)
+        .build()
+    private val registry = SimpleMeterRegistry().also { Metrics.init(it, service = "test") }
+
+    @AfterTest
+    fun close() {
+        dynamo.close()
+        database.close()
+    }
+
+    /** DynamoDB's wire on this machine. [answers] decides about each call: a status and a body, or null for silence. */
+    private class SilentDatabase : AutoCloseable {
+        class Sent(val operation: String, val body: JsonObject)
+
+        val sent = CopyOnWriteArrayList<Sent>()
+
+        @Volatile
+        var answers: (Sent) -> Pair<Int, String>? = { 200 to "{}" }
+
+        /** Half of this answer is sent, and then nothing. */
+        val half = 200 to """{"Item":{"text":{"S":"${"x".repeat(2_000)}"}}}"""
+
+        private val closing = CountDownLatch(1)
+        private val threads = Executors.newCachedThreadPool()
+        private val http = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+            executor = threads
+            createContext("/") { exchange ->
+                val call = Sent(
+                    exchange.requestHeaders.getFirst("X-Amz-Target").substringAfter('.'),
+                    Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject,
+                )
+                sent += call
+                val answer = answers(call)
+                if (answer == null) closing.await() else runCatching {
+                    exchange.responseHeaders.add("Content-Type", "application/x-amz-json-1.0")
+                    exchange.sendResponseHeaders(answer.first, answer.second.length.toLong())
+                    if (answer == half) {
+                        exchange.responseBody.write(answer.second.toByteArray().copyOf(answer.second.length / 2))
+                        exchange.responseBody.flush()
+                        closing.await()
+                    }
+                    exchange.responseBody.write(answer.second.toByteArray())
+                }
+                exchange.close()
+            }
+            start()
+        }
+        val address: URI = URI("http://127.0.0.1:${http.address.port}")
+
+        fun sent(operation: String) = sent.filter { it.operation == operation }
+
+        /** Silence for the first [times] calls of [operation], then [then]; every other call is answered. */
+        fun silentFor(times: Int, operation: String, then: Pair<Int, String> = 200 to "{}") {
+            answers = { call -> if (call.operation != operation) 200 to "{}" else if (sent(operation).size <= times) null else then }
+        }
+
+        override fun close() {
+            closing.countDown()
+            http.stop(0)
+            threads.shutdownNow()
+        }
+    }
+
+    private fun s(value: String) = AttributeValue.builder().s(value).build()
+    private fun n(value: String) = AttributeValue.builder().n(value).build()
+    private val key = mapOf("id" to s("row-1"))
+    private val read = GetItemRequest.builder().tableName("Rows").key(key).build()
+    private val put = PutItemRequest.builder().tableName("Rows").item(key + ("text" to s("hello"))).build()
+
+    private fun update(expression: String, condition: String? = null, values: Map<String, AttributeValue> = mapOf(":v" to s("x"))) =
+        UpdateItemRequest.builder().tableName("Rows").key(key).updateExpression(expression).conditionExpression(condition)
+            .expressionAttributeNames(mapOf("#id" to "id", "#a" to "a")).expressionAttributeValues(values).build()
+
+    /** The server's own order: the limits, then a route that reads, and one that stores something first. */
+    private fun ApplicationTestBuilder.setUp() {
+        install(ContentNegotiation) { json() }
+        application {
+            configureRequestErrors()
+            configureDatabaseTimeLimits()
+        }
+        routing {
+            get("/read") {
+                withContext(Dispatchers.IO) { dynamo.getItem(read) }
+                call.respondText("read")
+            }
+            get("/store-then-read") {
+                withContext(Dispatchers.IO) { dynamo.putItem(put) }
+                withContext(Dispatchers.IO) { dynamo.getItem(read) }
+                call.respondText("read")
+            }
+        }
+    }
+
+    @Test
+    fun `a request whose read gets no answer is told to try again, and the row isn't named`() = testApplication {
+        setUp()
+        database.answers = { null }
+
+        val answer = client.get("/read")
+
+        val body = Json.parseToJsonElement(answer.bodyAsText()).jsonObject
+        assertEquals(HttpStatusCode.ServiceUnavailable, answer.status, "$body")
+        assertEquals("SERVER_BUSY", body["code"]?.jsonPrimitive?.content)
+        assertEquals("5", answer.headers[HttpHeaders.RetryAfter])
+        assertFalse("row-1" in "$body" || "Rows" in "$body", "$body")
+        assertTrue(database.sent("GetItem").size > 1, "sent ${database.sent.size} times")
+        val counted = registry.find("database_read_timeout_total").counters().single()
+        assertEquals(1.0, counted.count())
+        assertEquals("GetItem", counted.id.getTag("operation"))
+    }
+
+    @Test
+    fun `a request that stored something waits for its read, so nobody sends it again`() = testApplication {
+        setUp()
+        database.silentFor(3, "GetItem")
+
+        val answer = client.get("/store-then-read")
+
+        assertEquals(HttpStatusCode.OK, answer.status, answer.bodyAsText())
+        assertTrue(database.sent("GetItem").size > 3)
+        // The next request starts anew.
+        database.answers = { null }
+        assertEquals(HttpStatusCode.ServiceUnavailable, client.get("/read").status)
+    }
+
+    @Test
+    fun `work outside a request waits for its read as well`() {
+        database.silentFor(3, "GetItem")
+        dynamo.getItem(read)
+        assertTrue(database.sent.size > 3)
+    }
+
+    @Test
+    fun `a write that ends the same is sent again after a try's limit`() {
+        database.silentFor(1, "PutItem")
+        dynamo.putItem(put)
+        assertTrue(database.sent.size > 1)
+        assertEquals(1, database.sent.map { it.body }.toSet().size)
+    }
+
+    @Test
+    fun `a call that stops in the middle of its answer is sent again`() {
+        database.answers = { if (database.sent.size == 1) database.half else 200 to """{"Item":{"text":{"S":"whole"}}}""" }
+        assertEquals("whole", dynamo.getItem(read).item().getValue("text").s())
+        assertTrue(database.sent.size > 1)
+    }
+
+    @Test
+    fun `a transaction is sent again under the token of its first try, also while that one is being done`() {
+        val writes = TransactWriteItemsRequest.builder()
+            .transactItems({ it.put { row -> row.tableName("Rows").item(key).conditionExpression("attribute_not_exists(id)") } }).build()
+        database.answers = {
+            when (database.sent.size) {
+                1 -> null
+                2 -> 400 to """{"__type":"com.amazonaws.dynamodb.v20120810#TransactionInProgressException","Message":"in progress"}"""
+                else -> 200 to "{}"
+            }
+        }
+
+        dynamo.transactWriteItems(writes)
+
+        val tokens = database.sent.map { it.body["ClientRequestToken"]?.jsonPrimitive?.content }
+        assertTrue(tokens.size > 2)
+        assertNotNull(tokens.first())
+        assertEquals(1, tokens.toSet().size, "$tokens")
+    }
+
+    @Test
+    fun `a write that would count twice waits for its answer and is sent once`() {
+        database.answers = { Thread.sleep(2 * limits.tryLimit.inWholeMilliseconds); 200 to "{}" }
+        dynamo.updateItem(update("ADD hits :v", values = mapOf(":v" to n("1"))))
+        dynamo.putItem(put.toBuilder().conditionExpression("attribute_not_exists(id)").build())
+        dynamo.deleteItem { it.tableName("Rows").key(key).returnValues(ReturnValue.ALL_OLD) }
+        assertEquals(listOf("UpdateItem", "PutItem", "DeleteItem"), database.sent.map { it.operation })
+    }
+
+    @Test
+    fun `only a write that leaves the same rows is sent again early`() {
+        val one = mapOf(":v" to n("1"))
+        listOf(
+            put,
+            put.toBuilder().returnValues(ReturnValue.NONE).build(),
+            DeleteItemRequest.builder().tableName("Rows").key(key).build(),
+            BatchWriteItemRequest.builder().build(),
+            TransactWriteItemsRequest.builder().build(),
+            update("SET #a = :v"),
+            update("SET #a = :v, b = if_not_exists(b, :v), c.d = :v\n REMOVE e, #a.f"),
+            update("REMOVE a", values = emptyMap()),
+            update("ADD tags :v DELETE others :v", values = mapOf(":v" to AttributeValue.builder().ss("x").build())),
+            update("SET a = :v", condition = "attribute_exists(id)"),
+            update("set a = :v", condition = "attribute_exists(#id) and attribute_exists(id)"),
+            update("SET a = :v").toBuilder().returnValues(ReturnValue.ALL_NEW).build(),
+        ).forEach { assertTrue(it.endsTheSameTwice(), "$it") }
+
+        listOf(
+            put.toBuilder().conditionExpression("attribute_exists(id)").build(),
+            put.toBuilder().returnValues(ReturnValue.ALL_OLD).build(),
+            DeleteItemRequest.builder().tableName("Rows").key(key).conditionExpression("attribute_exists(id)").build(),
+            DeleteItemRequest.builder().tableName("Rows").key(key).returnValues(ReturnValue.ALL_OLD).build(),
+            update("ADD hits :v", values = one),
+            update("SET a = :v ADD hits :n", values = mapOf(":v" to s("x"), ":n" to n("1"))),
+            update("SET hits = hits + :v", values = one),
+            update("SET hits = if_not_exists(hits, :v) + :v", values = one),
+            update("SET items = list_append(items, :v)"),
+            update("SET before = #a, #a = :v"),
+            update("SET #a = if_not_exists(b, :v)"),
+            update("REMOVE items[0]"),
+            update("SET a = :v", condition = "attribute_exists(b)"),
+            update("SET a = :v", condition = "attribute_not_exists(id)"),
+            update("SET a = :v", condition = "attribute_exists(id) AND version = :v"),
+            update("SET a = :v", condition = "attribute_exists(id) OR attribute_exists(b)"),
+            update("SET a = :v").toBuilder().returnValues(ReturnValue.UPDATED_OLD).build(),
+            UpdateItemRequest.builder().tableName("Rows").key(key).build(),
+            QueryRequest.builder().build(),
+        ).forEach { assertFalse(it.endsTheSameTwice(), "$it") }
+    }
+
+    @Test
+    fun `a call keeps the limits it set itself`() {
+        database.answers = { null }
+        val own = read.toBuilder().overrideConfiguration { it.apiCallAttemptTimeout(Duration.ofSeconds(20)).apiCallTimeout(Duration.ofMillis(1500)) }.build()
+        assertFailsWith<ApiCallTimeoutException> { dynamo.getItem(own) }
+        assertEquals(1, database.sent.size)
+    }
+
+    @Test
+    fun `the limits come from the environment`() {
+        fun limits(vararg vars: Pair<String, String>) = DatabaseTimeLimits.fromEnv { vars.toMap()[it] }
+        assertEquals(DatabaseTimeLimits(5.seconds, 15.seconds), limits())
+        assertEquals(DatabaseTimeLimits(3.seconds, 10.seconds), limits("DATABASE_TRY_TIMEOUT_SECONDS" to " 3 ", "DATABASE_READ_TIMEOUT_SECONDS" to "10"))
+        assertEquals(DatabaseTimeLimits(), limits("DATABASE_TRY_TIMEOUT_SECONDS" to "0", "DATABASE_READ_TIMEOUT_SECONDS" to "soon"))
+    }
+
+    @Test
+    fun `the server's client and every request are held to them`() {
+        assertTrue(".timeLimited(get<AppConfig>().database)" in File("src/main/kotlin/di/Modules.kt").readText())
+        assertTrue(Regex("""\n {4}configureDatabaseTimeLimits\(\)\n""").containsMatchIn(File("src/main/kotlin/Application.kt").readText()))
+        val clients = File("src/main/kotlin").walk().filter { it.extension == "kt" }.sumOf { Regex("""DynamoDbClient\s*\.builder\(""").findAll(it.readText()).count() }
+        assertEquals(1, clients)
+    }
+
+    /** A read that got no answer must not read as "there is none": an agent would be made again, a title written over. */
+    @Test
+    fun `a read without an answer is never taken for a missing row`() = runBlocking {
+        val db = mockk<DynamoDbClient>()
+        val graphs = GraphRepository(db, mockk(relaxed = true))
+        val notes = NotesRepository(db, mockk(relaxed = true))
+        val chats = ConversationRepository(db, mockk(relaxed = true), mockk(relaxed = true))
+        val reads: Map<String, suspend () -> Any?> = mapOf(
+            "agent" to { graphs.getCustomerGraph("GRP-1") },
+            "step" to { graphs.getCustomerGraphNode("NOD-1") },
+            "default agent" to { graphs.getDefaultCustomerGraph("CU-1") },
+            "note" to { notes.getNote("CU-1", "note-1") },
+            "title" to { chats.getConversationTitle("C-1", "CU-1") },
+            "archived" to { chats.isConversationArchived("C-1", "CU-1") },
+        )
+        val late = ApiCallTimeoutException.create(700)
+        every { db.getItem(any<GetItemRequest>()) } throws late
+        every { db.query(any<QueryRequest>()) } throws late
+        reads.forEach { (what, read) -> assertFailsWith<DatabaseBusyException>(what) { read() } }
+
+        val failed = DynamoDbException.builder().message("no").build()
+        every { db.getItem(any<GetItemRequest>()) } throws failed
+        every { db.query(any<QueryRequest>()) } throws failed
+        reads.forEach { (what, read) -> assertTrue(read().let { it == null || it == false }, what) }
+    }
+
+    @Test
+    fun `a developer key whose lookup got no answer isn't called a wrong key, and opens nothing`() = testApplication {
+        val keys = mockk<DeveloperApiKeyRepository>()
+        val service = DeveloperApiKeyService(keys, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+        install(ContentNegotiation) { json() }
+        install(Authentication) {
+            bearer("apiKey") { authenticate { (service.check(it.token) as? DeveloperApiKeyCheck.Accepted)?.principal } }
+        }
+        application { configureRequestErrors() }
+        routing { authenticate("apiKey") { get("/mine") { call.respondText("mine") } } }
+
+        coEvery { keys.getDeveloperApiKeyByHash(any()) } throws ApiCallTimeoutException.create(700)
+        val busy = client.get("/mine") { bearerAuth("gfy_unknown") }
+        assertEquals(HttpStatusCode.ServiceUnavailable, busy.status)
+        assertTrue("SERVER_BUSY" in busy.bodyAsText(), busy.bodyAsText())
+
+        coEvery { keys.getDeveloperApiKeyByHash(any()) } throws IllegalStateException("no")
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/mine") { bearerAuth("gfy_unknown") }.status)
+    }
+
+    @Test
+    fun `only a call past its whole limit is a refusal`() {
+        assertEquals("SERVER_BUSY", RuntimeException(ApiCallTimeoutException.create(700)).refusal()?.serverMessage?.name)
+        assertNull(DynamoDbException.builder().message("no").build().refusal())
+    }
+
+    /** Every route that words its own 500 answers a refusal first, and none answers a 500 without a code. */
+    @Test
+    fun `no route hides a refusal behind its own 500`() {
+        val routes = File("src/main/kotlin/activity").walk().filter { it.extension == "kt" }.toList()
+        val bare = routes.filter { "respond(HttpStatusCode.InternalServerError)" in it.readText() }
+        assertEquals(emptyList(), bare.map { it.name })
+        val hiding = routes.flatMap { file ->
+            val text = file.readText()
+            Regex("""respondMessage\(HttpStatusCode\.InternalServerError""").findAll(text)
+                .filter { "refusal()" !in text.substring(text.lastIndexOf("catch (", it.range.first), it.range.first) }
+                .map { "${file.name}: ${text.substring(it.range.first).lineSequence().first()}" }
+        }
+        assertEquals(emptyList(), hiding)
+    }
+}

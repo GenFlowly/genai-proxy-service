@@ -49,6 +49,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ListRefusedException
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.notFound
+import com.genflowly.messages.refusal
 import com.genflowly.messages.requireInput
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.GraphRepository
@@ -478,6 +479,7 @@ class GraphService(
         val graphs = counted(graphRepository.graphPages(customerId))
         graphs to counted(graphRepository.nodePages(customerId)).associateBy { it[NODE_ID_KEY]?.s() ?: "" }
     } catch (e: SdkException) {
+        e.refusal()?.let { throw it }
         logger.error(e) { "Could not read the agents of customer $customerId; listing without them" }
         emptyList<Map<String, AttributeValue>>() to emptyMap()
     }

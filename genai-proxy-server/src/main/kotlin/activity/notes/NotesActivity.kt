@@ -3,8 +3,10 @@ package com.genflowly.activity.notes
 import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.NoteMessage
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.DeleteNoteResponse
 import com.genflowly.models.api.GetNotesResponse
@@ -59,6 +61,7 @@ fun Route.registerNotesRoutes(
                 val response = notesService.getNotes(customerId)
                 call.respond(HttpStatusCode.OK, response)
             } catch (e: Exception) {
+                e.refusal()?.let { return@get call.respondRefusal(it) }
                 logger.error("Error fetching notes", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_FETCH_FAILED)
             }
@@ -103,6 +106,7 @@ fun Route.registerNotesRoutes(
             } catch (e: SerializationException) {
                 call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.INVALID_REQUEST_FORMAT)
             } catch (e: Exception) {
+                e.refusal()?.let { return@post call.respondRefusal(it) }
                 logger.error("Error saving note", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_SAVE_FAILED)
             }
@@ -151,6 +155,7 @@ fun Route.registerNotesRoutes(
             } catch (e: NoteNotFoundException) {
                 call.respondError(HttpStatusCode.NotFound, e, NoteMessage.NOTE_NOT_FOUND)
             } catch (e: Exception) {
+                e.refusal()?.let { return@delete call.respondRefusal(it) }
                 logger.error("Error deleting note", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, NoteMessage.NOTE_DELETE_FAILED)
             }

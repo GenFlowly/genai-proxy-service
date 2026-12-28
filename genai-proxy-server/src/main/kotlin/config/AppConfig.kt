@@ -110,6 +110,8 @@ data class AppConfig(
 
     /** How the API answers browsers and callers (ServingConfig.fromEnv). */
     val serving: ServingConfig = ServingConfig(),
+    /** How long a database call may wait for an answer; each field names its variable. */
+    val database: DatabaseTimeLimits = DatabaseTimeLimits(),
 ) {
     val isProduction: Boolean get() = environment == "production"
 
@@ -188,6 +190,7 @@ data class AppConfig(
             vectorPurgeEscalationDays = positiveInt("VECTOR_PURGE_ESCALATION_DAYS")?.toLong() ?: DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
             serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
+            database = DatabaseTimeLimits.fromEnv(),
         )
 
         private fun positiveInt(name: String): Int? = System.getenv(name)?.trim()?.toIntOrNull()?.takeIf { it > 0 }

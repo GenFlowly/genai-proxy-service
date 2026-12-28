@@ -14,6 +14,7 @@ import io.ktor.server.response.respond
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import org.slf4j.MDC
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
 
 private val internalErrorLogger = LoggerFactory.getLogger("com.genflowly.messages.InternalError")
 private val fallbackLogger = LoggerFactory.getLogger("com.genflowly.messages.ErrorFallback")
@@ -159,9 +160,17 @@ class ConversationRefusedException private constructor(
 /** A list of the customer's own things that is too large to answer at once ([com.genflowly.config.ConversationReads.gather]). */
 class ListRefusedException(message: ServerMessage) : RefusedException(HttpStatusCode.PayloadTooLarge, message)
 
+/**
+ * A read the database didn't answer within the request's limit ([com.genflowly.config.DatabaseTimeLimits]):
+ * the request stored nothing, so it can be sent again.
+ */
+class DatabaseBusyException : RefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = 5)
+
 /** The refusal this failure is, itself or as the cause of a failed read; null for any other failure. */
 fun Throwable.refusal(): RefusedException? =
-    generateSequence(this) { it.cause }.take(8).filterIsInstance<RefusedException>().firstOrNull()
+    generateSequence(this) { it.cause }.take(8).firstNotNullOfOrNull {
+        it as? RefusedException ?: if (it is ApiCallTimeoutException) DatabaseBusyException() else null
+    }
 
 /** Answers [refusal] with its status, its code and, when waiting helps, Retry-After. */
 suspend fun ApplicationCall.respondRefusal(refusal: RefusedException) {
