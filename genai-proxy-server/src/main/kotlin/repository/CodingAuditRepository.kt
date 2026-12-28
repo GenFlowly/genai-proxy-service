@@ -204,11 +204,14 @@ class CodingAuditRepository(
     /**
      * The record of a job that ran on the Mac without the server (source "mac"), as the Mac
      * pushes it: written once under the account, with no claim before it; a jobId already
-     * present changes nothing (false). The record's own fields are kept as they come, apart from
-     * the keys, the source and the event count, which the server owns.
+     * present changes nothing (false). Events and diffs are kept by the jobId alone, so one that
+     * has any while the account has no job by it is another account's, and changes nothing either.
+     * The record's own fields are kept as they come, apart from the keys, the source and the
+     * event count, which the server owns.
      */
     suspend fun putLocalJob(customerId: String, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
         val jobId = record.str("jobId") ?: return@withContext false
+        if (getJob(customerId, jobId) == null && hasItems(jobId)) return@withContext false
         val item = buildMap {
             for ((key, value) in record) {
                 if (key in SERVER_OWNED || value !is JsonPrimitive) {
@@ -412,6 +415,13 @@ class CodingAuditRepository(
         } while (!startKey.isNullOrEmpty() && events.size < limit)
         CodingEventPage(events.map { it.second }, if (events.size >= limit) events.last().first else null)
     }
+
+    /** Whether any event or piece of a diff is stored under [jobId]. */
+    private fun hasItems(jobId: String): Boolean = dynamoDbClient.query(
+        QueryRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
+            .keyConditionExpression("#j = :j").expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
+            .expressionAttributeValues(mapOf(":j" to s(jobId))).projectionExpression("#j").limit(1).consistentRead(true).build()
+    ).items().isNotEmpty()
 
     /** The job's diff, byte for byte as the runner sent it ("" when it sent none). */
     suspend fun diff(jobId: String): String = withContext(Dispatchers.IO) {

@@ -33,7 +33,7 @@ class PurgeRepository(
     private val logger: KLogger
 ) {
 
-    /** Ids of every conversation the customer owns, archived ones included. */
+    /** Ids of every conversation row under the customer's account, archived ones included. */
     suspend fun ownedConversationIds(customerId: String): List<String> =
         values(DynamoDBConstants.CONVERSATION_TABLE, CUSTOMER_ID_KEY, customerId, DynamoDBConstants.CONVERSATION_ID_KEY)
 
@@ -43,10 +43,13 @@ class PurgeRepository(
      */
     suspend fun deleteConversation(customerId: String, conversationId: String): Int =
         deleteConversationShares(conversationId) + deleteMessages(conversationId) +
-            deleteContextSnapshots(conversationId) + deleteKeys(
-                DynamoDBConstants.CONVERSATION_TABLE,
-                listOf(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CONVERSATION_ID_KEY to s(conversationId)))
-            )
+            deleteContextSnapshots(conversationId) + deleteConversationRows(customerId, listOf(conversationId))
+
+    /** Deletes the customer's rows of these conversations and nothing that hangs on their ids. Returns how many. */
+    suspend fun deleteConversationRows(customerId: String, conversationIds: List<String>): Int = deleteKeys(
+        DynamoDBConstants.CONVERSATION_TABLE,
+        conversationIds.map { mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.CONVERSATION_ID_KEY to s(it)) }
+    )
 
     /**
      * Removes the reported text, title and details from every report on
