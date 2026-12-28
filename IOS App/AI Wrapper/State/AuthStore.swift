@@ -49,6 +49,8 @@ final class AuthStore: ObservableObject {
 
     /// Lets the other stores drop what they hold in memory, before the wipe below.
     var onLogout: (() -> Void)?
+    /// Replaced in tests: the device's data is every other test's too.
+    var wipeDevice: () -> Void = { LocalSessionData.wipe() }
 
     /// Strict authentication: Auth0 session AND onboarded customerId.
     var isAuthenticated: Bool { isAuth0Authenticated && customerId != nil }
@@ -136,7 +138,7 @@ final class AuthStore: ObservableObject {
         auth0.clearSession()
         isAuth0Authenticated = false
         ProviderCatalog.shared.reset()
-        LocalSessionData.wipe()
+        wipeDevice()
     }
 
     /// Mirrors getAccessTokenSilently with logout-on-login_required.

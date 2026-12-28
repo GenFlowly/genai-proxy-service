@@ -426,4 +426,45 @@ struct RepeatedChangesTests {
             #expect(chat.store.conversationId == "new")
         }
     }
+
+    // MARK: A reply still being written
+
+    /// Opens a chat whose last reply is still being written; `before` runs once the chat has loaded.
+    private func follow(_ chat: PagedChat, before: @escaping () -> Void = {}) async -> [String] {
+        var tokens: [String] = []
+        chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+            var page = try await server.page(id, cursor, token: token)
+            page.pendingRuns = [PendingRunRef(messageId: "a-r60", runId: "run")]
+            before()
+            return page
+        }
+        chat.store.reattachRun = { token, _, _, _, callbacks in
+            tokens.append(token)
+            callbacks.onDelta("The rest")
+            return true
+        }
+        await onServer({ _ in .status(404) }) {
+            await chat.store.loadConversation("a")
+            await settle { chat.store.streamTasks.isEmpty }
+        }
+        return tokens
+    }
+
+    @Test func aReplyIsFollowedWithATokenOrNotAtAll() async {
+        let (chat, _) = signedIn()
+        let tokens = await follow(chat) { chat.session.failures = [TestSession.offline, APIError(status: 503, message: "busy")] }
+        #expect(tokens == ["token"])
+        #expect(chat.waits == Array(ConversationStore.olderRetryDelays.prefix(2)))
+        #expect(chat.store.blocks.last?.responseMessages.last?.text == "The rest")
+        #expect(chat.store.blocks.last?.responseMessages.last?.error == nil)
+    }
+
+    @Test func aReplyIsNotFollowedOnceTheSessionHasEnded() async {
+        let (chat, _) = signedIn()
+        chat.auth.wipeDevice = {}
+        let tokens = await follow(chat) { chat.session.failures = [APIError(status: 403, message: "revoked")] }
+        #expect(tokens.isEmpty)
+        #expect(!chat.auth.isAuth0Authenticated)
+        #expect(chat.store.conversationId.isEmpty)
+    }
 }

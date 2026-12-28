@@ -89,6 +89,10 @@ final class ConversationStore: ObservableObject {
     var streamTurn: (_ token: String, _ request: GenerateTextStreamRequest, _ onMetadata: @escaping (StreamMetadata) -> Void, _ callbacks: StreamCallbacks) async throws -> Void = { token, request, onMetadata, callbacks in
         try await GenerateTextStreamService.generateTextStream(token: token, request: request, onMetadata: onMetadata, callbacks: callbacks)
     }
+    /// Picks up the stream of a reply still being written. Replaced in tests.
+    var reattachRun: (_ token: String, _ runId: String, _ conversationId: String, _ fromSeq: Int, _ callbacks: StreamCallbacks) async throws -> Bool = { token, runId, id, fromSeq, callbacks in
+        try await StreamRecoveryService.reattachRun(token: token, runId: runId, conversationId: id, fromSeq: fromSeq, callbacks: callbacks)
+    }
     /// Replaced in tests.
     var sendRunAnswer: (_ token: String, _ runId: String, _ conversationId: String, _ answer: [String: String]) async throws -> Bool = { token, runId, id, answer in
         try await StreamRecoveryService.resumeRun(token: token, runId: runId, conversationId: id, answer: answer)
@@ -779,22 +783,23 @@ final class ConversationStore: ObservableObject {
     /// Follows a reply's durable run from the last event this client applied until the run
     /// ends, reconnecting whenever the stream drops. Waits while the app is away or offline,
     /// and gives up after five failed attempts in the foreground. Leaves `cursor.active` false
-    /// when the run is already over, so its reply is saved.
+    /// when the run is already over, so its reply is saved. The end of the session ends it like
+    /// a stop: the chat has left the screen by then.
     private func follow(_ cursor: ReplyCursor, conversationId: String, callbacks: StreamCallbacks) async throws {
-        guard let runId = cursor.runId else { return }
+        guard let runId = cursor.runId, let auth else { return }
         var failures = 0
         while true {
             await ReconnectGate.shared.waitUntilOpen()
             try Task.checkCancellation()
-            let token = (try? await auth?.getAccessTokenSilently()) ?? ""
             do {
-                cursor.active = try await StreamRecoveryService.reattachRun(
-                    token: token, runId: runId, conversationId: conversationId, fromSeq: cursor.lastSeq, callbacks: callbacks
-                )
+                let token = try await token(auth) { !Task.isCancelled }
+                cursor.active = try await reattachRun(token, runId, conversationId, cursor.lastSeq, callbacks)
                 return
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
             } catch is CancellationError {
+                throw CancellationError()
+            } catch Auth0Service.AuthError.loginRequired {
                 throw CancellationError()
             } catch let error as StreamGenerationError {
                 throw error
@@ -802,7 +807,7 @@ final class ConversationStore: ObservableObject {
                 throw error
             } catch {
                 if ReconnectGate.shared.isOpen { failures += 1 }
-                if failures >= 5 { throw ReplyRecoveryFailed(underlying: error) }
+                if failures >= 5 { throw ReplyRecoveryFailed(underlying: (error as? TokenUnavailable)?.underlying ?? error) }
                 try await Task.sleep(nanoseconds: UInt64(1 << min(failures, 3)) * 1_000_000_000)
             }
         }
