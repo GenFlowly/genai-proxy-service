@@ -110,6 +110,8 @@ class GenerationOrchestrator(
     private val contextBudgetTokenCap: Int? = null,
     /** What the threads of running generations may take of this instance. */
     private val reads: ConversationReads = ConversationReads(),
+    /** The pauses before each new try to take a finished run out of its conversation's pending set. */
+    private val pendingRunRetryMillis: List<Long> = listOf(10_000L, 60_000L, 300_000L),
 ) {
     private val logger = LoggerFactory.getLogger("GenerationOrchestrator")
 
@@ -388,6 +390,22 @@ class GenerationOrchestrator(
     } catch (e: ConversationRefusedException) {
         if (!e.isDeleted) throw e
         false
+    }
+
+    /** How the saves of this instance's durable runs ended, for the streams that reattach to them. */
+    val replySaves = ReplySaves()
+
+    /**
+     * Takes [run] out of its conversation's pending set. One left there shows on every reload as a
+     * reply still being written, so a removal the store refuses (it may be the outage that also cost
+     * the reply) is tried again later.
+     */
+    private suspend fun removePendingRun(customerId: String, conversationId: String, run: com.genflowly.repository.PendingRun) {
+        suspend fun removed() = runCatching { conversationService.removePendingRun(customerId, conversationId, run) }.getOrDefault(false)
+        if (removed()) return
+        appScope.launch {
+            pendingRunRetryMillis.any { kotlinx.coroutines.delay(it); removed() }
+        }
     }
 
     /**
@@ -1102,6 +1120,7 @@ class GenerationOrchestrator(
                                         onMac = runnerId != null,
                                     )
                                     pendingRunEntry = entry
+                                    replySaves.started(startedRunId)
                                     runCatching { conversationService.addPendingRun(customerId, activeConversationId, entry) }
                                         .onFailure { logger.warn("Failed to persist pending run {} on conversation {}: {}", startedRunId, activeConversationId, it.message) }
                                 }
@@ -1126,7 +1145,8 @@ class GenerationOrchestrator(
                     // The attempt's run is over; the next attempt registers its own.
                     activeRunIds.remove(responseMessageId)
                     pendingRunEntry?.let { entry ->
-                        runCatching { conversationService.removePendingRun(customerId, activeConversationId, entry) }
+                        replySaves.ended(entry.runId, activeConversationId, isLost = false)
+                        removePendingRun(customerId, activeConversationId, entry)
                     }
                     pendingRunEntry = null
                     val next = chatKeys.next(key, keyFailure)
@@ -1164,11 +1184,18 @@ class GenerationOrchestrator(
                     message.conversationId, responseText.length,
                     capturedUsage?.inputTokens, capturedUsage?.outputTokens, capturedUsage?.totalTokens
                 )
+                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
+                // A stopped, interrupted or failed reply is kept even with no
+                // text (stopped while thinking, after a tool-call preamble was
+                // reset, or a step that failed), so the vendor's card, its note
+                // or error and its activity log survive a reload.
+                val answered = responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted
+                // True while a reply that belongs in the conversation is not stored.
+                var unsaved = !testRun && (cancelled || (success && (answered || capturedError != null)))
                 try {
                 // NonCancellable: after a user cancel this coroutine is dead —
                 // persistence of the partial text must still run.
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                val interrupted = capturedStopReason == STOP_REASON_INTERRUPTED
                 val turnCost = capturedUsage?.let {
                     costCalculationService.turnCost(
                         turnConfig.aiVendor, turnConfig.model,
@@ -1217,13 +1244,11 @@ class GenerationOrchestrator(
                     usageOnOtherKeys = capturedUsage?.onOtherKeys?.takeIf { key.platformKeyId != null && it.isNotEmpty() }
                         ?.let { costCalculationService.otherKeysUsage(it) },
                 )
-                // A stopped, interrupted or failed reply is kept even with no
-                // text (stopped while thinking, after a tool-call preamble was
-                // reset, or a step that failed), so the vendor's card, its note
-                // or error and its activity log survive a reload.
-                val answered = responseText.isNotEmpty() || capturedToolCallsJson != null || interrupted
-                if (!testRun && (cancelled || (success && (answered || capturedError != null)))) {
-                    if (saveReply(responseMessage)) saveActivityDetails(responseMessage, capturedDetails)
+                if (unsaved) {
+                    val stored = saveReply(responseMessage)
+                    // Dropped with its deleted conversation is an end too: nothing of it was to be kept.
+                    unsaved = false
+                    if (stored) saveActivityDetails(responseMessage, capturedDetails)
                     if (success && !cancelled && answered) recordProviderStats(customerId, agentId, durableRunId ?: responseMessageId, capturedActivity.toList())
                 }
                 // A test run's reply isn't saved, but its calls cost what a
@@ -1265,21 +1290,27 @@ class GenerationOrchestrator(
                         )
                     }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) }
                 }
-                // Durable run finished — remove just this run from the pending set
-                // (the other vendors' in-flight runs stay reattachable). No-op when
-                // no durable run was started (stateless path / start failure).
-                pendingRunEntry?.let { entry ->
-                    runCatching { conversationService.removePendingRun(customerId, activeConversationId, entry) }
-                }
                 }
                 } catch (e: Exception) {
                     logger.error("Failed to persist streamed response $responseMessageId", e)
                 } finally {
+                    // Durable run finished — remove just this run from the pending set
+                    // (the other vendors' in-flight runs stay reattachable), saved or not.
+                    // No-op when no durable run was started (stateless path / start failure).
+                    pendingRunEntry?.let { entry ->
+                        replySaves.ended(entry.runId, activeConversationId, isLost = unsaved)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            removePendingRun(customerId, activeConversationId, entry)
+                        }
+                    }
+                    // A reply that ended in an error of its own says that one.
+                    val notSaved = unsaved && (cancelled || capturedErrorMessage == null)
                     // Terminal frame BEFORE close: without an explicit status the
                     // client can't tell "generation finished" from "the connection
                     // died mid-response" — both look like a clean stream end — and
                     // would silently treat a truncated answer as complete.
                     val doneStatus = when {
+                        notSaved -> "error"
                         cancelled -> "cancelled"
                         capturedErrorMessage != null -> "error"
                         success -> "ok"
@@ -1293,6 +1324,7 @@ class GenerationOrchestrator(
                     Metrics.count(
                         "generation_total", 1.0,
                         "status" to when {
+                            notSaved -> NOT_SAVED
                             doneStatus == "error" -> capturedErrorType ?: "error"
                             capturedStopReason == STOP_REASON_INTERRUPTED -> STOP_REASON_INTERRUPTED
                             else -> doneStatus
@@ -1301,7 +1333,8 @@ class GenerationOrchestrator(
                         "model" to turnConfig.model,
                         "path" to GenerationPath.KOTLIN.label,
                     )
-                    runCatching { emit(framer.done(doneStatus, capturedError)) }
+                    val doneError = if (notSaved) StreamChunk.Error.of(TurnMessage.TURN_REPLY_NOT_SAVED, NOT_SAVED) else capturedError
+                    runCatching { emit(framer.done(doneStatus, doneError)) }
                     // Close AFTER persistence so a connected client's stream end
                     // implies the message is queryable (usage fetch follows it).
                     chunkChannel.close()
@@ -1402,6 +1435,9 @@ private const val STOP_REASON_CANCELLED = "cancelled"
 
 /** How much of a test run's question its saved run keeps. */
 private const val MAX_SAVED_QUESTION_CHARS = 4000
+
+/** The kind of a reply that was written and could not be stored: `generation_total`'s status, and the error's type. */
+private const val NOT_SAVED = "not_saved"
 
 /** The run's own time, as its activity log ends it; what the live run and its log show. */
 internal fun turnDurationMs(activity: List<JsonElement>): Long? = activity

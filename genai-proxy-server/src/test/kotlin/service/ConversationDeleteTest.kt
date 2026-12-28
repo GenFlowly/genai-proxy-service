@@ -160,6 +160,31 @@ class LateMessageTest {
     }
 
     @Test
+    fun `nothing after the write makes a stored message look lost`() = runTest {
+        touch(recipient, TouchResult.NO_ROW)
+        coEvery { conversationRepo.getConversationById(conv) } throws IllegalStateException("the table is gone")
+
+        conversations.addMessageInConversation(message(recipient))
+        coVerify(exactly = 0) { conversationRepo.deleteMessage(any(), any()) }
+
+        touch(owner, TouchResult.NO_ROW)
+        coEvery { conversationRepo.getConversationById(conv) } returns null
+        coEvery { conversationRepo.deleteMessage(any(), any()) } throws IllegalStateException("the table is gone")
+        assertTrue(assertFailsWith<ConversationRefusedException> { conversations.addMessageInConversation(message(owner)) }.isDeleted)
+    }
+
+    @Test
+    fun `the usage of a reply counts even when it can't be placed in its conversation`() = runTest {
+        val reply = message(owner).copy(previousMessageId = "u-1")
+        coEvery { conversationRepo.getMessage(conv, "u-1") } throws IllegalStateException("the table is gone")
+
+        assertFailsWith<IllegalStateException> { conversations.addMessageInConversation(reply) }
+
+        coVerify(exactly = 1) { conversationRepo.countUsage(reply) }
+        coVerify(exactly = 0) { conversationRepo.createMessage(any(), any(), any()) }
+    }
+
+    @Test
     fun `a recipient's message touches the owner's row, and is removed only if that row is gone`() = runTest {
         touch(recipient, TouchResult.NO_ROW)
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")

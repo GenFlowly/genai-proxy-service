@@ -135,7 +135,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 * `run` opens the run: `v` is the run id, `s` the from-seq, `ms` the turn clock.
 * `c` content, `cr` content reset, `sr` stop reason, `ac` activity, `tc` tool calls, `ws` web sources, `ga` generated files, `ai` awaiting input.
 * `err` an error: `v` text, `c` code, `p` params, `d` detail.
-* `done` is terminal: `status` is `ok | error | cancelled`, with `m` and `c` for an error.
+* `done` is terminal: `status` is `ok | error | cancelled`, with `m` and `c` for an error. With the code `TURN_REPLY_NOT_SAVED` the reply came whole and couldn't be stored: the page keeps its text.
 * Every frame carries `s`, the run event's seq. A bare space is a keepalive while the run waits on the person.
 
 Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Message-Id`, `X-Ai-Vendor`, and `X-Instruction-Id` / `X-Instruction-Version` when the prompt names an instruction.

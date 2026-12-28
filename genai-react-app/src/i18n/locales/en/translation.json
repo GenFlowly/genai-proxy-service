@@ -3871,6 +3871,7 @@
         "TURN_FAILED": "Generation failed",
         "TURN_RETRIEVAL_SERVER_ERROR": "Retrieval server returned {{status}}",
         "TURN_CONNECTION_LOST": "Connection to the retrieval server was lost mid-response.",
+        "TURN_REPLY_NOT_SAVED": "This response couldn't be saved. Copy it if you want to keep it: it won't be here the next time you open this chat.",
         "VOICE_MODEL_AND_INSTRUCTIONS_REQUIRED": "model and instructions are required",
         "VOICE_NO_OPENAI_KEY": "No OpenAI API key stored for this account — store one before minting voice client secrets.",
         "VOICE_CLIENT_SECRET_FAILED": "Failed to mint client secret",

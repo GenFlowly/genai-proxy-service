@@ -2046,6 +2046,20 @@ struct StreamRecoveryTests {
         #expect(ConversationStore.recoveryAttempts(after: failed, streamedText: true) == 1)
     }
 
+    /// The reply comes whole, then the server says that it couldn't store it: the text stays, and
+    /// nothing is looked up that could take its place.
+    @Test func aReplyThatCouldNotBeSavedKeepsItsTextAndSaysSo() throws {
+        var text = ""
+        let callbacks = StreamCallbacks(onDelta: { text += $0 })
+        _ = try GenerateTextStreamService.processLine(#"{"t":"c","v":"The whole answer.","s":1}"#, callbacks)
+        let error = try #require(throws: StreamGenerationError.self) {
+            try GenerateTextStreamService.processLine(#"{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":2}"#, callbacks)
+        }
+        #expect(text == "The whole answer.")
+        #expect(error.message == "This response couldn't be saved. Copy it if you want to keep it: it won't be here the next time you open this chat.")
+        #expect(ConversationStore.recoveryAttempts(after: error, streamedText: true) == 0)
+    }
+
     @Test func aCutStreamKeepsPolling() {
         #expect(ConversationStore.recoveryAttempts(after: StreamTruncatedError(), streamedText: false) == 36)
         #expect(ConversationStore.recoveryAttempts(after: URLError(.networkConnectionLost), streamedText: true) == 36)

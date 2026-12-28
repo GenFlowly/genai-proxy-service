@@ -698,18 +698,24 @@ class ConversationService(
     /**
      * Stores [message] and returns its id. Throws [ConversationRefusedException.deleted], with nothing
      * stored, when the conversation was deleted before or while the message was made (typically a
-     * reply still generating): a prompt then reaches no model, and a reply leaves nothing behind.
+     * reply still generating): a prompt then reaches no model, and a reply leaves nothing behind. Any
+     * other exception means that [message] is not stored; its usage is counted all the same.
      */
     suspend fun addMessageInConversation(
         message: Message
     ): String {
-        val updateSequenceMessage =
+        val updateSequenceMessage = try {
             updateSequenceOfMessageInConversation(message)
+        } catch (e: Exception) {
+            conversationRepository.countUsage(message)
+            throw e
+        }
         try {
             conversationRepository.createMessage(updateSequenceMessage)
             if (!touchConversationForMessage(message)) {
                 // Deleted between the two writes.
-                conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId)
+                runCatching { conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId) }
+                    .onFailure { logger.warn("Message {} of a deleted conversation could not be removed: {}", updateSequenceMessage.messageId, it.javaClass.simpleName) }
                 throw ConversationRefusedException.deleted()
             }
         } catch (e: ConversationRefusedException) {
@@ -755,8 +761,13 @@ class ConversationService(
             message.customerId, message.conversationId, vendors, if (replied) ReadStamp.REPLIED else ReadStamp.READ
         )
         if (own != TouchResult.NO_ROW) return true
-        val ownerCustomerId = conversationRepository.getConversationById(message.conversationId)?.customerId
-            ?: return false
+        val conversation = try {
+            conversationRepository.getConversationById(message.conversationId)
+        } catch (e: Exception) {
+            logger.warn("The owner of conversation {} could not be read: {}", message.conversationId, e.javaClass.simpleName)
+            return true
+        }
+        val ownerCustomerId = conversation?.customerId ?: return false
         if (ownerCustomerId == message.customerId) return false
         return conversationRepository.touchConversation(
             ownerCustomerId, message.conversationId, vendors, if (replied) ReadStamp.REPLIED else null

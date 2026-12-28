@@ -404,7 +404,8 @@ class ConversationRepository(
 
     /**
      * Removes one finished run from the pending set (DynamoDB drops the attribute
-     * once it's empty). Best-effort. Clears only this run's entry so the other
+     * once it's empty). Best-effort: true once the run is no longer pending, also
+     * because its conversation is gone. Clears only this run's entry so the other
      * vendors' in-flight runs stay reattachable.
      */
     suspend fun removePendingRun(
@@ -430,7 +431,7 @@ class ConversationRepository(
             )
             true
         } catch (e: ConditionalCheckFailedException) {
-            false
+            true
         } catch (e: Exception) {
             logger.error("Failed to remove pending run on conversation $conversationId", e)
             false
@@ -1539,31 +1540,34 @@ class ConversationRepository(
         owner: String? = null
     ) = withContext(Dispatchers.IO) {
         try {
-            val item = messageItem(message, preserveCreatedAt)
-            val stored = putInLiveConversation(item, owner ?: message.customerId, message.conversationId) ||
-                (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId) } == true)
+            val stored = try {
+                val item = messageItem(message, preserveCreatedAt)
+                putInLiveConversation(item, owner ?: message.customerId, message.conversationId) ||
+                    (owner == null && otherOwnerOf(message)?.let { putInLiveConversation(item, it, message.conversationId) } == true)
+            } finally {
+                // Skipped for preserveCreatedAt copies (conversation forks) —
+                // those replay an already-counted historical message, so counting
+                // them again would double-count it. A reply that is refused or
+                // can't be stored counts too: its model was paid.
+                if (!preserveCreatedAt) countUsage(message)
+            }
 
             if (stored) logger.info("Saved message for conversation {} to DynamoDB", message.conversationId)
-
-            // Fans the turn's cost/tokens into the Cost and Usage rollup.
-            // Skipped for preserveCreatedAt copies (conversation forks) —
-            // those replay an already-counted historical message, so fanning
-            // them in again would double-count it. Best-effort: never let a
-            // rollup failure fail the message save. A refused reply counts too:
-            // its model was paid.
-            if (!preserveCreatedAt) {
-                try {
-                    usageRollupRepository.incrementLlmUsage(message)
-                } catch (e: Exception) {
-                    logger.warn("Failed to record usage rollup for message {}", message.messageId, e)
-                }
-            }
             if (!stored) throw ConversationRefusedException.deleted()
         } catch (e: ConversationRefusedException) {
             throw e
         } catch (e: Exception) {
             logger.error("Failed to create Message in DynamoDB", e)
             throw e
+        }
+    }
+
+    /** Adds the cost and tokens of [message] to its customer's usage. Best effort: a failure here never fails the message's save. */
+    suspend fun countUsage(message: Message) {
+        try {
+            usageRollupRepository.incrementLlmUsage(message)
+        } catch (e: Exception) {
+            logger.warn("Failed to record usage rollup for message {}", message.messageId, e)
         }
     }
 
