@@ -537,7 +537,12 @@ final class ConversationStore: ObservableObject {
         olderTask = nil
         let loaded = Set(blocks.compactMap(\.turnId))
         let added = turns.filter { $0.turnId.map { !loaded.contains($0) } ?? true }
-        if !added.isEmpty { blocks.insert(contentsOf: added, at: 0) }
+        if !added.isEmpty {
+            // Here and not as each turn is laid out: a change of the store reaches every loaded turn.
+            let shown = Dictionary(added.map { ($0.conversationBlockId, $0.vendors) }, uniquingKeysWith: { first, _ in first })
+            vendorSelectionByBlock.merge(shown) { picked, _ in picked }
+            blocks.insert(contentsOf: added, at: 0)
+        }
         older = rest
         if !turns.isEmpty { wasCursorRefused = false }
         olderState = failure == nil ? .idle : .failed

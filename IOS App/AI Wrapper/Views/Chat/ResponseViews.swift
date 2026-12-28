@@ -30,15 +30,17 @@ struct ResponseGroupView: View {
     /// Each vendor is auto-selected at most once, or toggles would be undone mid-stream.
     @State private var autoSelected: Set<String> = []
     /// What this turn added to memory: one state for every vendor's card.
-    @State private var learnedMemory = TurnLearnedMemory()
+    @State private var learnedMemory: TurnLearnedMemory
+
+    init(block: ConversationBlock, onSelectionChange: @escaping (AskSelection?) -> Void) {
+        self.block = block
+        self.onSelectionChange = onSelectionChange
+        _learnedMemory = State(initialValue: TurnLearnedMemory(messages: block.responseMessages))
+    }
 
     private var maxVendors: Int { width >= 900 ? 2 : 1 }
 
-    /// A refusal has no text and no error but must still render: its stop reason is the
-    /// only thing explaining the empty answer.
-    private var visibleMessages: [Message] {
-        block.responseMessages.filter { !$0.text.isEmpty || $0.isLoading || $0.error != nil || $0.stopReason != nil }
-    }
+    private var visibleMessages: [Message] { block.visibleMessages }
 
     /// Failover priority (1 = primary) orders responses; unprioritized vendors keep
     /// arrival order after them.
@@ -47,11 +49,7 @@ struct ResponseGroupView: View {
     }
 
     private var availableVendors: [String] {
-        var seen = Set<String>()
-        let vendors = visibleMessages.compactMap { message -> String? in
-            seen.insert(message.aiVendor.rawValue).inserted ? message.aiVendor.rawValue : nil
-        }
-        return vendors.enumerated().sorted { a, b in
+        block.vendors.enumerated().sorted { a, b in
             let pa = priority(a.element), pb = priority(b.element)
             return pa == pb ? a.offset < b.offset : pa < pb
         }.map(\.element)

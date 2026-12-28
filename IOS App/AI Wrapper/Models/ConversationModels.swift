@@ -243,6 +243,18 @@ struct ConversationBlock: Identifiable, Equatable {
     /// What names the turn on every page and in the outline: its prompt's message id, which a turn
     /// sent from this screen carries on its replies. Nil until the server has named it.
     var turnId: String? { promptMessageId ?? responseMessages.lazy.compactMap(\.previousMessageId).first }
+
+    /// A refusal has no text and no error but must still render: its stop reason is the
+    /// only thing explaining the empty answer.
+    var visibleMessages: [Message] {
+        responseMessages.filter { !$0.text.isEmpty || $0.isLoading || $0.error != nil || $0.stopReason != nil }
+    }
+
+    /// Every vendor that answered, in the order they first did.
+    var vendors: [String] {
+        var seen = Set<String>()
+        return visibleMessages.map(\.aiVendor.rawValue).filter { seen.insert($0).inserted }
+    }
 }
 
 enum ConversationRole: String, Codable {

@@ -30,28 +30,32 @@ final class TurnLearnedMemory {
         }.joined(separator: ";")
     }
 
-    func update(conversationId: String, messages: [Message], auth: AuthStore) async {
+    /// Starts with what the messages already say, so a loaded turn is laid out once, not again
+    /// with its line.
+    init(messages: [Message] = []) {
+        (status, facts) = Self.known(messages) ?? (.hidden, [])
+    }
+
+    /// The outcome when the messages tell it themselves; nil when the server has to be asked.
+    private static func known(_ messages: [Message]) -> (Status, [LearnedFact])? {
         guard !messages.contains(where: \.isLoading),
-              let primary = messages.first(where: { $0.error == nil && $0.hasRealId }),
-              messages.contains(where: { $0.hasOwnUsage || $0.learnedFacts != .fresh }) else {
-            status = .hidden
-            return
-        }
+              messages.contains(where: { $0.error == nil && $0.hasRealId }),
+              messages.contains(where: { $0.hasOwnUsage || $0.learnedFacts != .fresh }) else { return (.hidden, []) }
         let known = messages.compactMap { message -> [LearnedFact]? in
             if case .known(let list) = message.learnedFacts { return list }
             return nil
         }
-        if !known.isEmpty {
-            facts = known.first(where: { !$0.isEmpty }) ?? []
-            status = .done
+        if !known.isEmpty { return (.done, known.first(where: { !$0.isEmpty }) ?? []) }
+        return messages.contains(where: { $0.learnedFacts == .unknown }) ? (.done, []) : nil
+    }
+
+    func update(conversationId: String, messages: [Message], auth: AuthStore) async {
+        if let known = Self.known(messages) {
+            if known.0 == .done, facts != known.1 { facts = known.1 }
+            if status != known.0 { status = known.0 }
             return
         }
-        if messages.contains(where: { $0.learnedFacts == .unknown }) {
-            facts = []
-            status = .done
-            return
-        }
-        guard !conversationId.isEmpty else {
+        guard !conversationId.isEmpty, let primary = messages.first(where: { $0.error == nil && $0.hasRealId }) else {
             status = .hidden
             return
         }

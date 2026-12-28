@@ -1,6 +1,73 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Laying out
+
+/// Which loaded turns are laid out. Only the main thread can lay a turn out, and a page of older
+/// ones brings dozens: all at once they'd keep the phone from answering for a second or more. So
+/// they go in one after the other, the nearest to the reader first, with frames in between.
+@MainActor
+final class TurnRows {
+    @Observable
+    final class Row {
+        fileprivate(set) var isLaidOut: Bool
+        fileprivate init(isLaidOut: Bool) { self.isLaidOut = isLaidOut }
+    }
+
+    private var order: [String] = []
+    private var rows: [String: Row] = [:]
+    private var task: Task<Void, Never>?
+    /// The turn the page is going to: the turns around it are the nearest ones then.
+    private var goal: String?
+    /// Nothing is laid out while this is true.
+    var isPaused: () -> Bool = { false }
+    /// Told when turns begin to wait, and when the last of them is laid out.
+    var onWaiting: (Bool) -> Void = { _ in }
+
+    var isWaiting: Bool { rows.values.contains { !$0.isLaidOut } }
+
+    /// The chat's turns are `ids` now. Those that came in before the ones already here wait.
+    func update(_ ids: [String]) {
+        guard ids != order else { return }
+        let known = ids.firstIndex { rows[$0] != nil } ?? 0
+        rows = Dictionary(ids.enumerated().map { index, id in (id, rows[id] ?? Row(isLaidOut: index >= known)) }, uniquingKeysWith: { first, _ in first })
+        order = ids
+    }
+
+    func row(_ id: String) -> Row { rows[id] ?? Row(isLaidOut: true) }
+
+    /// Lays out what waits, around the turn `reading` names.
+    func layOutWaiting(around reading: @escaping () -> String?) {
+        guard task == nil, isWaiting else { return }
+        onWaiting(true)
+        task = Task { [weak self] in
+            while let self, let next = next(to: goal ?? reading()) {
+                if !isPaused() { rows[next]?.isLaidOut = true }
+                // The first sleep can pass while the turn is being laid out, the second can't.
+                for _ in 0..<2 { try? await Task.sleep(for: .milliseconds(16)) }
+            }
+            guard let self else { return }
+            task = nil
+            goal = nil
+            onWaiting(false)
+        }
+    }
+
+    /// The page is about to go to a turn: it and the turns that fill the page below it are laid out now.
+    func layOutNow(_ id: String) {
+        guard let index = order.firstIndex(of: id) else { return }
+        for id in order[index...].prefix(3) { rows[id]?.isLaidOut = true }
+        goal = isWaiting ? id : nil
+    }
+
+    private func next(to id: String?) -> String? {
+        let place = id.flatMap(order.firstIndex) ?? order.count
+        return order.indices.filter { rows[order[$0]]?.isLaidOut == false }
+            .min { (abs($0 - place), -$0) < (abs($1 - place), -$1) }
+            .map { order[$0] }
+    }
+}
+
 // MARK: - Position
 
 /// Keeps the text being read where it is on the screen while the content above it changes height:
@@ -115,6 +182,11 @@ final class ReadingPlace {
     /// A finger took the page over.
     func cancelJump() { jump = nil }
 
+    var isJumping: Bool { jump != nil }
+
+    /// The turn that holds the mark.
+    var markedTurn: String? { mark.map(ConversationBlockView.blockId(ofAnchor:)) }
+
     /// Less than `distance` of the content is left above the page. Asked of the scroll view itself:
     /// what it reports arrives after a page of turns has already moved it.
     func isNearStart(within distance: CGFloat) -> Bool {
@@ -152,6 +224,25 @@ final class ReadingPlace {
     static func offset(_ offset: CGFloat, before: CGFloat, movedBy distance: CGFloat, range: ClosedRange<CGFloat>, isMoving: Bool) -> CGFloat {
         guard !isMoving else { return offset + distance }
         return max(range.lowerBound, (before > range.upperBound ? before : offset) + distance)
+    }
+}
+
+/// As tall as its content, rounded up to a whole pixel. The turns below one that comes in move by
+/// as much as it is tall and the scroll view by whole pixels: a fraction would make the text shake.
+struct WholePixelHeight: Layout {
+    let displayScale: CGFloat
+
+    static func rounded(_ height: CGFloat, displayScale: CGFloat) -> CGFloat {
+        (height * displayScale - 0.01).rounded(.up) / displayScale
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let size = subviews.first?.sizeThatFits(proposal) else { return .zero }
+        return CGSize(width: size.width, height: Self.rounded(size.height, displayScale: displayScale))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: proposal)
     }
 }
 

@@ -63,10 +63,20 @@ private final class HostedChat {
         return layer.convert(CGPoint.zero, to: root).y
     }
 
+    /// The answer to a turn is on the page, on the screen or not.
+    func isLaidOut(_ turn: Int) -> Bool { top(of: turn) != nil }
+
+    /// Older turns are laid out one after the other, the oldest last.
+    func waitForTurn(_ turn: Int) async {
+        await wait { self.isLaidOut(turn) }
+        try? await Task.sleep(for: .milliseconds(100))
+    }
+
     var start: CGFloat { -scroll.adjustedContentInset.top }
 
     func wait(_ done: () -> Bool) async {
-        for _ in 0..<600 where !done() { try? await Task.sleep(for: .milliseconds(10)) }
+        let deadline = Date(timeIntervalSinceNow: 40)
+        while !done(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     /// Every place the answer to `turn` had on the screen while `work` ran, and a moment after.
@@ -122,22 +132,63 @@ struct OlderTurnsViewTests {
         await page.wait { page.chat.server.olderAsked.count == 1 }
         let places = try await page.places(of: page.turnOnScreen()) {
             page.chat.server.release()
-            await page.wait { page.chat.turnIds.count >= 50 }
+            await page.waitForTurn(151)
         }
-        #expect(page.chat.turnIds.count >= 50)
+        #expect(page.isLaidOut(151))
         #expect(places.count > 1)
         #expect(places.spread < 1, "\(places)")
+    }
+
+    /// The page's 25 turns come in at once and are laid out one by one, from the reader outwards.
+    @Test func theTurnsOfAPageAreLaidOutOneByOneFromTheReaderOutwards() async throws {
+        let page = try await HostedChat(["a": 200])
+        defer { page.close() }
+        page.chat.server.isHolding = true
+        try await page.scroll(to: 700)
+        await page.wait { page.chat.server.olderAsked.count == 1 }
+        var first: [Int] = []
+        _ = try await page.places(of: page.turnOnScreen()) {
+            page.chat.server.release()
+            await page.wait {
+                if let turn = (151...176).first(where: page.isLaidOut), turn != first.last { first.append(turn) }
+                return first.last == 151
+            }
+        }
+        #expect(first.first == 176)
+        #expect(first == first.sorted(by: >))
+        #expect(first.count > 8, "\(first)")
+        #expect((151...200).filter { !page.isLaidOut($0) } == [])
+        #expect(page.chat.server.olderAsked.count == 1)
+    }
+
+    @Test func theTurnsAroundTheOneThePageGoesToAreLaidOutFirst() async throws {
+        let page = try await HostedChat(["a": 200])
+        defer { page.close() }
+        let store = page.chat.store
+        let target = try #require(await store.loadBack(toTurn: "a-p110"))
+        store.revealMessageId = "a-r110"
+        await page.wait { store.revealMessageId == nil }
+        #expect(store.blocks.contains { $0.conversationBlockId == target })
+        await page.wait { page.isLaidOut(112) }
+        #expect(!page.isLaidOut(101))
+        try await Task.sleep(for: .milliseconds(1500))
+        let top = try #require(page.top(of: 110))
+        #expect(top > 0 && top < 400, "\(top)")
+        await page.wait { (101...200).allSatisfy(page.isLaidOut) }
+        #expect((101...200).filter { !page.isLaidOut($0) } == [])
+        let after = try #require(page.top(of: 110))
+        #expect(abs(after - top) < 1, "\(after) \(top)")
     }
 
     @Test func onePageAtATimeIsEnough() async throws {
         let page = try await HostedChat(["a": 200])
         defer { page.close() }
         try await page.scroll(to: 700)
-        await page.wait { page.chat.turnIds.count >= 50 }
+        await page.waitForTurn(151)
         try await Task.sleep(for: .milliseconds(700))
         #expect(page.chat.server.olderAsked.count == 1)
         try await page.scroll(to: 700)
-        await page.wait { page.chat.turnIds.count >= 75 }
+        await page.waitForTurn(126)
         try await Task.sleep(for: .milliseconds(700))
         #expect(page.chat.server.olderAsked.count == 2)
     }
@@ -152,9 +203,9 @@ struct OlderTurnsViewTests {
         #expect(abs(page.scroll.contentOffset.y - page.start) < 1)
         let places = try await page.places(of: 176) {
             page.chat.server.release()
-            await page.wait { page.chat.turnIds.count >= 50 }
+            await page.waitForTurn(151)
         }
-        #expect(page.chat.turnIds.count >= 50)
+        #expect(page.isLaidOut(151))
         #expect(places.count > 1)
         #expect(places.spread < 1, "\(places)")
     }
@@ -175,8 +226,9 @@ struct OlderTurnsViewTests {
                 if word == 10 { page.chat.server.release() }
                 try? await Task.sleep(for: .milliseconds(30))
             }
+            await page.waitForTurn(151)
         }
-        #expect(page.chat.turnIds.count >= 50)
+        #expect(page.isLaidOut(151))
         #expect(store.blocks.contains { $0.responseMessages.first?.text.hasSuffix("more 29") == true })
         #expect(places.spread < 1, "\(places)")
     }
@@ -185,7 +237,7 @@ struct OlderTurnsViewTests {
         let page = try await HostedChat(["a": 200])
         defer { page.close() }
         try await page.scroll(to: 700)
-        await page.wait { page.chat.turnIds.count >= 50 }
+        await page.waitForTurn(151)
         try await Task.sleep(for: .milliseconds(300))
         try await page.scroll(to: 3000)
         let store = page.chat.store
@@ -283,6 +335,71 @@ struct OlderTurnsViewTests {
         try await Task.sleep(for: .milliseconds(300))
         #expect(page.scroll.contentOffset.y == offset)
         #expect(page.chat.server.asked.count == 1)
+    }
+}
+
+@Suite("Which loaded turns are laid out")
+@MainActor
+struct TurnRowsTests {
+    private func laidOut(_ rows: TurnRows, _ ids: [String]) -> String { ids.filter { rows.row($0).isLaidOut }.joined() }
+
+    @Test func onlyTurnsThatCameBeforeTheOthersWait() {
+        let rows = TurnRows()
+        rows.update(["d", "e"])
+        #expect(!rows.isWaiting)
+        rows.update(["b", "c", "d", "e", "f"])
+        #expect(rows.isWaiting)
+        #expect(laidOut(rows, ["b", "c", "d", "e", "f"]) == "def")
+        rows.update(["d", "e", "f"])
+        #expect(!rows.isWaiting)
+        rows.update(["x", "y"])
+        #expect(laidOut(rows, ["x", "y"]) == "xy", "another chat")
+    }
+
+    /// The order the rows of "a" to "h" were laid out in, "f" to "h" being there from the start.
+    private func order(reading: String?, before: (TurnRows) -> Void = { _ in }) async -> String {
+        let ids = "abcdefgh".map(String.init)
+        let rows = TurnRows()
+        rows.update(["f", "g", "h"])
+        rows.update(ids)
+        before(rows)
+        var seen = laidOut(rows, ids)
+        var ended = false
+        rows.onWaiting = { ended = !$0 }
+        rows.layOutWaiting { reading }
+        for _ in 0..<2000 where !ended {
+            for id in ids where rows.row(id).isLaidOut && !seen.contains(id) { seen += id }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(ended)
+        #expect(!rows.isWaiting)
+        return seen
+    }
+
+    @Test func theNearestToTheReaderGoFirst() async {
+        #expect(await order(reading: "g") == "fghedcba")
+        #expect(await order(reading: nil) == "fghedcba")
+        #expect(await order(reading: "a") == "fghabcde")
+        #expect(await order(reading: "c") == "fghcdbea", "below before above")
+    }
+
+    @Test func whereThePageGoesIsLaidOutAtOnceThenWhatIsAroundIt() async {
+        #expect(await order(reading: "g") { $0.layOutNow("b") } == "bcdfghae")
+        #expect(await order(reading: "g") { $0.layOutNow("a") } == "abcfghde")
+    }
+
+    @Test func onItsWayToATurnThePageLaysOutNothing() async throws {
+        let rows = TurnRows()
+        rows.update(["b"])
+        rows.update(["a", "b"])
+        var isPaused = true
+        rows.isPaused = { isPaused }
+        rows.layOutWaiting { nil }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(rows.isWaiting)
+        isPaused = false
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!rows.isWaiting)
     }
 }
 
@@ -397,11 +514,6 @@ struct ReadingPlaceTests {
         #expect(ReadingPlace.offset(-60, before: -60, movedBy: -56, range: -60...5000, isMoving: true) == -116)
     }
 
-    @Test func anOffsetTheShorterContentCutIsNotCutTwice() {
-        #expect(ReadingPlace.offset(9000, before: 13500, movedBy: -4000, range: -60...9000, isMoving: false) == 9500)
-        #expect(ReadingPlace.offset(8000, before: 8000, movedBy: -4000, range: -60...9000, isMoving: false) == 4000)
-    }
-
     @Test func onlyImagesNearThePageAreAskedFor() {
         func isNear(_ top: CGFloat) -> Bool {
             ResolvedAttachmentThumbnails.isNear(CGRect(x: 0, y: top, width: 300, height: 64), pageHeight: 800)
@@ -412,5 +524,17 @@ struct ReadingPlaceTests {
         #expect(!isNear(-900))
         #expect(!isNear(1700))
         #expect(!isNear(-15_000))
+    }
+
+    @Test func aTurnIsAWholeNumberOfPixelsTall() {
+        #expect(WholePixelHeight.rounded(361.4, displayScale: 2) == 361.5)
+        #expect(WholePixelHeight.rounded(361.4, displayScale: 3) == 1085.0 / 3)
+        #expect(WholePixelHeight.rounded(361.0000001, displayScale: 3) == 361)
+        #expect(WholePixelHeight.rounded(0, displayScale: 3) == 0)
+    }
+
+    @Test func anOffsetTheShorterContentCutIsNotCutTwice() {
+        #expect(ReadingPlace.offset(9000, before: 13500, movedBy: -4000, range: -60...9000, isMoving: false) == 9500)
+        #expect(ReadingPlace.offset(8000, before: 8000, movedBy: -4000, range: -60...9000, isMoving: false) == 4000)
     }
 }

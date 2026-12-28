@@ -191,6 +191,19 @@ struct OlderTurnsTests {
         #expect(chat.ai.selectedInstructionId == "ins-picked-since")
     }
 
+    /// Each turn would pick its vendors as it is laid out, and tell every loaded turn of it.
+    @Test func olderTurnsComeWithTheirVendorsPicked() async throws {
+        let chat = PagedChat(["a": 60])
+        await chat.store.loadConversation("a")
+        let picked = try #require(PagedServer.answer("a", turns: 60, pageSize: 25, cursor: "35").blocks.first).conversationBlockId
+        chat.store.setVendorSelection(for: picked, vendors: ["CLAUDE"])
+        await chat.store.loadOlderTurns()
+        #expect(chat.store.getVendorSelection(for: picked) == ["CLAUDE"])
+        for block in chat.store.blocks[1..<25] {
+            #expect(chat.store.getVendorSelection(for: block.conversationBlockId) == ["OPENAI"])
+        }
+    }
+
     @Test func oneRequestAtATime() async {
         let chat = PagedChat(["a": 60])
         await chat.store.loadConversation("a")
