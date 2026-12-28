@@ -198,7 +198,7 @@ class ConversationRepository(
                 .build()
 
             dynamoDbClient.putItem(putReq)
-            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId)
+            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, item)
             logger.info("Created Conversation for ${conversation
                 .customerId} to DynamoDB")
         } catch (e: Exception) {
@@ -244,7 +244,7 @@ class ConversationRepository(
                     .item(item)
                     .build()
             )
-            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, SYNC_UPDATED_AT_KEY, PIN_UPDATED_AT_KEY)
+            if (conversation.space == Space.BUILD) stampBuildRow(conversation.customerId, conversation.conversationId, item, SYNC_UPDATED_AT_KEY, PIN_UPDATED_AT_KEY)
             logger.info("Created forked Conversation ${conversation.conversationId} " +
                 "from $parentConversationId for ${conversation.customerId}")
             now
@@ -1681,7 +1681,7 @@ class ConversationRepository(
      */
     private suspend fun UpdateItemResponse.stampSynced(customerId: String, conversationId: String, vararg clocks: String, touch: Boolean = false) {
         if (syncSequence == null) return
-        if (spaceOf(attributes()) == Space.BUILD) stampBuildRow(customerId, conversationId, *clocks)
+        if (spaceOf(attributes()) == Space.BUILD) stampBuildRow(customerId, conversationId, attributes(), *clocks)
         else stampChatRow(customerId, conversationId, clocks.toSet(), touch)
     }
 
@@ -1711,29 +1711,41 @@ class ConversationRepository(
         }
     }
 
-    /** Numbers a build row for the sync, setting [clocks] to now. The row's own write stands, whatever becomes of it. */
-    private suspend fun stampBuildRow(customerId: String, conversationId: String, vararg clocks: String) {
+    /**
+     * Numbers a build conversation's [row], as its write left it, for the sync and sets its [clocks] to the time of that
+     * write. The write stands, whatever becomes of it. A number taken late comes after later writes: a clock one of
+     * them set stays.
+     */
+    private suspend fun stampBuildRow(customerId: String, conversationId: String, row: Map<String, AttributeValue>, vararg clocks: String) {
         val sequence = syncSequence ?: return
-        val now = Instant.now().toString()
+        val set = Clocks(Instant.now().toString(), clocks.associateWith { row[it]?.s() })
         sequence.numberStored("conversation") {
-            sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq, clocks.toSet(), now).asItem()) }
+            val stamped = sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq, set).asItem()) }
+            if (stamped == null && clocks.isNotEmpty()) sequence.allocate(customerId) { seq -> listOf(stampUpdate(customerId, conversationId, seq).asItem()) }
         }
     }
 
-    private fun stampUpdate(customerId: String, conversationId: String, seq: Long, clocks: Set<String>, now: String): Update {
+    /** The clocks a write sets to [now], and where each [stood] before it. */
+    private class Clocks(val now: String, val stood: Map<String, String?>)
+
+    /** Numbers the row and sets [clocks], unless one of them was set to a later time since. */
+    private fun stampUpdate(customerId: String, conversationId: String, seq: Long, clocks: Clocks? = null): Update {
         val names = mutableMapOf("#cid" to CONVERSATION_ID_KEY, "#ss" to SYNC_SEQ_KEY)
         val values = mutableMapOf(":seq" to n(seq))
         val sets = mutableListOf("#ss = :seq")
-        clocks.forEachIndexed { i, clock ->
+        val conditions = mutableListOf("attribute_exists(#cid)")
+        clocks?.stood?.entries?.forEachIndexed { i, (clock, stood) ->
             names["#c$i"] = clock
-            values[":now"] = s(now)
+            values[":now"] = s(clocks.now)
             sets += "#c$i = :now"
+            stood?.let { values[":c$i"] = s(it) }
+            conditions += "(attribute_not_exists(#c$i) OR #c$i < :now${if (stood != null) " OR #c$i = :c$i" else ""})"
         }
         return Update.builder()
             .tableName(CONVERSATION_TABLE)
             .key(conversationKey(customerId, conversationId))
             .updateExpression("SET ${sets.joinToString(", ")}")
-            .conditionExpression("attribute_exists(#cid)")
+            .conditionExpression(conditions.joinToString(" AND "))
             .expressionAttributeNames(names)
             .expressionAttributeValues(values)
             .build()
@@ -1940,7 +1952,6 @@ class ConversationRepository(
                 ).item()
             }
             if (row.isNullOrEmpty() || spaceOf(row) != Space.BUILD) return@numberStored
-            val now = Instant.now().toString()
             messageIds.chunked(BuildSyncSequenceRepository.MAX_ITEMS - 1).forEach { chunk ->
                 sequence.allocate(customerId) { seq ->
                     chunk.map { messageId ->
@@ -1953,7 +1964,7 @@ class ConversationRepository(
                             .expressionAttributeValues(mapOf(":seq" to n(seq)))
                             .build()
                             .asItem()
-                    } + stampUpdate(customerId, conversationId, seq, emptySet(), now).asItem()
+                    } + stampUpdate(customerId, conversationId, seq).asItem()
                 }
             }
         }

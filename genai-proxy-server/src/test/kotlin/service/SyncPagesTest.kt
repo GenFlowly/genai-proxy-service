@@ -861,6 +861,32 @@ class SyncPagesTest {
     }
 
     @Test
+    fun `a rename that is numbered late leaves the time of a later one`() = runBlocking<Unit> {
+        conversation("conv-1"); conversation("conv-2")
+        val cursor = upToDate()
+        val numbered = sequence.current(ada)
+        fun time(id: String) = DynamoDbLocal.client.getItem { it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to AttributeValue.fromS(ada), CONVERSATION_ID_KEY to AttributeValue.fromS(id))) }.item()["syncUpdatedAt"]?.s()
+        // A Mac whose clock is ahead named this one last: a rename in the cloud is newer all the same.
+        DynamoDbLocal.client.updateItem {
+            it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to AttributeValue.fromS(ada), CONVERSATION_ID_KEY to AttributeValue.fromS("conv-2")))
+                .updateExpression("SET syncUpdatedAt = :t").expressionAttributeValues(mapOf(":t" to AttributeValue.fromS("2099-01-01T00:00:00Z")))
+        }
+
+        refusing = true
+        conversations.updateConversationTitle("conv-1", ada, "First")
+        conversations.updateConversationTitle("conv-2", ada, "Alone")
+        refusing = false
+        conversations.updateConversationTitle("conv-1", ada, "Second")
+        val second = time("conv-1")
+        withTimeout(60_000) { while (sequence.current(ada) < numbered + 3) delay(100) }
+
+        assertEquals(second, time("conv-1"))
+        assertTrue(time("conv-2")!! < second!!, "${time("conv-2")}")
+        val renamed = pullAll(cursor).first.held.filterKeys { it.first == "conversations" }.values
+        assertEquals(mapOf("conv-1" to "Second", "conv-2" to "Alone"), renamed.associate { it.field("id") to it.field("title") })
+    }
+
+    @Test
     fun `the messages of a Build conversation are read as they are, not as a replica may still have them`() = runBlocking<Unit> {
         conversation("conv-build"); conversation("conv-chat", Space.CHAT)
         fun consistent(id: String) = queries.filter { it.tableName() == MESSAGE_TABLE && it.expressionAttributeValues()[":cid"]?.s() == id }.map { it.consistentRead() }.toSet()
