@@ -113,6 +113,7 @@ export async function updateDiscoverability(token: string, isDiscoverable: boole
     try {
         const response = await fetchWithRetry(endpoints.updateDiscoverability, {
             method: HttpMethod.POST,
+            safeToRepeat: 'setting',
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${token}`,
@@ -136,6 +137,7 @@ export async function updateDiscoverability(token: string, isDiscoverable: boole
 export async function acceptAiDataConsent(token: string): Promise<string> {
     const response = await fetchWithRetry(endpoints.aiDataConsent, {
         method: HttpMethod.POST,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -153,6 +155,7 @@ export async function acceptAiDataConsent(token: string): Promise<string> {
 export async function completeOnboarding(token: string): Promise<boolean> {
     const response = await fetchWithRetry(endpoints.completeOnboarding, {
         method: HttpMethod.POST,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

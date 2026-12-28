@@ -8,6 +8,7 @@ import { CustomerMemory, MemoryKind, MemoryPlacement, isProfileMemory } from '..
 import { MemoryApiError, copyMemory, moveMemory } from '../../../services/memoriesService'
 import { kindHelp, kindLabel, placementLabel, projectNames } from '../memoryLabels'
 import KindToggle from './KindToggle'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
 import styles from '../MemoryPage.module.scss'
 
 const PROFILE = 'profile'
@@ -72,7 +73,7 @@ export default function MoveMemoryDialog({
             onClose()
         } catch (error) {
             console.error('Failed to move memory:', error)
-            showToast(t(error instanceof MemoryApiError && error.status === 409
+            if (!noticeSaid(error)) showToast(t(error instanceof MemoryApiError && error.status === 409
                 ? 'memoryPage.detail.conflict'
                 : 'memoryPage.move.failed'))
         } finally {

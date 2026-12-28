@@ -27,8 +27,7 @@ import {
 } from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { engineReadyCount, useEngineReadyCount } from '../../../stores/engineStore'
-import { saysOutcome } from '../../../stores/hostRefusalStore'
-import { ServerMessageError } from '../../../utils/serverMessage'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
 import {
@@ -161,7 +160,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     // What became of a refused change is said by its own notice (HostRefusalNotice)
     const showFailure = (err: unknown, text: string) => {
-        if (!(err instanceof ServerMessageError && saysOutcome(err.code))) showToast(text)
+        if (!noticeSaid(err)) showToast(text)
     }
 
     const fetchPage = useCallback(async (startKey?: string | null) => {

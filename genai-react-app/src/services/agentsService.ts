@@ -103,6 +103,7 @@ export async function checkAgentDraft(
 ): Promise<AgentValidationResponse> {
     const response = await fetchWithRetry(endpoints.agentCheck, {
         method: HttpMethod.POST,
+        safeToRepeat: 'check',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

@@ -34,6 +34,7 @@ describe('attachmentService', () => {
 
             expect(mockFetchWithRetry).toHaveBeenNthCalledWith(1, endpoints.attachments, {
                 method: 'POST',
+                safeToRepeat: 'file-upload',
                 headers: {
                     'Content-Type': 'application/json',
                     Authorization: 'Bearer token-1',
@@ -42,6 +43,7 @@ describe('attachmentService', () => {
             })
             expect(mockFetchWithRetry).toHaveBeenNthCalledWith(2, presign.uploadUrl, {
                 method: 'PUT',
+                safeToRepeat: 'file-upload',
                 headers: { 'Content-Type': 'image/png' },
                 body: file,
             })
@@ -108,6 +110,7 @@ describe('attachmentService', () => {
             })
             expect(putInit).toEqual({
                 method: 'PUT',
+                safeToRepeat: 'file-upload',
                 headers: { 'Content-Type': 'application/octet-stream' },
                 body: file,
             })

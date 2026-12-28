@@ -3,16 +3,22 @@ import type { ServerMessage } from '../utils/serverMessage'
 /**
  * The codes a host (the Mac app's facade) refuses a call with: the account is needed, the cloud
  * can't be reached, the route has no handler on this Mac, the engine is still starting, the engine
- * stopped with a change it may have done, or the call was made for an account that isn't in use any
- * more. None of them changes within the seconds a retry waits, so they go back to the caller at once.
+ * stopped with a change it may have done, the call was made for an account that isn't in use any
+ * more, or a change went out and its answer never came (fetchWithRetry says this one in a browser
+ * too). None of them changes within the seconds a retry waits, so they go back to the caller at once.
  */
-export const HOST_REFUSAL_CODES: readonly string[] = ['OFFLINE', 'LOGIN_REQUIRED', 'NOT_IMPLEMENTED_LOCALLY', 'ENGINE_STARTING', 'ENGINE_STOPPED', 'ACCOUNT_CHANGED']
+export const HOST_REFUSAL_CODES: readonly string[] = ['OFFLINE', 'LOGIN_REQUIRED', 'NOT_IMPLEMENTED_LOCALLY', 'ENGINE_STARTING', 'ENGINE_STOPPED', 'ACCOUNT_CHANGED', 'ANSWER_LOST']
 
 /** The refusals that say what became of a change. A read has nothing to tell, and is asked again by what is on the page. */
-const OUTCOME_CODES: readonly string[] = ['ENGINE_STOPPED', 'ACCOUNT_CHANGED']
+const OUTCOME_CODES: readonly string[] = ['ENGINE_STOPPED', 'ACCOUNT_CHANGED', 'ANSWER_LOST']
 
 export function saysOutcome(code: string | null | undefined): boolean {
     return !!code && OUTCOME_CODES.includes(code)
+}
+
+/** Whether [error] is a failed change that the notice has told the person about: another toast for it would say something else, or the same twice. */
+export function noticeSaid(error: unknown): boolean {
+    return saysOutcome((error as { code?: string } | null)?.code)
 }
 
 export function isHostRefusal(message: ServerMessage | null | undefined): boolean {

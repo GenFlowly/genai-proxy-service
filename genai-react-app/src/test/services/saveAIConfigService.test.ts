@@ -39,6 +39,7 @@ describe('saveAIConfigService', () => {
         // Assert
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.saveAIConfig, {
             method: HttpMethod.POST,
+            safeToRepeat: 'setting',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${mockToken}`,

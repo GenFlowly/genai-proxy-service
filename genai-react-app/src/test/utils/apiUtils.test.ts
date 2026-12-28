@@ -1,6 +1,9 @@
 import { takeLostChange } from '../../stores/engineStore';
 import { fetchWithRetry, retryAfterMs } from '../../utils/apiUtils';
 import { clearHostRefusal, getHostRefusal } from '../../stores/hostRefusalStore';
+import { setConnectivity } from '../../stores/connectivityStore';
+import { queryClient } from '../../queryClient';
+import { CONVERSATION_LIST_CHANGED_EVENT } from '../../constants/events';
 
 describe('fetchWithRetry', () => {
     beforeEach(() => {
@@ -175,7 +178,7 @@ describe('the account a call is made for stays the same at every try (UA-846)', 
             return answer(200);
         }) as unknown as typeof fetch;
 
-        await fetchWithRetry('/api/v1/project', { method: 'POST', headers: { Authorization: `Bearer ${current}` }, body: '{}', backoff: 1 });
+        await fetchWithRetry('/api/v1/project/pin', { method: 'POST', safeToRepeat: 'pin', headers: { Authorization: `Bearer ${current}` }, body: '{}', backoff: 1 });
 
         expect(seen).toEqual(Array(4).fill('Bearer token-of-ana'));
         expect(current).toBe('token-of-ben');
@@ -295,5 +298,175 @@ describe('fetchWithRetry and a host refusal (I-9 rule 39)', () => {
         expect(retryAfterMs(response('2'), null)).toBe(2000);
         expect(retryAfterMs(response(null), { params: { retryAfterMs: '750' } })).toBe(750);
         expect(retryAfterMs(response('3600'), null)).toBe(10_000);
+    });
+});
+
+describe('a change is sent again only when the server did nothing of it (UA-851)', () => {
+    const url = 'https://api.example.com/v1/project';
+    const change = { method: 'POST', body: '{}', retries: 3, backoff: 1 };
+    const answer = (status: number, body?: object) => {
+        const response = {
+            ok: status < 400, status, clone: () => response, headers: { get: () => null },
+            json: async () => { if (!body) throw new SyntaxError('not JSON'); return body; },
+        };
+        return response;
+    };
+    const refreshed = jest.fn();
+    let online: jest.SpyInstance;
+
+    beforeEach(() => {
+        clearHostRefusal();
+        setConnectivity({ internet: true, cloud: true });
+        jest.spyOn(console, 'warn').mockImplementation(() => { });
+        jest.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+        online = jest.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+        refreshed.mockClear();
+        window.addEventListener(CONVERSATION_LIST_CHANGED_EVENT, refreshed);
+    });
+    afterEach(() => {
+        window.removeEventListener(CONVERSATION_LIST_CHANGED_EVENT, refreshed);
+        setConnectivity({ internet: true, cloud: true });
+        jest.restoreAllMocks();
+    });
+
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    const tries = () => (global.fetch as jest.Mock).mock.calls.length;
+    const serve = (...answers: (() => Promise<unknown>)[]) => {
+        const last = answers[answers.length - 1];
+        global.fetch = jest.fn(() => (answers.length > 1 ? answers.shift()! : last)()) as unknown as typeof fetch;
+    };
+    const says = (status: number, body?: object) => async () => answer(status, body);
+    const breaks = async () => { throw new TypeError('Failed to fetch'); };
+
+    const UNKNOWN: [string, () => Promise<unknown>, number][] = [
+        ['a plain 500', says(500), 500],
+        ['a 500 with a code', says(500, { code: 'INTERNAL_ERROR' }), 500],
+        ["a gateway's 502", says(502), 502],
+        ["a gateway's 503", says(503), 503],
+        ["a gateway's 504", says(504), 504],
+        ['a lost connection', breaks, 502],
+        ["the Mac app's lost connection to the cloud", says(502, { code: 'ANSWER_LOST' }), 502],
+    ];
+
+    it.each(UNKNOWN)('%s: sent once, the person hears that it may have been done, and what is on the page is asked for again', async (_what, lost, status) => {
+        serve(lost);
+        const response = await fetchWithRetry(url, change);
+        await flush();
+
+        expect(tries()).toBe(1);
+        expect(response.status).toBe(status);
+        expect(await response.json()).toMatchObject({ code: 'ANSWER_LOST', error: 'Something went wrong. This may have been done, so check before you try again.' });
+        expect(getHostRefusal()?.code).toBe('ANSWER_LOST');
+        expect(refreshed).toHaveBeenCalledTimes(1);
+        expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(UNKNOWN)('%s: a read is asked again as before', async (_what, lost) => {
+        serve(lost, says(200));
+        expect((await fetchWithRetry(url, { retries: 3, backoff: 1 })).status).toBe(200);
+        expect(tries()).toBe(2);
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    it.each(UNKNOWN)('%s: a change of the list is sent again', async (_what, lost) => {
+        serve(lost, says(200));
+        expect((await fetchWithRetry(url, { ...change, safeToRepeat: 'pin' })).status).toBe(200);
+        expect(tries()).toBe(2);
+        expect(getHostRefusal()).toBeNull();
+        expect((global.fetch as jest.Mock).mock.calls[0][1]).not.toHaveProperty('safeToRepeat');
+    });
+
+    it.each([[503, 'SERVER_BUSY'], [429, 'RATE_LIMITED']])('%i %s came before any work: the change is sent again', async (status, code) => {
+        serve(says(status, { code }), says(200));
+        expect((await fetchWithRetry(url, change)).status).toBe(200);
+        expect(tries()).toBe(2);
+    });
+
+    it('the last SERVER_BUSY goes back as the server said it', async () => {
+        serve(says(503, { code: 'SERVER_BUSY' }));
+        const response = await fetchWithRetry(url, change);
+        expect(tries()).toBe(4);
+        expect(await response.json()).toEqual({ code: 'SERVER_BUSY' });
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    it('a change sent again after a busy answer is still sent no more once its answer is lost', async () => {
+        serve(says(503, { code: 'SERVER_BUSY' }), breaks);
+        expect((await fetchWithRetry(url, change)).status).toBe(502);
+        expect(tries()).toBe(2);
+        expect(getHostRefusal()?.code).toBe('ANSWER_LOST');
+    });
+
+    it.each([
+        [428, 'AI_DATA_CONSENT_REQUIRED'],
+        [429, 'CONVERSATION_FORK_LIMIT'],
+        [503, 'KEY_SEALING_UNAVAILABLE'],
+        [502, 'CONNECTOR_UNREACHABLE'],
+        [409, 'VERSION_DRAFT_CHANGED'],
+    ])("%i %s: the server's own words, at once", async (status, code) => {
+        serve(says(status, { code }));
+        const response = await fetchWithRetry(url, change);
+        expect(tries()).toBe(1);
+        expect([response.status, await response.json()]).toEqual([status, { code }]);
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    it.each<[string, object, string | null]>([
+        ['a caller that wants no repeat', { retries: 0 }, 'ANSWER_LOST'],
+        ['a deletion', { method: 'DELETE' }, 'ANSWER_LOST'],
+        ["a caller with words of its own for all but the outcome", { notice: 'outcome' }, 'ANSWER_LOST'],
+        ['a message, whose reply card says it', { notice: false }, null],
+        ['a change the page makes by itself', { background: true }, null],
+    ])('the notice of a lost answer: %s', async (_what, init, code) => {
+        serve(breaks);
+        const response = await fetchWithRetry(url, { ...change, ...init });
+        await flush();
+        expect((await response.json()).code).toBe('ANSWER_LOST');
+        expect(getHostRefusal()?.code ?? null).toBe(code);
+        expect(refreshed).toHaveBeenCalledTimes(code ? 1 : 0);
+    });
+
+    it('a change of the list whose last try is lost in the Mac app is told of too', async () => {
+        serve(says(502, { code: 'ANSWER_LOST' }));
+        await fetchWithRetry(url, { ...change, safeToRepeat: 'pin' });
+        expect(tries()).toBe(4);
+        expect(getHostRefusal()?.code).toBe('ANSWER_LOST');
+    });
+
+    it('with no network the change never left: it is sent again, and fails as a network error', async () => {
+        online.mockReturnValue(false);
+        serve(breaks);
+        await expect(fetchWithRetry(url, { ...change, retries: 1 })).rejects.toThrow('Failed to fetch');
+        expect(tries()).toBe(2);
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    it.each<[string, string, boolean[]]>([
+        ['the network went away while it was out', url, [true, false]],
+        ['the network came while it was out', url, [false, true]],
+        ["the Mac app's own address, which needs no network", 'unbiase-app://app/api/v1/project', [false, false]],
+    ])('it may have left when %s', async (_what, address, [before, after]) => {
+        online.mockReturnValue(before);
+        serve(async () => { online.mockReturnValue(after); throw new TypeError('Failed to fetch'); });
+        const response = await fetchWithRetry(address, change);
+        expect(tries()).toBe(1);
+        expect((await response.json()).code).toBe('ANSWER_LOST');
+    });
+
+    it('what is on the page is asked for once the connection is back', async () => {
+        serve(async () => { setConnectivity({ internet: false, cloud: false }); throw new TypeError('Failed to fetch'); });
+        await fetchWithRetry(url, change);
+        await flush();
+        expect(refreshed).not.toHaveBeenCalled();
+        setConnectivity({ internet: true, cloud: true });
+        await flush();
+        expect(refreshed).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Stop is a Stop, not a lost answer', async () => {
+        const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+        serve(async () => { throw abort; });
+        await expect(fetchWithRetry(url, change)).rejects.toBe(abort);
+        expect(getHostRefusal()).toBeNull();
     });
 });

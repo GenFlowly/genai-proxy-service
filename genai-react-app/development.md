@@ -384,3 +384,21 @@ shipped four times with `saveAIConfigPreferences` alone).
 3. For react-query-backed resources (agents, request-agents), the equivalent
    rule is invalidating the query key after the mutation — see
    `src/hooks/queries/queryKeys.ts`.
+
+# A Failed Change Isn't Sent Again
+
+Every API call goes through `fetchWithRetry` (`src/utils/apiUtils.ts`). After a
+failure it sends a read again, but a change only when the server says that it
+did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
+
+| The change failed with | What happens |
+| -- | -- |
+| `SERVER_BUSY`, `RATE_LIMITED`; no network before and after the call | sent again |
+| any 500; a 502, 503 or 504 with no code; no answer at all | `ANSWER_LOST`: not sent again, the person reads that it may have been done, and what the page shows is asked for again |
+| any other answer | the server's own words, not sent again |
+
+- A change that leaves the same when it is made twice (a pin, a setting) may
+  name its entry of `SAFE_CHANGES` as `safeToRepeat`. Read what the server does
+  with the second call first, and add the call to the list in
+  `repeatRule.test.ts`.
+- A page with a failure text of its own leaves it out when `noticeSaid(error)`.

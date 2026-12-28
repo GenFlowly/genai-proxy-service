@@ -22,6 +22,7 @@ export async function storeCustomerVectorDBConfig(
     const sealed = await sealForAccount(token, document, customerId => vectorDbAad(customerId, payload.vendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeCustomerVectorDBConfig, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

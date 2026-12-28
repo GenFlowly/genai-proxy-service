@@ -66,6 +66,7 @@ export async function saveCodingPreference(
 ): Promise<CodingPreference> {
     const response = await fetchWithRetry(endpoints.codingPreference(scope, id), {
         method: HttpMethod.PUT,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

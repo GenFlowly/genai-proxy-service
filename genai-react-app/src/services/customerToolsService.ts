@@ -477,6 +477,7 @@ export async function storeToolCredentials(
     const body = await storedBody(token, payload, customerId)
     const response = await fetchWithRetry(endpoints.toolCredentials, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -496,6 +497,7 @@ export async function storeToolCredentials(
 export async function deleteToolCredentials(token: string, toolType: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.toolCredential(toolType), {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'provider-key',
         headers: {
             Authorization: `Bearer ${token}`,
         },

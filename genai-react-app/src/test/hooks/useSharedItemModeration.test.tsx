@@ -1,4 +1,5 @@
 import React from 'react'
+import { ServerMessageError } from '../../utils/serverMessage'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useSharedItemModeration } from '../../hooks/useSharedItemModeration'
@@ -163,6 +164,17 @@ describe('useSharedItemModeration', () => {
         fireEvent.click(screen.getByTestId('report-remove'))
         await waitFor(() => expect(mockToast).toHaveBeenCalledWith("Couldn't remove it. Please try again."))
         expect(onGone).not.toHaveBeenCalled()
+    })
+
+    test('a Remove whose answer was lost leaves the words to the notice (UA-851)', async () => {
+        const failed = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        ;(deleteConversation as jest.Mock).mockRejectedValue(new ServerMessageError('x', 502, 'ANSWER_LOST'))
+        renderHarness()
+        await sendReport('conversation-report')
+        mockToast.mockClear()
+        fireEvent.click(screen.getByTestId('report-remove'))
+        await waitFor(() => expect(failed).toHaveBeenCalled())
+        expect(mockToast).not.toHaveBeenCalled()
     })
 
     test.each([

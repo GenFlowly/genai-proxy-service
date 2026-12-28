@@ -23,8 +23,24 @@ describe('resumeRunService', () => {
     });
 
     test('returns false on a non-ok response', async () => {
-        global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500 }) as any;
+        clearHostRefusal();
+        global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404 }) as any;
         expect(await resumeRun('t', 'r', 'c', {})).toBe(false);
+        global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({ code: 'OFFLINE' }) }) as any;
+        expect(await resumeRun('t', 'r', 'c', {})).toBe(false);
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    test.each<[string, () => Promise<unknown>]>([
+        ['a plain 500', async () => ({ ok: false, status: 500 })],
+        ['no answer at all', async () => { throw new TypeError('Failed to fetch'); }],
+    ])('%s: the answer may have arrived, so it is sent once and the person hears that (UA-851)', async (_what, answer) => {
+        clearHostRefusal();
+        jest.spyOn(console, 'warn').mockImplementation(() => { });
+        global.fetch = jest.fn(answer) as any;
+        expect(await resumeRun('t', 'r', 'c', {})).toBeNull();
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(getHostRefusal()?.code).toBe('ANSWER_LOST');
     });
 
     test.each([[502, 'ENGINE_STOPPED', true], [409, 'ACCOUNT_CHANGED', false]])(

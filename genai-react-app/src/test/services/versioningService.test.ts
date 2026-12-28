@@ -53,6 +53,7 @@ describe('versioningService', () => {
         const calls = (apiUtils.fetchWithRetry as jest.Mock).mock.calls;
         expect(calls[0][1]).toEqual({
             method: 'PUT',
+            safeToRepeat: 'draft-save',
             body: '{"baseVersion":3,"rev":null,"snapshot":{"name":"A"}}',
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
         });

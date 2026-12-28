@@ -50,6 +50,7 @@ import { useAccountHint } from '../../components/common/AccountHint/AccountHint'
 import { InstructionSnapshot, countChanges, emptyNewParts, isBlankSnapshot, sameSnapshot, snapshotOf } from './instructionModel'
 import { InstructionRole, committedWhen, sharingSummary, usageSummary } from './instructionLabels'
 import { INSTRUCTIONS_PATH, instructionPath } from './instructionPaths'
+import { noticeSaid } from '../../stores/hostRefusalStore'
 import styles from './InstructionsPage.module.scss'
 
 /** What the main panel shows of the instruction. */
@@ -207,7 +208,7 @@ export default function InstructionWorkspace({
             navigate(INSTRUCTIONS_PATH)
         } catch (error) {
             console.error('Failed to delete instruction', error)
-            showToast(t('instructionsPage.sheet.deleteFailed'))
+            if (!noticeSaid(error)) showToast(t('instructionsPage.sheet.deleteFailed'))
         }
     }
 

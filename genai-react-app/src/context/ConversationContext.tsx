@@ -8,6 +8,8 @@ import { useToast } from './ToastContext'
 import { generateText } from '../services/generateTextService'
 import { generateTextStream, StreamMetadata, AwaitingInput, StreamCallbacks, StreamGenerationError, STOP_REASON_CANCELLED } from '../services/generateTextStreamService'
 import { followRun, newRunCursor, turnClockEvent } from '../services/followRunService'
+import { findLostTurn, FoundTurn } from '../services/lostTurnService'
+import { loadHistoryCache } from '../components/widgets/ConversationHistoryWidget/historyCache'
 import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
 import { getAIUsageActivity } from '../services/getAIUsageService'
@@ -49,6 +51,9 @@ export interface OpenFailure {
 
 /** The refusals that say something about this conversation: too long to open, or no room for it right now. */
 const OPEN_REFUSALS = [413, 503]
+
+/** The refusals of a turn that may be saved, and its reply on the way: the page looks for it once. */
+const LOST_TURN_CODES = ['ANSWER_LOST', 'ENGINE_STOPPED']
 
 /** The library's conversation surface, plus what only this app knows about the conversation. */
 export interface AppConversationContext extends IConversationContext {
@@ -1041,7 +1046,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         }
 
         const timestamp = Date.now()
-        
+        const shownMessageIds = new Set(conversationBlockList.flatMap(b => b.responseMessages.map(m => m.messageId)))
+        const history = loadHistoryCache(customerId, space)
+        const knownConversationIds = new Set(
+            [...(history?.items ?? []), ...(history?.pinned ?? []), ...Object.values(history?.projectItems ?? {}).flat()]
+                .map(c => c.conversationId))
+        const replaced = vendorToRegenerate
+            ? prep.conversationBlock.responseMessages.find(m => m.aiVendor === vendorToRegenerate)
+            : undefined
+
         // Ensure we conditionally scope message injections (avoid overriding siblings)
         let initialResponseMessages: Message[] = []
         
@@ -1085,7 +1098,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             const token = await getAccessTokenSilently()
 
             const currentConversationId = conversationIdRef.current
-            // Helper to perform the fetch for a specific config
+            // What a first message was answered with that may have opened a chat which the page can't find:
+            // another model's request would open a second one.
+            let unsureAnswer: string | null = null
+            // Helper to perform the fetch for a specific config; the chat it ran in, when the server named one
             const runStream = async (conf: AIConfig, msgId: string, onIdResolved?: (id: string) => void, explicitConversationId?: string, index: number = 0) => {
                 let resolvedConversationId: string | undefined
                 const noteId = (cid: string) => {
@@ -1098,6 +1114,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     releaseStream(`${id}-${conf.aiVendor}`)
                     replyEnded(explicitConversationId || resolvedConversationId, space)
                 }
+                return resolvedConversationId
             }
             const streamVendor = async (conf: AIConfig, msgId: string, onIdResolved?: (id: string) => void, explicitConversationId?: string, index: number = 0) => {
                 const streamKey = `${id}-${conf.aiVendor}`
@@ -1247,6 +1264,69 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     }))
                 }
 
+                const handleMetadata = (metadata: StreamMetadata) => {
+                    const newConversationId = metadata.conversationId
+
+                    if (newConversationId && newConversationId !== conversationIdRef.current) {
+                        const sanitizedId = newConversationId.split(',')[0].trim()
+
+                        if (sanitizedId && sanitizedId !== conversationIdRef.current && onScreen()) {
+                            conversationIdRef.current = sanitizedId
+                        }
+                    }
+
+                    // The server may have applied the customer's default
+                    // instruction to a request that sent none — reflect it
+                    // so the header badge appears without a reload
+                    if (metadata.instructionId && metadata.instructionId !== selectedInstructionId) {
+                        setSelectedInstructionId(metadata.instructionId)
+                        const applied = customerInstructions.find(i => i.id === metadata.instructionId)
+                        if (applied) setSystemPrompt(applied.instruction)
+                    }
+
+                    // Capture currentMsgId BEFORE updating it later in this callback.
+                    // Essential because the functional state update below executes asynchronously/later, 
+                    // and if we don't capture it here, the closure might see the updated value!
+                    const targetId = currentMsgId
+
+                    // Update metadata in the conversation block
+                    setConversationBlockList(prev =>
+                        prev.map(block => {
+                            if (block.conversationBlockId === id) {
+                                const msgs = block.responseMessages.map(m => {
+                                    // 1. Link to User Message (previousMessageId)
+                                    // 2. Update to Real Assistant Message ID (metadata.responseMessageId)
+                                    if (m.messageId === targetId) {
+                                        const updates: any = {}
+                                        if (metadata.messageId) updates.previousMessageId = metadata.messageId
+                                        if (metadata.responseMessageId) updates.messageId = metadata.responseMessageId
+                                        if (metadata.inputTokens != null) updates.inputTokens = metadata.inputTokens
+                                        if (metadata.outputTokens != null) updates.outputTokens = metadata.outputTokens
+                                        if (metadata.totalTokens != null) updates.totalTokens = metadata.totalTokens
+                                        if (metadata.tokensReadFromCache != null) updates.tokensReadFromCache = metadata.tokensReadFromCache
+                                        return { ...m, ...updates }
+                                    }
+                                    return m
+                                })
+                                return { ...block, responseMessages: msgs }
+                            }
+                            return block
+                        })
+                    )
+
+                    // Update local reference so subsequent chunks target the new ID
+                    if (metadata.responseMessageId) {
+                        currentMsgId = metadata.responseMessageId
+                    }
+
+                    if (onIdResolved && newConversationId) onIdResolved(newConversationId)
+
+                    headersReceived.current.add(streamKey)
+                    // Stopped before the headers: the request stayed
+                    // open only for the ids passed on above.
+                    if (stopRequested.current.has(streamKey)) turnControllers.get(streamKey)?.abort()
+                }
+
                 try {
                     await fetchVendorResponseStream(
                         token,
@@ -1256,68 +1336,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         instructionId,
                         instructionVersion,
                         handleDelta,
-                        (metadata: StreamMetadata) => {
-                            const newConversationId = metadata.conversationId
-
-                            if (newConversationId && newConversationId !== conversationIdRef.current) {
-                                const sanitizedId = newConversationId.split(',')[0].trim()
-
-                                if (sanitizedId && sanitizedId !== conversationIdRef.current && onScreen()) {
-                                    conversationIdRef.current = sanitizedId
-                                }
-                            }
-
-                            // The server may have applied the customer's default
-                            // instruction to a request that sent none — reflect it
-                            // so the header badge appears without a reload
-                            if (metadata.instructionId && metadata.instructionId !== selectedInstructionId) {
-                                setSelectedInstructionId(metadata.instructionId)
-                                const applied = customerInstructions.find(i => i.id === metadata.instructionId)
-                                if (applied) setSystemPrompt(applied.instruction)
-                            }
-
-                            // Capture currentMsgId BEFORE updating it later in this callback.
-                            // Essential because the functional state update below executes asynchronously/later, 
-                            // and if we don't capture it here, the closure might see the updated value!
-                            const targetId = currentMsgId
-
-                            // Update metadata in the conversation block
-                            setConversationBlockList(prev =>
-                                prev.map(block => {
-                                    if (block.conversationBlockId === id) {
-                                        const msgs = block.responseMessages.map(m => {
-                                            // 1. Link to User Message (previousMessageId)
-                                            // 2. Update to Real Assistant Message ID (metadata.responseMessageId)
-                                            if (m.messageId === targetId) {
-                                                const updates: any = {}
-                                                if (metadata.messageId) updates.previousMessageId = metadata.messageId
-                                                if (metadata.responseMessageId) updates.messageId = metadata.responseMessageId
-                                                if (metadata.inputTokens != null) updates.inputTokens = metadata.inputTokens
-                                                if (metadata.outputTokens != null) updates.outputTokens = metadata.outputTokens
-                                                if (metadata.totalTokens != null) updates.totalTokens = metadata.totalTokens
-                                                if (metadata.tokensReadFromCache != null) updates.tokensReadFromCache = metadata.tokensReadFromCache
-                                                return { ...m, ...updates }
-                                            }
-                                            return m
-                                        })
-                                        return { ...block, responseMessages: msgs }
-                                    }
-                                    return block
-                                })
-                            )
-
-                            // Update local reference so subsequent chunks target the new ID
-                            if (metadata.responseMessageId) {
-                                currentMsgId = metadata.responseMessageId
-                            }
-
-                            if (onIdResolved && newConversationId) onIdResolved(newConversationId)
-
-                            headersReceived.current.add(streamKey)
-                            // Stopped before the headers: the request stayed
-                            // open only for the ids passed on above.
-                            if (stopRequested.current.has(streamKey)) turnControllers.get(streamKey)?.abort()
-                        },
+                        handleMetadata,
                         idToUse,
                         handleActivity,
                         turnControllers.get(streamKey)?.signal,
@@ -1352,10 +1371,38 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         finishVendorMessage(null, STOP_REASON_CANCELLED)
                         return
                     }
+                    let found: FoundTurn | null = null
+                    if (!headersReceived.current.has(streamKey)
+                        && (LOST_TURN_CODES.includes(err?.code) || (err?.code === 'SERVER_BUSY' && !idToUse))) {
+                        const signal = turnControllers.get(streamKey)?.signal
+                        found = await findLostTurn(getAccessTokenSilently, {
+                            conversationId: idToUse, space, prompt: promptToUse, vendor: conf.aiVendor, sentAt: timestamp,
+                            knownConversationIds, shownMessageIds, replaced,
+                        }, signal).catch(() => null)
+                        if (found) {
+                            if (found.runId) cursor.runId = found.runId
+                            handleMetadata({
+                                conversationId: found.conversationId,
+                                messageId: found.reply?.previousMessageId ?? null,
+                                responseMessageId: found.reply?.messageId ?? null,
+                                aiVendor: conf.aiVendor,
+                                instructionId: null,
+                                inputTokens: null,
+                                outputTokens: null,
+                                totalTokens: null,
+                                tokensReadFromCache: null,
+                            })
+                        }
+                        if (signal?.aborted || stopRequested.current.has(streamKey)) {
+                            finishVendorMessage(null, STOP_REASON_CANCELLED)
+                            return
+                        }
+                        if (!found && !idToUse) unsureAnswer = err.message
+                    }
                     if (cursor.runId && !(err instanceof StreamGenerationError)) {
                         // The run keeps generating without this page (tab hidden,
                         // network dropped): pick its stream up after the last event applied.
-                        const targetConversation = explicitConversationId || conversationIdRef.current
+                        const targetConversation = explicitConversationId || found?.conversationId || conversationIdRef.current
                         try {
                             await followRun(getAccessTokenSilently, cursor, targetConversation, {
                                 onDelta: handleDelta,
@@ -1411,9 +1458,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         // and one look is enough to pick up that copy's usage and sources.
                         const isFinal = err instanceof StreamGenerationError
                         if (currentMsgId !== msgId && (!isFinal || accumulatedText)) {
-                            const recovered = await recoverPersistedResponse(
+                            const recovered = found?.reply && !found.reply.isLoading ? found.reply : await recoverPersistedResponse(
                                 token,
-                                explicitConversationId || conversationIdRef.current,
+                                explicitConversationId || found?.conversationId || conversationIdRef.current,
                                 currentMsgId,
                                 isFinal ? 1 : undefined
                             )
@@ -1448,7 +1495,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                                 // generation kept running, as with a backgrounded
                                 // mobile tab) recovered a real, complete answer —
                                 // stay silent.
-                                finishVendorMessage(err instanceof StreamGenerationError ? err.message : null)
+                                finishVendorMessage(err instanceof StreamGenerationError ? err.message : found?.reply?.error ?? null)
                                 return
                             }
                         }
@@ -1532,16 +1579,18 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     // Race: Wait for ID or Stream Completion (in case of error/no-ID)
                     const result = await Promise.race([
                         idPromise.then(id => ({ type: 'id', value: id })),
-                        starterPromise.then(() => ({ type: 'done', value: null }))
+                        starterPromise.then(id => ({ type: 'done', value: id }))
                     ])
                     pendingPromises.push(starterPromise)
 
-                    if (result.type === 'id' && result.value) {
+                    if (result.value) {
                         establishedId = result.value
                     } else if (stopRequested.current.has(`${id}-${aiConfigs[starterIndex].aiVendor}`)) {
                         // Stopped before the server answered: the stopped
                         // request may already have opened the conversation, so
                         // another starter would open a second one.
+                        break
+                    } else if (unsureAnswer) {
                         break
                     } else {
                         // Stream ended without a conversation ID (it failed
@@ -1551,13 +1600,14 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
 
                 if (!establishedId) {
-                    // Vendors that never launched: the turn was stopped.
+                    // Vendors that never launched: the turn was stopped, or its chat may exist.
                     const unlaunched = new Set(aiConfigs.slice(starterIndex + 1).map(c => c.aiVendor))
                     setConversationBlockList(prev => prev.map(block =>
                         block.conversationBlockId !== id ? block : {
                             ...block,
                             responseMessages: block.responseMessages.map(m =>
-                                m.isLoading && unlaunched.has(m.aiVendor) ? markStopped(m) : m),
+                                !m.isLoading || !unlaunched.has(m.aiVendor) ? m
+                                    : unsureAnswer ? { ...m, isLoading: false, error: unsureAnswer } : markStopped(m)),
                         }))
                 }
 

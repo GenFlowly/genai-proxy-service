@@ -81,6 +81,7 @@ export async function putRequestAgentMapping(
 ): Promise<void> {
     const response = await fetchWithRetry(endpoints.requestAgentMapping(requestType), {
         method: HttpMethod.PUT,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -99,6 +100,7 @@ export async function putRequestAgentMapping(
 export async function deleteRequestAgentMapping(token: string, requestType: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.requestAgentMapping(requestType), {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'setting',
         headers: {
             Authorization: `Bearer ${token}`,
         },

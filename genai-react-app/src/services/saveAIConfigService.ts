@@ -48,6 +48,7 @@ export async function saveAIConfigPreferences(
 ): Promise<void> {
     const response = await fetchWithRetry(endpoints.saveAIConfig, {
         method: HttpMethod.POST,
+        safeToRepeat: 'setting',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

@@ -35,6 +35,7 @@ import { LIBRARY_PATH, partPath } from './instructionPaths'
 import { boxPart, pickerItem } from './partInfo'
 import { KnownParts, savedTextOf, useSheetParts } from './useSheetParts'
 import { hostRefusalText, useAccountHint } from '../../components/common/AccountHint/AccountHint'
+import { noticeSaid } from '../../stores/hostRefusalStore'
 import styles from './InstructionSheet.module.scss'
 
 // How long a box just placed keeps its ring.
@@ -350,7 +351,7 @@ export default function InstructionSheet({
             if (instructionId) void refreshInstructions()
         } catch (error) {
             console.error('Failed to rename the part', error)
-            showToast(t('instructionsPage.sheet.renameFailed'))
+            if (!noticeSaid(error)) showToast(t('instructionsPage.sheet.renameFailed'))
         }
     }, [getAccessTokenSilently, rename, instructionId, refreshInstructions, queryClient, showToast, t])
 

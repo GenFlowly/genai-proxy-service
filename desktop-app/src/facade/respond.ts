@@ -34,6 +34,7 @@ const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = 
   NOT_IMPLEMENTED_LOCALLY: () => "This isn't available on this Mac yet.",
   ENGINE_STARTING: () => 'Starting the engine…',
   ENGINE_STOPPED: () => 'The engine stopped before it answered. This may have been done, so check before you try again.',
+  ANSWER_LOST: () => 'Something went wrong. This may have been done, so check before you try again.',
   ENGINE_FAILED: () => "The engine couldn't start.",
   ACCOUNT_CHANGED: () => "You switched accounts, so this wasn't done.",
   NO_INTERNET: () => 'No internet. Replies need your model provider; search, memory and notes still work here.',

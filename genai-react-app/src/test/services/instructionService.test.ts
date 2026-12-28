@@ -109,6 +109,7 @@ describe('instructionService', () => {
         
         expect(mockFetchWithRetry).toHaveBeenCalledWith(`${endpoints.createInstruction}/share`, {
             method: HttpMethod.POST,
+            safeToRepeat: 'share',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${mockToken}`,

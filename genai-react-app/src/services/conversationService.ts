@@ -232,6 +232,7 @@ export async function shareConversation(
 ): Promise<void> {
     const response = await fetchWithRetry(endpoints.conversationShare, {
         method: HttpMethod.POST,
+        safeToRepeat: 'share',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

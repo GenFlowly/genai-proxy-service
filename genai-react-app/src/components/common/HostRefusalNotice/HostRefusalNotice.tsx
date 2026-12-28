@@ -28,7 +28,7 @@ export function HostRefusalNotice(): null {
         const key = `${refusal.code}\n${refusal.params?.feature ?? ''}`
         if (said.current.has(key) && !saysOutcome(refusal.code)) return
         said.current.add(key)
-        showToast(serverMessageText({ code: refusal.code, params: refusal.params }), NOTICE_MS)
+        showToast(serverMessageText({ code: refusal.code, params: refusal.params }), { duration: NOTICE_MS, outcome: saysOutcome(refusal.code) })
     }, [refusal, showToast])
 
     return null

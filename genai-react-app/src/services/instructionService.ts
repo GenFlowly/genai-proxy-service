@@ -143,6 +143,7 @@ export async function shareInstruction(
 ): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.createInstruction}/share`, {
         method: HttpMethod.POST,
+        safeToRepeat: 'share',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

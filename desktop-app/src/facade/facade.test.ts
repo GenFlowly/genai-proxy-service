@@ -352,6 +352,19 @@ describe('the facade', () => {
       expect(api.seen).toHaveLength(0);
     });
 
+    it.each([
+      ['a change whose connection broke', 'POST', 'net::ERR_CONNECTION_RESET', 502, FACADE_CODES.ANSWER_LOST],
+      ['a deletion the network changed under', 'DELETE', 'net::ERR_NETWORK_CHANGED', 502, FACADE_CODES.ANSWER_LOST],
+      ['a change that waited too long, sent or not', 'POST', 'net::ERR_CONNECTION_TIMED_OUT', 502, FACADE_CODES.ANSWER_LOST],
+      ['a read', 'GET', 'net::ERR_CONNECTION_RESET', 503, FACADE_CODES.OFFLINE],
+      ['a change with no network to go out on', 'POST', 'net::ERR_INTERNET_DISCONNECTED', 503, FACADE_CODES.OFFLINE],
+      ['a change whose server has no address', 'POST', 'net::ERR_NAME_NOT_RESOLVED', 503, FACADE_CODES.OFFLINE],
+    ])('says what became of %s (UA-851)', async (_what, method, reason, status, code) => {
+      identity = SIGNED_IN;
+      const cut = createFacade({ ...options(), fetch: async () => { throw new Error(reason); } });
+      const response = await cut(new Request(`${ORIGIN}/api/v1/instructions`, { method, headers: { authorization: auth() } }));
+      expect([response.status, (await response.json()).code]).toEqual([status, code]);
+    });
 
     it('tells the identity service when the server says the account is gone, on the account routes only', async () => {
       identity = SIGNED_IN;

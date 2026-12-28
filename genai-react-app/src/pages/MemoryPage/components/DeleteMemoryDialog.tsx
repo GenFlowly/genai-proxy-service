@@ -5,6 +5,7 @@ import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
 import { CustomerMemory, MemoryPlacement } from '../../../models/memory.models'
 import { deleteMemory } from '../../../services/memoriesService'
+import { noticeSaid } from '../../../stores/hostRefusalStore'
 import styles from '../MemoryPage.module.scss'
 
 interface DeleteMemoryDialogProps {
@@ -34,7 +35,7 @@ export default function DeleteMemoryDialog({ memory, from, onClose, onDone }: De
             onClose()
         } catch (error) {
             console.error('Failed to delete memory:', error)
-            showToast(t('memoryPage.delete.failed'))
+            if (!noticeSaid(error)) showToast(t('memoryPage.delete.failed'))
         } finally {
             setBusy(false)
         }

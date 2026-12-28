@@ -104,6 +104,7 @@ export async function getBlockedUsers(token: string): Promise<BlockedUser[]> {
 export async function blockUser(token: string, customerId: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.blocks, {
         method: HttpMethod.POST,
+        safeToRepeat: 'block',
         headers: authHeaders(token),
         body: JSON.stringify({ targetCustomerId: customerId }),
     })
@@ -125,6 +126,7 @@ export async function unblockSharedItemOwner(token: string, entityType: Reported
     const query = new URLSearchParams({ entityType, entityId })
     const response = await fetchWithRetry(`${endpoints.blocks}?${query}`, {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'block',
         headers: authHeaders(token),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')
@@ -140,6 +142,7 @@ export async function unblock(token: string, user: BlockedUser): Promise<void> {
 export async function unblockUser(token: string, customerId: string): Promise<void> {
     const response = await fetchWithRetry(`${endpoints.blocks}/${encodeURIComponent(customerId)}`, {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'block',
         headers: authHeaders(token),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')

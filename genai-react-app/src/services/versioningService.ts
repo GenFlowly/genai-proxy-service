@@ -1,6 +1,6 @@
 import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
-import { fetchWithRetry } from '../utils/apiUtils'
+import { FetchRetryOptions, fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessageError, serverMessageText } from '../utils/serverMessage'
 
 /** The kinds of item the versioning system keeps, as its API names them. */
@@ -69,7 +69,7 @@ export class VersioningError extends ServerMessageError {
 const itemUrl = (type: VersionedType, id: string) =>
     `${endpoints.versioning}/${type}/${encodeURIComponent(id)}`
 
-async function call<T>(token: string, url: string, init: RequestInit, what: string): Promise<T> {
+async function call<T>(token: string, url: string, init: FetchRetryOptions, what: string): Promise<T> {
     const response = await fetchWithRetry(url, {
         ...init,
         headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${token}` },
@@ -103,7 +103,7 @@ export function getDraft<T = unknown>(token: string, type: VersionedType, id: st
 
 /** Saves your draft over the one at [rev] (none when null); 409 when it was saved elsewhere since. */
 export function saveDraft<T>(token: string, type: VersionedType, id: string, req: { baseVersion: number; rev: number | null; snapshot: T }) {
-    return call<DraftState<T>>(token, `${itemUrl(type, id)}/draft`, { method: HttpMethod.PUT, body: JSON.stringify(req) }, 'Save draft')
+    return call<DraftState<T>>(token, `${itemUrl(type, id)}/draft`, { method: HttpMethod.PUT, safeToRepeat: 'draft-save', body: JSON.stringify(req) }, 'Save draft')
 }
 
 export function discardDraft(token: string, type: VersionedType, id: string, rev?: number | null) {

@@ -1,4 +1,5 @@
 import { queryClient } from '../../queryClient'
+import { noticeSaid } from '../../stores/hostRefusalStore'
 import { MEMORIES_QUERY_KEY, MEMORY_DETAIL_QUERY_KEY } from '../../hooks/queries/queryKeys'
 import {
     MemoryApiError,
@@ -48,6 +49,13 @@ describe('memoriesService', () => {
 
         respond(200, { memories: [], notice: { code: 'MEMORY_NEEDS_KEY' } })
         expect((await getMemories('tok')).notice).toEqual({ code: 'MEMORY_NEEDS_KEY' })
+    })
+
+    test('a refusal carries its code, by which the page leaves the words to the notice (UA-851)', async () => {
+        respond(502, { error: 'x', code: 'ANSWER_LOST' })
+        expect(noticeSaid(await deleteMemory('tok', 'MEM#a').catch(e => e))).toBe(true)
+        respond(404, { error: 'gone', code: 'MEMORY_NOT_FOUND' })
+        expect(noticeSaid(await deleteMemory('tok', 'MEM#a').catch(e => e))).toBe(false)
     })
 
     test('a refusal carries its status and the server message', async () => {

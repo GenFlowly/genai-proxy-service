@@ -4,9 +4,18 @@ import { Toast, ToastContainer, ToastMessage } from '@genflowly/component-librar
 /**
  * How long a toast shows, or its buttons and whether it stays until one of them, or its close
  * button, is pressed; `progress` draws a bar under the message, from 0 to 1, or one that moves on
- * its own with null.
+ * its own with null. `outcome` marks the notice of what became of a change (HostRefusalNotice).
  */
-export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'> & { progress?: number | null }
+export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'> & { progress?: number | null; outcome?: boolean }
+
+type ShownToast = ToastMessage & Pick<ToastOptions, 'outcome'>
+
+/** [toasts] with [next]: the same words from the page whose change it was aren't shown beside the notice, whichever comes first. */
+function withToast(toasts: ShownToast[], next: ShownToast): ShownToast[] {
+    const repeats = (a: ShownToast, b: ShownToast) => !!a.outcome && !b.outcome && a.message === b.message
+    if (toasts.some(shown => repeats(shown, next))) return toasts
+    return [...toasts.filter(shown => !repeats(next, shown)), next]
+}
 
 interface ToastContextType {
     /** Shows a toast and returns its id, for `dismissToast` and `updateToast`. */
@@ -19,12 +28,12 @@ interface ToastContextType {
 const ToastContext = createContext<ToastContextType | null>(null)
 
 export const ToastProvider = ({ children }: { children: ReactNode }) => {
-    const [toasts, setToasts] = useState<ToastMessage[]>([])
+    const [toasts, setToasts] = useState<ShownToast[]>([])
 
     const showToast = useCallback((message: string, durationOrOptions?: number | ToastOptions) => {
         const id = Date.now().toString() + Math.random().toString(36).substring(2)
         const options = typeof durationOrOptions === 'number' ? { duration: durationOrOptions } : durationOrOptions
-        setToasts((prev) => [...prev, { id, message, ...options }])
+        setToasts((prev) => withToast(prev, { id, message, ...options }))
         return id
     }, [])
 

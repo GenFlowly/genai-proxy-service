@@ -98,6 +98,7 @@ export async function deletePart(token: string, partId: string, freezeOwn = fals
 export async function sharePart(token: string, partId: string, targetCustomerId: string, role: 'VIEW' | 'EDIT' = 'VIEW'): Promise<void> {
     const response = await fetchWithRetry(endpoints.partsShare, {
         method: HttpMethod.POST,
+        safeToRepeat: 'share',
         headers: authHeaders(token, true),
         body: JSON.stringify({ partId, targetCustomerId, role }),
     })

@@ -107,6 +107,7 @@ export async function storeEmbeddingKey(
     const sealed = await sealForAccount(token, apiKey, customerId => vendorKeyAad(customerId, vendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeEmbeddingKey, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -130,6 +131,7 @@ export async function storeEmbeddingKey(
 export async function deleteEmbeddingKey(token: string, vendor: EmbeddingVendor): Promise<void> {
     const response = await fetchWithRetry(endpoints.deleteEmbeddingKey(vendor), {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'provider-key',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

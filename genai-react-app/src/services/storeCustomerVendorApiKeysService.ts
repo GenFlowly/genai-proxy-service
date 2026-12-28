@@ -29,6 +29,7 @@ export async function storeCustomerVendorApiKey(
     const sealed = await sealForAccount(token, payload.apiKey, customerId => vendorKeyAad(customerId, payload.aiVendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeCustomerVendorApiKey, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -61,6 +62,7 @@ export async function storeCustomerVendorConfig(
 ): Promise<void> {
     const response = await fetchWithRetry(endpoints.storeCustomerVendorConfig, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
