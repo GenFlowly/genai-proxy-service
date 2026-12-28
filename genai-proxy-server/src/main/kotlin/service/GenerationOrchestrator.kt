@@ -224,15 +224,15 @@ class GenerationOrchestrator(
         settings: ContextSettings?,
     ): TurnThread {
         val service = contextSnapshots?.takeIf { settings != null && message.conversationId.isNotBlank() }
-        val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings)
+        val threadRoom = threadRoom(vendor, model, maxOutputTokens, systemPrompt, settings)
         val (sent, hold) = reads.readThread(message.customerId, { (_, _, weight) -> weight }) {
             val window = reads.gather(message.customerId, most = reads.largestThread, tooLarge = ConversationRefusedException::tooLarge) { gathering ->
                 gathering.take(HeapWeight.ofThread(listOf(message)))
                 val hasRoom: (Message) -> Boolean = { gathering.takeIfRoom(HeapWeight.ofThread(listOf(it))) }
                 when {
-                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, budget, hasRoom)
+                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, threadRoom, hasRoom)
                     message.previousMessageId.isNullOrBlank() -> ContextWindow(listOf(message))
-                    else -> conversationService.getThread(message.conversationId, message.previousMessageId, message, budget, hasRoom)
+                    else -> conversationService.getThread(message.conversationId, message.previousMessageId, message, threadRoom, hasRoom)
                 }
             }
             service?.onTurnStarted(message.customerId, message.conversationId, message.previousMessageId, window, settings!!)
@@ -247,14 +247,14 @@ class GenerationOrchestrator(
         return TurnThread(sent.first, sent.second, hold)
     }
 
-    /** B for [model]: its catalog window less the reply, the prompt and the snapshot (null when unknown). */
-    private suspend fun threadBudget(
+    /** How long a thread for [model] may be, by its window in the catalog (null when unknown). */
+    private suspend fun threadRoom(
         vendor: AIVendor,
         model: String,
         maxOutputTokens: Int,
         systemPrompt: String,
         settings: ContextSettings?,
-    ): Int? {
+    ): ThreadRoom {
         val window = try {
             modelCatalogService.getCatalogEntry(vendor, model)?.maxInputTokens
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -263,7 +263,9 @@ class GenerationOrchestrator(
             null
         }
         val snapshotCap = settings?.takeIf { it.enabled }?.let { SnapshotCaps.of(it.snapshotSize).hardCapTokens } ?: 0
-        return ContextEstimate.budget(window, maxOutputTokens, systemPrompt, snapshotCap, contextBudgetTokenCap)
+        return ThreadRoom(
+            ContextEstimate.budget(window, maxOutputTokens, systemPrompt, snapshotCap, contextBudgetTokenCap), ContextEstimate.largest(window, systemPrompt),
+        )
     }
 
     /**
@@ -280,7 +282,7 @@ class GenerationOrchestrator(
         systemPrompt: String,
         settings: ContextSettings?,
     ) {
-        val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings) ?: return
+        val budget = threadRoom(vendor, model, maxOutputTokens, systemPrompt, settings).budget ?: return
         val size = ContextEstimate.measurable(
             text, toolResults.toResultsJson(), attachments.count { com.genflowly.models.isImageAttachmentMediaType(it.mediaType) }
         )

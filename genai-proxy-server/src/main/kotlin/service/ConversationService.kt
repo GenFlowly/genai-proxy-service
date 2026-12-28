@@ -876,13 +876,13 @@ class ConversationService(
 
     /**
      * The thread that ends at [messageId] and [current] after it, as a model reads it (`getThreadMessage`), for an account that keeps no
-     * snapshots: the latest turns that fit [budget] (null: unknown) and what [hasRoom] lets it hold ([ContextWindowBuilder]).
+     * snapshots: whole, or the latest turns that fit [threadRoom] and what [hasRoom] lets it hold ([ContextWindowBuilder]).
      */
     suspend fun getThread(
-        conversationId: String, messageId: String?, current: Message?, budget: Int?, hasRoom: (Message) -> Boolean = { true },
+        conversationId: String, messageId: String?, current: Message?, threadRoom: ThreadRoom, hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
         loadMessage = { id -> conversationRepository.getThreadMessage(conversationId, id) }, hasRoom = hasRoom,
-    ).build(messageId, current, ContextSettings(enabled = false), budget)
+    ).build(messageId, current, ContextSettings(enabled = false), threadRoom)
 
     /** The end of a thread: how many messages it has, and the last few with only the start of their text. */
     class ThreadTail(val size: Int, val messages: List<Message>)

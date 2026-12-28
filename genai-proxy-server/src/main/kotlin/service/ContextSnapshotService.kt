@@ -81,19 +81,19 @@ class ContextSnapshotService(
         ContextSettings()
     }
 
-    /** The thread one turn of [conversationId] sends, within budget B and what [hasRoom] lets it hold (see [ContextWindowBuilder]). */
+    /** The thread one turn of [conversationId] sends, within [threadRoom] and what [hasRoom] lets it hold (see [ContextWindowBuilder]). */
     suspend fun buildWindow(
         conversationId: String,
         previousMessageId: String?,
         current: Message,
         settings: ContextSettings,
-        budget: Int?,
+        threadRoom: ThreadRoom,
         hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
         loadMessage = { id -> conversations.getThreadMessage(conversationId, id) },
         loadSnapshot = { replyId -> snapshots.get(conversationId, replyId) },
         hasRoom = hasRoom,
-    ).build(previousMessageId, current, settings, budget)
+    ).build(previousMessageId, current, settings, threadRoom)
 
     /**
      * A turn started on [replyId]: queues and launches the fold up to it when

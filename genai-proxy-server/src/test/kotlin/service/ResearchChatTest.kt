@@ -144,7 +144,7 @@ class ResearchChatTest {
         return ids
     }
 
-    private suspend fun Instance.stored(id: String) = conversations.getMessageIndex(id, sizedFor = ada).storedBytes
+    private suspend fun Instance.stored(id: String) = conversations.storedBytes(id)
 
     // ─── Turns ────────────────────────────────────────────────────────────────
 
@@ -176,7 +176,7 @@ class ResearchChatTest {
     fun `a model that finds no room leaves the others their answers, and is told why`() = runBlocking<Unit> {
         val weight = Instance(runMs = 0).let { probe ->
             val last = probe.chat("probe", 10, null).last()
-            HeapWeight.ofThread(probe.service.getThread("probe", last, current = null, budget = null).messages + probe.conversations.getMessage("probe", last)!!.copy(text = "And then?"))
+            HeapWeight.ofThread(probe.service.getThread("probe", last, current = null, ThreadRoom.UNKNOWN).messages + probe.conversations.getMessage("probe", last)!!.copy(text = "And then?"))
         }
         // A customer's share is two threads.
         val instance = Instance(ConversationLimits(threadBudgetBytes = weight * 9 / 2, wait = 20.milliseconds), runMs = 1_500)
@@ -350,7 +350,7 @@ class ResearchChatTest {
         ) + ActivityFixtures.all.map { message("fixture-${it.name}", role = "assistant", activityJson = it.activityJson, webSourcesJson = it.webSourcesJson) }).map { message -> message.copy(messageId = UUID.randomUUID().toString().also { names[it] = message.messageId }) }
         messages.forEach { instance.conversations.createMessage(it, preserveCreatedAt = true) }
 
-        val stored = instance.conversations.getMessageIndex("worst", sizedFor = ada).refs.associate { it.messageId to it.storedBytes }
+        val stored = messages.associate { it.messageId to instance.conversations.getStoredBytes("worst", listOf(it.messageId)) }
         val opened = instance.conversations.messagesToOpen("worst").toList().associateBy { it.messageId }
         assertEquals(messages.map { it.messageId }.toSet(), opened.keys)
         for ((id, message) in opened) {

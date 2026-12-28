@@ -65,6 +65,10 @@ class ContextWindowBuilderTest {
 
     private fun current(previous: String?) = message("now", "user", previous, chars = 40)
 
+    /** For a model that reads no more of a thread than B, unless [largest] says how much. */
+    private suspend fun ContextWindowBuilder.build(previous: String?, current: Message?, settings: ContextSettings, budget: Int?, largest: Int? = budget) =
+        build(previous, current, settings, ThreadRoom(budget, largest))
+
     private val c3 = ContextSettings(turnsPerSnapshot = 3, summarizeAtPercent = 50)
 
     @Test
@@ -110,6 +114,46 @@ class ContextWindowBuilderTest {
         val window = builder.build(last, current(last), c3, budget = 1_000)
         assertEquals("u9", window.messages.first().messageId)
         assertTrue(window.turnsSinceSnapshot >= 3, "due after ${window.turnsSinceSnapshot}")
+    }
+
+    @Test
+    fun `a thread that fits what the model reads is sent whole, however little is left for the reply`() = runTest {
+        // 12 turns of 216 tokens and 18 for the message itself.
+        val last = branch(12)
+        for (settings in listOf(c3, c3.copy(enabled = false))) {
+            val window = builder.build(last, current(last), settings, budget = 1_000, largest = 2_610)
+            assertEquals(25 to 12, window.messages.size to window.lastTurn)
+            assertNull(window.block)
+            assertEquals(window.messages, window.texts())
+            val longer = builder.build(last, current(last), settings, budget = 1_000, largest = 2_609)
+            assertEquals("u9", longer.messages.first().messageId, "then there is room for the reply")
+        }
+    }
+
+    @Test
+    fun `a thread that is cut says that older turns are missing, in the same words every time`() = runTest {
+        val last = branch(12)
+        val window = builder.build(last, current(last), c3, budget = 1_000)
+        val said = window.history().map { it.content }
+        assertTrue(said.first().startsWith("<earlier_turns_missing>\nOlder turns of this conversation are not here"), said.first())
+        assertTrue("search_knowledge_base(scope=\"this_conversation\")" in said.first())
+        assertTrue(said.first().endsWith("</earlier_turns_missing>\n\n" + "x".repeat(400)))
+        assertTrue(said.drop(1).none { "missing" in it })
+        assertEquals(LeftOutNote.TEXT + "\n\n" + "x".repeat(400), window.texts().first().text)
+        assertEquals(window.messages.drop(1), window.texts().drop(1))
+        assertEquals("x".repeat(400), window.messages.first().text, "what is stored stays as it is")
+
+        message("u13", "user", last)
+        message("a13", "assistant", "u13")
+        assertEquals(window.block, builder.build("a13", current("a13"), c3, budget = 1_000).block)
+    }
+
+    @Test
+    fun `where nothing but the message itself fits, it carries the note`() = runTest {
+        val last = branch(12)
+        val window = builder.build(last, current(last), c3, budget = 100)
+        assertEquals(listOf("now"), window.messages.map { it.messageId })
+        assertTrue(window.history().single().content.startsWith("<earlier_turns_missing>"))
     }
 
     @Test
@@ -243,6 +287,16 @@ class ContextWindowBuilderTest {
         assertEquals(9, window.pinned?.turn)
         assertEquals("u10", window.messages.first().messageId)
         assertEquals(emptyList(), window.leftOut)
+    }
+
+    @Test
+    fun `the turns after the snapshot all go out while the model takes them`() = runTest {
+        val last = branch(12, snapshotTurns = setOf(3, 6, 9))
+        val window = builder.build(last, current(last), c3, budget = 600, largest = 1_200)
+        assertEquals(9, window.pinned?.turn)
+        assertEquals("u10", window.messages.first().messageId)
+        assertEquals(emptyList(), window.leftOut)
+        assertTrue("Turns 10 onward follow verbatim" in window.block!!, window.block)
     }
 
     @Test

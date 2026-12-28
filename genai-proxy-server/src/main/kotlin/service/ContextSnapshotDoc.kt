@@ -323,6 +323,21 @@ object SnapshotTrimmer {
 }
 
 /**
+ * What the prompt says when it leaves out the oldest turns and no snapshot
+ * stands for them. Always the same bytes, as the block of a snapshot is.
+ */
+object LeftOutNote {
+    private const val MISSING = "Older turns of this conversation are not here: it is longer than you can read at once. " +
+        "The turns that follow are its latest, word for word."
+    private const val HONEST = "When something depends on the older turns, say that you no longer have them instead of guessing what they said."
+
+    const val TEXT = "<earlier_turns_missing>\n$MISSING\n$HONEST\n</earlier_turns_missing>"
+
+    /** For a turn that has the engine's tools. */
+    const val WITH_SEARCH = "<earlier_turns_missing>\n$MISSING\nSearch earlier exchanges: search_knowledge_base(scope=\"this_conversation\").\n$HONEST\n</earlier_turns_missing>"
+}
+
+/**
  * Turns a snapshot document into the `<conversation_snapshot>` block that
  * opens the first verbatim user turn. Deterministic: the same document and
  * turn range always render to the same bytes, so the block keeps the

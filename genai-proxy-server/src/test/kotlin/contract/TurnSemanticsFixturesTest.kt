@@ -18,6 +18,7 @@ import com.genflowly.service.CostCalculationService
 import com.genflowly.service.ModelCatalogService
 import com.genflowly.service.SnapshotDoc
 import com.genflowly.service.SnapshotTimelineLine
+import com.genflowly.service.ThreadRoom
 import com.genflowly.service.TokenUsageBreakdown
 import io.mockk.coEvery
 import io.mockk.mockk
@@ -203,7 +204,7 @@ class TurnSemanticsFixturesTest {
                 summarizeAtPercent = defaults.int("summarize_at_percent")!!,
             )
             val builder = ContextWindowBuilder(loadMessage = { messages[it] }, loadSnapshot = { snapshots[it] })
-            val window = builder.build(case.str("reply"), message("now", "user", case.str("reply"), chars = 40), settings, case.int("budget"))
+            val window = builder.build(case.str("reply"), message("now", "user", case.str("reply"), chars = 40), settings, ThreadRoom(case.int("budget"), null))
 
             val expect = case["expect"]!!.jsonObject
             val label = case.name()

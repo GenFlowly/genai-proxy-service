@@ -52,6 +52,10 @@ object ContextEstimate {
         return listOfNotNull(fromWindow, cap).minOrNull()
     }
 
+    /** The most the model reads of a thread: its input window less the system prompt, the tools and the memories. Null when the window is unknown. */
+    fun largest(maxInputTokens: Int?, systemPrompt: String): Int? = maxInputTokens?.takeIf { it > 0 }
+        ?.let { it - estimateTokens(systemPrompt.length) - TOOLS_AND_MEMORY_RESERVE_TOKENS }
+
     /**
      * The part of a new message that is sure to reach the model: its text,
      * tool results and images. A PDF's size is only known once it is read,
@@ -62,6 +66,17 @@ object ContextEstimate {
 }
 
 /**
+ * How long a thread may be, in tokens; both null when the model's window is unknown.
+ * [budget] is B ([ContextEstimate.budget]): what snapshots are pinned by, and what is left of a thread that is cut.
+ * [largest] ([ContextEstimate.largest]): only a thread longer than this is cut.
+ */
+data class ThreadRoom(val budget: Int?, val largest: Int?) {
+    companion object {
+        val UNKNOWN = ThreadRoom(null, null)
+    }
+}
+
+/**
  * The thread one turn sends: the messages kept verbatim (oldest first,
  * ending with the current message) behind an optional pinned snapshot, and
  * what the walk learned on the way for the snapshot fold.
@@ -69,7 +84,7 @@ object ContextEstimate {
 data class ContextWindow(
     val messages: List<Message>,
     val pinned: ContextSnapshot? = null,
-    /** The pinned snapshot rendered; it opens the first verbatim user turn. */
+    /** What opens the first verbatim user turn: the pinned snapshot rendered, or [LeftOutNote] when older turns are missing without one. */
     val block: String? = null,
     /** The reply's T-number the current message continues from; null when older turns were left out uncounted. */
     val lastTurn: Int? = null,
@@ -79,6 +94,8 @@ data class ContextWindow(
     val read: Map<String, Message> = emptyMap(),
     /** The turns between the pinned snapshot and [messages], oldest first, that the model has no room for. */
     val leftOut: List<Message> = emptyList(),
+    /** Whether [messages] begin later than the thread and nothing in the prompt stands for the turns before. */
+    val isCut: Boolean = false,
 ) {
     /** The thread as the retrieval server replays it for [viewer]'s turn. */
     fun history(viewer: String? = null): List<ConversationMessage> {
@@ -88,6 +105,12 @@ data class ContextWindow(
         return replayed.mapIndexed { index, message ->
             if (index == first) message.copy(content = "$block\n\n${message.content}") else message
         }
+    }
+
+    /** [messages] with [LeftOutNote.TEXT] before the first prompt when older turns are missing, for a model that is sent only texts. */
+    fun texts(): List<Message> {
+        val first = messages.indexOfFirst { it.role == "user" }.takeIf { it >= 0 && isCut } ?: return messages
+        return messages.mapIndexed { index, message -> if (index == first) message.copy(text = "${LeftOutNote.TEXT}\n\n${message.text}") else message }
     }
 
     /** The assistant replies already in the prompt, and the messages they were forked from. */
@@ -160,9 +183,11 @@ fun turnsOf(chain: List<Message>, firstTurn: Int = 1): List<BranchTurn> {
  * about one window of messages however long the conversation is. A pinned
  * snapshot that can't be read gives way to the next older one.
  *
- * What doesn't fit B, or what the server may hold, is sent without its
- * oldest turns ([firstKept]): a thread with nothing to pin, and the turns
- * after the newest snapshot, which stays pinned.
+ * A thread with nothing to pin goes out whole while the model takes it
+ * ([ThreadRoom.largest]), and so do the turns after the pin. What it doesn't
+ * take, or what the server may not hold, is sent without its oldest turns:
+ * the latest that fit B stay ([firstKept]), so there is room for the reply,
+ * and the prompt says that the others are missing.
  */
 class ContextWindowBuilder(
     private val loadMessage: suspend (String) -> Message?,
@@ -175,11 +200,12 @@ class ContextWindowBuilder(
         /** The message the thread is sent for; null when none is written yet (a voice session). */
         current: Message?,
         settings: ContextSettings,
-        /** B in tokens; null when the model's window is unknown, and then nothing is pinned. */
-        budget: Int?,
+        /** With no B, nothing is pinned. */
+        threadRoom: ThreadRoom,
     ): ContextWindow {
         if (previousMessageId.isNullOrBlank()) return ContextWindow(listOfNotNull(current), lastTurn = 0)
-        val most = budget?.takeIf { it > 0 }?.toLong()
+        val most = threadRoom.budget?.takeIf { it > 0 }?.toLong()
+        val largest = threadRoom.largest?.takeIf { it > 0 }?.toLong() ?: Long.MAX_VALUE
         val pinning = settings.enabled && most != null
         val threshold = if (most != null) most * settings.summarizeAtPercent / 100 else Long.MAX_VALUE
         val minTurnsAfter = settings.turnsPerSnapshot
@@ -189,19 +215,21 @@ class ContextWindowBuilder(
         val seen = HashSet<String>()
         val completedAt = mutableListOf<Int>()
         val sizeTo = mutableListOf<Long>()
+        // How many of walked stay when the thread has to be cut: as many as fit B, and the calls that tool results answer.
+        var kept = 0
         var estimate = current?.let { ContextEstimate.of(it, current = true).toLong() } ?: 0L
         var completed = 0
         var turnsSinceSnapshot: Int? = null
         var fitting: Int? = null
         var fallback: Int? = null
         var nextId: String? = previousMessageId
-        // An older message didn't fit B; the walk goes on for a snapshot only.
+        // An older message is more than the model takes; the walk goes on for a snapshot only.
         var isCut = false
         var hasNoRoom = false
         // Tool results without the call they answer are no thread a vendor takes.
         var isAnswering = current?.toolResultsJson != null
 
-        /** The next older message; null at the branch's start and where the walk ends. Only messages that fit are in [sizeTo]. */
+        /** The next older message; null at the branch's start and where the walk ends. */
         suspend fun step(): Message? {
             if (hasNoRoom || isCut && (!pinning || completed >= SNAPSHOT_WITHIN * minTurnsAfter)) return null
             val id = nextId?.takeIf { it.isNotBlank() } ?: return null
@@ -218,11 +246,10 @@ class ContextWindowBuilder(
             if (message.role == "assistant") completed++
             nextId = message.previousMessageId
             estimate += ContextEstimate.of(message)
-            if (most != null && estimate > most && !isAnswering) isCut = true
-            if (!isCut) {
-                sizeTo.add(estimate)
-                if (message.beginsTurn) isAnswering = false
-            }
+            sizeTo.add(estimate)
+            if (estimate > largest && !isAnswering) isCut = true
+            if (!isCut && (isAnswering || most == null || estimate <= most)) kept = walked.size
+            if (message.beginsTurn) isAnswering = false
             return message
         }
 
@@ -251,13 +278,17 @@ class ContextWindowBuilder(
             val snapshot = runCatching { loadSnapshot(reply.messageId) }.getOrNull()
                 ?.takeIf { it.replyId == reply.messageId && it.turn > 0 }
             if (snapshot != null) {
-                val sent = if (sizeTo.size < pinIndex) firstKept(walked, sizeTo) + 1 else pinIndex
                 val lastTurn = snapshot.turn + completedAt[pinIndex]
+                fun blockFrom(first: Int) = SnapshotRenderer.render(snapshot.doc, snapshot.turn, nextTurn = lastTurn - completedAt[first] + 1)
+                val whole = blockFrom(pinIndex)
+                val afterPin = if (pinIndex > 0) sizeTo[pinIndex - 1] else 0
+                val fits = afterPin + estimateTokens(whole.length) <= largest
+                val sent = if (fits) pinIndex else firstKept(walked, sizeTo.subList(0, minOf(kept, pinIndex))) + 1
                 return ContextWindow(
                     messages = walked.subList(0, sent).reversed() + listOfNotNull(current),
                     pinned = snapshot,
                     leftOut = walked.subList(sent, pinIndex).reversed(),
-                    block = SnapshotRenderer.render(snapshot.doc, snapshot.turn, nextTurn = lastTurn - completedAt[sent] + 1),
+                    block = if (sent == pinIndex) whole else blockFrom(sent),
                     lastTurn = lastTurn,
                     turnsSinceSnapshot = turnsSinceSnapshot ?: completed,
                     read = walked.associateBy { it.messageId },
@@ -268,9 +299,11 @@ class ContextWindowBuilder(
 
         // Nothing pinned: the whole branch, or as much of its end as fits.
         while (!isCut && step() != null) Unit
-        val sent = if (isCut) walked.subList(0, firstKept(walked, sizeTo) + 1) else walked
+        val sent = if (isCut) walked.subList(0, firstKept(walked, sizeTo.subList(0, kept)) + 1) else walked
         return ContextWindow(
             messages = sent.reversed() + listOfNotNull(current),
+            block = LeftOutNote.WITH_SEARCH.takeIf { isCut },
+            isCut = isCut,
             lastTurn = completed.takeIf { !isCut },
             turnsSinceSnapshot = turnsSinceSnapshot ?: completed,
             read = walked.associateBy { it.messageId },
@@ -278,9 +311,10 @@ class ContextWindowBuilder(
     }
 
     /**
-     * Where in [walked], newest first, a thread that was cut begins: at a prompt, so turns stay whole; -1 when no turn fits. Vendors
-     * bill the start of a prompt they have seen before at a fraction, so the place has to stay while the conversation grows: among the
-     * prompts in the oldest quarter of what fits it is the one whose number divides by the largest power of two.
+     * Where in [walked], newest first, a thread that was cut begins, given the sizes of what fits ([sizeTo]): at a prompt, so turns stay
+     * whole; -1 when no turn fits. Vendors bill the start of a prompt they have seen before at a fraction, so the place has to stay while
+     * the conversation grows: among the prompts in the oldest quarter of what fits it is the one whose number divides by the largest
+     * power of two.
      */
     private fun firstKept(walked: List<Message>, sizeTo: List<Long>): Int {
         val prompts = sizeTo.indices.filter { walked[it].beginsTurn && walked.getOrNull(it + 1)?.role != "user" }

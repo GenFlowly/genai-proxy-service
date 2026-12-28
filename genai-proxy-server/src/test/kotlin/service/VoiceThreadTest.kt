@@ -17,6 +17,7 @@ import io.mockk.mockk
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -48,8 +49,13 @@ class VoiceThreadTest {
         return VoiceSessionService(conversations, mockk(), keys, mockk<RetrievalServerClient>(), mockk(), Json, mockk(relaxed = true), reads = reads, modelCatalog = catalog)
     }
 
-    private fun history(session: SessionInitResult) = assertIs<SessionInitResult.Ready>(session).session.upstreamInit.getValue("conversation_history").jsonArray
-        .map { it.jsonObject.getValue("content").jsonPrimitive.content.take(6) }
+    private fun texts(session: SessionInitResult) = assertIs<SessionInitResult.Ready>(session).session.upstreamInit.getValue("conversation_history").jsonArray
+        .map { it.jsonObject.getValue("content").jsonPrimitive.content }
+
+    private fun history(session: SessionInitResult) = texts(session).map { it.removePrefix(note).take(6) }
+
+    /** What the first of the latest turns begins with when the older ones are missing. */
+    private val note = LeftOutNote.TEXT + "\n\n"
 
     private suspend fun VoiceSessionService.start() =
         initSession(customer, """{"type":"session.init","aiConfig":{"aiVendor":"OPENAI","model":"gpt-realtime"},"conversationId":"conv"}""")
@@ -76,16 +82,21 @@ class VoiceThreadTest {
         val small = ConversationReads(ConversationLimits(threadBudgetBytes = weight))
         val session = service(small).start()
         assertEquals(listOf("Said 4", "Said 5"), history(session))
+        assertEquals(listOf(true, false), texts(session).map { it.startsWith(note) })
         coVerify(atMost = 4) { repository.getThreadMessage("conv", any()) }
-        assertEquals(HeapWeight.ofThread(messages.takeLast(2)) to 0L, small.threadsInUse to small.inUse)
+        assertEquals(HeapWeight.ofThread(listOf(messages[4].copy(text = note + messages[4].text), messages[5])) to 0L, small.threadsInUse to small.inUse)
     }
 
     @Test
     fun `a session opens with the latest turns its model can read`() = runBlocking<Unit> {
         fun catalog(tokens: Int?) = mockk<ModelCatalogService> { coEvery { getCatalogEntry(AIVendor.OPENAI, "gpt-realtime") } returns ModelCatalogEntry("gpt-realtime", 1_000, tokens) }
         // 208 tokens a message, and 8,000 for the tools.
-        assertEquals(listOf("Said 2", "Said 3", "Said 4", "Said 5"), history(service(ConversationReads(), catalog(8_900)).start()))
-        assertEquals(6, history(service(ConversationReads(), catalog(null)).start()).size)
+        val cut = service(ConversationReads(), catalog(8_900)).start()
+        assertEquals(listOf("Said 2", "Said 3", "Said 4", "Said 5"), history(cut))
+        assertTrue(texts(cut).first().startsWith(note))
+        val whole = service(ConversationReads(), catalog(null)).start()
+        assertEquals(6, history(whole).size)
+        assertTrue(texts(whole).none { "missing" in it })
         val down = mockk<ModelCatalogService> { coEvery { getCatalogEntry(any(), any()) } throws IllegalStateException("ddb down") }
         assertEquals(6, history(service(ConversationReads(), down).start()).size)
     }
