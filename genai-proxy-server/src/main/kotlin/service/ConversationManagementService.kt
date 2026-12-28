@@ -364,10 +364,11 @@ class ConversationManagementService(
                 parentConversationId = conversationId,
                 newest = toCopy.takeLast(RecentMessage.KEPT).map { newIdByOldId.getValue(it.messageId) },
             )
-            for (batch in content.batches.flatMap { it.readable() }) {
-                val byId = conversationRepository.getMessages(conversationId, batch).associateBy { it.messageId }
+            for ((batch, ids) in content.batches.flatMap { batch -> batch.readable().map { batch to it } }) {
+                val byId = conversationRepository.getMessages(conversationId, ids).associateBy { it.messageId }
                 // One that is gone was deleted since it was listed: a copy without it would be another chat, and the next try lists what there is.
-                val found = batch.map { byId[it] ?: throw ConversationRefusedException.busy(FORK_RETRY_SECONDS) }
+                val found = ids.map { byId[it] ?: throw ConversationRefusedException.busy(FORK_RETRY_SECONDS) }
+                batch.isWritten = true
                 conversationRepository.createCopies(found.map { message ->
                     val visible = if (message.customerId == callerCustomerId) message else SharedMessageView.forkCopy(message)
                     val hasSnapshot = message.contextSnapshot && message.messageId in withinReach
@@ -421,7 +422,8 @@ class ConversationManagementService(
 
     /** What a fork copies, and what keeping the list of it takes while it is copied. */
     private class ForkContent(val messages: List<MessageHead>, val batches: List<ForkBatch>, val listBytes: Long) {
-        val bytes = batches.sumOf { it.bytes }
+        /** What a copy that fails now gives back to the quota: the batches it didn't write, but for what measuring them all counts. */
+        fun unspent(): Long = (batches.filterNot { it.isWritten }.sumOf { it.bytes } - batches.sumOf { it.measured }).coerceAtLeast(0)
     }
 
     /**
@@ -455,6 +457,10 @@ class ConversationManagementService(
 
     /** Up to [FORK_BATCH_MESSAGES] messages of a fork, in its order, and what they take in the table. */
     private class ForkBatch(val messageIds: List<String>, val bytes: Long) {
+        /** What reading the size of it counts for in the quota. */
+        val measured = bytes / COPIES_PER_READ
+        /** From before its first write on: a write that fails may have stored its messages all the same. */
+        var isWritten = false
         /** What is read and written at once: no more than [FORK_BATCH_BYTES]. */
         fun readable(): List<List<String>> = if (bytes <= FORK_BATCH_BYTES) listOf(messageIds) else messageIds.chunked(FORK_LARGE_MESSAGES)
     }
@@ -467,16 +473,15 @@ class ConversationManagementService(
     private suspend fun takeForForking(customerId: String, conversationId: String, messages: List<MessageHead>): List<ForkBatch> {
         val batches = mutableListOf<ForkBatch>()
         var bytes = 0L
-        var measured = 0L
         for (ids in messages.map { it.messageId }.chunked(FORK_BATCH_MESSAGES)) {
             val stored = maxOf(conversationRepository.getStoredBytes(conversationId, ids), ids.size * MIN_FORK_BYTES_PER_MESSAGE)
-            batches += ForkBatch(ids, stored)
+            val batch = ForkBatch(ids, stored).also { batches += it }
             bytes += stored
-            spendForkQuota(customerId, stored / COPIES_PER_READ, wanted = bytes)
-            measured += stored / COPIES_PER_READ
+            spendForkQuota(customerId, batch.measured, wanted = bytes)
             // More than the whole hour's quota is refused as such: waiting would never let it through.
             if (bytes > reads.limits.forkBytesPerHour - FORK_ATTEMPT_BYTES) throw ConversationRefusedException.forkTooLarge()
         }
+        val measured = batches.sumOf { it.measured }
         returnForkQuota(customerId, measured)
         try {
             spendForkQuota(customerId, bytes)
@@ -495,8 +500,9 @@ class ConversationManagementService(
 
     /**
      * Runs [copy], which creates the [fork] of [parentId] and copies [content] into it, with room held for the batch it reads and the
-     * list of what it copies before anything exists. A copy that fails leaves no half-made conversation, and its bytes go back to the
-     * quota. The fork is deleted without asking whose it is: the index that would say so may not list it yet.
+     * list of what it copies before anything exists. A copy that fails leaves no half-made conversation, and only what it didn't write goes
+     * back to the quota ([ForkContent.unspent]), so tries that fail end too. The fork is deleted without asking whose it is: the index that
+     * would say so may not list it yet.
      */
     private suspend fun <T> copying(content: ForkContent, fork: Conversation, parentId: String, copy: suspend () -> T): T {
         var begun = false
@@ -509,7 +515,7 @@ class ConversationManagementService(
             }.also { done = true }
         } finally {
             if (!done) withContext(NonCancellable) {
-                returnForkQuota(fork.customerId, content.bytes)
+                returnForkQuota(fork.customerId, content.unspent())
                 if (begun) try {
                     deleteOwned(fork.customerId, fork.conversationId, fork.space, parentId)
                 } catch (e: Exception) {

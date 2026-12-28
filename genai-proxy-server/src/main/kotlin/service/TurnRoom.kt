@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.models.Message
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.LARGEST_ROW_BYTES
 import com.genflowly.repository.MessageHead
 import java.security.MessageDigest
 import java.util.HexFormat

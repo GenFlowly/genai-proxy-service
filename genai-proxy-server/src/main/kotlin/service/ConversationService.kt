@@ -28,6 +28,7 @@ import com.genflowly.models.api.MessageUsageResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.LARGEST_ROW_BYTES
 import com.genflowly.repository.MessageHead
 import com.genflowly.repository.PendingRun
 import com.genflowly.repository.ProjectRepository
@@ -76,8 +77,6 @@ private const val PAGE_BYTES = 1024L * 1024
 
 /** Messages read by id at a time: each may be 400 KB, and together they fit [ConversationReads.PAGE_HEAP_BYTES]. */
 internal const val READ_BATCH = 10
-/** The most a message takes in the table. */
-internal const val LARGEST_ROW_BYTES = 400L * 1024
 /** What a prompt leaves free of it for what its row gets later: its place in the conversation, times, a snapshot's mark, the message it was forked from. */
 private const val ROW_RESERVE_BYTES = 4L * 1024
 

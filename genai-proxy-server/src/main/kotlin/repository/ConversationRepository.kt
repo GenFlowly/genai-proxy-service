@@ -34,6 +34,7 @@ import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.utils.redactedForLog
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -155,6 +156,9 @@ data class ConversationAttributes(
 
 /** The most messages one page of a Query holds: the smallest take ten times their stored size once parsed, so DynamoDB's 1 MB alone is no bound. */
 internal const val PAGE_ROWS = 1000
+
+/** The most a row takes in a table, as DynamoDB counts it. */
+internal const val LARGEST_ROW_BYTES = 400L * 1024
 
 /** How many messages the end of a conversation is ([ConversationRepository.getNewestMessages]): more than its row names, and than a turn takes ([com.genflowly.service.TurnSize]). */
 internal const val NEWEST_MESSAGES = 51
@@ -1758,7 +1762,7 @@ class ConversationRepository(
      */
     suspend fun createCopies(copies: List<Message>) = withContext(Dispatchers.IO) {
         for (batch in copies.chunked(MAX_BATCH_WRITE)) {
-            var left = batch.map { WriteRequest.builder().putRequest(PutRequest.builder().item(messageItem(it, preserveCreatedAt = true)).build()).build() }
+            var left = batch.map { WriteRequest.builder().putRequest(PutRequest.builder().item(copyItem(it)).build()).build() }
             var attempts = 0
             while (left.isNotEmpty()) {
                 if (attempts > 0) delay((COPY_PAUSE * (1 shl minOf(attempts, 6))))
@@ -1773,6 +1777,17 @@ class ConversationRepository(
                 check(attempts < COPY_ATTEMPTS) { "DynamoDB took no more copies" }
             }
         }
+    }
+
+    /**
+     * A copy's row. A message can fill its row to the last byte, and its copy must fit one too. So a copy without room for more goes
+     * without the id of its source, which only knowledge search uses, to leave out the source of a reply the prompt already holds; and its
+     * time is cut to the second, for a number in the sync that may be longer than the source's.
+     */
+    private fun copyItem(copy: Message): Map<String, AttributeValue> {
+        val item = messageItem(copy, preserveCreatedAt = true)
+        if (item.storedBytes() <= LARGEST_ROW_BYTES - COPY_NUMBER_BYTES) return item
+        return item - FORKED_FROM_MESSAGE_ID + ("updatedAt" to s(Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()))
     }
 
     private fun itemToMessage(item: Map<String, AttributeValue>): Message? {
@@ -2303,6 +2318,8 @@ class ConversationRepository(
         const val MAX_BATCH_WRITE = 25
         val COPY_PAUSE = 25.milliseconds
         const val COPY_ATTEMPTS = 12
+        /** What a build conversation's copy still gets once it is stored: its number in the sync. */
+        const val COPY_NUMBER_BYTES = 32L
         val LISTED_WITHIN = 3.seconds
         /** What one read capacity unit reads eventually consistent: two items of 4 KB. A consistent read gets half. */
         const val EVENTUAL_READ_UNIT_BYTES = 8 * 1024

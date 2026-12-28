@@ -78,6 +78,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 
 /**
@@ -281,10 +282,10 @@ class ConversationLimitsTest {
         try { management.forkConversation("long", at, customer); "forked" } catch (e: ConversationRefusedException) { e.serverMessage.name }
 
     @Test
-    fun `a fork refused for want of room leaves no chat, and its bytes stay in the quota`() = runBlocking<Unit> {
+    fun `a fork refused for want of room leaves no chat, and counts only for what it read`() = runBlocking<Unit> {
         val ids = conversation("long", 5)
         shares.shareConversationWithCustomer("long", "PUBLIC", ada, ShareRole.VIEW)
-        val instance = Instance(limits.copy(forkBytesPerHour = 2 * mib, wait = 20.milliseconds), watched = true)
+        val instance = Instance(limits.copy(forkBytesPerHour = 5 * mib / 2, wait = 20.milliseconds), watched = true)
         /** Runs [block] while another request of the reader's holds all of their share. */
         suspend fun crowded(block: suspend () -> Unit) {
             val held = CompletableDeferred<Unit>()
@@ -313,11 +314,11 @@ class ConversationLimitsTest {
     }
 
     @Test
-    fun `a fork that fails half way is deleted, and its quota comes back`() = runBlocking<Unit> {
+    fun `a fork that fails before it writes is deleted, and counts only for what it read`() = runBlocking<Unit> {
         val ids = conversation("long", 5)
         shares.shareConversationWithCustomer("long", "PUBLIC", ada, ShareRole.VIEW)
         val failing = spyk(ddb)
-        val instance = Instance(limits.copy(forkBytesPerHour = 2 * mib), failing)
+        val instance = Instance(limits.copy(forkBytesPerHour = 3 * mib), failing)
         every { failing.batchGetItem(match<BatchGetItemRequest> { it.requestItems().getValue(MESSAGE_TABLE).projectionExpression() == null }) } throws IllegalStateException("the table is gone")
         val deleted = mutableListOf<String>()
         coEvery { instance.deletions.requestConversationDeletion(reader, capture(deleted), "long") } returns Unit
@@ -329,7 +330,66 @@ class ConversationLimitsTest {
         assertEquals(0L, instance.reads.inUse)
 
         every { failing.batchGetItem(any<BatchGetItemRequest>()) } answers { ddb.batchGetItem(firstArg<BatchGetItemRequest>()) }
-        assertEquals("forked", instance.forks(ids.last(), reader), "three failed copies would have used the hour's 2 MB up")
+        assertEquals("forked", instance.forks(ids.last(), reader), "three whole copies would have used the hour's 3 MB up")
+    }
+
+    @Test
+    fun `tries that fail on the way end with the quota, since each counts for what it wrote and measured`() = runBlocking<Unit> {
+        // 50 messages of 100 KiB, as DynamoDB counts them, in two batches; one of the second is deleted while they are copied.
+        val ids = conversation("long", 50, size = 100_000)
+        shares.shareConversationWithCustomer("long", "PUBLIC", ada, ShareRole.VIEW)
+        // A try counts for 256 KiB, the first batch and a quarter of both, 4006 KiB: with nothing given back only one would go in the first
+        // case, and with the quarter given back three in the second.
+        for (quota in listOf(19 * mib / 2, 11 * mib)) {
+            val instance = Instance(limits.copy(messages = 100, forkBytesPerHour = quota), watched = true)
+            var written = 0
+            coEvery { instance.conversations.getMessages("long", any()) } coAnswers { unlimited.conversations.getMessages("long", secondArg()).filter { it.messageId != ids[25] } }
+            coEvery { instance.conversations.createCopies(any()) } coAnswers { written += firstArg<List<Message>>().size }
+            assertEquals(List(2) { "SERVER_BUSY" } + List(4) { "CONVERSATION_FORK_LIMIT" }, List(6) { instance.forks(ids.last(), reader) }, "$quota")
+            assertEquals(2 * 25, written)
+        }
+    }
+
+    @Test
+    fun `a write that fails counts, since it may have stored a part`() = runBlocking<Unit> {
+        val ids = conversation("long", 5)
+        shares.shareConversationWithCustomer("long", "PUBLIC", ada, ShareRole.VIEW)
+        val instance = Instance(limits.copy(forkBytesPerHour = 2 * mib), watched = true)
+        coEvery { instance.conversations.createCopies(any()) } throws IllegalStateException("the table is gone")
+        assertFailsWith<IllegalStateException> { instance.forks(ids.last(), reader) }
+        assertEquals("CONVERSATION_FORK_LIMIT", instance.forks(ids.last(), reader))
+    }
+
+    @Test
+    fun `a chat whose messages fill their rows can be copied, and only those copies don't name their source`() = runBlocking<Unit> {
+        for (space in Space.entries) {
+            val chat = UUID.randomUUID().toString()
+            unlimited.conversations.createConversation(Conversation(conversationId = chat, customerId = ada, client = "REACT_APP", space = space))
+            suspend fun insert(sequence: Int, role: String, text: String, previous: String) = Message(
+                messageId = UUID.randomUUID().toString(), conversationId = chat, text = text, client = "MAC_APP", role = role, customerId = ada, sequence = sequence,
+                systemPrompt = "", aiConfig = emptyList(), previousMessageId = previous, createdAt = "2026-01-01T00:00:00Z",
+            ).let { assertTrue(unlimited.conversations.insertSyncedMessage(ada, it, space)); it.messageId }
+            /** A message of a Mac with the longest text DynamoDB takes. */
+            suspend fun full(sequence: Int, role: String, previous: String): String {
+                for (size in 409_300 downTo 409_000) return try { insert(sequence, role, "x".repeat(size), previous) } catch (e: DynamoDbException) { continue }
+                error("DynamoDB took none of them")
+            }
+            val small = insert(0, "user", "hello", "")
+            val reply = full(1, "assistant", small)
+            val prompt = full(2, "user", reply)
+
+            val fork = unlimited.management.forkConversation(chat, prompt, ada).conversationId
+            val copies = unlimited.conversations.storedMessages(fork).sortedBy { it.sequence }
+            val source = unlimited.conversations.storedMessages(chat).sortedBy { it.sequence }
+            assertEquals(listOf(small, reply, prompt), source.map { it.messageId }, "$space")
+            assertEquals(source.map { it.text }, copies.map { it.text }, "$space")
+            assertEquals(listOf(small, null, null), copies.map { it.forkedFromMessageId }, "$space")
+            assertEquals(listOf("") + copies.dropLast(1).map { it.messageId }, copies.map { it.previousMessageId }, "$space")
+            if (space == Space.BUILD) assertEquals(1, copies.map { it.syncSeq }.distinct().size, "numbered together, for the Mac's next pull")
+            // And a copy can be copied.
+            val again = unlimited.management.forkConversation(fork, copies.last().messageId, ada).conversationId
+            assertEquals(source.map { it.text.length }, unlimited.conversations.storedMessages(again).sortedBy { it.sequence }.map { it.text.length })
+        }
     }
 
     // ─── Whose share a read takes ─────────────────────────────────────────────
