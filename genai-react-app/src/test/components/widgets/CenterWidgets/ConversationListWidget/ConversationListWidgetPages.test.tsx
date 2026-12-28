@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, NavigateFunction, Route, Routes, useNavigate, useParams } from 'react-router'
 import ConversationListWidget from '../../../../../components/widgets/CenterWidgets/ConversationListWidget/ConversationListWidget'
 import { ConversationProvider, useConversation } from '../../../../../context/ConversationContext'
@@ -112,7 +112,7 @@ beforeEach(() => {
         const id = this.closest('.conversation-block-item')?.getAttribute('data-block-id') ?? ''
         if (lastShown() !== id) shown.push(id)
     }
-    Element.prototype.scrollBy = jest.fn()
+    Element.prototype.scrollTo = jest.fn() as typeof Element.prototype.scrollTo
     window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
     window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver
 })
@@ -261,4 +261,16 @@ describe('a cited reply', () => {
         expect(shown).toEqual(['block-r-2'])
         expect(screen.queryByTestId('older-turns')).not.toBeInTheDocument()
     })
+})
+
+test('a composer that gets the caret out of view is put in it at once', async () => {
+    mockGet.mockImplementation(chatOf(40, 25))
+    await renderAt('/chat/c1')
+    await settled()
+    const element = composer()!
+    element.setAttribute('data-composer-sticky', 'false')
+    element.scrollIntoView = jest.fn()
+    fireEvent.focusIn(element)
+    await passTime(20)
+    expect(element.scrollIntoView).toHaveBeenCalledWith({ behavior: 'instant', block: 'start' })
 })

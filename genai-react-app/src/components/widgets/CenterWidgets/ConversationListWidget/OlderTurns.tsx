@@ -22,7 +22,9 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
     const rowRef = useRef<HTMLDivElement>(null)
 
     // A person who scrolls on has given up what they asked for: it must not pull them away later
-    const forget = useCallback(() => seekTurn(null), [seekTurn])
+    const forget = useCallback(() => {
+        if (soughtTurn) seekTurn(null)
+    }, [soughtTurn, seekTurn])
     const { isSettled, showTurn, holdTurn } = useKeptView(rowRef, isPaged, `${opening} ${revealMessageId ?? ''}`, forget)
 
     // The turn that needed loading: the way to it is too long to scroll

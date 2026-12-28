@@ -1,6 +1,6 @@
 import { RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-const SCROLLER = '[data-testid="center-section-scroll"]'
+export const SCROLLER = '[data-testid="center-section-scroll"]'
 const TURN = '.conversation-block-item'
 const TEXT = 'p, li, pre, tr, img, h1, h2, h3, h4, h5, h6'
 
@@ -37,12 +37,12 @@ function textAtTop(turn: Element, viewTop: number, viewBottom: number): Element 
 
 /**
  * What the person reads at the top of the view: its text, and its turn for when that text is
- * drawn anew. The composer is none: it sticks to the view, so its place says nothing.
+ * drawn anew. A composer that sticks to the view is none: its place says nothing.
  */
 function marksAtTop(scroller: Element): Mark[] {
     const { top, bottom } = scroller.getBoundingClientRect()
     const turn = Array.from(scroller.querySelectorAll(TURN)).find(t => t.getBoundingClientRect().bottom > top)
-    if (!turn || turn.querySelector('[data-composer-sticky]')) return []
+    if (!turn || turn.querySelector('[data-composer-sticky="true"]')) return []
     const text = textAtTop(turn, top, bottom)
     return (text ? [text, turn] : [turn]).map(element => markOf(scroller, element))
 }
@@ -96,19 +96,23 @@ export function useKeptView(row: RefObject<HTMLElement>, enabled: boolean, landi
         const takeOver = (event: Event) => {
             if (row.current?.contains(event.target as Node)) return
             release()
-            setSettled(true)
+            // Not on every key: a render between a key and the editor's reading of it loses the letter
+            if (!isSettled) setSettled(true)
             onTakeoverRef.current()
         }
         TAKEOVER_EVENTS.forEach(type => scroller.addEventListener(type, takeOver, { passive: true }))
         return () => TAKEOVER_EVENTS.forEach(type => scroller.removeEventListener(type, takeOver))
-    }, [enabled, row, release])
+    }, [enabled, row, isSettled, release])
 
     useEffect(() => {
         const scroller = row.current?.closest<HTMLElement>(SCROLLER)
         const content = row.current?.parentElement
         if (!enabled || !isSettled || !scroller || !content) return undefined
 
+        // What the last correction left undone: Safari scrolls by whole pixels, and many corrections would add up
+        let owed = 0
         const read = () => (shownRef.current ? [markOf(scroller, shownRef.current)] : marksAtTop(scroller))
+            .map(mark => ({ ...mark, top: mark.top - owed }))
         let marks = read()
         /** Undoes a move of the marks; false when there was none to undo. */
         const keep = (): boolean => {
@@ -118,8 +122,12 @@ export function useKeptView(row: RefObject<HTMLElement>, enabled: boolean, landi
             if (Math.abs(moved) < 1) return false
             // 'instant': the container scrolls smoothly, and a smooth correction is a visible move
             const behavior = 'instant' as ScrollBehavior
+            const before = scroller.scrollTop
             if (shownRef.current) shownRef.current.scrollIntoView({ behavior, block: 'start' })
-            else scroller.scrollBy({ top: moved, behavior })
+            // A place, not a step (scrollBy): Safari on an iPhone takes a step twice while a fling is under way
+            else scroller.scrollTo({ top: before + moved, behavior })
+            const left = moved - (scroller.scrollTop - before)
+            owed = Math.abs(left) < 1 ? left : 0
             return true
         }
         // A scroll can arrive with a change of height in the same frame: undo that first, then read
@@ -127,14 +135,22 @@ export function useKeptView(row: RefObject<HTMLElement>, enabled: boolean, landi
             keep()
             marks = read()
         }
-        const observer = new ResizeObserver(() => {
+        const keepAndRead = () => {
             if (keep()) marks = read()
-        })
-        observer.observe(content)
+        }
+        const sizes = new ResizeObserver(keepAndRead)
+        sizes.observe(content)
+        // Sizes are told with the next frame. What is drawn anew is made up for before that, or a press
+        // in between lands on something else than the person aimed at.
+        const drawn = new MutationObserver(keepAndRead)
+        drawn.observe(content, { childList: true, subtree: true })
+        content.addEventListener('load', keepAndRead, true)
         scroller.addEventListener('scroll', handleScroll, { passive: true })
         scroller.style.setProperty('overflow-anchor', 'none')
         return () => {
-            observer.disconnect()
+            sizes.disconnect()
+            drawn.disconnect()
+            content.removeEventListener('load', keepAndRead, true)
             scroller.removeEventListener('scroll', handleScroll)
             scroller.style.removeProperty('overflow-anchor')
         }

@@ -6,8 +6,12 @@ import { OlderTurnsContext, OlderTurnsContextValue } from '../../../../../contex
 import { ConversationTurn } from '../../../../../models/conversation.models'
 
 let mockBlocks: ConversationTurn[] = []
+let mockRenders = 0
 jest.mock('../../../../../context/ConversationContext', () => ({
-    useConversation: () => ({ conversationBlockList: mockBlocks }),
+    useConversation: () => {
+        mockRenders++
+        return { conversationBlockList: mockBlocks }
+    },
 }))
 
 const VIEW_HEIGHT = 700
@@ -60,6 +64,8 @@ const seekTurn = jest.fn()
 let context: OlderTurnsContextValue
 
 let areTurnsDrawn = true
+/** The composer rests on the bottom of the view; in use, it is at a place of its own in the conversation. */
+let isComposerDocked = true
 
 function Page(): React.ReactElement {
     return (
@@ -69,7 +75,7 @@ function Page(): React.ReactElement {
                     <OlderTurns revealMessageId={null} />
                     {areTurnsDrawn && mockBlocks.map(b => (
                         <div key={b.conversationBlockId} className="conversation-block-item" data-block-id={b.conversationBlockId}>
-                            {b.status === 'draft' && <div data-composer-sticky="true" />}
+                            {b.status === 'draft' && <div data-composer-sticky={isComposerDocked} />}
                         </div>
                     ))}
                 </div>
@@ -93,6 +99,7 @@ const update = (changes: Partial<OlderTurnsContextValue>, blocks = mockBlocks) =
 beforeEach(() => {
     jest.useFakeTimers()
     areTurnsDrawn = true
+    isComposerDocked = true
     heights = {}
     scrollTop = 0
     scrolls = []
@@ -124,11 +131,11 @@ beforeEach(() => {
         return rect(0, 0)
     })
     Object.defineProperty(Element.prototype, 'scrollTop', { configurable: true, get: () => scrollTop, set: () => undefined })
-    Element.prototype.scrollBy = function (options?: ScrollToOptions | number) {
+    Element.prototype.scrollTo = function (options?: ScrollToOptions | number) {
         const { top = 0, behavior } = options as ScrollToOptions
-        scrollTop += top
+        scrollTop = top
         scrolls.push({ element: null, behavior })
-    } as typeof Element.prototype.scrollBy
+    } as typeof Element.prototype.scrollTo
     window.HTMLElement.prototype.scrollIntoView = function (this: Element, options?: boolean | ScrollIntoViewOptions) {
         scrollTop = topOf(this)
         scrolls.push({ element: blockIdOf(this), behavior: (options as ScrollIntoViewOptions).behavior })
@@ -242,6 +249,38 @@ describe('the view stays where it is', () => {
         expect(inView('b53')).toBe(at)
     })
 
+    test('to the pixel after many corrections, where a browser scrolls by whole pixels', () => {
+        const toPlace = Element.prototype.scrollTo
+        Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
+            const { top = 0, behavior } = options as ScrollToOptions
+            toPlace.call(this, { top: Math.trunc(top), behavior })
+        } as typeof toPlace
+        show()
+        personScrollsTo(2500)
+        const at = inView('b53')
+        for (let i = 1; i <= 10; i++) {
+            heights.b51 = 1000 + i * 40.9
+            resized()
+            act(() => { fireEvent.scroll(scroller()) })
+        }
+        expect(Math.abs(inView('b53') - at)).toBeLessThan(1)
+    })
+
+    test('and what could not be made up for, where the chat ends, is no debt of the next scroll', () => {
+        const toPlace = Element.prototype.scrollTo
+        Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
+            const { top = 0, behavior } = options as ScrollToOptions
+            toPlace.call(this, { top: Math.min(top, 2520), behavior })
+        } as typeof toPlace
+        show()
+        personScrollsTo(2500)
+        heights.b51 = 1300
+        resized()
+        expect(scrollTop).toBe(2520)
+        scrollTo(2400)
+        expect(scrollTop).toBe(2400)
+    })
+
     test('when that comes with the scroll of the same moment', () => {
         show()
         personScrollsTo(2500)
@@ -263,7 +302,42 @@ describe('the view stays where it is', () => {
         expect(scrollTop).toBe(300)
     })
 
-    test('and with the composer at the top nothing holds it', () => {
+    test('as a page is drawn, not with the next frame: a press in between would land on something else', async () => {
+        show()
+        personScrollsTo(1300)
+        const at = inView('b52')
+        context = { ...context, older: before(25) }
+        mockBlocks = turns(26, 75)
+        rerender()
+        await act(async () => undefined)
+        expect(inView('b52')).toBe(at)
+        resized()
+        expect(inView('b52')).toBe(at)
+        expect(scrolls).toHaveLength(1)
+    })
+
+    test('as a picture above gets its size, for the same reason', () => {
+        show()
+        personScrollsTo(1300)
+        const at = inView('b52')
+        const picture = document.createElement('img')
+        document.querySelector('[data-block-id="b51"]')!.append(picture)
+        heights.b51 = 1400
+        fireEvent.load(picture)
+        expect(inView('b52')).toBe(at)
+    })
+
+    test('under a composer someone writes in at the top of the view', () => {
+        isComposerDocked = false
+        const composer: ConversationTurn = { ...turn(76), status: 'draft', responseMessages: [] }
+        mockBlocks = [...turns(51, 75), composer]
+        show()
+        personScrollsTo(topOf(document.querySelector('[data-block-id="b76"]')!))
+        update({ older: before(25) }, [...turns(26, 75), composer])
+        expect(inView('b76')).toBe(0)
+    })
+
+    test('and with only a composer docked at the bottom in it nothing holds it', () => {
         mockBlocks = [...turns(51, 52), { ...turn(53), status: 'draft', responseMessages: [] }]
         show()
         personScrollsTo(2100)
@@ -294,6 +368,16 @@ describe('the view stays where it is', () => {
         landingOver()
         expect(watched).toHaveLength(1)
     })
+})
+
+test('a key pressed in a settled view renders nothing: the editor would lose the letter', () => {
+    show()
+    act(() => { fireEvent.pointerDown(scroller()) })
+    const renders = mockRenders
+    act(() => { fireEvent.keyDown(scroller()) })
+    act(() => { fireEvent.keyDown(scroller()) })
+    expect(mockRenders).toBe(renders)
+    expect(seekTurn).not.toHaveBeenCalled()
 })
 
 describe('a turn just sent', () => {

@@ -31,6 +31,7 @@ import { serverMessageText } from '../../../../utils/serverMessage'
 import { useSpace } from '../../../../hooks/useSpace'
 import { citedConversationRoute } from './citedConversation'
 import { useCitedReply } from './useCitedReply'
+import { useComposerInView } from './useComposerInView'
 import OlderTurns from './OlderTurns'
 
 /**
@@ -91,6 +92,7 @@ export default function ConversationListWidget() {
         if (route) navigate(route.path, { state: route.state })
     }, [navigate, space])
     const revealMessageId = useCitedReply()
+    useComposerInView()
     const conversationWithReveal = useMemo(
         () => ({ ...conversation, revealMessageId }),
         [conversation, revealMessageId]
