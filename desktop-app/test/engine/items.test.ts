@@ -47,7 +47,7 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
   it('reads the connectors, Mac-run servers and saved levels as the app, for the partition', async () => {
     const engine = fakeEngine();
     const items = new EngineItems(engine.request);
-    expect(items.localServers('local')).toEqual([]);
+    expect(items.localServer('local', 'files')).toBeNull();
     await items.load('local');
     expect(engine.seen.map((r) => [r.path, r.partition, JSON.parse(r.headers!['x-identity']).mode])).toEqual([
       ['/api/v1/connectors', 'local', 'local'], ['/api/v1/tools', 'local', 'local'], ['/api/v1/local-mcp-servers', 'local', 'local'], ['/api/v1/coding-preferences', 'local', 'local'],
@@ -78,11 +78,10 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     }
   });
 
-  it('the MCP port lists and calls the engine\'s Mac-run servers, loading them first', async () => {
+  it('the MCP port calls the engine\'s Mac-run servers, loading them first', async () => {
     const engine = fakeEngine();
     const called: string[] = [];
     const port = localMcpPort({ items: new EngineItems(engine.request), secrets: { get: async () => 'tok', has: async () => true, set: async () => undefined, delete: async () => undefined } as never, env: async () => ({}), gate: answeringGate().gate, call: async (approved, env, tool) => { called.push(`${approved.server.id}:${tool}:${env.TOKEN}`); return { content: [], isError: false }; } });
-    expect((await port.servers('local')).map((s) => [s.id, s.tools.map((tool) => tool.name), s.askBeforeAgentUse])).toEqual([['files', ['read_file'], true]]);
     await port.call('local', 'files', 'read_file', {});
     expect(called).toEqual(['files:read_file:tok']);
     // Allowed, but by then the sidecar no longer waited: the tool isn't run.
@@ -189,9 +188,9 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     const t = tempStore();
     try {
       const switched = new SwitchedItems(storeItems(t.store));
-      expect(switched.localServers('local')).toEqual([]);
+      expect(switched.localServer('local', 'files')).toBeNull();
       switched.use(items);
-      expect(switched.localServers('local').map((s) => s.id)).toEqual(['files']);
+      expect(switched.localServer('local', 'files')?.id).toBe('files');
       const up = fakeEngine();
       const saving = new EngineItems(up.request);
       expect(await saving.savePreference('local', { scope: 'chat', id: 'c2', level: 'read' })).toMatchObject({ scope: 'chat', id: 'c2', level: 'read', setBy: 'local' });

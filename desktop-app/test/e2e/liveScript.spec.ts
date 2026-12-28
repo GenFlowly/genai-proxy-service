@@ -15,7 +15,7 @@ import { FakeEnginePackage, FakeServer } from '../fake-server/fakeServer';
 import { FakeOpenAi, VendorCall } from '../fake-vendor/openai';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
-import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
+import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence, windowTitled } from './app';
 import { MAC_TOAST, ProbeTarget } from './connectivityProbe';
 import { ACCOUNT_PAGE, mountApi, syncNow } from './syncApi';
 import { bridge, updateKind, updates } from './updates';
@@ -469,6 +469,8 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     await page().goto(ACCOUNT_PAGE);
     await expect(page().getByTestId('mac-account-sign-out')).toBeVisible({ timeout: 15_000 });
     await page().getByTestId('mac-account-sign-out').click();
+    const confirm = await windowTitled(app(), `Sign out of ${USER.name}?`, 15_000);
+    await confirm.getByRole('button', { name: 'Sign Out' }).click();
     await expect(page().getByText(`Your keys for ${USER.name} were removed from this Mac.`)).toBeVisible({ timeout: 15_000 });
     await shot('11-signed-out-toast');
     await expect.poll(async () => (await identityOf(app())).mode).toBe('local');

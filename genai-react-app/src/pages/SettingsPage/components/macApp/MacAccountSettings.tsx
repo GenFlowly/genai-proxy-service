@@ -32,6 +32,15 @@ export function refusalText(error: unknown, fallback: string): string {
     return known ? syncErrorText(code) : fallback
 }
 
+const countValues = (counts: NonNullable<MacPartition['counts']>) => ({
+    conversations: counts.conversations,
+    projects: counts.projects ?? 0,
+    agents: counts.agents,
+    instructions: counts.instructions ?? 0,
+    parts: counts.parts ?? 0,
+    jobs: counts.jobs,
+})
+
 /**
  * Mac app › Account (UA-461): who you are on this Mac, sign in and out, what on this Mac is not
  * attached to an account yet, where the sync stands with Sync now, and the accounts with data on
@@ -279,7 +288,7 @@ export function MacAccountSettings(): React.ReactElement {
                             <SettingsRow
                                 key={partition.id}
                                 label={partition.displayName ?? partition.id}
-                                description={t('settingsPage.macAccount.accountCounts', { conversations: partition.counts.conversations, agents: partition.counts.agents, instructions: partition.counts.instructions ?? 0, parts: partition.counts.parts ?? 0, jobs: partition.counts.jobs })}
+                                description={partition.counts ? t('settingsPage.macAccount.accountCounts', countValues(partition.counts)) : undefined}
                                 action={(
                                     <PillButton
                                         label={t('settingsPage.macAccount.remove')}
@@ -330,7 +339,7 @@ export function MacAccountSettings(): React.ReactElement {
                         {removing && (
                             <div data-testid="mac-account-remove-dialog">
                                 <p className={styles.dialogText}>
-                                    {t('settingsPage.macAccount.removeText', { conversations: removing.counts.conversations, agents: removing.counts.agents, instructions: removing.counts.instructions ?? 0, parts: removing.counts.parts ?? 0, jobs: removing.counts.jobs })}
+                                    {removing.counts ? t('settingsPage.macAccount.removeText', countValues(removing.counts)) : t('settingsPage.macAccount.removeAllText')}
                                 </p>
                                 {removing.current && <p className={styles.dialogText}>{t('settingsPage.macAccount.removeCurrent')}</p>}
                                 <div className={styles.dialogActions}>

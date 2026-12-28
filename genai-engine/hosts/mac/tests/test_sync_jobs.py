@@ -7,8 +7,11 @@ import json
 import unittest
 
 from hosts.mac import sync
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, Harness, new_id
 from hosts.mac.tests.test_sync_items import ItemsHarness, text
+
+load_tests = sandbox.whole_module(__name__)
 
 
 class JobsHarness(ItemsHarness):

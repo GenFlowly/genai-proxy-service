@@ -10,8 +10,11 @@ import json
 import unittest
 
 from hosts.mac.sync.engine import BACKOFF_MS, DEBOUNCE_MS
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import NOW, P, RUNNER, Harness, new_id
 from hosts.mac.sync.state import iso
+
+load_tests = sandbox.whole_module(__name__)
 
 SERVER_ID = f"lms_{'a' * 32}"
 OTHER_SERVER = f"lms_{'b' * 32}"
@@ -107,7 +110,7 @@ class Push(SettingsTest):
               headers={"Authorization": "Bearer {{credential.token}}"}, tools=[{"name": "search_code", "description": "Searches code."}])
         h.spec()
         h.mac_server()
-        h.session.secrets[SERVER_ID] = {"TOKEN"}
+        h.sink.secrets[SERVER_ID] = {"TOKEN"}
         h.preference("chat", chat, "edit", [{"kind": "connector", "id": "github"}, {"kind": "local", "id": SERVER_ID}])
         h.sign_in()
         await h.synced()
@@ -115,7 +118,7 @@ class Push(SettingsTest):
         push = h.pushes_with("codingPreferences")[0]
         self.assertEqual(list(push), ["conversations", "pins", "connectors", "localMcpServers", "macKeys", "codingPreferences"])
         self.assertEqual(push["macKeys"], [{"deviceId": RUNNER, "deviceName": DEVICE_NAME, "localMcpServers": [SERVER_ID]}])
-        self.assertEqual(h.session.asked_servers, [{"id": SERVER_ID, "secretNames": ["TOKEN"]}])
+        self.assertEqual(h.sink.asked_servers, [{"id": SERVER_ID, "secretNames": ["TOKEN"]}])
         self.assertEqual((h.server.tools["deepwiki"]["provider"], h.server.tools["deepwiki"]["url"], h.server.tools["deepwiki"]["label"]),
                          ("mcp", "https://mcp.deepwiki.com/mcp", "DeepWiki"))
         self.assertEqual((h.server.tools["github"]["credentialRef"], h.server.tools["github"]["headers"], h.server.tools["github"]["tools"]),
@@ -168,7 +171,7 @@ class Push(SettingsTest):
 
         self.assertEqual([(r["table"], r["id"], r["code"]) for r in h.server.refusals], [("connectors", clashing["id"], "SYNC_TOOL_NAME_TAKEN")])
         self.assertEqual(h.connector(clashing["id"])["ref"], "https://other.example.com/openapi.json")
-        self.assertEqual(h.storage.get_item(P, "CustomerTools", {"toolId": "search_issues"})["syncRefused"], "SYNC_TOOL_NAME_TAKEN")
+        self.assertTrue(h.state.is_marked(P, "CustomerTools", "search_issues"))
         self.assertEqual(h.state.pending_count(P), 0)
         self.assertEqual(h.state.get(P)["settings_hash"], h.server.settings()["hash"])
 
@@ -176,7 +179,7 @@ class Push(SettingsTest):
         h.spec("https://other.example.com/openapi.json", "OTHER", ("search_issues",))
         await h.client.sync_now()
         self.assertEqual([t["name"] for t in h.server.connector_rows(clashing["id"])], ["search_issues"])
-        self.assertNotIn("syncRefused", h.storage.get_item(P, "CustomerTools", {"toolId": "search_issues"}))
+        self.assertFalse(h.state.is_marked(P, "CustomerTools", "search_issues"))
 
     async def test_pushes_a_removal_and_the_server_takes_the_connectors_key_with_it_unless_another_tool_uses_it(self):
         from items import connectors, mcp_servers
@@ -225,7 +228,6 @@ class Push(SettingsTest):
         self.assertEqual([(r["table"], r["code"]) for r in h.server.refusals], waiting + waiting)
         self.assertEqual(len(h.pushes_with("codingPreferences")), 2)
         self.assertEqual(h.pending("CodingPreferences"), [f"chat#{chat}"])
-        self.assertNotIn("syncRefused", h.saved("chat", chat))
 
         h.server.put_project({"id": project, "name": "Site", "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"})
         await h.client.sync_now()
@@ -263,7 +265,7 @@ class Pull(SettingsTest):
         h.server.preferences[f"project#{project}"] = {"scope": "project", "id": project, "level": "edit", "mcpServers": [{"kind": "connector", "id": "linear"}],
                                                       "setAt": "2026-12-20T00:00:00Z", "updatedAt": "2026-12-20T00:00:00Z"}
         h.mcp("mine", "https://mine.example/mcp", credential_ref="SHARED", partition="local")
-        h.session.secrets[SERVER_ID] = {"TOKEN"}
+        h.sink.secrets[SERVER_ID] = {"TOKEN"}
         h.sign_in()
         await h.synced()
 
@@ -309,6 +311,25 @@ class Pull(SettingsTest):
         self.assertEqual((row["label"], len(row["description"]) < 200), (long[:64].strip(), True))
         self.assertEqual(h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["name"], long[:64].strip())
 
+    async def test_a_pulled_server_keeps_the_tools_arguments_reported_here_while_its_command_is_the_same(self):
+        from hosts.mac.sync import settings
+
+        h = SettingsHarness(self)
+        schema = {"type": "object", "properties": {"path": {"type": "string"}}}
+        kept = {"serverId": SERVER_ID, "name": "files", "command": "npx", "args": ["server-files"], "tools": [{"name": "read_file", "inputSchema": schema}],
+                "updatedAt": "2026-12-01T00:00:00Z"}
+        pulled = {"id": SERVER_ID, "name": "Files", "command": "npx", "args": ["server-files"], "tools": [{"name": "read_file"}, {"name": "new"}],
+                  "updatedAt": "2026-12-20T00:00:00Z"}
+
+        def tools(row: dict) -> list:
+            h.storage.put_item(P, "CustomerLocalMcpServers", kept)
+            h.state.unmark(P, [("CustomerLocalMcpServers", SERVER_ID)])
+            settings._apply_server(h.storage, h.state, P, row)
+            return h.storage.get_item(P, "CustomerLocalMcpServers", {"serverId": SERVER_ID})["tools"]
+
+        self.assertEqual(tools(pulled), [{"name": "read_file", "description": None, "inputSchema": schema}, {"name": "new", "description": None}])
+        self.assertEqual(tools({**pulled, "command": "node"}), [{"name": "read_file", "description": None}, {"name": "new", "description": None}])
+
     async def test_lets_the_later_change_win_either_way_and_a_removal_made_here_over_an_earlier_change_there(self):
         from items import connectors
 
@@ -353,7 +374,7 @@ class ThisMacsKeys(SettingsTest):
         await h.client.sync_now()
         self.assertEqual(len(h.pushes_with("macKeys")), 1)
 
-        h.session.secrets[SERVER_ID] = {"TOKEN"}
+        h.sink.secrets[SERVER_ID] = {"TOKEN"}
         h.client.local_changed()
         await h.timers.advance(DEBOUNCE_MS)
         self.assertEqual(h.pushes_with("macKeys")[-1]["macKeys"][0]["localMcpServers"], sorted([SERVER_ID, OTHER_SERVER]))
@@ -366,7 +387,7 @@ class ThisMacsKeys(SettingsTest):
         h.mac_server(SERVER_ID, partition="local")
         h.sign_in()
         await h.synced()
-        self.assertEqual(h.status()["local"], {"conversations": 0, "agents": 0, "jobs": 0, "instructions": 0, "parts": 0, "connectors": 2})
+        self.assertEqual(h.status()["local"], {"conversations": 0, "projects": 0, "agents": 0, "jobs": 0, "instructions": 0, "parts": 0, "connectors": 2})
         self.assertEqual(h.pushes_with("connectors") + h.pushes_with("localMcpServers"), [])
         self.assertEqual(len(h.server.tools) + len(h.server.local_servers), 0)
 

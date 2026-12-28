@@ -664,7 +664,8 @@ export interface MacPartition {
     displayName: string | null
     attachedAt: string | null
     current: boolean
-    counts: { conversations: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number }
+    /** Null when the Mac app can't say what the account has on this Mac right now. */
+    counts: { conversations: number; projects?: number; messages: number; agents: number; localAgents: number; jobs: number; instructions: number; parts: number } | null
 }
 
 /** The Mac app's bridge with the sync calls (UA-461), within version 3; feature-detected. */

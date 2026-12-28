@@ -367,22 +367,37 @@ describe('IdentityService', () => {
     }
   });
 
-  it('accessSession gives the token with its expiry while signed in, refreshed first when about to expire; none as This Mac or cached', async () => {
+  it('accountToken gives the account\'s token while signed in to it, refreshed first when about to expire; none as This Mac, cached, or for another account', async () => {
     const t = setup();
     try {
       await t.service.start();
-      expect(await t.service.accessSession()).toBeNull();
+      expect(await t.service.accountToken('cus_1')).toBeNull();
       await t.service.signIn();
-      expect(await t.service.accessSession()).toEqual({ token: at(1), expiresAt: NOW + 3_600_000 });
+      expect(await t.service.accountToken('cus_1')).toBe(at(1));
+      expect(await t.service.accountToken('cus_2')).toBeNull();
       await jest.advanceTimersByTimeAsync(3_600_000 - REFRESH_LEAD_MS - 1_000);
       t.auth0.refresh.mockRejectedValueOnce(new Auth0Unreachable('no connection'));
       await jest.advanceTimersByTimeAsync(1_000);
       expect(t.service.state.mode).toBe('cached');
-      expect(await t.service.accessSession()).toBeNull();
+      expect(await t.service.accountToken('cus_1')).toBeNull();
       expect(t.auth0.refresh).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(REFRESH_BACKOFF_MS[0]);
       expect(t.service.state.mode).toBe('signedIn');
-      expect(await t.service.accessSession()).toEqual({ token: at(2), expiresAt: NOW + 3_600_000 });
+      expect(await t.service.accountToken('cus_1')).toBe(at(2));
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('accountToken gives none when another account signed in while the token was refreshed', async () => {
+    const t = setup();
+    try {
+      await t.service.start();
+      await t.service.signIn();
+      const asked = t.service.accountToken('cus_1');
+      t.service.testSignIn(at(9), { id: 'cus_2', name: 'Other' });
+      expect(await asked).toBeNull();
+      expect(await t.service.accountToken('cus_2')).toBe(at(9));
     } finally {
       t.cleanup();
     }

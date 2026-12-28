@@ -93,7 +93,8 @@ export interface PartitionInfo {
   displayName: string | null;
   attachedAt: string | null;
   current: boolean;
-  counts: PartitionCounts;
+  /** Null when what this Mac holds for it can't be read right now. */
+  counts: PartitionCounts | null;
   /** How many of its changes exist only on this Mac, as they never reached the cloud; null when this Mac can't tell. */
   unsynced: number | null;
 }

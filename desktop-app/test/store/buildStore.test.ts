@@ -783,12 +783,12 @@ describe('the Build store', () => {
         expect(migrated.agent(local, 'a1')!.spec).toEqual({ graphId: 'a1', name: 'Fixer' });
         expect(migrated.versions(local, 'a1')).toHaveLength(1);
         expect(migrated.syncState(local)!.cursor).toBe('c-9');
-        expect(migrated.counts(local)).toEqual({ conversations: 1, messages: 1, agents: 1, localAgents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 1 });
+        expect(migrated.counts(local)).toEqual({ conversations: 1, projects: 1, messages: 1, agents: 1, localAgents: 1, jobs: 1, instructions: 0, parts: 0, connectors: 1 });
         expect(() => migrated.raw(`update build_messages set content = 'changed' where id = 'm1'`)).toThrow(/append-only/);
         migrated.putInstruction(local, { id: INS, snapshot: instructionSnapshot(INS, 'New', [textBlock('x')]), origin: 'local' });
         expect(migrated.instructions(local).map((i) => i.id)).toEqual([INS]);
         migrated.removePartition(local);
-        expect(migrated.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
+        expect(migrated.counts(local)).toEqual({ conversations: 0, projects: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
         migrated.close();
       }
       store = new BuildStore(file, { now: ticking() });
@@ -963,7 +963,7 @@ describe('the Build store', () => {
       expect(store.counts(local)).toMatchObject({ instructions: 2, parts: 2 });
       store.deleteInstruction(local, INS);
       store.deletePart(local, PART_2);
-      expect(store.counts(local)).toEqual({ conversations: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 });
+      expect(store.counts(local)).toEqual({ conversations: 0, projects: 0, messages: 0, agents: 0, localAgents: 0, jobs: 0, instructions: 1, parts: 1, connectors: 0 });
     });
 
     it('never marks an item with version 0 for sync, and marks it once its first commit gives it v1', () => {

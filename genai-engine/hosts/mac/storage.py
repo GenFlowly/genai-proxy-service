@@ -45,9 +45,8 @@ def _key_of(table: str, key_or_item: dict) -> str:
 
 
 class SqliteStorage:
-    def __init__(self, db, mcp=None, vectors=None, blobs=None):
+    def __init__(self, db, vectors=None, blobs=None):
         self.db = db
-        self.mcp = mcp
         self.vectors = vectors
         self.blobs = blobs
         self._listeners: list = []
@@ -202,13 +201,9 @@ class SqliteStorage:
         self.db.write(record)
 
     def tool_records(self, account_id):
-        records = self.query(account_id, "CustomerTools")
-        if self.mcp is not None:
-            try:
-                records += [host_mcp_record(server) for server in self.mcp.servers(account_id)]
-            except Exception:
-                logger.warning("The MCP host's servers could not be listed", exc_info=True)
-        return records
+        from items import mcp_servers
+
+        return self.query(account_id, "CustomerTools") + [mcp_servers.tool_record(row) for row in mcp_servers.rows(self, account_id)]
 
     def helper_rows(self, account_id, helper_ids):
         found = {}
@@ -257,17 +252,20 @@ class SqliteStorage:
     # a run's input, checkpoints and finalizer name its partition.
     def attach_partition(self, from_account: str, to_account: str) -> dict:
         """This Mac's rows become the account's, in one transaction. A row the
-        account already has under the same key is replaced by this Mac's. The
+        account already has under the same key is replaced by this Mac's. What
+        This Mac deleted was never the account's, so those records don't move:
+        a connector removed here would remove the account's of that name. The
         blobs follow once the rows are the account's: a message's attachment
         keys and the files under them take the account's prefix, so the same
         key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py)."""
         from hosts.mac.sync.blobs import BlobMarks
-        from hosts.mac.sync.state import SyncState
+        from hosts.mac.sync.state import TOMBSTONES_TABLE, SyncState
 
         def attach(conn):
             out = {}
             for table in _account_tables(conn):
                 if table == "items":
+                    conn.execute("DELETE FROM items WHERE account_id = ? AND tbl = ?", (from_account, TOMBSTONES_TABLE))
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
                                  " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
                     # Every row moved is pending for the account (hosts/mac/sync): marked before it changes hands.
@@ -368,7 +366,7 @@ def _dbos_delete_workflows(ids: list[str]) -> None:
 
 
 def _rekey_attachments(conn, from_account: str, to_account: str) -> int:
-    """The moved messages' attachment keys take the account's prefix, as their blobs are about to."""
+    """The moved messages' attachment keys take the account's prefix, as their blobs are about to, and each is to go up."""
     source, target = f"customers/{from_account}/", f"customers/{to_account}/"
     rows = conn.execute("SELECT pk, body FROM items WHERE account_id = ? AND tbl = 'Message' AND instr(body, ?) > 0",
                         (from_account, source)).fetchall()
@@ -381,6 +379,7 @@ def _rekey_attachments(conn, from_account: str, to_account: str) -> int:
         for ref in refs:
             if isinstance(ref.get("s3Key"), str) and ref["s3Key"].startswith(source):
                 ref["s3Key"] = target + ref["s3Key"][len(source):]
+                conn.execute("INSERT OR IGNORE INTO blob_sync (account_id, key) VALUES (?, ?)", (to_account, ref["s3Key"]))
         conn.execute("UPDATE items SET body = ? WHERE account_id = ? AND tbl = 'Message' AND pk = ?",
                      (json.dumps(message, separators=(",", ":")), from_account, pk))
         changed += 1
@@ -399,18 +398,3 @@ def _account_tables(conn) -> list[str]:
     tables += [t for t in KEYED_ACCOUNT_TABLES if _has_table(conn, t)]
     tables += [r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]
     return tables
-
-
-def host_mcp_record(server: dict) -> dict:
-    """A Mac-run MCP server as a tool record: its tools are `<server>_<tool>`."""
-    from hosts.mac import approvals
-
-    return {
-        "toolId": f"host_mcp:{server.get('id')}",
-        "name": server.get("name") or server.get("id"),
-        "provider": "host_mcp",
-        "status": "active",
-        "serverId": server.get("id"),
-        "discoveredTools": server.get("tools") or [],
-        approvals.FIELD: approvals.asks_before_use(server),
-    }

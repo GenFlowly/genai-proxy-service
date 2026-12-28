@@ -139,15 +139,12 @@ export class IdentityService {
     return this.token();
   }
 
-  /**
-   * The signed-in account's token with when it expires (ms since the epoch), refreshed first when it
-   * is about to; null unless signed in with one of its own (the live site's page token is the page's).
-   */
-  async accessSession(): Promise<{ token: string; expiresAt: number } | null> {
-    if (this.current.mode !== 'signedIn') return null;
+  /** This account's own token, refreshed first when it is about to expire; null unless the app is signed in to it, before and after (the live site's page token is the page's). */
+  async accountToken(account: string): Promise<string | null> {
+    const signedIn = () => this.current.mode === 'signedIn' && this.current.user.id === account;
+    if (!signedIn()) return null;
     const token = await this.accessToken();
-    const tokens = this.tokens;
-    return token !== null && tokens && token === tokens.accessToken && this.current.mode === 'signedIn' ? { token, expiresAt: tokens.expiresAt } : null;
+    return signedIn() && token === this.tokens?.accessToken ? token : null;
   }
 
   /**

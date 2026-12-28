@@ -6,18 +6,16 @@ name to seal and upload, once. Against the fake sync server with a fake keys
 route and the harness's fake host. Run with
 `python -m unittest hosts.mac.tests.test_sync_keys`."""
 import asyncio
-import os
 import re
-import secrets
-import tempfile
 import unittest
 
-from hosts.mac import hostclient
 from hosts.mac import keys as vault_keys
 from hosts.mac.sync import keys as cloud_keys
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
-from hosts.mac.tests.harness import FakeHost, Script
-from hosts.mac.tests.test_sync import NOW, P, USER, Harness
+from hosts.mac.tests.test_sync import NOW, P, Harness
+
+load_tests = sandbox.whole_module(__name__)
 
 MAC = "7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
 _KEYS = re.compile(r"^/api/v1/devices/([^/]+)/keys$")
@@ -51,16 +49,9 @@ class FakeKeysServer(FakeSyncServer):
 
 class _KeysTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.h = Harness(self)
-        self.server = FakeKeysServer(clock=self.h.clock).start()
-        self.addCleanup(self.server.stop)
-        self.script = Script()
+        self.h = Harness(self, server=FakeKeysServer, runner_id=MAC)
+        self.server, self.script = self.h.server, self.h.script
         self.script.default_keys = set()
-        socket_dir = tempfile.mkdtemp(prefix="engk", dir="/tmp")
-        token = secrets.token_bytes(16)
-        self.host = FakeHost(os.path.join(socket_dir, "h.sock"), token, self.script).start()
-        self.addCleanup(self.host.stop)
-        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
         vault_keys._cache.clear()
         cloud_keys.register(self.h.client)
 
@@ -68,8 +59,7 @@ class _KeysTest(unittest.IsolatedAsyncioTestCase):
         await self.h.client.stop()
 
     def sign_in(self):
-        self.h.client.account(mode="signedIn", partition=P, user=USER, app_version="1.0.0", runner_id=MAC,
-                              api_origin=self.server.url)
+        self.h.sign_in()
 
     async def settled(self):
         await self.h.settle()

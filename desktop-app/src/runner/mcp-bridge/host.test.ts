@@ -113,9 +113,9 @@ describe('McpHost', () => {
     expect(textOf(await cli.callTool({ name: 'secret_present', arguments: {} }))).toBe(`FAKE_TOKEN is set (${SECRET.length} characters)`);
     expect(textOf(await cli.callTool({ name: 'echo', arguments: { text: 'hello' } }))).toBe('hello');
     expect(t.api.reportLocalTools).toHaveBeenCalledWith('lms_1', [
-      { name: 'secret_present', description: 'Says whether FAKE_TOKEN is set.' },
-      { name: 'echo', description: 'Returns its text.' },
-      { name: 'fail', description: 'Always fails.' },
+      { name: 'secret_present', description: 'Says whether FAKE_TOKEN is set.', inputSchema: { type: 'object', properties: {} } },
+      { name: 'echo', description: 'Returns its text.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+      { name: 'fail', description: 'Always fails.', inputSchema: { type: 'object', properties: {} } },
     ]);
     await Promise.all(clients.splice(0).map((c) => c.close()));
     await host.close();

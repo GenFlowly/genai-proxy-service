@@ -17,7 +17,10 @@ from fastapi.testclient import TestClient
 
 from hosts.mac.blobs import FolderBlobs
 from hosts.mac.sync import blobs as blob_sync
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, THEIRS, Harness
+
+load_tests = sandbox.whole_module(__name__)
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 92
 PDF = b"%PDF-1.4\n" + b"0" * 91

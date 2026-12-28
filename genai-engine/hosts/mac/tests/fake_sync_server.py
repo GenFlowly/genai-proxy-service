@@ -6,8 +6,8 @@ that follow it), Code agents, coding jobs, the settings (connectors, Mac-run
 servers, coding preferences, each Mac's keys) with their snapshot and hash, last
 writer wins by updatedAt, a clock clamp, a cursor over every change, the
 server's caps and codes, and the knobs a test turns (failures, dropped
-connections, lost replies, a minimum app version). In-process on a loopback
-port the OS picks. It answers Chat rows only when asked with `spaces`, and the
+connections, lost replies, a minimum app version). It is reached as the sidecar
+reaches the proxy, through the app: harness.FakeCloud calls `respond`. It answers Chat rows only when asked with `spaces`, and the
 memory operations only when asked with `kinds=memoryOps` (one CREATE per live
 memory the first time, the cursor remembering with a trailing `m`); a push's
 `memoryOps` apply once by id in the order they happened, a later change winning
@@ -15,19 +15,15 @@ memory the first time, the cursor remembering with a trailing `m`); a push's
 (UA-639).
 
 Also the blob sync's server half (UA-638): `/api/v1/sync/blobs` answering
-presigned-looking URLs on this same server, and `/s3/<key>` taking a PUT and
-serving a GET of the bytes in `blobs`, the fake bucket.
+presigned-looking URLs of the fake bucket, `blobs`, which `respond_s3` serves.
 """
 import hashlib
 import json
 import re
-import socket
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional
-from urllib.parse import parse_qs, urlparse
 
 UUID_V4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
 # Any RFC 4122 UUID, for messages alone (BuildSyncService.UUID): the engine names a turn's messages by
@@ -43,6 +39,7 @@ MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 200
 FAKE_ACCOUNT = "me"
+BUCKET = "https://attachments.test/"
 SETTINGS_TABLES = ("connectors", "localMcpServers", "codingPreferences")
 SCOPES = ("chat", "project", "agent")
 LEVELS = ("read", "edit", "edit_and_run")
@@ -100,6 +97,8 @@ class FakeSyncServer:
         self.pushes: list[dict] = []
         self.pulls: list[dict] = []
         self.refusals: list[dict] = []
+        # (table, id) of a row to refuse whatever is in it, to the code it gets; a job goes by its job id, a usage row by its day.
+        self.refuse: dict[tuple[str, str], str] = {}
         # {"status", "body"?, "remaining"}: the next n calls answer this instead.
         self.failures: Optional[dict] = None
         # Connections closed without an answer (no connection), and push replies lost after they were applied.
@@ -114,78 +113,12 @@ class FakeSyncServer:
         self.blob_gets: list[str] = []
         self.blob_url_ttl_s = 900
         self.lock = threading.RLock()
-        self._server: Optional[ThreadingHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
 
-    # --- lifecycle -----------------------------------------------------------------
-    def start(self) -> "FakeSyncServer":
-        server = self
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *args):
-                pass
-
-            def _handle(self):
-                with server.lock:
-                    if server.drops > 0:
-                        server.drops -= 1
-                        drop = True
-                    else:
-                        drop = False
-                if drop:
-                    self.close_connection = True
-                    try:
-                        self.connection.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    return
-                length = int(self.headers.get("content-length") or 0)
-                raw = self.rfile.read(length) if length else b""
-                url = urlparse(self.path)
-                headers = {k.lower(): v for k, v in self.headers.items()}
-                if url.path.startswith("/s3/"):
-                    answer = server.respond_s3(self.command, url.path[len("/s3/"):], headers, raw)
-                else:
-                    answer = server.respond(self.command, url.path, {k: v[-1] for k, v in parse_qs(url.query).items()},
-                                            headers, raw.decode("utf-8"))
-                if answer is None:
-                    self.close_connection = True
-                    try:
-                        self.connection.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-                    return
-                status, body = answer
-                if isinstance(body, bytes):
-                    payload, content_type = body, server.blob_types.get(url.path[len("/s3/"):], "application/octet-stream")
-                else:
-                    payload, content_type = json.dumps(body).encode("utf-8"), "application/json"
-                self.send_response(status)
-                self.send_header("content-type", content_type)
-                self.send_header("content-length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            do_GET = do_POST = do_PUT = _handle
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._server.daemon_threads = True
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-        return self
-
-    def stop(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._thread.join(5)
-
-    @property
-    def url(self) -> str:
-        host, port = self._server.server_address[:2]
-        return f"http://{host}:{port}"
+    def dropped(self) -> bool:
+        """Whether this call finds no connection."""
+        with self.lock:
+            self.drops, dropped = max(0, self.drops - 1), self.drops > 0
+            return dropped
 
     # --- what another client did -------------------------------------------------------
     def now_iso(self) -> str:
@@ -521,8 +454,8 @@ class FakeSyncServer:
         self.blob_asks.append(body)
         if len(put) + len(get) > 100:
             return 413, {"code": "SYNC_TOO_LARGE"}
-        return 200, {"put": {key: f"{self.url}/s3/{key}" for key in put if key not in self.blobs},
-                     "get": {key: f"{self.url}/s3/{key}" for key in get if key in self.blobs},
+        return 200, {"put": {key: BUCKET + key for key in put if key not in self.blobs},
+                     "get": {key: BUCKET + key for key in get if key in self.blobs},
                      "missing": [key for key in get if key not in self.blobs],
                      "expiresAt": iso(self.clock() + self.blob_url_ttl_s)}
 
@@ -558,9 +491,24 @@ class FakeSyncServer:
                     return {"code": "SYNC_BAD_ID", "params": {"table": table, "id": str(item_id)}}
         return None
 
+    def _not_refused(self, table: str, sent, rejected: list[dict]):
+        if not self.refuse or not isinstance(sent, list):
+            return sent
+        kept = []
+        for row in sent:
+            named = str(row["record"]["jobId"] if table == "jobs" else row["usageDate"] if table == "usage"
+                        else f"{row['scope']}#{row['id']}" if table == "codingPreferences" else row.get("id"))
+            code = self.refuse.get((table, named))
+            if code is None:
+                kept.append(row)
+            else:
+                rejected.append({"table": table, "id": str(row["seq"]) if table == "usage" else named, "code": code})
+        return kept
+
     def _apply_push(self, body: dict, device_id: Optional[str] = None) -> dict:
         rejected: list[dict] = []
         clamped: list[dict] = []
+        body = {table: self._not_refused(table, sent, rejected) for table, sent in body.items()}
         part_ids: dict[str, str] = {}
         instruction_ids: dict[str, str] = {}
         agent_ids: dict[str, str] = {}

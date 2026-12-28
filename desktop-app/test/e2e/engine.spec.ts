@@ -91,13 +91,13 @@ test.describe('the engine sidecar in the app (UA-605, UA-606, UA-607), CI mode, 
     await expect.poll(async () => (await engineOf(app))?.runActive).toBe(false);
 
     // Under the profile the sidecar reaches its host socket but nothing on TCP.
-    const unsigned = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/mcp/servers', sign: false })).body);
+    const unsigned = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/host/keys', sign: false })).body);
     expect(unsigned.status).toBe(401);
-    const noPartition = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/mcp/servers', partition: null })).body);
+    const noPartition = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/host/keys', partition: null })).body);
     expect(noPartition.status).toBe(400);
-    const signed = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/mcp/servers' })).body);
+    const signed = JSON.parse((await engineCall(app, 'POST', '/api/v1/test/host', { method: 'GET', path: '/host/keys' })).body);
     expect(signed).toMatchObject({ status: 200 });
-    expect(JSON.parse(signed.body)).toEqual({ servers: [] });
+    expect(JSON.parse(signed.body)).toEqual({ keys: [{ namespace: 'llm', vendor: 'openai' }] });
 
     const logs = path.join(userDataDir, 'logs');
     const text = ['runner.log', 'engine.log'].map((name) => (fs.existsSync(path.join(logs, name)) ? fs.readFileSync(path.join(logs, name), 'utf8') : '')).join('\n');

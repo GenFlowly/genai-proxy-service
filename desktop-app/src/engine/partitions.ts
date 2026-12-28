@@ -7,11 +7,14 @@ import type { EngineReply, EngineRequest } from './unixHttp';
 /** What the sidecar holds for a partition, as its `GET /engine/partitions/{id}/counts` says. Keys are Electron's. */
 export interface EngineCounts {
   conversations: number;
+  projects: number;
   agents: number;
   jobs: number;
   instructions: number;
   parts: number;
   connectors: number;
+  /** How much of an account the cloud doesn't have as it is on this Mac; null when the sidecar can't tell, or doesn't say. */
+  onlyHere: number | null;
 }
 
 /**
@@ -23,11 +26,13 @@ export interface EnginePartitions {
   /** Moves the partition's rows; answers how many item rows moved. */
   attach(from: Partition, to: Partition): Promise<{ rows: number }>;
   remove(partition: Partition): Promise<void>;
-  counts(partition: Partition): Promise<EngineCounts>;
+  /** `withinMs` bounds the whole answer, a sidecar that is starting included. */
+  counts(partition: Partition, withinMs?: number): Promise<EngineCounts>;
 }
 
 /** How long an attach, a removal or a count waits for a sidecar that is starting. */
 export const PARTITION_READY_MS = 15_000;
+const COUNTS_TIMEOUT_MS = 10_000;
 
 export interface EnginePartitionsDeps {
   link: Pick<EngineLink, 'gate' | 'ready'>;
@@ -35,7 +40,9 @@ export interface EnginePartitionsDeps {
   log(event: string, fields?: LogFields): void;
 }
 
-const COUNT_FIELDS: readonly (keyof EngineCounts)[] = ['conversations', 'agents', 'jobs', 'instructions', 'parts', 'connectors'];
+const COUNT_FIELDS = ['conversations', 'projects', 'agents', 'jobs', 'instructions', 'parts', 'connectors'] as const;
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
 function parseBody(reply: EngineReply): Record<string, unknown> | null {
   try {
@@ -46,9 +53,17 @@ function parseBody(reply: EngineReply): Record<string, unknown> | null {
   }
 }
 
+/** The answer, or ENGINE_STARTING once `ms` have passed: the wait for a starting sidecar and for its reply together. */
+function within<T>(answer: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new SyncError('ENGINE_STARTING')), ms);
+    answer.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
-  const call = async (what: string, request: EngineRequest): Promise<Record<string, unknown>> => {
-    if (!(await deps.link.ready(PARTITION_READY_MS))) {
+  const call = async (what: string, request: EngineRequest, readyMs = PARTITION_READY_MS): Promise<Record<string, unknown>> => {
+    if (!(await deps.link.ready(readyMs))) {
       const gate = deps.link.gate();
       deps.log('engine partition call held', { what, gate: gate?.code ?? null });
       throw new SyncError(gate?.code ?? 'ENGINE_STARTING', gate?.code !== 'ENGINE_FAILED');
@@ -77,13 +92,12 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
       await call('remove', { method: 'DELETE', path: `/engine/partitions/${encodeURIComponent(partition)}` });
       deps.log('engine partition removed', { partition });
     },
-    counts: async (partition) => {
-      const body = await call('counts', { method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/counts`, timeoutMs: 10_000 });
-      const counts = {} as EngineCounts;
-      for (const field of COUNT_FIELDS) {
-        const value = body[field];
-        counts[field] = typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
-      }
+    counts: async (partition, withinMs) => {
+      const request = { method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/counts`, timeoutMs: withinMs ?? COUNTS_TIMEOUT_MS };
+      const answer = call('counts', request, withinMs);
+      const body = withinMs === undefined ? await answer : await within(answer, withinMs);
+      const counts = { onlyHere: isCount(body.onlyHere) ? body.onlyHere : null } as EngineCounts;
+      for (const field of COUNT_FIELDS) counts[field] = isCount(body[field]) ? body[field] : 0;
       return counts;
     },
   };

@@ -24,7 +24,6 @@ refused waits for a change here (`cloudRefusedAt`).
 """
 import asyncio
 import logging
-import re
 from typing import Optional
 
 from hosts.mac import keys as vault_keys
@@ -40,19 +39,12 @@ META_SINCE = "cloud_keys_since:{partition}"
 CLOUD_UPDATED_AT = "cloudUpdatedAt"
 CLOUD_REFUSED_AT = "cloudRefusedAt"
 HOST_TIMEOUT_S = 30.0
-_RUNNER_ID = re.compile(r"runner/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 _EMBEDDING_LABELS = {"VOYAGE": "Voyage", "HUGGINGFACE": "Hugging Face"}
 
 
 def register(client) -> None:
     """Hooks the keys pull on the sync client's pull pages (engine.SyncClient.appliers)."""
     client.appliers.append(CloudKeys(client).page_applied)
-
-
-def runner_id_of(user_agent: Optional[str]) -> Optional[str]:
-    """This Mac's runner id, as the desktop marker in a user agent carries it (wire.user_agent_for)."""
-    match = _RUNNER_ID.search(user_agent or "")
-    return match.group(1) if match else None
 
 
 def vault_name(kind: str, vendor: str) -> Optional[tuple[str, str]]:
@@ -137,16 +129,11 @@ class CloudKeys:
 
     # --- one ask ------------------------------------------------------------------------
     async def _ask(self, partition: str) -> None:
-        # The sync client's wire and session are the account's bearer and our API origin; the
-        # applier hook hands over pages only, so they are read off the client here.
+        # The applier hook hands over pages only, so the account's wire and this Mac's id are read off the client here.
         client_wire: Optional[wire.Wire] = getattr(self._client, "_wire", None)
         if client_wire is None or self._client.partition() != partition:
             return
-        try:
-            session = await client_wire._session.session(partition)
-        except wire.NoSession:
-            return
-        device_id = runner_id_of(session.user_agent) or runner_id_of(client_wire._user_agent)
+        device_id = self._client.runner_id
         if not device_id:
             logger.warning("The keys pull has no runner id to ask for")
             return

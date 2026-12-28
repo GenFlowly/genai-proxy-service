@@ -19,7 +19,7 @@ const IDLE: MacSyncStatus = {
     account: 'cus_1', phase: 'idle', online: true, lastSyncAt: '2026-12-22T10:00:00.000Z', pendingCount: 0, lastError: null, nextRetryAt: null,
     local: { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0 }, offer: null, detached: false,
 }
-const PARTITION: MacPartition = { id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 4, messages: 9, agents: 1, localAgents: 0, jobs: 2, instructions: 3, parts: 1 } }
+const PARTITION: MacPartition = { id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 4, projects: 5, messages: 9, agents: 1, localAgents: 0, jobs: 2, instructions: 3, parts: 1 } }
 const OTHER: MacPartition = { id: 'cus_2', displayName: 'Someone Else', attachedAt: null, current: false, counts: { conversations: 1, messages: 1, agents: 0, localAgents: 0, jobs: 0, instructions: 0, parts: 0 } }
 
 type SyncCalls = Pick<MacSyncBridge, 'syncStatus' | 'syncNow' | 'attachLocalData' | 'dismissAttachOffer' | 'removeAccountData' | 'partitions' | 'onSyncStatus' | 'onAttachOffer'>
@@ -207,11 +207,11 @@ describe('MacAccountSettings', () => {
         renderSettingsPage(<MacAccountSettings />)
 
         expect(await screen.findByTestId('mac-account-partition-cus_1')).toHaveTextContent('Current')
-        expect(screen.getByTestId('mac-account-partition-cus_1')).toHaveTextContent('4 conversations, 1 agents, 3 instructions, 1 parts, 2 runs')
-        expect(screen.getByTestId('mac-account-partition-cus_2')).toHaveTextContent('1 conversations, 0 agents, 0 instructions, 0 parts, 0 runs')
+        expect(screen.getByTestId('mac-account-partition-cus_1')).toHaveTextContent('4 conversations, 5 projects, 1 agents, 3 instructions, 1 parts, 2 runs')
+        expect(screen.getByTestId('mac-account-partition-cus_2')).toHaveTextContent('1 conversations, 0 projects, 0 agents, 0 instructions, 0 parts, 0 runs')
         await userEvent.click(screen.getByTestId('mac-account-remove-cus_2'))
         const dialog = screen.getByTestId('mac-account-remove-dialog')
-        expect(dialog).toHaveTextContent('Deletes the 1 conversations, 0 agents, 0 instructions, 0 parts and 0 runs this account has on this Mac.')
+        expect(dialog).toHaveTextContent('Deletes the 1 conversations, 0 projects, 0 agents, 0 instructions, 0 parts and 0 runs this account has on this Mac.')
         expect(dialog).not.toHaveTextContent('You will be signed out.')
         expect(sync.removeAccountData).not.toHaveBeenCalled()
 
@@ -220,6 +220,20 @@ describe('MacAccountSettings', () => {
         expect(sync.removeAccountData).toHaveBeenCalledWith('cus_2')
         await waitFor(() => expect(showToast).toHaveBeenCalledWith('Removed from this Mac.'))
         await waitFor(() => expect(screen.queryByTestId('mac-account-partition-cus_2')).not.toBeInTheDocument())
+    })
+
+    test('an account the Mac app has no counts for right now is listed and removed without numbers', async () => {
+        const { sync } = install(SIGNED_IN, IDLE, [{ ...OTHER, counts: null }])
+        renderSettingsPage(<MacAccountSettings />)
+
+        expect(await screen.findByTestId('mac-account-partition-cus_2')).toHaveTextContent('Someone Else')
+        expect(screen.getByTestId('mac-account-partition-cus_2')).not.toHaveTextContent('conversations')
+        await userEvent.click(screen.getByTestId('mac-account-remove-cus_2'))
+        const dialog = screen.getByTestId('mac-account-remove-dialog')
+        expect(dialog).toHaveTextContent('Deletes everything this account has on this Mac. What is in the cloud stays')
+        expect(dialog).not.toHaveTextContent('0 ')
+        await userEvent.click(screen.getByTestId('mac-account-remove-confirm'))
+        expect(sync.removeAccountData).toHaveBeenCalledWith('cus_2')
     })
 
     test('removing the account in use warns of the sign-out; a detached account shows the gone notice', async () => {

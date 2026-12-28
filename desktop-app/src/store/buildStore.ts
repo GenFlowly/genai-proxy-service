@@ -360,6 +360,7 @@ export interface SyncState {
 /** How much of a partition there is, for the attach offer and the Account page. */
 export interface PartitionCounts {
   conversations: number;
+  projects: number;
   messages: number;
   agents: number;
   localAgents: number;
@@ -2253,6 +2254,7 @@ export class BuildStore {
     const count = (sql: string) => Number(this.db.prepare(sql).get(partition)!.n);
     return {
       conversations: count('select count(*) as n from build_conversations where account_id = ? and deleted_at is null'),
+      projects: count('select count(*) as n from build_projects where account_id = ? and deleted_at is null'),
       messages: count('select count(*) as n from build_messages where account_id = ?'),
       agents: count('select count(*) as n from build_agents where account_id = ? and deleted_at is null'),
       localAgents: count(`select count(*) as n from build_agents where account_id = ? and deleted_at is null and origin = 'local'`),
