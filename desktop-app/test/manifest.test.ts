@@ -44,7 +44,7 @@ const manifest = require('../scripts/manifest.js') as {
   unreachedNotes(notesFile: unknown, version: string): string[];
   releaseDate(now?: Date): string;
   fileSha256(file: string): string;
-  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void; readInput?: () => string }): Manifest | boolean | string;
+  cli(argv: string[], options?: { now?: Date; log?: (line: string) => void; readInput?: () => string; lowestEngine?: string }): Manifest | boolean | string;
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -805,6 +805,53 @@ describe('engines and the release they pair with (UA-601, UA-603)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('the lowest engine the app works with', () => {
+    let dir: string;
+    let file: string;
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manifest-lowest-'));
+      file = path.join(dir, 'releases.json');
+      const listed = ['0.9.9', '1.2.9', '1.2.10', '1.3.0'].reduce<Manifest>((next, version) => manifest.addEngine(next, engineEntry(version), { packageKey: `engines/${version}/engine.zip`, pubDate: '2026-12-24T10:00:00Z' }), base());
+      fs.writeFileSync(file, JSON.stringify(listed));
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    const fields = ['--version', '0.4.1', '--build', '2', '--zip', 'z', '--dmg', 'd'];
+    const add = (...args: string[]) => manifest.cli(['add', '--in', file, ...fields, ...args], { log: () => undefined, lowestEngine: '1.2.10' }) as Manifest;
+
+    it.each(['1.2.10', '1.3.0'])('releases with engine %s, the lowest or newer', (engine) => {
+      expect(add('--dry-run', '--engine', engine).releases[0].engine).toBe(engine);
+    });
+
+    it.each([['1.2.9', 'engine 1.2.9'], ['0.9.9', 'engine 0.9.9'], ['', 'no engine'], [' ', 'no engine']])('refuses the pin "%s", in the dry run and in the release itself, and says what to do', (engine, pins) => {
+      const refusal = `This app needs engine 1.2.10 or newer, but resources/engine/engine.json pins ${pins}. Until it pins one, no Mac app is released, and this failure is meant. `
+        + "If production's feed doesn't list engine 1.2.10 yet, publish it once all of its code is on main, by raising genai-engine/hosts/mac/VERSION to it. "
+        + "Then commit the pin that Mac Engine Publish shows in its run's summary.";
+      expect(() => add('--dry-run', '--engine', engine)).toThrow(refusal);
+      const out = path.join(dir, 'new.json');
+      const zip = path.join(dir, 'app.zip');
+      fs.writeFileSync(zip, 'zip');
+      expect(() => add('--out', out, '--zip-file', zip, '--engine', engine)).toThrow(refusal);
+      expect(fs.existsSync(out)).toBe(false);
+    });
+
+    it('is package.json\'s number when the script runs, and must be a version', () => {
+      const { lowestEngine } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as { lowestEngine: string };
+      const script = path.join(__dirname, '..', 'scripts', 'manifest.js');
+      const run = spawnSync(process.execPath, [script, 'add', '--in', file, '--dry-run', ...fields, '--engine', '0.0.0'], { encoding: 'utf8' });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(`This app needs engine ${lowestEngine} or newer, but resources/engine/engine.json pins engine 0.0.0.`);
+      expect(() => manifest.cli(['add', '--in', file, '--dry-run', ...fields, '--engine', '1.3.0'], { log: () => undefined, lowestEngine: 'newest' })).toThrow('The lowestEngine in desktop-app/package.json "newest" isn\'t major.minor.patch');
+    });
+
+    it('is checked by the release workflow each time it adds a release, without a pin too', () => {
+      const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'mac-app-release.yml'), 'utf8').replace(/\\\n\s*/g, '');
+      const adds = workflow.split('\n').filter((line) => line.includes('manifest.js add '));
+      expect(adds.map((line) => [line.includes('--dry-run'), line.includes('--engine "$ENGINE"')])).toEqual([[true, true], [false, true]]);
+      expect(workflow.indexOf(adds[0])).toBeLessThan(workflow.indexOf('run: npm ci'));
+    });
   });
 });
 
