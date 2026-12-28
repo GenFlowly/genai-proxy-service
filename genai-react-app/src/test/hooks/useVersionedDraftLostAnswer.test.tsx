@@ -55,6 +55,75 @@ describe('a save whose answer never came (UA-851)', () => {
         expect(server.draft).toMatchObject({ rev: 2, snapshot: note('one two') })
     })
 
+    describe('a first draft, saved without an answer, and then the published text again', () => {
+        const lostFirst = async () => {
+            const server = published4()
+            const page = await open()
+            server.lose('save', 'answer')
+            act(() => page.result.current.update(note('one')))
+            await pass(1000)
+            server.down(true)
+            await pass(OUTAGE)
+            expect(server.draft).toMatchObject({ rev: 1, snapshot: note('one') })
+            expect(page.result.current.status).toBe('failed')
+            return { server, page }
+        }
+        const nothingToCommit = async ({ server, page }: Awaited<ReturnType<typeof lostFirst>>) => {
+            expect(await page.press(() => page.result.current.commit(''))).toBeNull()
+            expect(page.result.current.error).toBe('Nothing to commit: your draft is the same as v4.')
+            expect(page.result.current.status).toBeNull()
+            expect(server.draft).toBeNull()
+            expect(server.version).toBe(4)
+        }
+
+        test('that draft goes too, and a commit has nothing old to say', async () => {
+            const { server, page } = await lostFirst()
+            server.down(false)
+            await page.type('published')
+            expect(server.draft).toBeNull()
+            expect(page.result.current.status).toBeNull()
+            await nothingToCommit({ server, page })
+        })
+
+        test("it can't be looked for yet: the page says that it isn't saved, and Commit looks again", async () => {
+            const { server, page } = await lostFirst()
+            await page.type('published', OUTAGE)
+            expect(page.result.current.status).toBe('failed')
+            server.down(false)
+            await nothingToCommit({ server, page })
+        })
+
+        test('something was typed while it was looked for: that is saved over it', async () => {
+            const { server, page } = await lostFirst()
+            await page.type('published', 2000)
+            server.down(false)
+            await page.type('two', OUTAGE)
+            expect(server.draft).toMatchObject({ snapshot: note('two') })
+            expect(page.result.current.status).toBe('saved')
+        })
+
+        test('it never got there: nothing to remove', async () => {
+            const server = published4()
+            const page = await open()
+            server.down(true)
+            await page.type('one', OUTAGE)
+            server.down(false)
+            await page.type('published')
+            expect(server.count('discard')).toBe(0)
+            await nothingToCommit({ server, page })
+        })
+
+        test('another window has saved its own since: that stays', async () => {
+            const { server, page } = await lostFirst()
+            server.savedElsewhere(note('theirs'))
+            server.down(false)
+            await page.type('published')
+            expect(server.draft?.snapshot).toEqual(note('theirs'))
+            expect(server.count('discard')).toBe(0)
+            expect(page.result.current.status).toBeNull()
+        })
+    })
+
     test('typed while the save was failing: saved after it, not dropped', async () => {
         const server = published4(3)
         const page = await open()

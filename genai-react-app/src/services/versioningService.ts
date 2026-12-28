@@ -117,10 +117,10 @@ export function saveDraft<T>(token: string, type: VersionedType, id: string, req
 }
 
 /**
- * Removes your draft at [rev]. A draft that is gone already is what was asked for: a call whose answer never came
- * removed it, or another window.
+ * Removes your draft at [rev]: named by no revision, the server would remove also one that nobody here has seen. A draft
+ * that is gone already is what was asked for: a call whose answer never came removed it, or another window.
  */
-export async function discardDraft(token: string, type: VersionedType, id: string, rev?: number | null): Promise<DraftState> {
+export async function discardDraft(token: string, type: VersionedType, id: string, rev: number): Promise<DraftState> {
     const readGone = async (): Promise<DraftState | null> => {
         try {
             const state = await draftHeld(token, type, id)
@@ -131,9 +131,8 @@ export async function discardDraft(token: string, type: VersionedType, id: strin
             throw error
         }
     }
-    const query = rev != null ? `?rev=${rev}` : ''
     try {
-        return await call<DraftState>(token, `${itemUrl(type, id)}/draft${query}`, { method: HttpMethod.DELETE, readBack: readGone }, 'Discard draft')
+        return await call<DraftState>(token, `${itemUrl(type, id)}/draft?rev=${rev}`, { method: HttpMethod.DELETE, readBack: readGone }, 'Discard draft')
     } catch (error) {
         const gone = isDraftChanged(error) ? await readGone().catch(() => null) : null
         if (gone) return gone

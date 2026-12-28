@@ -133,7 +133,8 @@ export function useDraftAutosave<T>({
             const text = JSON.stringify(snapshot)
             if (text === lastSaved.current) continue
             const matches = published(snapshot, baseVersion.current)
-            if (matches && rev.current == null) {
+            const at = rev.current
+            if (matches && at == null && unanswered.current.length === 0) {
                 // Nothing to keep and no draft to drop.
                 lastSaved.current = text
                 setStatus(null)
@@ -142,9 +143,16 @@ export function useDraftAutosave<T>({
             setStatus('saving')
             inFlight.current = true
             try {
-                if (matches) {
+                if (matches && at == null) {
+                    // A save whose answer never came may have left a draft, which goes too.
+                    if (await takeOwn(kind, itemId)) {
+                        pending.current ??= { snapshot }
+                        continue
+                    }
+                    if (unanswered.current.length > 0) throw failure.current
+                } else if (matches && at != null) {
                     const auth = await token()
-                    await removing('discard', () => discardDraft(auth, kind, itemId, rev.current))
+                    await removing('discard', () => discardDraft(auth, kind, itemId, at))
                     rev.current = null
                     setHasDraft(false)
                 } else {

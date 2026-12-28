@@ -69,6 +69,19 @@ describe('useDraftAutosave', () => {
         expect(result.current.hasDraft).toBe(false);
     });
 
+    test('the draft it drops is the one at the revision it had then, whatever is opened while it waits to be sent', async () => {
+        let haveToken = (_token: string) => {};
+        const { result } = renderHook(() => useDraftAutosave<{ text: string }>({
+            type: 'instructions', id: 'INS1', getToken: () => new Promise(resolve => { haveToken = resolve; }), matchesPublished: () => true, same: (a, b) => a.text === b.text,
+        }));
+        act(() => result.current.reset({ baseVersion: 3, rev: 4 }));
+        act(() => result.current.schedule({ text: 'as published' }));
+        await act(async () => { jest.advanceTimersByTime(1000); });
+        act(() => result.current.reset({ baseVersion: 3, rev: null }));
+        await act(async () => { haveToken('tok'); });
+        expect((versioningService.discardDraft as jest.Mock).mock.calls).toEqual([['tok', 'instructions', 'INS1', 4]]);
+    });
+
     test('a failed save says so, and flush rejects with why', async () => {
         (versioningService.saveDraft as jest.Mock).mockRejectedValueOnce(new Error('Your draft was saved somewhere else.'));
         const { result } = render();
