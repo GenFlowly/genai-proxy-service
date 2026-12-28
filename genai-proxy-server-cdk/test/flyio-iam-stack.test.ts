@@ -220,25 +220,20 @@ for (const stage of STAGES_UNDER_TEST) {
   };
   const names = flyioSecretNames(stage);
 
-  test(`${stage}: the keys printed in CI logs before UA-678 are superseded while they still work, so the apps never hold a deleted key (UA-678)`, () => {
-    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [0, 1]);
+  test(`${stage}: the keys printed in CI logs before UA-678 are gone, and the secrets carry generation 1 (UA-678)`, () => {
+    assert.deepEqual(FLY_ACCESS_KEY_GENERATIONS[stage], [1]);
     const keys = keysOf(template);
-    assert.equal(keys.length, 4);
-    assert.ok(keys.every((k) => k.serial === undefined), 'no key is replaced in place');
-    const ids = keys.map((k) => k.id).sort();
-    assert.ok(ids.some((id) => /^FlyioUserAccessKey[0-9A-F]{8}$/.test(id)), 'the original proxy key keeps its logical id');
-    assert.ok(ids.some((id) => /^RetrievalServerAccessKey[0-9A-F]{8}$/.test(id)), 'the original retrieval key keeps its logical id');
+    assert.equal(keys.length, 2);
+    assert.ok(keys.every((k) => /G1/.test(k.id) && k.serial === undefined), JSON.stringify(keys));
     assert.match(secretKeyRef(template, names.proxyAwsAccessKey) ?? '', /^FlyioUserAccessKeyG1/);
     assert.match(secretKeyRef(template, names.retrievalAwsAccessKey) ?? '', /^RetrievalServerAccessKeyG1/);
   });
 
-  test(`${stage}: dropping generation 0 deletes only the old keys and leaves the secrets on the keys the apps already use (UA-678)`, () => {
-    const retired = toJson(buildStacks(stage, { accessKeyGenerations: [1] }).iam);
-    const keys = keysOf(retired);
-    assert.equal(keys.length, 2);
-    assert.ok(keys.every((k) => /G1/.test(k.id)));
-    assert.equal(secretKeyRef(retired, names.proxyAwsAccessKey), secretKeyRef(template, names.proxyAwsAccessKey));
-    assert.equal(secretKeyRef(retired, names.retrievalAwsAccessKey), secretKeyRef(template, names.retrievalAwsAccessKey));
+  test(`${stage}: dropping generation 0 leaves the secrets on the keys the apps already use (UA-678)`, () => {
+    const before = toJson(buildStacks(stage, { accessKeyGenerations: [0, 1] }).iam);
+    assert.equal(keysOf(before).length, 4);
+    assert.equal(secretKeyRef(template, names.proxyAwsAccessKey), secretKeyRef(before, names.proxyAwsAccessKey));
+    assert.equal(secretKeyRef(template, names.retrievalAwsAccessKey), secretKeyRef(before, names.retrievalAwsAccessKey));
   });
 
   test(`${stage}: a third key generation is refused, since IAM allows two keys per user (UA-678)`, () => {
