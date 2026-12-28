@@ -104,7 +104,7 @@ class BuildSyncServiceTest {
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { null })
     private val purge = PurgeRepository(ddb, logger)
     private val projectService = ProjectService(projects, conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
     private val management = mockk<ConversationManagementService>().also { service ->

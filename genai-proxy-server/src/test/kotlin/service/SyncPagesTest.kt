@@ -119,7 +119,7 @@ class SyncPagesTest {
     private var now: Instant = Instant.now()
     private val memorySync = spyk(MemorySyncService(memories, mockk(), memoryOps))
     private val sync = BuildSyncService(
-        conversations, projects, mockk(), mockk(), graphs, agents, specs, sequence, CodingAuditRepository(ddb, logger), clock = { now },
+        conversations, projects, mockk(), mockk(), graphs, agents, specs, sequence, CodingAuditRepository(ddb, logger, { null }), clock = { now },
         parts = lists.parts, instructions = lists.instructions, syncChanges = feed, memorySync = memorySync,
     )
 

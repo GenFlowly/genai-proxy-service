@@ -65,7 +65,7 @@ class BuildSyncItemsTest {
     private val feed = SyncChangeRepository(ddb, sequence, logger)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { null })
 
     private val rows = sortedMapOf<Pair<String, Int>, Instruction>(compareBy<Pair<String, Int>> { it.first }.thenBy { it.second })
     private val parts = FakePartStore()

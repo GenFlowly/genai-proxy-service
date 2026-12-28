@@ -171,7 +171,10 @@ fun appModule(): Module = module {
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
-    single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
+    single {
+        val conversations = get<ConversationRepository>()
+        com.genflowly.repository.CodingAuditRepository(get(), get(), { conversations.getConversationById(it)?.customerId })
+    }
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
     single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }
     single { com.genflowly.providers.EngineKeysClient(get(), get(), get<AppConfig>().retrievalServerUrl) }

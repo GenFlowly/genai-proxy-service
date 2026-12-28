@@ -31,7 +31,6 @@ import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedExce
 import software.amazon.awssdk.services.dynamodb.model.DeleteRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.Put
-import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -63,16 +62,23 @@ sealed class LocalEventsResult {
  * chunks, and every connector call the job made through the MCP bridge. The activity log keeps only excerpts, and the live buffer is cleared after the run.
  *
  * Every read carries the account, so another account (or a shared chat's viewer) finds nothing.
+ *
+ * Only the job's item leads to the job's events, diff and calls, so none is stored without it: each
+ * is written in a transaction that checks the item, and a deletion closes the item before it
+ * removes them.
  */
 class CodingAuditRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
+    /** The account a conversation belongs to, by its id alone; null when no account has one by it. */
+    private val ownerOfConversation: suspend (conversationId: String) -> String?,
     private val now: () -> Instant = Instant::now,
 ) {
 
     /**
      * The runner took the job: what the step asked for. Written once; a repeat changes nothing, and
-     * neither does a job whose conversation its owner deleted: it is kept nowhere.
+     * neither does a job whose conversation was deleted, its owner's account with it or not: it is
+     * kept nowhere, whoever ran it.
      */
     suspend fun recordClaim(customerId: String, runnerId: String, job: JsonObject) = withContext(Dispatchers.IO) {
         val jobId = job.str("jobId") ?: return@withContext
@@ -97,40 +103,96 @@ class CodingAuditRepository(
             preferences?.str("level")?.let { put("resolvedLevel", s(it)) }
             preferences?.str("source")?.let { put("resolvedFrom", s(it)) }
         }
-        putNewJob(customerId, item)
+        putNewJob(customerId, item, LIVE_CONVERSATION)
     }
 
     /**
-     * Stores the new job [item] unless its id is taken or its conversation is one [customerId]
-     * deleted, all in one transaction, so no record outlives its conversation's deletion. True when
-     * it stored it.
+     * Stores the new job [item] unless its id is taken or its conversation's row, on its owner's
+     * account, isn't as [conversationIs] says, all in one transaction, so no record outlives its
+     * conversation's deletion. True when it stored it.
      */
-    private fun putNewJob(customerId: String, item: Map<String, AttributeValue>): Boolean {
+    private suspend fun putNewJob(customerId: String, item: Map<String, AttributeValue>, conversationIs: String): Boolean {
         val put = Put.builder().tableName(CODING_JOBS_TABLE).item(item)
             .conditionExpression("attribute_not_exists(#j)")
             .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY))
             .build()
-        val notDeleted = item[CONVERSATION_ID_KEY]?.s()?.let { conversationId ->
+        val conversation = item[CONVERSATION_ID_KEY]?.s()?.let { conversationId ->
+            // The index that names the owner may not know a conversation that was just started: it's the caller's own.
+            val owner = ownerOfConversation(conversationId) ?: customerId
             ConditionCheck.builder().tableName(CONVERSATION_TABLE)
-                .key(mapOf(CUSTOMER_ID_KEY to s(customerId), CONVERSATION_ID_KEY to s(conversationId)))
-                .conditionExpression("attribute_not_exists(#aa)")
-                .expressionAttributeNames(mapOf("#aa" to ARCHIVED_AT_KEY))
+                .key(mapOf(CUSTOMER_ID_KEY to s(owner), CONVERSATION_ID_KEY to s(conversationId)))
+                .conditionExpression(conversationIs)
+                .expressionAttributeNames(CONVERSATION_NAMES.filterKeys { it in conversationIs })
                 .build()
         }
-        return try {
-            dynamoDbClient.transactWriteItems(
-                TransactWriteItemsRequest.builder().transactItems(
-                    listOfNotNull(
-                        TransactWriteItem.builder().put(put).build(),
-                        notDeleted?.let { TransactWriteItem.builder().conditionCheck(it).build() },
-                    )
-                ).build()
+        return refusedOf(
+            listOfNotNull(
+                TransactWriteItem.builder().put(put).build(),
+                conversation?.let { TransactWriteItem.builder().conditionCheck(it).build() },
             )
-            true
-        } catch (e: TransactionCanceledException) {
-            if (e.cancellationReasons().any { it.code() == "ConditionalCheckFailed" }) false else throw e
-        }
+        ).isEmpty()
     }
+
+    /** Makes [writes] in one transaction: none, or the places of those whose condition refused, and then nothing is written. */
+    private fun refusedOf(writes: List<TransactWriteItem>): Set<Int> = try {
+        dynamoDbClient.transactWriteItems(TransactWriteItemsRequest.builder().transactItems(writes).build())
+        emptySet()
+    } catch (e: TransactionCanceledException) {
+        e.cancellationReasons().withIndex().filter { it.value.code() == "ConditionalCheckFailed" }.map { it.index }.toSet().ifEmpty { throw e }
+    }
+
+    /**
+     * Stores [items] under the job while its item is there and open, and taken by [runnerId] when
+     * one is given; null, and nothing more is stored, once it isn't. With [once] an item that is
+     * already there stays as it is. How many it stored.
+     */
+    private fun putUnderJob(customerId: String, jobId: String, items: List<Map<String, AttributeValue>>, once: Boolean, runnerId: String? = null): Int? {
+        val open = TransactWriteItem.builder().conditionCheck(
+            ConditionCheck.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                .conditionExpression(if (runnerId == null) OPEN_JOB else "$OPEN_JOB AND runnerId = :r")
+                .expressionAttributeNames(OPEN_JOB_NAMES)
+                .apply { if (runnerId != null) expressionAttributeValues(mapOf(":r" to s(runnerId))) }
+                .build()
+        ).build()
+        var stored = 0
+        for (batch in transactions(items)) {
+            var left = batch
+            do {
+                val refused = refusedOf(listOf(open) + left.map { put(it, once) })
+                if (0 in refused) return null
+                if (refused.isEmpty()) stored += left.size
+                left = if (refused.isEmpty()) emptyList() else left.filterIndexed { i, _ -> i + 1 !in refused }
+            } while (left.isNotEmpty())
+        }
+        return stored
+    }
+
+    private fun put(item: Map<String, AttributeValue>, once: Boolean): TransactWriteItem = TransactWriteItem.builder().put(
+        Put.builder().tableName(CODING_JOB_EVENTS_TABLE).item(item)
+            .apply { if (once) conditionExpression("attribute_not_exists(#k)").expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY)) }
+            .build()
+    ).build()
+
+    /** [items] in order, cut where one transaction would hold too many or, all of them being in one partition, too much. */
+    private fun transactions(items: List<Map<String, AttributeValue>>): List<List<Map<String, AttributeValue>>> {
+        val cut = mutableListOf<MutableList<Map<String, AttributeValue>>>()
+        var bytes = 0
+        for (item in items) {
+            val size = item.values.sumOf { (it.s()?.toByteArray(Charsets.UTF_8)?.size ?: 0) + (it.b()?.asByteArrayUnsafe()?.size ?: 0) }
+            if (cut.isEmpty() || cut.last().size == TRANSACTION_ITEMS || bytes + size > TRANSACTION_BYTES) {
+                cut += mutableListOf<Map<String, AttributeValue>>()
+                bytes = 0
+            }
+            cut.last() += item
+            bytes += size
+        }
+        return cut
+    }
+
+    /** The items [events] are kept as, each sequence number once. */
+    private fun eventItems(jobId: String, events: List<JsonObject>): List<Map<String, AttributeValue>> =
+        events.mapNotNull { event -> (event["seq"] as? JsonPrimitive)?.intOrNull?.let { it to event } }.distinctBy { it.first }
+            .map { (seq, event) -> eventKey(jobId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())) }
 
     /**
      * The runner is about to start the CLI: where (the local folder), which CLI version, and the
@@ -143,13 +205,13 @@ class CodingAuditRepository(
             start.str(key)?.let { values[":$key"] = s(it); sets.add("#$key = :$key") }
         }
         (start["approval"] as? JsonObject)?.let { values[":approval"] = s(it.toString()); sets.add("#approval = :approval") }
-        val names = mapOf("#j" to CODING_JOB_ID_KEY, "#runner" to "runnerId") +
+        val names = OPEN_JOB_NAMES + mapOf("#runner" to "runnerId") +
             sets.mapNotNull { set -> set.substringBefore(" =").takeIf { it.startsWith("#") }?.let { it to it.removePrefix("#") } }
         try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
                     .updateExpression("SET ${sets.joinToString(", ")}")
-                    .conditionExpression("attribute_exists(#j) AND #runner = :r")
+                    .conditionExpression("$OPEN_JOB AND #runner = :r")
                     .expressionAttributeNames(names)
                     .expressionAttributeValues(values)
                     .build()
@@ -162,30 +224,11 @@ class CodingAuditRepository(
 
     /**
      * Stores each event once (a retried batch stores nothing twice); how many were new. Only for the
-     * account's own job, taken by this runner: null, with nothing stored, for anyone else's.
+     * account's own job, taken by this runner: null, with nothing stored, for anyone else's and for
+     * one whose record was deleted.
      */
     suspend fun putEvents(customerId: String, runnerId: String, jobId: String, events: List<JsonObject>): Int? = withContext(Dispatchers.IO) {
-        val job = dynamoDbClient.getItem(
-            GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
-                .projectionExpression("runnerId").consistentRead(true).build()
-        ).item()
-        if (job.isNullOrEmpty() || job["runnerId"]?.s() != runnerId) return@withContext null
-        var stored = 0
-        for (event in events) {
-            val seq = (event["seq"] as? JsonPrimitive)?.intOrNull ?: continue
-            try {
-                dynamoDbClient.putItem(
-                    PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                        .item(eventKey(jobId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
-                        .conditionExpression("attribute_not_exists(#k)")
-                        .expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY))
-                        .build()
-                )
-                stored++
-            } catch (_: ConditionalCheckFailedException) {
-            }
-        }
-        stored
+        putUnderJob(customerId, jobId, eventItems(jobId, events), once = true, runnerId = runnerId)
     }
 
     /**
@@ -217,7 +260,7 @@ class CodingAuditRepository(
             for (key in listOf("usage", "git", "filesChanged")) result[key]?.let { set(key, s(it.toString())) }
             (result["diffTruncated"] as? JsonPrimitive)?.content?.let { set("diffTruncated", AttributeValue.builder().bool(it == "true").build()) }
             val diff = result.str("diff").orEmpty()
-            diffChunks = putDiff(jobId, diff)
+            diffChunks = putDiff(customerId, jobId, diff) ?: return@withContext
             set("diffBytes", n(diff.toByteArray(Charsets.UTF_8).size))
             set("diffChunks", n(diffChunks))
         }
@@ -241,9 +284,9 @@ class CodingAuditRepository(
     /**
      * The record of a job that ran on the Mac without the server (source "mac"), as the Mac
      * pushes it: written once under the account, with no claim before it; a jobId already
-     * present changes nothing (false), and neither does a job of a conversation the account
-     * deleted. The record's own fields are kept as they come, apart from the keys, the source
-     * and the event count, which the server owns.
+     * present changes nothing (false), and neither does a job of a conversation its owner deleted;
+     * one the server doesn't know may still come. The record's own fields are kept as they come,
+     * apart from the ones the server owns.
      */
     suspend fun putLocalJob(customerId: String, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
         val jobId = record.str("jobId") ?: return@withContext false
@@ -267,7 +310,7 @@ class CodingAuditRepository(
             if (record.str("status") == null) put("status", s(RUNNING))
             if (record.str("claimedAt") == null) put("claimedAt", s(record.str("startedAt") ?: now().toString()))
         }
-        putNewJob(customerId, item).also { if (it) logger.info("Coding job $jobId of $customerId mirrored from the Mac") }
+        putNewJob(customerId, item, UNDELETED_CONVERSATION).also { if (it) logger.info("Coding job $jobId of $customerId mirrored from the Mac") }
     }
 
     /** The account's job [jobId] when the Mac ran it (source "mac"); null for any other job or account. */
@@ -294,29 +337,16 @@ class CodingAuditRepository(
             if (seq > expected) return@withContext LocalEventsResult.Gap(expected)
             if (seq == expected) expected++
         }
-        var stored = 0
-        for (event in events.sortedBy { (it["seq"] as? JsonPrimitive)?.intOrNull ?: 0 }) {
-            val seq = (event["seq"] as? JsonPrimitive)?.intOrNull ?: continue
-            if (seq <= lastSeq) continue
-            try {
-                dynamoDbClient.putItem(
-                    PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                        .item(eventKey(jobId, seq) + mapOf("seq" to n(seq), "event" to s(event.toString())))
-                        .conditionExpression("attribute_not_exists(#k)")
-                        .expressionAttributeNames(mapOf("#k" to CODING_ITEM_KEY))
-                        .build()
-                )
-                stored++
-            } catch (_: ConditionalCheckFailedException) {
-            }
-        }
+        val new = eventItems(jobId, events).filter { it.getValue("seq").n().toInt() > lastSeq }.sortedBy { it.getValue("seq").n().toInt() }
+        val stored = putUnderJob(customerId, jobId, new, once = true) ?: return@withContext LocalEventsResult.NotFound
         val newLast = seqs.last()
         if (newLast > lastSeq) {
             try {
                 dynamoDbClient.updateItem(
                     UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
                         .updateExpression("SET lastSeq = :l")
-                        .conditionExpression("attribute_not_exists(lastSeq) OR lastSeq < :l")
+                        .conditionExpression("$OPEN_JOB AND (attribute_not_exists(lastSeq) OR lastSeq < :l)")
+                        .expressionAttributeNames(OPEN_JOB_NAMES)
                         .expressionAttributeValues(mapOf(":l" to n(newLast)))
                         .build()
                 )
@@ -347,36 +377,32 @@ class CodingAuditRepository(
         } catch (_: ConditionalCheckFailedException) {
             return@withContext false
         }
-        putDiff(jobId, diff)
-        true
+        putDiff(customerId, jobId, diff) != null
     }
 
-    /** Stores the diff in chunks under the item limit; how many. */
-    internal fun putDiff(jobId: String, diff: String): Int {
+    /** Stores the diff in chunks under the item limit; how many, or null when the job has no record any more. */
+    internal fun putDiff(customerId: String, jobId: String, diff: String): Int? {
         val bytes = diff.toByteArray(Charsets.UTF_8)
-        if (bytes.isEmpty()) return 0
-        val chunks = (bytes.indices step DIFF_CHUNK_BYTES).map { bytes.copyOfRange(it, minOf(it + DIFF_CHUNK_BYTES, bytes.size)) }
-        chunks.forEachIndexed { i, chunk ->
-            dynamoDbClient.putItem(
-                PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                    .item(mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(DIFF_PREFIX + i.toString().padStart(4, '0')),
-                        "data" to AttributeValue.builder().b(SdkBytes.fromByteArray(chunk)).build()))
-                    .build()
+        val chunks = (bytes.indices step DIFF_CHUNK_BYTES).mapIndexed { i, from ->
+            mapOf(
+                CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(DIFF_PREFIX + i.toString().padStart(4, '0')),
+                "data" to AttributeValue.builder().b(SdkBytes.fromByteArray(bytes.copyOfRange(from, minOf(from + DIFF_CHUNK_BYTES, bytes.size)))).build(),
             )
         }
-        return chunks.size
+        return putUnderJob(customerId, jobId, chunks, once = false)
     }
 
     /**
-     * Takes the job's next connector call number, or null when it has made [max] calls. The count
-     * is on the job's item, so two calls at once can't both take the last one.
+     * Takes the job's next connector call number, or null when it has made [max] calls or has no
+     * record. The count is on the job's item, so two calls at once can't both take the last one.
      */
     suspend fun reserveMcpCall(customerId: String, jobId: String, max: Int): Int? = withContext(Dispatchers.IO) {
         try {
             dynamoDbClient.updateItem(
                 UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
                     .updateExpression("ADD mcpCalls :one")
-                    .conditionExpression("attribute_not_exists(mcpCalls) OR mcpCalls < :max")
+                    .conditionExpression("$OPEN_JOB AND (attribute_not_exists(mcpCalls) OR mcpCalls < :max)")
+                    .expressionAttributeNames(OPEN_JOB_NAMES)
                     .expressionAttributeValues(mapOf(":one" to n(1), ":max" to n(max)))
                     .returnValues(ReturnValue.UPDATED_NEW)
                     .build()
@@ -386,15 +412,16 @@ class CodingAuditRepository(
         }
     }
 
-    /** Keeps connector call [call] as it stands: written before the call is made, and again with how it went. */
-    suspend fun putMcpCall(jobId: String, call: Int, record: JsonObject): Unit = withContext(Dispatchers.IO) {
-        dynamoDbClient.putItem(
-            PutItemRequest.builder().tableName(CODING_JOB_EVENTS_TABLE)
-                .item(mapOf(CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(MCP_CALL_PREFIX + call.toString().padStart(4, '0')),
-                    "call" to n(call), "record" to s(record.toString())))
-                .build()
+    /**
+     * Keeps connector call [call] as it stands: written before the call is made, and again with how
+     * it went. False, and it isn't kept, when the job has no record any more.
+     */
+    suspend fun putMcpCall(customerId: String, jobId: String, call: Int, record: JsonObject): Boolean = withContext(Dispatchers.IO) {
+        val item = mapOf(
+            CODING_JOB_ID_KEY to s(jobId), CODING_ITEM_KEY to s(MCP_CALL_PREFIX + call.toString().padStart(4, '0')),
+            "call" to n(call), "record" to s(record.toString()),
         )
-        Unit
+        putUnderJob(customerId, jobId, listOf(item), once = false) != null
     }
 
     /** The job's connector calls, in the order they were made. */
@@ -414,12 +441,12 @@ class CodingAuditRepository(
         calls
     }
 
-    /** The job's record, or null when this account has none by that id. */
+    /** The job's record, or null when this account has none by that id, or one being deleted. */
     suspend fun getJob(customerId: String, jobId: String): CodingJobRecord? = withContext(Dispatchers.IO) {
         val item = dynamoDbClient.getItem(
             GetItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId)).consistentRead(true).build()
         ).item()
-        if (item.isNullOrEmpty()) null else CodingJobRecord(item)
+        if (item.isNullOrEmpty() || item.containsKey(DELETED_AT)) null else CodingJobRecord(item)
     }
 
     /** Up to [limit] events after sequence number [after], oldest first, as the runner sent them. */
@@ -457,8 +484,23 @@ class CodingAuditRepository(
         out.toString(Charsets.UTF_8)
     }
 
-    /** Deletes the job and every event and diff chunk of it; true when there was a job. */
+    /**
+     * Deletes the account's job and every event, diff chunk and call of it; false, with nothing
+     * deleted, when the account has none by that id. Its item is closed first, so nothing more is
+     * stored under it, and goes last, so a deletion that stops halfway is found again.
+     */
     suspend fun deleteJob(customerId: String, jobId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder().tableName(CODING_JOBS_TABLE).key(jobKey(customerId, jobId))
+                    .updateExpression("SET #closed = :t").conditionExpression("attribute_exists(#j)")
+                    .expressionAttributeNames(OPEN_JOB_NAMES)
+                    .expressionAttributeValues(mapOf(":t" to s(now().toString())))
+                    .build()
+            )
+        } catch (_: ConditionalCheckFailedException) {
+            return@withContext false
+        }
         val keys = mutableListOf<Map<String, AttributeValue>>()
         var startKey: Map<String, AttributeValue>? = null
         do {
@@ -467,6 +509,7 @@ class CodingAuditRepository(
                 .expressionAttributeNames(mapOf("#j" to CODING_JOB_ID_KEY, "#k" to CODING_ITEM_KEY))
                 .expressionAttributeValues(mapOf(":j" to s(jobId)))
                 .projectionExpression("#j, #k")
+                .consistentRead(true)
             if (!startKey.isNullOrEmpty()) builder.exclusiveStartKey(startKey)
             val page = dynamoDbClient.query(builder.build())
             keys.addAll(page.items())
@@ -562,7 +605,22 @@ class CodingAuditRepository(
         /** The source of a job the Mac ran without the server, mirrored by the Build sync. */
         const val SOURCE_MAC = "mac"
         /** Record fields the server sets itself on a mirrored job. */
-        private val SERVER_OWNED = setOf(CUSTOMER_ID_KEY, CODING_JOB_ID_KEY, "source", "lastSeq", "mcpCalls", "diffBytes", "diffChunks")
+        private val SERVER_OWNED = setOf(CUSTOMER_ID_KEY, CODING_JOB_ID_KEY, "source", "lastSeq", "mcpCalls", "diffBytes", "diffChunks", DELETED_AT)
+        /** Set on a job's item once its deletion has begun; the item goes when everything under it is gone. */
+        private const val DELETED_AT = "deletedAt"
+        private const val OPEN_JOB = "attribute_exists(#j) AND attribute_not_exists(#closed)"
+        private val OPEN_JOB_NAMES = mapOf("#j" to CODING_JOB_ID_KEY, "#closed" to DELETED_AT)
+
+        /** What a new job asks of its conversation's row: a run starts in one the server has, a Mac may push the job of one it hasn't. */
+        private const val UNDELETED_CONVERSATION = "attribute_not_exists(#aa)"
+        private const val LIVE_CONVERSATION = "attribute_exists(#cid) AND $UNDELETED_CONVERSATION"
+        private val CONVERSATION_NAMES = mapOf("#cid" to CONVERSATION_ID_KEY, "#aa" to ARCHIVED_AT_KEY)
+
+        /** DynamoDB takes 100 writes in a transaction, the check of the job's item among them. */
+        private const val TRANSACTION_ITEMS = 99
+        /** Under the 1,000 write units a second one partition takes, at two for each KB. */
+        private const val TRANSACTION_BYTES = 400 * 1024
+
         const val EVENT_PREFIX = "e#"
         const val DIFF_PREFIX = "diff#"
         const val MCP_CALL_PREFIX = "mcp#"

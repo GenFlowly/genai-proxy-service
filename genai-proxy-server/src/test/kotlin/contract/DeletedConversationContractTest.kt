@@ -27,6 +27,7 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.DynamoDbRetries
+import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.PendingRun
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeJob
@@ -44,6 +45,8 @@ import com.genflowly.service.orchestratorOver
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.time.Instant
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -63,8 +66,11 @@ import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
  * A deleted conversation stores nothing any more (UA-842), on DynamoDB Local: the row a deletion
@@ -88,7 +94,7 @@ class DeletedConversationContractTest {
     private val projects = ProjectRepository(ddb, logger, syncSequence)
     private val purge = PurgeRepository(ddb, logger)
     private val jobs = PurgeJobRepository(ddb)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = auditOver(ddb)
     private val service = ConversationService(
         conversations, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
     )
@@ -102,6 +108,9 @@ class DeletedConversationContractTest {
         CONVERSATION_TABLE, MESSAGE_TABLE, SHARED_CONVERSATIONS_TABLE, CUSTOMER_PROFILE_TABLE, CUSTOMER_BLOCKS_TABLE, CUSTOMER_PROJECTS_TABLE,
         CUSTOMER_PREFERENCES_TABLE, PURGE_JOBS_TABLE, CONTEXT_SNAPSHOTS_TABLE, CONTENT_REPORTS_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
     )
+
+    private fun auditOver(client: DynamoDbClient) =
+        CodingAuditRepository(client, logger, { conversations.getConversationById(it)?.customerId })
 
     private fun s(value: String): AttributeValue = AttributeValue.fromS(value)
 
@@ -210,7 +219,7 @@ class DeletedConversationContractTest {
         assertFailsWith<TransactionCanceledException> {
             ConversationRepository(busy, logger, usage, syncSequence, reads).createMessage(message("busy"))
         }
-        assertFailsWith<TransactionCanceledException> { CodingAuditRepository(busy, logger).putLocalJob(ada, JsonObject(mapOf("jobId" to JsonPrimitive("job_1")))) }
+        assertFailsWith<TransactionCanceledException> { auditOver(busy).putLocalJob(ada, JsonObject(mapOf("jobId" to JsonPrimitive("job_1")))) }
     }
 
     private suspend fun turn(
@@ -378,21 +387,126 @@ class DeletedConversationContractTest {
         }
     }
 
+    private fun job(id: String, conversationId: String) = JsonObject(
+        mapOf("jobId" to JsonPrimitive(id), "conversationId" to JsonPrimitive(conversationId), "prompt" to JsonPrimitive("Fix it"))
+    )
+    private fun claimed(id: String, conversationId: String?) = JsonObject(
+        mapOf("jobId" to JsonPrimitive(id), "preferences" to JsonObject(mapOf("conversationId" to JsonPrimitive(conversationId))))
+    )
+    private fun event(seq: Int) = JsonObject(mapOf("seq" to JsonPrimitive(seq), "text" to JsonPrimitive("event $seq")))
+    private val ended = JsonObject(mapOf("finalAnswer" to JsonPrimitive("Done."), "diff" to JsonPrimitive("+ late")))
+    private fun rows(table: String) = ddb.scan { it.tableName(table).consistentRead(true) }.items()
+
+    @Test
+    fun `a job in someone else's chat is recorded while that chat is there`() = runBlocking<Unit> {
+        conversation("shared")
+        shares.shareConversationWithCustomer("shared", editor, ada, ShareRole.EDIT)
+        audit.recordClaim(editor, "runner", claimed("job_live", "shared"))
+        assertTrue(audit.putLocalJob(editor, job("job_mac", "shared")))
+        assertEquals(setOf("job_live", "job_mac"), rows(CODING_JOBS_TABLE).map { it.getValue("jobId").s() }.toSet())
+
+        delete("shared")
+        audit.deleteJobsOfConversation("shared")
+        audit.recordClaim(editor, "runner", claimed("job_late", "shared"))
+        assertFalse(audit.putLocalJob(editor, job("job_mac_late", "shared")))
+        assertEquals(emptyList(), rows(CODING_JOBS_TABLE))
+
+        // Its owner's whole account is gone: no row says whose the chat was.
+        purge.deleteConversation(ada, "shared")
+        audit.recordClaim(editor, "runner", claimed("job_late", "shared"))
+        assertEquals(emptyList(), rows(CODING_JOBS_TABLE))
+
+        // A Mac pushes a job of a chat the server hasn't got yet, and a test run has no chat.
+        assertTrue(audit.putLocalJob(editor, job("job_first", "not-here-yet")))
+        audit.recordClaim(editor, "runner", claimed("job_try", null))
+        assertEquals(setOf("job_first", "job_try"), rows(CODING_JOBS_TABLE).map { it.getValue("jobId").s() }.toSet())
+    }
+
+    @Test
+    fun `nothing of a job is stored once its record is deleted`() = runBlocking<Unit> {
+        conversation("build", Space.BUILD)
+        audit.recordClaim(ada, "runner", claimed("job_cloud", "build"))
+        assertTrue(audit.putLocalJob(ada, job("job_mac", "build")))
+        assertEquals(1, audit.reserveMcpCall(ada, "job_cloud", 10))
+        assertTrue(audit.putMcpCall(ada, "job_cloud", 1, event(1)))
+        assertEquals(1, audit.putEvents(ada, "runner", "job_cloud", listOf(event(1))))
+        assertEquals(LocalEventsResult.Stored(1), audit.putLocalEvents(ada, "job_mac", listOf(event(1))))
+        delete("build")
+        assertEquals(2, audit.deleteJobsOfConversation("build"))
+
+        assertFalse(audit.recordStart(ada, "runner", "job_cloud", event(1)))
+        assertEquals(null, audit.putEvents(ada, "runner", "job_cloud", listOf(event(2))))
+        assertEquals(null, audit.reserveMcpCall(ada, "job_cloud", 10))
+        assertFalse(audit.putMcpCall(ada, "job_cloud", 1, event(1)))
+        audit.recordEnd(ada, "job_cloud", "finished", result = ended)
+        assertEquals(null, audit.putDiff(ada, "job_cloud", "+ late"))
+        assertEquals(LocalEventsResult.NotFound, audit.putLocalEvents(ada, "job_mac", listOf(event(1), event(2))))
+        assertFalse(audit.putLocalDiff(ada, "job_mac", listOf("+ late")))
+        assertEquals(emptyList(), rows(CODING_JOBS_TABLE) + rows(CODING_JOB_EVENTS_TABLE))
+    }
+
+    /** [ddb], running [then] once, right after its first [call] on [table]; a transaction counts as one on the jobs. */
+    private fun after(call: String, table: String, then: suspend () -> Unit): DynamoDbClient {
+        var done = false
+        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+            val answer = try { method.invoke(ddb, *(args ?: emptyArray())) } catch (e: InvocationTargetException) { throw e.targetException }
+            val on = args?.firstOrNull().let { (it as? GetItemRequest)?.tableName() ?: (it as? QueryRequest)?.tableName() ?: (it as? UpdateItemRequest)?.tableName() ?: (it as? TransactWriteItemsRequest)?.let { CODING_JOBS_TABLE } }
+            if (!done && method.name == call && on == table) { done = true; runBlocking { then() } }
+            answer
+        } as DynamoDbClient
+    }
+
+    private val writes: Map<String, suspend (CodingAuditRepository, String) -> Unit> = mapOf(
+        "events" to { on, id -> on.putEvents(ada, "runner", id, listOf(event(1))) },
+        "the end" to { on, id -> on.recordEnd(ada, id, "finished", result = ended) },
+        "a call" to { on, id -> on.reserveMcpCall(ada, id, 10); on.putMcpCall(ada, id, 1, event(1)) },
+        "a Mac's events" to { on, id -> on.putLocalEvents(ada, id, listOf(event(1))) },
+        "a Mac's diff" to { on, id -> on.putLocalDiff(ada, id, listOf("+ late")) },
+    )
+
+    private suspend fun newJob(name: String, chat: String): String {
+        val id = "job-${name.filter { it.isLetter() }}"
+        if ("Mac" in name) audit.putLocalJob(ada, job(id, chat)) else audit.recordClaim(ada, "runner", claimed(id, chat))
+        return id
+    }
+
+    @Test
+    fun `a write that a deletion overtakes leaves nothing behind`() = runBlocking<Unit> {
+        for ((name, write) in writes) for (call in listOf("getItem", "updateItem", "transactWriteItems")) {
+            conversation("c-$name-$call")
+            val id = newJob(name, "c-$name-$call")
+            write(auditOver(after(call, CODING_JOBS_TABLE) { audit.deleteJobsOfConversation("c-$name-$call") }), id)
+            audit.deleteJobsOfConversation("c-$name-$call")
+            assertEquals(emptyList(), rows(CODING_JOBS_TABLE) + rows(CODING_JOB_EVENTS_TABLE), "$name, deleted after its $call")
+        }
+    }
+
+    @Test
+    fun `so does one that comes while the deletion runs, and a deletion that stops halfway is found again`() = runBlocking<Unit> {
+        for ((name, write) in writes) {
+            conversation("c-$name")
+            val id = newJob(name, "c-$name")
+            auditOver(after("query", CODING_JOB_EVENTS_TABLE) { write(audit, id) }).deleteJobsOfConversation("c-$name")
+            assertEquals(emptyList(), rows(CODING_JOBS_TABLE) + rows(CODING_JOB_EVENTS_TABLE), name)
+
+            newJob(name, "c-$name")
+            assertFailsWith<IllegalStateException> {
+                auditOver(after("query", CODING_JOB_EVENTS_TABLE) { error("the server stopped") }).deleteJobsOfConversation("c-$name")
+            }
+            write(audit, id)
+            assertEquals(null, audit.getJob(ada, id), "a job being deleted reads as none")
+            assertEquals(1, audit.deleteJobsOfConversation("c-$name"))
+            assertEquals(emptyList(), rows(CODING_JOBS_TABLE) + rows(CODING_JOB_EVENTS_TABLE), "$name, deleted again")
+        }
+    }
+
     @Test
     fun `a deleted conversation keeps no coding record`() = runBlocking<Unit> {
         conversation("build", Space.BUILD)
-        fun job(id: String, conversationId: String) = JsonObject(
-            mapOf("jobId" to JsonPrimitive(id), "conversationId" to JsonPrimitive(conversationId), "prompt" to JsonPrimitive("Fix it"))
-        )
-        fun claimed(id: String, conversationId: String) = JsonObject(
-            mapOf("jobId" to JsonPrimitive(id), "preferences" to JsonObject(mapOf("conversationId" to JsonPrimitive(conversationId))))
-        )
         audit.recordClaim(ada, "runner", claimed("job_1", "build"))
         assertEquals("build", audit.getJob(ada, "job_1")!!.fields.getValue("conversationId").s())
         assertTrue(audit.putLocalJob(ada, job("job_2", "build")))
         assertFalse(audit.putLocalJob(ada, job("job_2", "build")))
-        audit.recordClaim(ada, "runner", claimed("job_shared", "someone-elses"))
-        assertEquals("job_shared", audit.getJob(ada, "job_shared")!!.fields.getValue("jobId").s())
 
         delete("build")
         audit.recordClaim(ada, "runner", claimed("job_3", "build"))

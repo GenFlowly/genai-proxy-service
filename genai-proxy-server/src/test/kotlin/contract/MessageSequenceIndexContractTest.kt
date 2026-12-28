@@ -151,7 +151,7 @@ class MessageSequenceIndexContractTest {
         val now = Instant.now()
         val sync = BuildSyncService(
             conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, syncSequence,
-            CodingAuditRepository(ddb, logger), clock = { now },
+            CodingAuditRepository(ddb, logger, { null }), clock = { now },
         )
         fun id(last: Int) = "6f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a%02d".format(last)
         for ((place, space) in listOf("build", "chat").withIndex()) {
