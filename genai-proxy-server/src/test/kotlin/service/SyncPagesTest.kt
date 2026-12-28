@@ -9,6 +9,7 @@ import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPHS_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_GRAPH_NODES_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_HELPERS_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_MEMORY_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
@@ -24,6 +25,7 @@ import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
+import com.genflowly.messages.refusal
 import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
 import com.genflowly.models.Message
@@ -32,6 +34,7 @@ import com.genflowly.models.PartBlock
 import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.models.SyncKind
+import com.genflowly.models.api.Helper
 import com.genflowly.models.api.MemoryChangeType
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemoryPlacement
@@ -40,6 +43,7 @@ import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.HelperRepository
 import com.genflowly.repository.MemoryChangeCause
 import com.genflowly.repository.MemoryOp
 import com.genflowly.repository.MemoryOpLog
@@ -61,6 +65,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
@@ -84,6 +89,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
+import software.amazon.awssdk.core.exception.SdkClientException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
@@ -112,6 +119,8 @@ class SyncPagesTest {
     @Volatile private var outdated = emptyMap<String, Long>()
     /** The messages a read doesn't show yet, though their numbers are counted: a transaction's rows become readable one by one. */
     @Volatile private var unread = emptySet<String>()
+    /** The table no read gets an answer from within its limit. */
+    @Volatile private var silent: String? = null
     /** While it is set, no number is taken. */
     @Volatile private var refusing = false
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
@@ -119,6 +128,7 @@ class SyncPagesTest {
         // A paginator reads its pages through the client it was made with.
         if (method.name == "queryPaginator") return@newProxyInstance QueryIterable(proxy as DynamoDbClient, args!!.first() as QueryRequest)
         if (refusing && (args?.firstOrNull() as? TransactWriteItemsRequest)?.takesNumber() == true) throw DynamoDbException.builder().message("unavailable").statusCode(503).build()
+        if (silent != null && (args?.firstOrNull() as? GetItemRequest)?.tableName() == silent) throw ApiCallTimeoutException.create(15_000)
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         when (val request = args?.firstOrNull()) {
             is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
@@ -177,7 +187,7 @@ class SyncPagesTest {
         ItemLists.recreateTables()
         DynamoDbLocal.recreate(
             CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
-            CUSTOMER_MEMORY_TABLE, CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_AGENT_USAGE_TABLE,
+            CUSTOMER_MEMORY_TABLE, CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_AGENT_USAGE_TABLE, CUSTOMER_HELPERS_TABLE,
         )
     }
 
@@ -195,8 +205,8 @@ class SyncPagesTest {
         feed.mark(listOf(owner), "parts", id)
     }
 
-    private suspend fun agent(id: String, owner: String = ada, size: Int = large, type: String = "CODING_AGENT", instruction: String? = null) {
-        val config = """{"prompt":"${"p".repeat(size)}"${instruction?.let { ",\"instruction_id\":\"$it\"" }.orEmpty()}}"""
+    private suspend fun agent(id: String, owner: String = ada, size: Int = large, type: String = "CODING_AGENT", instruction: String? = null, helper: String? = null) {
+        val config = """{"prompt":"${"p".repeat(size)}"${instruction?.let { ",\"instruction_id\":\"$it\"" }.orEmpty()}${helper?.let { ",\"helper\":\"$it\"" }.orEmpty()}}"""
         graphs.createCustomerGraphNode(owner, "NOD-$id", type, "Step", config)
         graphs.createCustomerGraph(owner, id, "Agent $id", isDefault = false, nodeIds = listOf("NOD-$id"), edges = """{"edges":[]}""", entryPoint = "NOD-$id", category = "CODE")
         touchAgent(id, owner)
@@ -1055,6 +1065,31 @@ class SyncPagesTest {
 
         assertEquals(listOf("GRP-ok"), page.rows("agents").map { it.field("id") })
         assertEquals(0L, tight.inUse)
+    }
+
+    @Test
+    fun `an agent never comes without a helper that couldn't be read, only without one that is gone`() = runBlocking<Unit> {
+        val helpers = HelperRepository(ddb, logger)
+        val specs = AgentSpecService(agents, HelperService(helpers, graphs, lists.instructionRepository), lists.instructionRepository, lists.instructions, reads = reads)
+        val sync = BuildSyncService(conversations, projects, mockk(), mockk(), graphs, agents, specs, sequence, clock = { now })
+        suspend fun pull(cursor: String?) = reads.leased("mac") { sync.pull(ada, cursor, 200) }
+        val cursor = pull(null).field("cursor")
+        helpers.putHelper(ada, Helper("HLP-1", "Reader", prompt = "Read."))
+        agent("GRP-1", size = 10, helper = "HLP-1")
+
+        silent = CUSTOMER_HELPERS_TABLE
+        val refusal = assertFailsWith<SdkClientException> { pull(cursor) }.refusal()
+        assertEquals(GeneralMessage.SERVER_BUSY, refusal?.serverMessage)
+        assertNotNull(refusal?.retryAfterSeconds)
+        assertEquals(0L, reads.inUse)
+
+        silent = null
+        val whole = pull(cursor).rows("agents").single().getValue("spec").jsonObject
+        assertEquals(listOf("Reader"), whole.rows("helpers").map { it.field("name") })
+
+        helpers.deleteHelper(ada, "HLP-1")
+        val without = pull(cursor).rows("agents").single().getValue("spec").jsonObject
+        assertEquals(emptyList(), without.rows("helpers"))
     }
 
     @Test

@@ -14,6 +14,7 @@ import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.AgentSpecMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ListRefusedException
+import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.params
@@ -344,13 +345,18 @@ class AgentSpecService(
 
     private class ExportedHelpers(val specs: List<JsonObject>, val refs: Map<String, String>, val embedded: List<Helper>)
 
+    /** The helpers of [helperIds] that are still there. One that can't be read fails the export: without it the spec would name a helper it lacks. */
     private suspend fun exportHelpers(customerId: String, helperIds: List<String>): ExportedHelpers {
         val refs = mutableMapOf<String, String>()
         val specs = mutableListOf<JsonObject>()
         val embedded = mutableListOf<Helper>()
         helperIds.distinct().forEach { helperId ->
             helperService.builtIns.firstOrNull { it.id == helperId }?.let { refs[helperId] = slug(it.name, '-'); return@forEach }
-            val helper = runCatching { helperService.getHelper(customerId, helperId) }.getOrNull() ?: return@forEach
+            val helper = try {
+                helperService.getHelper(customerId, helperId)
+            } catch (_: NotFoundException) {
+                return@forEach
+            }
             val id = freeId(slug(helper.name, '-').ifEmpty { "helper" }, refs.values.toSet() + builtInRefs(), '-')
             refs[helperId] = id
             embedded += helper
