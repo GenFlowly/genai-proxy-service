@@ -251,6 +251,39 @@ class PartRenderCascadeTest {
         assertNull(followers.of(prt, id)!!.pendingRender)
     }
 
+    /** Runs [change] once, after the [n]th read of instruction [id] from now. */
+    private fun afterReading(id: String, n: Int, change: suspend () -> Unit) {
+        var reads = 0
+        coEvery { instructionRepo.getInstruction(id, any(), any()) } coAnswers { rows[id to secondArg<Int>()].also { if (++reads == n) change() } }
+    }
+
+    private suspend fun save(id: String, vararg content: InstructionBlock) = versioning.commitSnapshot(
+        author, VersionedType.INSTRUCTION, id, InstructionSnapshot("Mine", blocks = content.toList()).toJson(), com.genflowly.models.VersionReason.COMMITTED,
+    )
+
+    @Test
+    fun `a box taken out while its part is re-rendered stays out`() = runTest {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        var saved = 0
+        afterReading(id, 1) { saved = save(id, TextBlock("Be very brief.")) }
+
+        commitPart("Cite every source.")
+
+        assertEquals(saved to listOf(TextBlock("Be very brief.")), latest(id).let { it.version to it.content })
+        assertNull(followers.of(prt, id)?.pendingRender)
+    }
+
+    @Test
+    fun `a change saved while a part is deleted keeps its place, with the part's text in it`() = runTest {
+        val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))
+        afterReading(id, 2) { save(id, TextBlock("Be very brief."), PartBlock(prt)) }
+
+        partService.deletePart(author, prt, freezeOwn = true)
+
+        assertEquals(3 to "Be very brief.\n\nCite sources.", latest(id).let { it.version to it.instructions })
+        assertTrue(latest(id).content.all { it is TextBlock })
+    }
+
     /** A follower whose re-render failed, still marked for the part's v2, and when it was marked. */
     private suspend fun leftMarked(): Pair<String, Instant> {
         val id = create(author, "Mine", TextBlock("Be brief."), PartBlock(prt))

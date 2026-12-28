@@ -150,7 +150,7 @@ class PartRenderCascade(
                 }
                 val stale = InstructionSnapshot.of(latest).let { it.copy(frozen = it.frozen - partId) }
                 val details = mapOf("partId" to partId, "from" to (from?.toString() ?: ""), "to" to to.toString(), "by" to authorId)
-                val version = versioning.commitSystem(authorId, VersionedType.INSTRUCTION, instructionId, stale.toJson(), VersionReason.PART_UPDATED, details)
+                val version = versioning.commitSystem(authorId, VersionedType.INSTRUCTION, instructionId, latest.version ?: 1, stale.toJson(), VersionReason.PART_UPDATED, details)
                 followers.clearPending(partId, instructionId, instructions.versionOf(instructionId, version)?.let { renderedVersion(it, partId) } ?: to)
                 return true
             } catch (e: CancellationException) {
@@ -191,14 +191,24 @@ class PartRenderCascade(
     /**
      * Commits [instructionId] with [partId]'s box turned into the text it last
      * rendered with, by [customerId] (reason PART_REMOVED): the part is being
-     * deleted.
+     * deleted. A conflict (the instruction committed meanwhile) is tried once
+     * more.
      */
     suspend fun freeze(customerId: String, instructionId: String, partId: String) {
-        val latest = instructions.latestRow(instructionId) ?: return
-        val text = latest.frozen[partId]?.text.orEmpty()
-        val blocks = InstructionRenderer.partAsText(latest.content, partId, text)
-        val snapshot = InstructionSnapshot(latest.name, latest.instructions, blocks, latest.frozen - partId)
-        versioning.commitSystem(customerId, VersionedType.INSTRUCTION, instructionId, snapshot.toJson(), VersionReason.PART_REMOVED, mapOf("partId" to partId))
+        repeat(ATTEMPTS) { attempt ->
+            val latest = instructions.latestRow(instructionId) ?: return
+            val text = latest.frozen[partId]?.text.orEmpty()
+            val blocks = InstructionRenderer.partAsText(latest.content, partId, text)
+            val snapshot = InstructionSnapshot(latest.name, latest.instructions, blocks, latest.frozen - partId)
+            try {
+                versioning.commitSystem(
+                    customerId, VersionedType.INSTRUCTION, instructionId, latest.version ?: 1, snapshot.toJson(), VersionReason.PART_REMOVED, mapOf("partId" to partId),
+                )
+                return
+            } catch (e: ConflictException) {
+                if (attempt == ATTEMPTS - 1) throw e
+            }
+        }
     }
 
     private fun renderedVersion(instruction: Instruction, partId: String): Int = instruction.frozen[partId]?.version ?: 0

@@ -26,18 +26,23 @@ import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
+import com.genflowly.messages.ConflictException
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.messages.DesktopMessage
 import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.SyncMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.refusal
+import com.genflowly.messages.requireInput
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AgentCategory
 import com.genflowly.models.AttachmentRef
 import com.genflowly.models.DEFAULT_ATTACHMENT_MEDIA_TYPE
+import com.genflowly.models.Instruction
 import com.genflowly.models.InstructionBlock
 import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
@@ -523,24 +528,21 @@ class BuildSyncService(
                         parts.createPart(context.customerId, name, draft.text, bearerToken = context.bearerToken, syncClientId = id).id
                             .also { logger.info { "Build sync: created part $it from the Mac's $id for ${context.customerId}" } }
                     },
-                    update = update@{ partId ->
+                    update = { partId -> ontoNewest update@{
                         val (latest, access) = parts.latestFor(context.customerId, partId)
                             ?: return@update context.reject(PARTS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
                         if (!access.role.canEdit) return@update context.reject(PARTS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to PARTS)
                         if (!wins(updatedAt, latest.createdAt)) return@update
-                        versioning?.commitSystem(context.customerId, VersionedType.PART, partId, PartSnapshot(name, draft.text).toJson(), VersionReason.IMPORTED)
-                    },
+                        versioning?.commitSystem(context.customerId, VersionedType.PART, partId, latest.version, PartSnapshot(name, draft.text).toJson(), VersionReason.IMPORTED)
+                    } },
                 )
             }
         }
     }
 
     /**
-     * The instructions, after the parts: each part block's id translated
-     * through this push's `partIds` (SYNC_UNKNOWN_PART when it names a part
-     * the server doesn't have or the caller can't see, unless the instruction
-     * places it or did: [boxOfUnseen]), a pin past the part's latest version
-     * pinned to it. A Mac id nothing was made from becomes a new instruction
+     * The instructions, after the parts, their part boxes as [takenBlocks]
+     * takes them. A Mac id nothing was made from becomes a new instruction
      * rendered from its blocks (its persona after the reply), whose server id
      * goes back in `instructionIds`; a known one changes as a part does, its
      * blocks rendered into one IMPORTED version. A row whose part boxes the
@@ -550,77 +552,92 @@ class BuildSyncService(
      */
     private suspend fun applyInstructions(context: PushContext, rows: List<JsonObject>) {
         val instructions = instructions ?: return
-        val parts = parts ?: return
-        rows@ for (row in rows) {
+        for (row in rows) {
             val id = row.string("id") ?: continue
             val updatedAt = context.clampedTime(INSTRUCTIONS, id, row.string("updatedAt"), report = true)
             if (updatedAt == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "updatedAt"); continue }
             val draft = snapshotOf(row)?.let { runCatching { InstructionSnapshot.from(it) }.getOrNull() }
             if (draft == null) { context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_BAD_ROW, "table" to INSTRUCTIONS, "field" to "snapshot"); continue }
-            var boxChanged = false
-            val blocks = mutableListOf<InstructionBlock>()
-            for (block in draft.content) {
-                if (block !is PartBlock) { blocks += block; continue }
-                val partId = context.parts.serverId(block.partId)
-                val latest = partId?.let { parts.latestFor(context.customerId, it)?.first }
-                if (partId == null || latest == null) {
-                    // The commit renders as the instruction's owner, who may see parts the caller can't.
-                    val box = partId?.let { boxOfUnseen(context, instructions, id, it) }
-                    if (box == null) {
-                        context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
-                        continue@rows
-                    }
-                    if (box != PartBlock(partId, block.version)) boxChanged = true
-                    blocks += box
-                    continue
-                }
-                val pinned = block.version?.let { minOf(it, latest.version) }
-                if (pinned != block.version) boxChanged = true
-                blocks += PartBlock(partId, pinned)
-            }
             val name = row.string("name") ?: draft.name
-            var takenAt: String? = null
+            fun taken(blocks: List<InstructionBlock>, at: String?) {
+                val boxChanged = draft.content.zip(blocks).any { (pushed, box) -> pushed is PartBlock && (box as? PartBlock)?.copy(partId = pushed.partId) != pushed }
+                if (boxChanged && at != null) context.clamped += Clamped(INSTRUCTIONS, id, at)
+            }
             refusing(context, INSTRUCTIONS, id) {
                 context.instructions.apply(
                     id,
-                    create = {
+                    create = create@{
+                        val blocks = takenBlocks(context, id, draft.content, published = null) ?: return@create null
                         instructions.createInstructionWithGeneratedPersona(
                             context.customerId, name, "", null, bearerToken = context.bearerToken, blocks = blocks, syncClientId = id,
                         ).id.also {
-                            takenAt = context.now.toString()
+                            taken(blocks, context.now.toString())
                             logger.info { "Build sync: created instruction $it from the Mac's $id for ${context.customerId}" }
                         }
                     },
-                    update = update@{ instructionId ->
+                    update = { instructionId -> ontoNewest update@{
                         val (latest, role) = instructions.latestFor(context.customerId, instructionId)
                             ?: return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
                         if (!role.canEdit) return@update context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_FORBIDDEN, "id" to id, "table" to INSTRUCTIONS)
                         if (!wins(updatedAt, latest.createdAt)) return@update
+                        val blocks = takenBlocks(context, id, draft.content, published = latest) ?: return@update
                         val pushed = InstructionSnapshot(name, blocks = blocks)
-                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) {
-                            takenAt = latest.createdAt
-                            return@update
-                        }
-                        versioning?.commitSystem(context.customerId, VersionedType.INSTRUCTION, instructionId, pushed.toJson(), VersionReason.IMPORTED)
-                        takenAt = context.now.toString()
-                    },
+                        if (pushed.comparable() == InstructionSnapshot.of(latest).comparable()) return@update taken(blocks, latest.createdAt)
+                        versioning?.commitSystem(context.customerId, VersionedType.INSTRUCTION, instructionId, latest.version ?: 1, pushed.toJson(), VersionReason.IMPORTED)
+                        taken(blocks, context.now.toString())
+                    } },
                 )
-                if (boxChanged) takenAt?.let { context.clamped += Clamped(INSTRUCTIONS, id, it) }
             }
         }
     }
 
     /**
-     * What a pushed box of [partId], which the caller can't see, becomes in the instruction [id] names, so the rest
-     * of their change goes through: the box as published, which is not theirs to change, or, once it is gone from
-     * there, the text it last showed. Null when no version of that instruction placed the part, or the caller can't
-     * see the instruction: then the part is unknown.
+     * The pushed [content] as the server takes it for the instruction [id], whose latest version the caller read as
+     * [published] (null: a new one): each part's id translated through this push's `partIds`, a pin past the part's
+     * latest version pinned to it. The commit renders as the instruction's owner, who may see parts the caller can't,
+     * so a box of such a part is not the caller's to change: it stays as published, or, once it is gone from there,
+     * becomes the text it last showed. Null, the row refused with SYNC_UNKNOWN_PART, when the server doesn't have a
+     * part, or the caller can't see it and no version placed it.
      */
-    private suspend fun boxOfUnseen(context: PushContext, instructions: InstructionService, id: String, partId: String): InstructionBlock? {
-        val instructionId = context.instructions.serverId(id) ?: return null
-        val (published, _) = instructions.latestFor(context.customerId, instructionId) ?: return null
-        return published.content.find { it is PartBlock && it.partId == partId }
-            ?: instructions.lastShown(instructionId, partId)?.let { TextBlock(it.text) }
+    private suspend fun takenBlocks(context: PushContext, id: String, content: List<InstructionBlock>, published: Instruction?): List<InstructionBlock>? {
+        val instructions = instructions ?: return null
+        val parts = parts ?: return null
+        fun unknown(partId: String): Nothing? {
+            context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to partId)
+            return null
+        }
+        val placed = mutableSetOf<String>()
+        val unseen = linkedMapOf<String, String>()
+        val blocks = content.map { block ->
+            if (block !is PartBlock) return@map block
+            val partId = context.parts.serverId(block.partId) ?: return unknown(block.partId)
+            requireInput(placed.add(partId), InstructionMessage.INSTRUCTION_PART_DUPLICATE)
+            val latest = parts.latestFor(context.customerId, partId)?.first
+            if (latest == null) unseen[partId] = block.partId
+            PartBlock(partId, if (latest == null) block.version else block.version?.let { minOf(it, latest.version) })
+        }
+        val kept = published?.content.orEmpty().filterIsInstance<PartBlock>().filter { it.partId in unseen }.associateBy { it.partId }
+        val gone = unseen.keys - kept.keys
+        val shown = if (published == null || gone.isEmpty()) emptyMap() else instructions.lastShown(context.customerId, published.id, gone)
+        gone.firstOrNull { it !in shown }?.let { return unknown(unseen.getValue(it)) }
+        return blocks.map { block ->
+            if (block !is PartBlock || block.partId !in unseen) block else kept[block.partId] ?: TextBlock(shown.getValue(block.partId).text)
+        }
+    }
+
+    /**
+     * Runs [change], which reads an item's latest version and commits onto it, and again when another commit overtook
+     * it, so it meets that version ([COMMIT_ATTEMPTS] times at most; the last conflict is thrown).
+     */
+    private suspend fun ontoNewest(change: suspend () -> Unit) {
+        repeat(COMMIT_ATTEMPTS - 1) {
+            try {
+                return change()
+            } catch (e: ConflictException) {
+                if (e.serverMessage != VersionMessage.VERSION_DRAFT_CHANGED) throw e
+            }
+        }
+        change()
     }
 
     /** Whether a row pushed as changed at [pushedAt] wins over the server's copy, last changed at [serverAt]. */
@@ -1863,6 +1880,7 @@ class BuildSyncService(
         private val USAGE_DATE = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}#[a-z_]+#[^#]{1,64}#[^#]{1,128}")
         private val COUNTER_NAME = Regex("[A-Za-z][A-Za-z0-9_.]{0,63}")
         private const val MAX_USAGE_COUNTERS = 50
+        private const val COMMIT_ATTEMPTS = 3
         /** The rollup row's own attributes, which no counter may be named after. */
         private val RESERVED_USAGE_KEYS = setOf(CUSTOMER_ID_KEY, "usageDate", "category", "vendor", "dim3")
         /** The tables the pull answers as the settings snapshot; their tombstones name their own ids. */

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.FrozenPart
 import com.genflowly.models.Instruction
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.InstructionRepository
@@ -51,7 +52,8 @@ fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
         rows().firstOrNull { it.creator == firstArg<String>() && it.syncClientId == secondArg<String>() }?.id
     }
     coEvery { repo.lastShown(any(), any()) } answers {
-        rows().filter { it.id == firstArg<String>() }.sortedByDescending { it.version ?: 1 }.firstNotNullOfOrNull { it.frozen[secondArg()] }
+        val frozen = rows().filter { it.id == firstArg<String>() }.sortedBy { it.version ?: 1 }.fold(emptyMap<String, FrozenPart>()) { shown, row -> shown + row.frozen }
+        frozen.filterKeys { it in secondArg<Set<String>>() }
     }
     coEvery { repo.syncClientIdOf(any()) } answers { rows().firstOrNull { it.id == firstArg<String>() && it.version == 1 }?.syncClientId }
 }

@@ -18,9 +18,9 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.TextCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withContext
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -144,9 +144,12 @@ class InstructionRepository(
             ).items().mapNotNull(::itemToInstruction)
         }
 
-    /** [partId] as the newest version of [id] that places it rendered it; null when none does. About 1 MB of rows is read at a time. */
-    suspend fun lastShown(id: String, partId: String): FrozenPart? {
-        if (id.isBlank()) return null
+    /**
+     * Each of [partIds] as the newest version of [id] that places it rendered it, without those none places.
+     * However many they are, the versions are read once, about 1 MB of rows at a time.
+     */
+    suspend fun lastShown(id: String, partIds: Set<String>): Map<String, FrozenPart> {
+        if (id.isBlank() || partIds.isEmpty()) return emptyMap()
         val newestFirst = QueryRequest.builder()
             .tableName(INSTRUCTION_TABLE)
             .keyConditionExpression("$INSTRUCTION_ID_KEY = :id")
@@ -154,12 +157,17 @@ class InstructionRepository(
             .expressionAttributeNames(mapOf("#frozen" to DynamoDBConstants.INSTRUCTION_FROZEN_KEY))
             .expressionAttributeValues(mapOf(":id" to AttributeValue.builder().s(id).build()))
             .scanIndexForward(false)
+            .consistentRead(true)
             .build()
-        return dynamoDbClient.queryPages(newestFirst).mapNotNull { page ->
-            page.items().firstNotNullOfOrNull { row ->
-                row[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen)?.get(partId)
+        val shown = mutableMapOf<String, FrozenPart>()
+        dynamoDbClient.queryPages(newestFirst).takeWhile { page ->
+            page.items().forEach { row ->
+                val frozen = row[DynamoDBConstants.INSTRUCTION_FROZEN_KEY]?.s()?.let(InstructionBlocksJson::decodeFrozen).orEmpty()
+                frozen.forEach { (partId, part) -> if (partId in partIds) shown.putIfAbsent(partId, part) }
             }
-        }.firstOrNull()
+            shown.size < partIds.size
+        }.collect()
+        return shown
     }
 
     /** The write that adds [instruction] as a new version; refused when that version exists. */

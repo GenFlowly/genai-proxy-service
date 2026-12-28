@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Tag
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 /** What an instruction's versions last rendered a part as, on DynamoDB Local (UA-838). */
 @Tag("contract")
@@ -22,26 +21,22 @@ class InstructionLastShownContractTest {
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(INSTRUCTION_TABLE)
 
-    private suspend fun seed(id: String, version: Int, text: String, shown: FrozenPart? = null) = instructions.saveInstruction(
-        Instruction(
-            id, "CU-A", "Analyst", text, version = version,
-            blocks = listOfNotNull(TextBlock(text), shown?.let { PartBlock("PRT-1") }),
-            frozen = shown?.let { mapOf("PRT-1" to it) }.orEmpty(),
-        )
+    private suspend fun seed(id: String, version: Int, text: String, vararg shown: Pair<String, FrozenPart>) = instructions.saveInstruction(
+        Instruction(id, "CU-A", "Analyst", text, version = version, blocks = listOf(TextBlock(text)) + shown.map { PartBlock(it.first) }, frozen = shown.toMap())
     )
 
     @Test
-    fun `the newest version that placed the part answers, however many came after it, and no other instruction does`() = runBlocking {
+    fun `the newest version that placed each part answers, however many came after it, and no other instruction does`() = runBlocking {
         val long = "x".repeat(250_000)
-        seed("INS-1", 1, "one", FrozenPart("Tone", 1, "Be kind."))
-        seed("INS-1", 2, "two", FrozenPart("Tone", 2, "Be kinder."))
+        val cite = FrozenPart("Cite", 1, "Cite.")
+        seed("INS-1", 1, "one", "PRT-1" to FrozenPart("Tone", 1, "Be kind."), "PRT-2" to cite)
+        seed("INS-1", 2, "two", "PRT-1" to FrozenPart("Tone", 2, "Be kinder."))
         (3..9).forEach { seed("INS-1", it, long) }
         seed("INS-2", 1, "other")
 
-        assertEquals(FrozenPart("Tone", 2, "Be kinder."), instructions.lastShown("INS-1", "PRT-1"))
-        assertNull(instructions.lastShown("INS-1", "PRT-2"))
-        assertNull(instructions.lastShown("INS-2", "PRT-1"))
-        assertNull(instructions.lastShown("INS-nowhere", "PRT-1"))
-        assertNull(instructions.lastShown("", "PRT-1"))
+        assertEquals(mapOf("PRT-1" to FrozenPart("Tone", 2, "Be kinder."), "PRT-2" to cite), instructions.lastShown("INS-1", setOf("PRT-1", "PRT-2", "PRT-3")))
+        assertEquals(mapOf("PRT-2" to cite), instructions.lastShown("INS-1", setOf("PRT-2")))
+        assertEquals(emptyMap(), instructions.lastShown("INS-1", setOf("PRT-3")))
+        for (id in listOf("INS-2", "INS-nowhere", "")) assertEquals(emptyMap(), instructions.lastShown(id, setOf("PRT-1")), id)
     }
 }

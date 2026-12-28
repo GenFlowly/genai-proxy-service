@@ -344,22 +344,26 @@ class VersioningService(
     }
 
     /**
-     * Commits [snapshot] as the system's change to an item on its owner's
-     * behalf, authored by [authorId] (a part re-rendered into the
-     * instructions that follow it): no one's editability or visibility is
-     * checked, and nothing else is skipped. A snapshot identical to the
-     * published one commits nothing; returns the version published afterwards.
+     * Commits [snapshot], made from version [base], as the system's change to
+     * an item on its owner's behalf, authored by [authorId] (a part
+     * re-rendered into the instructions that follow it): no one's editability
+     * or visibility is checked, and nothing else is skipped. Refused with
+     * VERSION_DRAFT_CHANGED once another version than [base] is published. A
+     * snapshot identical to the published one commits nothing; returns the
+     * version published afterwards.
      */
     suspend fun commitSystem(
         authorId: String,
         type: VersionedType,
         id: String,
+        base: Int,
         snapshot: JsonElement,
         reason: VersionReason,
         details: Map<String, String> = emptyMap(),
     ): Int {
         val adapter = adapter(type)
         val published = adapter.publishedForSystem(id) ?: notFound(VersionMessage.VERSION_ITEM_NOT_FOUND)
+        if (published.version != base) conflict(VersionMessage.VERSION_DRAFT_CHANGED)
         val normalized = adapter.normalize(snapshot)
         if (canonical(normalized) == canonical(published.snapshot)) return published.version
         adopt(adapter, id, published)

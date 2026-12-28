@@ -473,8 +473,14 @@ class InstructionService(
     suspend fun versionOf(instructionId: String, version: Int): com.genflowly.models.Instruction? =
         instructionRepository.getInstruction(instructionId, version, consistent = true)
 
-    /** [partId] as the newest version of [instructionId] that places it rendered it; null when none does. */
-    suspend fun lastShown(instructionId: String, partId: String): FrozenPart? = instructionRepository.lastShown(instructionId, partId)
+    /**
+     * Each of [partIds] as the newest version of [instructionId] that places it rendered it, without those
+     * none places; none at all when [customerId] can't see the instruction.
+     */
+    suspend fun lastShown(customerId: String, instructionId: String, partIds: Set<String>): Map<String, FrozenPart> {
+        if (latestRow(instructionId)?.let { roleOf(customerId, it) } == null) return emptyMap()
+        return instructionRepository.lastShown(instructionId, partIds)
+    }
 
     /** Every version of [instructionId], oldest first. */
     suspend fun allVersions(instructionId: String): List<com.genflowly.models.Instruction> =

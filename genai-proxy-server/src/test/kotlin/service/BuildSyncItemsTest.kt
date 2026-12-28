@@ -9,7 +9,9 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.INSTRUCTION_TABLE
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.contract.DynamoDbLocal
+import com.genflowly.messages.InstructionMessage
 import com.genflowly.messages.SyncMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.models.CustomerProfile
 import com.genflowly.models.FrozenPart
 import com.genflowly.models.GeneratedPersona
@@ -81,9 +83,11 @@ class BuildSyncItemsTest {
         onUpdate = followers::onUpdate,
         onDelete = followers::onDelete,
     )
+    /** Runs after each read of an instruction. */
+    private var afterRead: () -> Unit = {}
     private val instructionRepo = mockk<InstructionRepository>(relaxed = true).also { repo ->
         coEvery { repo.getLatestInstructionVersion(any(), any()) } answers { rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second } }
-        coEvery { repo.getInstruction(any(), any(), any()) } answers { rows[firstArg<String>() to secondArg<Int>()] }
+        coEvery { repo.getInstruction(any(), any(), any()) } coAnswers { rows[firstArg<String>() to secondArg<Int>()].also { afterRead() } }
         repo.answersFrom { rows.values }
         coEvery { repo.instructionPut(any()) } answers { builder.instructionPut(firstArg()) }
         coEvery { repo.saveInstruction(any()) } answers { firstArg<Instruction>().let { rows[it.id to it.version!!] = it } }
@@ -124,6 +128,7 @@ class BuildSyncItemsTest {
     private val macInstruction = "7b0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5b01"
     private val macConversation = "7c0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5c01"
     private val macMessage = "7d0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5d01"
+    private val saysHi = """[{"type":"text","text":"Hi."}]"""
     private val base: Instant = Instant.now().minusSeconds(3600)
     private fun at(seconds: Long): String = base.plusSeconds(seconds).toString()
 
@@ -264,6 +269,33 @@ class BuildSyncItemsTest {
     }
 
     @Test
+    fun `someone who may only view an instruction, by its share or a public one, writes nothing to it and reads nothing of its past`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        val named = "INS-33333333-3333-4333-8333-333333333333"
+        val public = "INS-44444444-4444-4444-8444-444444444444"
+        parts.seed(theirPart, other, "Style", "Be kind.")
+        for (id in listOf(named, public)) {
+            rows[id to 1] = placing(id, 1, theirPart to FrozenPart("Style", 1, "Be kind."))
+            rows[id to 2] = placing(id, 2)
+        }
+        parts.share(named, cid, ShareRole.VIEW)
+        parts.share(public, "PUBLIC", ShareRole.VIEW)
+        val later = Instant.now().plusSeconds(60).toString()
+
+        for (id in listOf(named, public)) {
+            for (blocks in listOf(saysHi, "[]", """[{"type":"part","partId":"$theirPart","version":1}]""")) {
+                val result = push("instructions" to listOf(instruction(id, blocks, later, name = "Mine now")))
+                assertEquals(listOf(Triple("instructions", id, SyncMessage.SYNC_FORBIDDEN)), result.rejected.map { Triple(it.table, it.id, it.code) })
+                assertEquals(emptyList(), result.clamped)
+            }
+            assertEquals(placing(id, 2), latest(id))
+        }
+        coVerify(exactly = 0) { instructionRepo.lastShown(any(), any()) }
+        coVerify(exactly = 0) { parts.repo.getLatest(any(), any()) }
+        assertEquals(emptyList(), store.versions)
+    }
+
+    @Test
     fun `an instruction placing a part the server doesn't have is refused, and a pin past the part's latest is clamped`() {
         val result = push(
             "parts" to listOf(part(macPart, "Cite.", at(5))),
@@ -322,7 +354,7 @@ class BuildSyncItemsTest {
             result.rejected.map { Triple(it.table, it.code, it.params - "id") }
         }
 
-        assertEquals(listOf(Triple("instructions", SyncMessage.SYNC_UNKNOWN_PART, mapOf("partId" to theirPart))), refused[0])
+        assertEquals(listOf(Triple("instructions", SyncMessage.SYNC_FORBIDDEN, mapOf("table" to "instructions"))), refused[0])
         assertEquals(refused[2], refused[0])
         assertEquals(refused[2], refused[1])
         assertEquals(setOf(placed to 1, removed to 1, removed to 2), rows.keys.toSet())
@@ -361,6 +393,127 @@ class BuildSyncItemsTest {
         assertEquals(5 to "Hey.\n\nBe kinder.", latest(shared).let { it.version to it.instructions })
         assertTrue(latest(shared).content.all { it is TextBlock })
         assertEquals(listOf(shared), removed.clamped.map { it.id })
+    }
+
+    /**
+     * Stores [row] after the [n]th read of an instruction, unless its version is taken by then; a commit made from
+     * what was read before it is refused, as its condition would be. Answers whether it was stored.
+     */
+    private fun commitAfterReading(n: Int, row: Instruction): () -> Boolean {
+        var reads = 0
+        var landed = false
+        var stale = false
+        afterRead = {
+            if (++reads == n && rows.putIfAbsent(row.id to row.version!!, row) == null) {
+                landed = true
+                stale = true
+            }
+        }
+        coEvery { instructionRepo.getLatestInstructionVersion(any(), any()) } answers {
+            stale = false
+            rows.keys.filter { it.first == firstArg<String>() }.maxOfOrNull { it.second }
+        }
+        store.refuseCommits = { it.startsWith("INSTRUCTION#") && stale }
+        return { landed }
+    }
+
+    @Test
+    fun `a box the owner takes out while an editor's push is applied stays out, and the text it leaves is the one it showed (UA-838)`() {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        parts.seed(theirPart, other, "Style", "Be kind.", "Private since.")
+        for (editedAfter in listOf(false, true)) {
+            var at = 0
+            do {
+                val shared = "INS-%08d-3333-4333-8333-%012d".format(++at, if (editedAfter) 1 else 0)
+                rows[shared to 1] = placing(shared, 1, theirPart to FrozenPart("Style", 1, "Be kind."), pin = 1)
+                parts.share(shared, cid, ShareRole.EDIT)
+                val removed = placing(shared, 2).copy(name = "The owner's", createdAt = Instant.now().toString())
+                val landed = commitAfterReading(at, removed)
+
+                val pushedAt = if (editedAfter) Instant.now().plusSeconds(60).toString() else at(600)
+                val blocks = """[{"type":"text","text":"Hi."},{"type":"part","partId":"$theirPart","version":1}]"""
+                val result = push("instructions" to listOf(instruction(shared, blocks, pushedAt, name = "The editor's")))
+
+                assertEquals(emptyList(), result.rejected)
+                val now = latest(shared)
+                if (!landed()) assertEquals(listOf(TextBlock("Hi."), PartBlock(theirPart, 1)), now.blocks)
+                else if (!editedAfter) assertEquals(removed, now, "after read $at")
+                else assertEquals(3 to listOf<InstructionBlock>(TextBlock("Hi."), TextBlock("Be kind.")), now.version to now.blocks, "after read $at")
+            } while (landed())
+            assertTrue(at > 3, "the owner's change landed after $at reads only")
+        }
+    }
+
+    @Test
+    fun `a push that other commits keep overtaking is refused, not applied over them`() {
+        val shared = "INS-33333333-3333-4333-8333-333333333333"
+        rows[shared to 1] = placing(shared, 1)
+        parts.share(shared, cid, ShareRole.EDIT)
+        store.refuseCommits = { it == "INSTRUCTION#$shared" }
+
+        val result = push("instructions" to listOf(instruction(shared, saysHi, at(600))))
+
+        assertEquals(listOf(Triple("instructions", shared, VersionMessage.VERSION_DRAFT_CHANGED)), result.rejected.map { Triple(it.table, it.id, it.code) })
+        assertEquals(placing(shared, 1), latest(shared))
+    }
+
+    @Test
+    fun `a part its owner commits while an editor's push is applied keeps the owner's newer text`() {
+        val shared = "PRT-33333333-3333-4333-8333-333333333333"
+        parts.seed(shared, other, "Style", "Be kind.")
+        parts.share(shared, cid, ShareRole.EDIT)
+        var reads = 0
+        coEvery { parts.repo.getLatest(shared, any()) } answers {
+            parts.latestOf(shared).also {
+                if (++reads == 1) parts.rows[shared to 2] = it!!.copy(version = 2, text = "The owner's.", createdAt = Instant.now().toString())
+            }
+        }
+
+        val result = push("parts" to listOf(part(shared, "The editor's.", at(600))))
+
+        assertEquals(emptyList(), result.rejected)
+        assertEquals(2 to "The owner's.", parts.latestOf(shared)!!.let { it.version to it.text })
+    }
+
+    @Test
+    fun `however many boxes an editor pushes of parts they can't see, the history is read once, and a part twice is refused`() {
+        val shared = "INS-33333333-3333-4333-8333-333333333333"
+        val hidden = (1..300).map { "PRT-%08d-3333-4333-8333-333333333333".format(it) }
+        rows[shared to 1] = placing(shared, 1).let { row -> row.copy(blocks = row.blocks!! + hidden.map { PartBlock(it) }, frozen = hidden.associateWith { FrozenPart("Style", 1, "Text of $it.") }) }
+        rows[shared to 2] = placing(shared, 2)
+        parts.share(shared, cid, ShareRole.EDIT)
+        fun boxes(ids: List<String>) = ids.joinToString(",", "[", "]") { """{"type":"part","partId":"$it","version":null}""" }
+        val later = Instant.now().plusSeconds(60).toString()
+
+        val twice = push("instructions" to listOf(instruction(shared, boxes(List(300) { hidden[0] }), later)))
+        assertEquals(listOf(InstructionMessage.INSTRUCTION_PART_DUPLICATE), twice.rejected.map { it.code })
+        coVerify(exactly = 1) { parts.repo.getLatest(any(), any()) }
+        coVerify(exactly = 0) { instructionRepo.lastShown(any(), any()) }
+
+        val unknown = push("instructions" to listOf(instruction(shared, boxes(hidden + "PRT-99999999-9999-4999-8999-999999999999"), later)))
+        assertEquals(listOf(SyncMessage.SYNC_UNKNOWN_PART to "PRT-99999999-9999-4999-8999-999999999999"), unknown.rejected.map { it.code to it.params["partId"] })
+        coVerify(exactly = 1) { instructionRepo.lastShown(any(), any()) }
+
+        assertEquals(emptyList(), push("instructions" to listOf(instruction(shared, boxes(hidden), later))).rejected)
+        coVerify(exactly = 2) { instructionRepo.lastShown(any(), any()) }
+        assertEquals(hidden.map { TextBlock("Text of $it.") }, latest(shared).blocks)
+    }
+
+    @Test
+    fun `what an instruction last showed is for those who can see it`() = runBlocking {
+        val theirPart = "PRT-33333333-3333-4333-8333-333333333333"
+        val id = "INS-33333333-3333-4333-8333-333333333333"
+        val shown = FrozenPart("Style", 1, "Be kind.")
+        rows[id to 1] = placing(id, 1, theirPart to shown)
+        rows[id to 2] = placing(id, 2)
+
+        assertEquals(mapOf(theirPart to shown), instructions.lastShown(other, id, setOf(theirPart)))
+        assertEquals(emptyMap(), instructions.lastShown(cid, id, setOf(theirPart)))
+        parts.share(id, cid, ShareRole.EDIT)
+        assertEquals(mapOf(theirPart to shown), instructions.lastShown(cid, id, setOf(theirPart)))
+        coEvery { blocks.isBlockedEitherWay(cid, other) } returns true
+        assertEquals(emptyMap(), instructions.lastShown(cid, id, setOf(theirPart)))
+        assertEquals(emptyMap(), instructions.lastShown(cid, "INS-nowhere", setOf(theirPart)))
     }
 
     /** Bo's instruction [id] at [version], with [part] rendered in it when given. */
