@@ -740,10 +740,11 @@ class ConversationService(
 
     /**
      * The account whose row of the conversation says what is new in it: the one it belongs to, whatever row [customerId] has by its id.
-     * [customerId] themselves while it can't be found by its id, as just after it was made.
+     * [customerId] themselves while it can't be found by its id, as just after it was made. Asked on their share, so that readers without
+     * an account can't keep anyone's message from being saved.
      */
     private suspend fun ownerOf(conversationId: String, customerId: String): String =
-        conversationRepository.getConversationById(conversationId)?.customerId ?: customerId
+        conversationRepository.reads.leased(customerId) { conversationRepository.getConversationById(conversationId)?.customerId ?: customerId }
 
     /** [newestMessages] of a conversation whose [owner] is known. */
     private suspend fun newestOf(conversationId: String, owner: String): List<MessageHead> =

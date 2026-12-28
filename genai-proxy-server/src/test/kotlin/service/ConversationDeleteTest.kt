@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Conversation
@@ -12,6 +13,7 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.TouchResult
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -85,7 +87,7 @@ class LateMessageTest {
     private val owner = "cust-owner"
     private val recipient = "cust-recipient"
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true) { every { reads } returns ConversationReads() }
     private val conversations = ConversationService(conversationRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
 
     private fun message(author: String) = Message(
@@ -148,7 +150,7 @@ class UnreadStampTest {
     private val owner = "cust-owner"
     private val recipient = "cust-recipient"
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true) { every { reads } returns ConversationReads() }
     private val conversations = ConversationService(conversationRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
 
     init {

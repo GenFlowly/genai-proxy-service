@@ -411,11 +411,18 @@ class ConversationOwnerContractTest {
                 ddb.query(asked).also { if (asked.tableName() == MESSAGE_TABLE && asked.indexName() == null) { rowsRead += it.scannedCount(); held += reads.inUse } }
             }
         }
-        val opened = service(ConversationRepository(counting, logger, mockk(relaxed = true), sequence, reads))
+        // Each remembers for itself.
+        fun instance() = service(ConversationRepository(counting, logger, mockk(relaxed = true), sequence, reads))
+        var opened = instance()
         val gotAll = CompletableDeferred<Unit>()
         val done = CompletableDeferred<Unit>()
         val crowd = launch { reads.leased(PUBLIC) { reads.current()!!.hold(reads.limits.clientBudgetBytes); gotAll.complete(Unit); done.await() } }
         gotAll.await()
+        val saved = opened.addMessageInConversation(message(id, ada, "assistant", "a reply").copy(previousMessageId = "asked"))
+        assertEquals(43, rowsRead, "a message is saved on its author's share")
+        assertTrue(rows(MESSAGE_TABLE, id).any { it.getValue("messageId").s() == saved })
+        rowsRead = 0
+        opened = instance()
         for (reader in listOf(PUBLIC, "CU-anyone")) assertEquals("SERVER_BUSY", code { opened.getConversationPage(id, reader, limit = 1) }, reader)
         done.complete(Unit)
         crowd.join()
@@ -423,7 +430,7 @@ class ConversationOwnerContractTest {
 
         repeat(5) { assertEquals(ADAS_TITLE, opened.getConversationPage(id, PUBLIC, limit = 1).title) }
         assertEquals(ShareRole.OWNER, opened.getConversationRole(id, ada))
-        assertEquals(43, rowsRead)
+        assertEquals(44, rowsRead)
         assertTrue(held.all { it >= ConversationReads.PAGE_HEAP_BYTES }, "$held")
         assertEquals(0L, reads.inUse)
     }
@@ -445,6 +452,25 @@ class ConversationOwnerContractTest {
         }
         assertEquals(ada, conversations.getConversationById(id)?.customerId)
         assertTrue(conversations.isAnotherAccounts(eve, id))
+    }
+
+    @Test
+    fun `whose a conversation is isn't remembered while one of its accounts deletes it`() = runBlocking<Unit> {
+        val eve = "CU-eve"
+        val id = adasChat(Space.CHAT, Outsider.STRANGER)
+        val adas = rows(MESSAGE_TABLE, id).map { it.getValue("messageId").s() }
+        ownRow(id, eve, Space.CHAT)
+        conversations.createMessage(message(id, ada, "user", ADAS_LAST_QUESTION))
+        age(id, minutes = 5)
+        ddb.updateItem {
+            it.tableName(CONVERSATION_TABLE).key(mapOf("customerId" to s(ada), "conversationId" to s(id))).updateExpression("SET archivedAt = :at")
+                .expressionAttributeValues(mapOf(":at" to s(Instant.now().toString())))
+        }
+        suspend fun delete(ids: List<String>) = ids.forEach { conversations.deleteMessage(id, it) }
+        delete(adas)
+        assertEquals(eve, conversations.getConversationById(id)?.customerId)
+        delete(rows(MESSAGE_TABLE, id).filter { it.getValue("customerId").s() == eve }.map { it.getValue("messageId").s() })
+        assertEquals(ada, conversations.getConversationById(id)?.customerId)
     }
 
     @Test

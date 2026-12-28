@@ -798,17 +798,18 @@ class ConversationRepository(
     private suspend fun ownersRow(conversationId: String, rows: List<Map<String, AttributeValue>>): Map<String, AttributeValue>? {
         if (rows.size <= 1) return rows.firstOrNull()
         rows.firstOrNull { it.containsKey(PARENT_CONVERSATION_ID_KEY) }?.let { return it }
-        val author = firstAuthor(conversationId) ?: return null
+        // While one of the accounts deletes the conversation, its first message is another one at every moment.
+        val author = firstAuthor(conversationId, remember = rows.none { it.containsKey(ARCHIVED_AT_KEY) }) ?: return null
         return rows.firstOrNull { it[CUSTOMER_ID_KEY]?.s() == author }
     }
 
     /**
      * The author of the message of [conversationId] that the server received first; null when it has none. Only the whole conversation
      * tells: the index can miss the first message for a moment, and messages pushed at once get equal numbers. A link is enough to ask, so
-     * the answer is remembered for a while, and the read takes room in the readers' budget: outside a lease, in the share of everyone
+     * the answer is remembered for a while unless [remember] is false, and the read takes room in the readers' budget: outside a lease, in the share of everyone
      * without an account.
      */
-    private suspend fun firstAuthor(conversationId: String): String? {
+    private suspend fun firstAuthor(conversationId: String, remember: Boolean): String? {
         val first = firstMessages.getOrLoad(conversationId) {
             var first: FirstMessage? = null
             forEachRow(conversationId, listOf(CUSTOMER_ID_KEY, "updatedAt"), contentFor = ConversationReads.PUBLIC_CLIENT) { message ->
@@ -818,7 +819,7 @@ class ConversationRepository(
             first
         } ?: return null
         // While it is this new, one received before it may still be on its way into the table.
-        if (first.receivedAt > Instant.now().minus(FIRST_MESSAGE_SETTLED).toString()) firstMessages.invalidate(conversationId)
+        if (!remember || first.receivedAt > Instant.now().minus(FIRST_MESSAGE_SETTLED).toString()) firstMessages.invalidate(conversationId)
         return first.author
     }
 

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.BUILD_SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
 import com.genflowly.DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE
@@ -77,6 +78,7 @@ import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -390,6 +392,32 @@ class ConversationLimitsTest {
             val again = unlimited.management.forkConversation(fork, copies.last().messageId, ada).conversationId
             assertEquals(source.map { it.text.length }, unlimited.conversations.storedMessages(again).sortedBy { it.sequence }.map { it.text.length })
         }
+    }
+
+    @Test
+    fun `a build chat's copies get their number in the sync, however little their rows have left`() = runBlocking<Unit> {
+        val chat = UUID.randomUUID().toString()
+        unlimited.conversations.createConversation(Conversation(conversationId = chat, customerId = ada, client = "MAC_APP", space = Space.BUILD))
+        suspend fun insert(sequence: Int, size: Int): String = UUID.randomUUID().toString().also { id ->
+            assertTrue(unlimited.conversations.insertSyncedMessage(ada, Message(
+                messageId = id, conversationId = chat, text = "x".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = sequence,
+                systemPrompt = "", aiConfig = emptyList(), previousMessageId = "", createdAt = "2026-01-01T00:00:00Z",
+            )))
+        }
+        val longest = (409_300 downTo 409_000).first { size -> try { insert(0, size); true } catch (e: DynamoDbException) { false } }
+        // A copy that names its source is 55 bytes longer.
+        val ids = listOf(54, 55, 56, 57, 58, 60, 200).mapIndexed { i, shorter -> insert(i + 1, longest - shorter) }
+        val number = 9_000_000_000
+        ddb.updateItem {
+            it.tableName(CUSTOMER_PREFERENCES_TABLE).key(mapOf("customerId" to AttributeValue.fromS(ada))).updateExpression("SET $BUILD_SYNC_SEQ_KEY = :n")
+                .expressionAttributeValues(mapOf(":n" to AttributeValue.fromN("$number")))
+        }
+
+        val fork = unlimited.management.forkConversation(chat, ids.last(), ada).conversationId
+        val copies = unlimited.conversations.storedMessages(fork).sortedBy { it.sequence }
+        assertEquals(8, copies.size)
+        assertTrue(copies.all { (it.syncSeq ?: 0) > number }, "${copies.map { it.syncSeq }}")
+        assertEquals(ids.last(), copies.last().forkedFromMessageId)
     }
 
     // ─── Whose share a read takes ─────────────────────────────────────────────
