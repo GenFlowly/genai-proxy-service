@@ -4,6 +4,7 @@ import { isHostRefusal, recordHostRefusal, recordLeftChange, saysOutcome } from 
 import { noteNetworkFailure, whenReachable } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
 import { refreshShown } from '../queryClient'
+import { Access, noteAccessCall, olderAccessCalls } from './accessCalls'
 import { Change, ChangeReplacedError } from './changeOrder'
 import { cannotLeave, isRead, noteUnknownEnd, outcomeOf, SafeChange } from './repeatRule'
 import { ServerMessage, serverMessageOf, serverMessageText } from './serverMessage'
@@ -31,6 +32,8 @@ export interface FetchRetryOptions extends RequestInit {
     readBack?: () => Promise<unknown>;
     /** The change that this call makes. It isn't sent, or sent again, once a newer one of the same thing has begun: a ChangeReplacedError. */
     changes?: Change;
+    /** The access to an item that this change sets (accessChange): it waits for the answers to older ones of the same access. */
+    access?: Access;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -104,6 +107,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         background = false,
         readBack,
         changes,
+        access,
         ...fetchOptions
     } = options;
     const repeatable = isRead(fetchOptions.method) || !!safeToRepeat;
@@ -144,16 +148,19 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
     };
 
     while (attempt <= retries) {
+        if (access && changes?.isNewest()) await olderAccessCalls(token, access);
         if (changes && !changes.isNewest()) throw new ChangeReplacedError();
         if (!stays() || (hasLeftPage(token) && (attempt > 0 || waitedForEngine))) {
             if (!fetchOptions.signal?.aborted) tell(unknownEnd ? LOST : null);
             throw leftThePage();
         }
         const unsent = cannotLeave(url);
+        const ended = access && noteAccessCall(token, access);
         try {
             const response = await fetch(url, fetchOptions);
 
             if (response.ok) {
+                ended?.(true);
                 return response;
             }
 
@@ -164,7 +171,10 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             // The Mac app got no answer from the cloud: as a lost connection here.
             const cutOff = message?.code === LOST.code;
             const outcome = outcomeOf(response.status, message?.code);
-            if (cutOff || outcome === 'unknown' || OPEN_ENDS.includes(message?.code ?? '')) unknownEnd = true;
+            const isOpen = cutOff || OPEN_ENDS.includes(message?.code ?? '');
+            if (isOpen || outcome === 'unknown') unknownEnd = true;
+            // A gateway's answer says nothing of the server behind it; with a 500 the server itself is done.
+            ended?.(!isOpen && (outcome !== 'unknown' || response.status === 500));
             if (cutOff && (!repeatable || attempt === retries)) return lost(response.status, message, true);
             if (!cutOff && isHostRefusal(message)) {
                 if (message?.code === 'ENGINE_STARTING' && retries > 0 && !waitedForEngine && !fetchOptions.signal?.aborted) {
@@ -199,6 +209,8 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             return last(response);
 
         } catch (error) {
+            const sent = !(unsent && cannotLeave(url));
+            ended?.(!sent);
             // A deliberate abort (user hit Stop) must surface immediately —
             // re-issuing the request would restart the very work being stopped.
             if (
@@ -209,7 +221,6 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             }
             // Network errors (fetch throws) are also candidates for retry; the connection is checked
             if (attempt === 0) noteNetworkFailure();
-            const sent = !(unsent && cannotLeave(url));
             if (sent) unknownEnd = true;
             if (!repeatable && sent) return lost(NO_ANSWER_STATUS, null, true);
             if (attempt < retries) {

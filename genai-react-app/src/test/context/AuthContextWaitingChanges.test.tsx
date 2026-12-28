@@ -118,6 +118,31 @@ describe('a change that waits to be sent again when its account leaves the page 
         expect(asked).toEqual(['POST CU-2'])
     })
 
+    test.each(WAYS)('%s in the %s: a removal that waits for the answer to an older grant is never sent', async (_way, where, leave) => {
+        await pageOfA(where)
+        const asked = accessServer(0)
+        const server = global.fetch
+        let answer = (_response: Response) => {}
+        global.fetch = jest.fn(async (address: string, init: RequestInit = {}) => {
+            const done = await server(address, init)
+            return init.method === 'POST' ? new Promise<Response>(resolve => { answer = resolve }) : done
+        }) as any
+        const token = await auth.getAccessTokenSilently()
+        const given = saveSharing(token, 'conversation', 'C3', [person('PUBLIC')], [], true).catch(error => error)
+        await pass(100)
+        const removed = saveSharing(token, 'conversation', 'C3', [], [], true).catch(error => error)
+        await pass(1000)
+        expect(asked).toEqual(['POST PUBLIC'])
+
+        await act(async () => { await leave() })
+        // The wait ends there, not at its limit or with the answer.
+        expect(await Promise.race([removed, pass(1000)])).toMatchObject({ failures: [{ removed: true, error: { name: 'AbortError' } }] })
+        await act(async () => { answer(new Response('{}')) })
+        await given
+        await pass(35_000)
+        expect(asked).toEqual(['POST PUBLIC'])
+    })
+
     test.each(WAYS)("%s in the %s: the next person's save for nobody asks nothing about those the one before gave access", async (_way, where, leave) => {
         await pageOfA(where)
         const asked = accessServer(0)

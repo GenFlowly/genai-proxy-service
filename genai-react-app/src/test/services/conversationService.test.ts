@@ -450,6 +450,7 @@ describe('conversationService', () => {
             method: 'POST',
             safeToRepeat: 'share',
             changes: expect.anything(),
+            access: { thing: `access:conversation:${mockConversationId}:cust-9`, gives: 'EDIT' },
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${mockToken}`,

@@ -383,6 +383,7 @@
             "notSaved": "Access not saved: {{names}}.",
             "mayNotBeSaved": "Access may not be saved: {{names}}.",
             "everyone": "everyone",
+            "ownersOnly": "Only the owner can change that.",
             "partGone": "This part doesn't exist any more, or you can't see it."
         },
         "textContainer": {

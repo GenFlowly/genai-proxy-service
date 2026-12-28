@@ -1,6 +1,7 @@
 import { PUBLIC, SearchUserResponse } from '../models/user.models'
 import { noticeSaid } from '../stores/hostRefusalStore'
-import { accessOf, changeEach, startChange } from '../utils/changeOrder'
+import { mayBeUndone } from '../utils/accessCalls'
+import { accessOf, ChangeReplacedError, changeEach, startChange } from '../utils/changeOrder'
 import { endsUnknown } from '../utils/repeatRule'
 import { ServerMessageError } from '../utils/serverMessage'
 import { shareConversation, unshareConversation } from './conversationService'
@@ -26,6 +27,20 @@ export class SharingError extends Error {
     }
 }
 
+/** The server made the change, and may still make an older one of the same access, which got no answer. */
+class MayBeUndoneError extends Error { }
+
+/** Everyone's access is the owner's to take away. The server refuses it to anybody else, so it isn't asked. */
+export class OwnersOnlyError extends Error { }
+
+type ItemKind = 'conversation' | 'instruction' | 'part'
+
+const callsOf = (kind: ItemKind) => ({
+    conversation: { share: shareConversation, unshare: unshareConversation },
+    instruction: { share: shareInstruction, unshare: unshareInstruction },
+    part: { share: sharePart, unshare: unsharePart },
+})[kind]
+
 const EVERYONE: SearchUserResponse = { customerId: PUBLIC, username: 'Public' }
 const isEveryone = ({ customerId }: SearchUserResponse) => customerId === PUBLIC
 
@@ -46,7 +61,23 @@ function isRefusal(error: unknown): boolean {
  * sent again after any failure, and only a refusal that no unanswered try came before says that it gave nothing.
  */
 function mayBeMade(error: unknown, removes: boolean): boolean {
-    return noticeSaid(error) || (!removes && !isRefusal(error))
+    return error instanceof MayBeUndoneError || noticeSaid(error) || (!removes && !isRefusal(error))
+}
+
+/** Gives [customerId] access to an item with [role], or takes it away, after every older change of it (accessCalls). */
+async function setAccess(token: string, kind: ItemKind, itemId: string, customerId: string, role: 'VIEW' | 'EDIT' | null): Promise<void> {
+    if (role) await callsOf(kind).share(token, itemId, customerId, role)
+    else await callsOf(kind).unshare(token, itemId, customerId)
+    if (mayBeUndone(token, { thing: accessOf(kind, itemId, customerId), gives: role })) throw new MayBeUndoneError()
+}
+
+/** Puts a part in the Library, or takes it out. Rejects with a [SharingError] when it is done, and an older change may still undo it. */
+export async function setInLibrary(token: string, partId: string, inLibrary: boolean): Promise<void> {
+    try {
+        await setAccess(token, 'part', partId, PUBLIC, inLibrary ? 'VIEW' : null)
+    } catch (error) {
+        throw error instanceof MayBeUndoneError ? new SharingError([{ user: EVERYONE, removed: !inLibrary, unsure: true, error }]) : error
+    }
 }
 
 /** A person this page gives access to an item. Once it is [sent], they may have that access, whatever its answer. */
@@ -70,26 +101,26 @@ export function forgetGrants(): void {
  * going on is left to that newer change: a grant that waits must not bring back access taken away since.
  *
  * The owner's save that isn't for everyone takes everyone's access away, also when [removed] doesn't name it: a grant on
- * its way isn't in the list that [removed] comes from. The server lets nobody else change that access.
+ * its way isn't in the list that [removed] comes from. Nobody else's save asks for that ([OwnersOnlyError]).
+ *
+ * Every change waits for the answers to older ones of the same access. One that is made while an older one never got its
+ * answer is unsure: the server may still make that one.
  *
  * A save with no [users] means nobody: it also ends the grants of this page that [removed] doesn't name. One that isn't
- * sent yet never is, and the access that a sent one may have given is taken away.
+ * sent yet never is, and the access that a sent one may have given is taken away; not everyone's by an editor, who
+ * can't have given it.
  *
- * Rejects with a [SharingError] that names everybody whose access didn't change.
+ * Rejects with a [SharingError] that names everybody whose access didn't change, or with a [ChangeReplacedError] when
+ * somebody's was left to a newer change: that one says how it went.
  */
 export async function saveSharing(
     token: string,
-    kind: 'conversation' | 'instruction' | 'part',
+    kind: ItemKind,
     itemId: string,
     users: SearchUserResponse[],
     removed: SearchUserResponse[],
     isOwner: boolean
 ): Promise<void> {
-    const [share, unshare] = {
-        conversation: [shareConversation, unshareConversation] as const,
-        instruction: [shareInstruction, unshareInstruction] as const,
-        part: [sharePart, unsharePart] as const,
-    }[kind]
     const thingOf = ({ customerId }: SearchUserResponse) => accessOf(kind, itemId, customerId)
     const stepFor = (user: SearchUserResponse, removes: boolean) => ({
         user,
@@ -98,13 +129,14 @@ export async function saveSharing(
         make: async () => {
             const everyone = removes && failures.find(failure => !failure.removed && isEveryone(failure.user))
             if (everyone) failures.push({ user, removed: true, unsure: false, error: everyone.error })
+            else if (removes && isEveryone(user) && !isOwner) failures.push({ user, removed: true, unsure: false, error: new OwnersOnlyError() })
             else if (removes) {
                 const grant = grants.get(thingOf(user))
-                await unshare(token, itemId, user.customerId)
+                await setAccess(token, kind, itemId, user.customerId, null)
                 if (grants.get(thingOf(user)) === grant) grants.delete(thingOf(user))
             } else {
                 grants.set(thingOf(user), { user, sent: true })
-                await share(token, itemId, user.customerId, user.role || 'VIEW')
+                await setAccess(token, kind, itemId, user.customerId, user.role || 'VIEW')
             }
         },
     })
@@ -113,8 +145,8 @@ export async function saveSharing(
     if (users.length === 0) {
         for (const [thing, { user, sent }] of Array.from(grants)) {
             if (thing !== thingOf(user)) continue
-            // The step of one that is named as well comes later, and replaces this one.
-            if (sent) unlisted.push(user)
+            // One that is named as well has a later step, and only that one is made.
+            if (sent && (isOwner || !isEveryone(user))) unlisted.push(user)
             else {
                 startChange(thing)
                 grants.delete(thing)
@@ -122,14 +154,15 @@ export async function saveSharing(
         }
     }
     users.forEach(user => grants.set(thingOf(user), { user, sent: !!grants.get(thingOf(user))?.sent }))
-    await changeEach([
+    const gaveWay = await changeEach([
         ...users.filter(isEveryone).map(user => stepFor(user, false)),
         ...[...unlisted, ...removed].map(user => stepFor(user, true)),
         ...users.filter(user => !isEveryone(user)).map(user => stepFor(user, false)),
     ], (error, { user, removes }) => {
-        // An editor may take away only the access they gave: this grant of theirs gave none.
-        if (!isOwner && unlisted.includes(user) && isRefusal(error)) return
+        // An editor may take away only the access they gave: this grant of theirs gave none, and never will once it is answered.
+        if (!isOwner && unlisted.includes(user) && isRefusal(error) && !mayBeUndone(token, { thing: thingOf(user), gives: null })) return
         failures.push({ user, removed: removes, unsure: unlisted.includes(user) || mayBeMade(error, removes), error })
     })
     if (failures.length > 0) throw new SharingError(failures)
+    if (gaveWay) throw new ChangeReplacedError()
 }

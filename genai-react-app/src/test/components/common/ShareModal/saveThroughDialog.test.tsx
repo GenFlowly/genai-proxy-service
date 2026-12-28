@@ -32,12 +32,13 @@ jest.mock('@genflowly/component-library', () => {
 type Role = 'OWNER' | 'EDIT'
 
 /**
- * Who can open the item, as the server knows it. The first [failing] grants answer 500, and aren't made. A search
- * for a person finds BO.
+ * Who can open the item, as the server knows it. The first [failing] grants answer 500, and aren't made. While [slow],
+ * the server works on a change until `finish`, which makes it then, and answers it or not. A search for a person finds BO.
  */
-function accessServer(held: string[], failing = 0) {
+function accessServer(held: string[], failing = 0, slow = false) {
     const access = new Set(held)
     const changes: string[] = []
+    const server = { access, changes, slow, finish: async (_answers = true) => {} }
     const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
     global.fetch = jest.fn(async (address: string, init: RequestInit = {}) => {
         const url = new URL(String(address), 'http://server')
@@ -47,11 +48,19 @@ function accessServer(held: string[], failing = 0) {
         const customerId = init.method === 'POST' ? JSON.parse(String(init.body)).targetCustomerId : url.searchParams.get('targetCustomerId')
         const made = init.method !== 'POST' || failing-- <= 0
         changes.push(`${init.method} ${customerId} ${made ? 200 : 500}`)
+        if (server.slow) {
+            server.slow = false
+            const answers = await new Promise<boolean>(resolve => { server.finish = async (given = true) => { resolve(given); await pass(50) } })
+            if (init.method === 'POST') access.add(customerId)
+            else access.delete(customerId)
+            if (!answers) throw new TypeError('Failed to fetch')
+            return answer({})
+        }
         if (made && init.method === 'POST') access.add(customerId)
         if (made && init.method === 'DELETE') access.delete(customerId)
         return answer({}, made ? 200 : 500)
     }) as unknown as typeof fetch
-    return { access, changes }
+    return server
 }
 
 const pass = async (ms: number) => {
@@ -99,8 +108,12 @@ const PAGES = {
     },
 }
 
+/** Each test has a time of its own: a change without an answer counts for minutes. */
+let now = Date.now()
+
 beforeEach(() => {
     jest.useFakeTimers()
+    jest.setSystemTime(now += 600_000)
     jest.spyOn(console, 'warn').mockImplementation(() => {})
     mockShowToast.mockClear()
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: jest.fn(async () => {}) }, configurable: true })
@@ -177,6 +190,122 @@ describe("the owner's last save decides who can open the item (UA-851)", () => {
         await pass(EVERY_WAIT_MS)
         expect(changes).toEqual(asked)
         expect(Array.from(access)).toEqual([])
+    })
+
+    const everyoneClosedAndSavedAsPrivate = async ({ share, show }: (typeof PAGES)[keyof typeof PAGES]) => {
+        const server = accessServer([], 0, true)
+        show('OWNER')
+        await pass(200)
+        await openDialog(share)
+        choose('Make public to everyone')
+        await save()
+        fireEvent.click(screen.getByText('×'))
+        await pass(100)
+        await openDialog(share)
+        expect(screen.getByLabelText('Not shared (Private)')).toBeChecked()
+        mockShowToast.mockClear()
+        await save()
+        await pass(2000)
+        expect(server.changes).toEqual(['POST PUBLIC 200'])
+        expect(mockShowToast).not.toHaveBeenCalled()
+        return server
+    }
+    const PRIVATE_SAVED = /^(Sharing saved\.|Share settings updated)/
+    const EVERYONE_MAY = 'May still be able to open it: everyone.'
+
+    test.each(Object.entries(PAGES))('%s: "everyone" is still being saved as the dialog is closed; opened again and saved as private, nobody can open it', async (_kind, page) => {
+        const server = await everyoneClosedAndSavedAsPrivate(page)
+        await server.finish()
+        await pass(EVERY_WAIT_MS)
+        expect(server.changes).toEqual(['POST PUBLIC 200', 'DELETE PUBLIC 200'])
+        expect(Array.from(server.access)).toEqual([])
+        expect(mockShowToast).toHaveBeenLastCalledWith(expect.stringMatching(PRIVATE_SAVED))
+        expect(mockShowToast).not.toHaveBeenCalledWith(EVERYONE_MAY)
+    })
+
+    test('a save that ends after the dialog was closed leaves the one opened since as it is', async () => {
+        const server = accessServer([], 0, true)
+        PAGES.chat.show('OWNER')
+        await pass(200)
+        await openDialog(PAGES.chat.share)
+        choose('Make public to everyone')
+        await save()
+        fireEvent.click(screen.getByText('×'))
+        await pass(100)
+        await openDialog(PAGES.chat.share)
+        choose('Share with only some users')
+        await server.finish()
+        await pass(EVERY_WAIT_MS)
+        expect(screen.getByLabelText('Share with only some users')).toBeChecked()
+        expect(server.changes).toEqual(['POST PUBLIC 200'])
+    })
+
+    test.each(Object.entries(PAGES))('%s: when "everyone" never gets its answer, the private save says that everyone may still open it', async (_kind, page) => {
+        const server = await everyoneClosedAndSavedAsPrivate(page)
+        await server.finish(false)
+        await pass(100)
+        expect(server.changes).toEqual(['POST PUBLIC 200', 'DELETE PUBLIC 200'])
+        expect(mockShowToast).toHaveBeenCalledWith(EVERYONE_MAY)
+        await pass(EVERY_WAIT_MS)
+        expect(server.changes).toHaveLength(2)
+        expect(mockShowToast).not.toHaveBeenCalledWith(expect.stringMatching(PRIVATE_SAVED))
+    })
+
+    test.each([[true, 'Sharing saved.'], [false, EVERYONE_MAY]] as const)('a part that Publish is still putting in the Library, saved as private: nobody can open it (answered: %s)', async (answers, said) => {
+        const server = accessServer([], 0, true)
+        PAGES.part.show('OWNER')
+        await pass(200)
+        fireEvent.click(screen.getByTestId('part-publish'))
+        await pass(50)
+        await openDialog(PAGES.part.share)
+        await save()
+        await pass(2000)
+        expect(server.changes).toEqual(['POST PUBLIC 200'])
+        await server.finish(answers)
+        await pass(EVERY_WAIT_MS)
+        expect(server.changes).toEqual(['POST PUBLIC 200', 'DELETE PUBLIC 200'])
+        expect(Array.from(server.access)).toEqual([])
+        expect(mockShowToast).toHaveBeenLastCalledWith(said)
+    })
+
+    test.each([[true, 'Citations is out of the Library. Instructions that use it keep the text they have.'], [false, EVERYONE_MAY]] as const)('a part saved for everyone in the dialog, then taken out with Unpublish: that waits too (answered: %s)', async (answers, said) => {
+        const server = accessServer([], 0, true)
+        jest.spyOn(partService, 'getPart').mockResolvedValue(part('PRT-CIT', 'Citations', { role: 'OWNER', visibility: 'public' }))
+        renderAt('/instructions/parts/PRT-CIT')
+        await pass(200)
+        await openDialog(PAGES.part.share)
+        choose('Make public to everyone')
+        await save()
+        mockShowToast.mockClear()
+        fireEvent.click(screen.getByTestId('part-unpublish'))
+        await pass(2000)
+        expect(server.changes).toEqual(['POST PUBLIC 200'])
+        await server.finish(answers)
+        await pass(EVERY_WAIT_MS)
+        expect(server.changes).toEqual(['POST PUBLIC 200', 'DELETE PUBLIC 200'])
+        expect(Array.from(server.access)).toEqual([])
+        expect(mockShowToast).toHaveBeenCalledWith(said)
+    })
+
+    test.each(Object.entries(PAGES))("%s: somebody it is shared with to edit takes everyone's access away: nothing is asked, and the page says who can", async (_kind, { share, show }) => {
+        const { changes } = accessServer(['PUBLIC'])
+        show('EDIT')
+        await pass(200)
+        await openDialog(share)
+        expect(screen.getByLabelText('Make public to everyone')).toBeChecked()
+        choose('Not shared (Private)')
+        await save()
+        await pass(EVERY_WAIT_MS)
+        expect(changes).toEqual([])
+        expect(mockShowToast.mock.calls).toEqual([['Can still open it: everyone. Only the owner can change that.']])
+    })
+
+    test('somebody a part is shared with to edit has no button for the Library: only its owner may use it', async () => {
+        accessServer([])
+        PAGES.part.show('EDIT')
+        await pass(200)
+        expect(screen.getByTestId(PAGES.part.share)).toBeInTheDocument()
+        expect(screen.queryByTestId('part-publish')).not.toBeInTheDocument()
     })
 
     test.each(Object.entries(PAGES))("%s: somebody it is shared with to edit doesn't ask for what only the owner may do", async (_kind, { share, show }) => {

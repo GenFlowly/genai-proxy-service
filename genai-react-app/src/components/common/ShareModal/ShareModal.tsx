@@ -29,6 +29,12 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
     const [selectedUsers, setSelectedUsers] = useState<SearchUserResponse[]>([]);
     const [initialUsers, setInitialUsers] = useState<SearchUserResponse[]>([]);
     const [isSaving, setIsSaving] = useState(false);
+    // A save belongs to the opening it was made in: the next one has its own, and isn't closed by it.
+    const openingRef = useRef(0);
+    useEffect(() => {
+        openingRef.current += 1;
+        setIsSaving(false);
+    }, [isOpen, entityId]);
     // A save compares with who has access, so there is none before that list is here.
     const [loadedFor, setLoadedFor] = useState<string | null>(null);
     const [loadFailed, setLoadFailed] = useState(false);
@@ -147,6 +153,7 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
     };
 
     const handleSave = async () => {
+        const opening = openingRef.current;
         setIsSaving(true);
         try {
             let finalUsers: SearchUserResponse[] = [];
@@ -166,11 +173,11 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
             );
             
             await onSave(mode, finalUsers, removedUsers);
-            onClose();
+            if (openingRef.current === opening) onClose();
         } catch (err) {
             console.error(err);
         } finally {
-            setIsSaving(false);
+            if (openingRef.current === opening) setIsSaving(false);
         }
     };
 

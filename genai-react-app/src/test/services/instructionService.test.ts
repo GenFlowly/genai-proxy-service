@@ -111,6 +111,7 @@ describe('instructionService', () => {
             method: HttpMethod.POST,
             safeToRepeat: 'share',
             changes: expect.anything(),
+            access: { thing: 'access:instruction:inst-1:cust-2', gives: 'EDIT' },
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${mockToken}`,
@@ -135,6 +136,7 @@ describe('instructionService', () => {
         expect(mockFetchWithRetry).toHaveBeenCalledWith(`${endpoints.createInstruction}/share?instructionId=inst-1&targetCustomerId=cust-2`, {
             method: HttpMethod.DELETE,
             changes: expect.anything(),
+            access: { thing: 'access:instruction:inst-1:cust-2', gives: null },
             headers: expect.anything(),
         });
     });
