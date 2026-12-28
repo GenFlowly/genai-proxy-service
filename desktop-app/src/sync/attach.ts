@@ -3,7 +3,7 @@ import type { HostIdentity } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import { type BuildStore, LOCAL_PARTITION, type Partition } from '../store/buildStore';
 import type { AttachableKeys, AttachKey } from './attachKeys';
-import { KeysRefused, SyncError, UnsureError } from './syncError';
+import { ATTACH_CODES, KeysRefused, SyncError, UnsureError } from './syncError';
 
 /** The private addresses the person allowed for This Mac's connectors, which keep their ids in the account. */
 export interface AttachableAddresses {
@@ -43,6 +43,9 @@ interface TakenKey {
   /** The person confirmed that it replaces the account's. */
   replaces: boolean;
 }
+
+/** Whether it takes the place of the account's once the rows moved. */
+const isReplacement = ({ replaces, theirs, text }: TakenKey): boolean => replaces && theirs !== text;
 
 const FROM = LOCAL_PARTITION;
 
@@ -137,8 +140,9 @@ export class LocalAttach {
       this.mustBeInUse(to);
       const sidecar = engine();
       if (sidecar) {
+        const staying = (attachable?.keys ?? []).flatMap((kind) => kind.staying(FROM, new Set(taken.filter((key) => key.kind === kind && !key.replaces).map(({ id }) => id))));
         moved = null;
-        rows = (await sidecar.attach(FROM, to)).rows;
+        rows = (await sidecar.attach(FROM, to, staying)).rows;
         moved = true;
       }
       store.upsertAccount({ id: FROM, kind: 'local', displayName: 'This Mac' });
@@ -149,13 +153,21 @@ export class LocalAttach {
       if (moved === false) {
         for (const { kind, id, text } of copied) await kind.delete(to, id, text).catch(() => undefined);
         attachable?.addresses.forget(to, allowed);
+        throw error;
       }
-      throw error;
+      throw this.unfinished(to, error as Error);
     }
     this.unsure = null;
-    const keys = await this.giveUp(to, taken);
+    const keys = await this.giveUp(to, taken).catch((error: Error) => { throw this.unfinished(to, error); });
     log('local data attached', { account: to, rows, ...(attachable && { keys }) });
     return { rows };
+  }
+
+  /** What stopped it once the rows may be the account's, as the person hears it: signed out meanwhile, there is nothing to go on with. */
+  private unfinished(to: Partition, error: Error): Error {
+    if (!this.inUse(to)) return error;
+    this.deps.log('local data attach unfinished', { account: to, reason: error instanceof SyncError ? error.code : error.name });
+    return new SyncError(ATTACH_CODES.ATTACH_UNFINISHED);
   }
 
   /** The keys that go along, all of them read before anything changes. */
@@ -189,11 +201,12 @@ export class LocalAttach {
     for (const kind of this.deps.attachable?.keys ?? []) {
       const used = await kind.inUse(FROM);
       if (!used) throw new SyncError('ENGINE_STARTING');
-      for (const { id, text, theirs, replaces } of taken.filter((key) => key.kind === kind)) {
+      for (const key of taken.filter((its) => its.kind === kind)) {
+        const { id, text, theirs, replaces } = key;
         const now = await kind.text(to, id);
         if ((await kind.text(FROM, id)) === null || (now === null && theirs !== null)) throw new Error("A key can't be read now.");
         // The account's own sync deletes a key no connector of it uses.
-        const mayWrite = replaces && theirs !== text ? now === theirs : now === undefined && !!(await kind.inUse(to))?.has(id);
+        const mayWrite = isReplacement(key) ? now === theirs : now === undefined && !!(await kind.inUse(to))?.has(id);
         if (now !== text && !mayWrite) continue;
         if (!(await kind.copy(FROM, to, id, text, now, replaces)) || used.has(id)) continue;
         this.mustBeInUse(to);

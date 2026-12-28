@@ -698,6 +698,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const attachable: Attachable = {
     keys: [connectorKind, attachableVendorKeys(vault, {
       inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition) : []),
+      named: async (partition) => (engine ? engine.vendorKeysNamed(partition) : []),
       setHere: async (partition, key) => engine?.partitions.keySet(partition, key),
     })],
     addresses: attachableAddresses(addressApprovals, addressGate, connectorsNow, items),

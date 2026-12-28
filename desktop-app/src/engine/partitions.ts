@@ -21,19 +21,21 @@ export interface EngineCounts {
  * sidecar's code (PARTITION_BUSY while runs are live), or the engine's gate while it isn't ready.
  */
 export interface EnginePartitions {
-  /** Moves the partition's rows; answers how many item rows moved. */
-  attach(from: Partition, to: Partition): Promise<{ rows: number }>;
+  /** Moves the partition's rows, but for those of the vendor keys in `staying`; answers how many item rows moved. */
+  attach(from: Partition, to: Partition, staying: readonly VendorKeyName[]): Promise<{ rows: number }>;
   remove(partition: Partition): Promise<void>;
   counts(partition: Partition): Promise<EngineCounts>;
-  /** Writes in the partition's row of a vendor key that it is set on this Mac now, once none of the account's keys is on its way up or down. */
+  /** The partition's row of a vendor key takes over what This Mac's says of it and is set on this Mac now, once none of the account's keys is on its way up or down. */
   keySet(partition: Partition, key: VendorKeyName): Promise<void>;
 }
 
-/** The partition's vendor keys the cloud has a copy of, as the sidecar's keys sync knows; null while it can't say. */
-export type VendorKeysInCloud = (partition: Partition) => Promise<VendorKeyName[] | null>;
+/** A partition's vendor keys as the sidecar knows them; null while it can't say. */
+export type VendorKeysOf = (partition: Partition) => Promise<VendorKeyName[] | null>;
 
 /** How long an attach, a removal or a count waits for a sidecar that is starting. */
 export const PARTITION_READY_MS = 15_000;
+/** How long the app waits for `keySet`; the sidecar gives up before (hosts/mac/sync/keys.py SET_HERE_WAIT_S). */
+export const KEY_SET_MS = 45_000;
 
 export interface EnginePartitionsDeps {
   link: Pick<EngineLink, 'gate' | 'ready'>;
@@ -73,8 +75,8 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
     throw new (reply.status >= 500 && code !== 'ENGINE_STARTING' ? UnsureError : SyncError)(code, reply.status !== 400);
   };
   return {
-    attach: async (from, to) => {
-      const body = await call('attach', { method: 'POST', path: '/engine/partitions/attach', body: JSON.stringify({ from, to }) });
+    attach: async (from, to, staying) => {
+      const body = await call('attach', { method: 'POST', path: '/engine/partitions/attach', body: JSON.stringify({ from, to, staying }) });
       const rows = typeof body.items === 'number' ? body.items : 0;
       deps.log('engine partition attached', { from, to, rows });
       return { rows };
@@ -93,21 +95,22 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
       return counts;
     },
     keySet: async (partition, { namespace, vendor }) => {
-      await call('key set', { method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/key-set`, body: JSON.stringify({ namespace, vendor }), timeoutMs: 45_000 });
+      await call('key set', { method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/key-set`, body: JSON.stringify({ namespace, vendor }), timeoutMs: KEY_SET_MS });
     },
   };
 }
 
-export function vendorKeysInCloud({ link, request, log }: EnginePartitionsDeps): VendorKeysInCloud {
+/** `keys-in-cloud`: those the cloud has a copy of, once it was asked. `vendor-keys`: those the partition has a row of. */
+export function vendorKeyNames({ link, request, log }: EnginePartitionsDeps, which: 'keys-in-cloud' | 'vendor-keys'): VendorKeysOf {
   return async (partition) => {
     if (link.gate()) return null;
     try {
-      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/keys-in-cloud`, timeoutMs: 10_000 });
+      const reply = await request({ method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/${which}`, timeoutMs: 10_000 });
       const keys = reply.status === 200 ? parseBody(reply)?.keys : null;
       if (Array.isArray(keys)) return keys.filter((k): k is VendorKeyName => !!k && typeof k === 'object' && typeof k.namespace === 'string' && typeof k.vendor === 'string');
-      log('engine keys in the cloud unknown', { status: reply.status });
+      log('engine vendor keys unknown', { which, status: reply.status });
     } catch (error) {
-      log('engine keys in the cloud unknown', { reason: (error as Error).message });
+      log('engine vendor keys unknown', { which, reason: (error as Error).message });
     }
     return null;
   };

@@ -67,6 +67,8 @@ export interface SyncStatus {
   offer: AttachOffer | null;
   /** The account is gone from the server; its data here stays until removed. */
   detached: boolean;
+  /** Whether the cloud was asked for the account's vendor keys since it signed in; only the sidecar's sync says so. */
+  keysAsked?: boolean;
 }
 
 export interface PartitionInfo {

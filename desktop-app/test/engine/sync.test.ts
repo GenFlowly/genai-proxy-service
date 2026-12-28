@@ -5,7 +5,7 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { accountBody, EngineSync, type EngineSyncDeps, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
-import { MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
+import { MemoryVault, STAGED_KEY_SUFFIX, type VendorKeyName } from '../../src/runner/secrets';
 import { type AttachableKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
@@ -108,7 +108,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     let counts = COUNTS;
     let refuse: string | null = null;
     const partitions = {
-      attach: jest.fn(async (from: string, to: string) => {
+      attach: jest.fn(async (from: string, to: string, _staying: readonly VendorKeyName[]) => {
         calls.push(`engine attach ${from} ${to}`);
         if (refuse) throw new SyncError(refuse);
         return { rows: 5 };
@@ -121,10 +121,11 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const signOut = jest.fn(async () => undefined);
     const log = jest.fn();
     const who = { identity };
+    let cloud: VendorKeyName[] | null = [];
     const vault = new MemoryVault();
-    const vendors = attachableVendorKeys(vault, { inCloud: async () => [], setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
+    const vendors = attachableVendorKeys(vault, { inCloud: async () => cloud, named: async () => [], setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
     /** One connector of This Mac's that needs no key moved. */
-    const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined, moved: async () => true };
+    const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined, staying: () => [], moved: async () => true };
     const attachEnded = jest.fn((account: string) => { calls.push(`ended ${account}`); });
     const client = new EngineSync({
       request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
@@ -139,7 +140,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       },
       ...more,
     });
-    return { client, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; } };
+    return { client, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; }, cloudHas: (keys: VendorKeyName[] | null) => { cloud = keys; } };
   }
 
   it("a sign-in from This Mac raises the offer from the sidecar's counts, carried in the status the page sees, until Not now or the attach", async () => {
@@ -197,6 +198,65 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.client.status().offer).not.toBeNull();
   });
 
+  it("the question of a first sign-in waits until the cloud was asked for the account's keys, and then names the one it replaces (UA-663)", async () => {
+    const h = fakes(LOCAL);
+    const offers: unknown[] = [];
+    h.client.onAttachOffer((offer) => offers.push(offer.keys.map(({ name, replaces }) => [name, replaces])));
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    h.cloudHas(null);
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    const posted = async (more: Partial<SyncStatus>) => {
+      h.client.statusPosted({ ...STATUS, account: USER.id, ...more });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await posted({ keysAsked: false });
+    // Pressed before that, the button says that it can't be told yet.
+    await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    expect([offers, h.partitions.counts.mock.calls.length]).toEqual([[], 2]);
+
+    h.cloudHas([{ namespace: 'llm', vendor: 'openai' }]);
+    await posted({ account: 'cus_2', keysAsked: true });
+    expect(offers).toEqual([]);
+    await posted({ keysAsked: true });
+    expect(offers).toEqual([[['GitHub', false], ['OpenAI', true]]]);
+    // Asked once: Not now is the answer until the next sign-in.
+    h.client.dismissAttachOffer();
+    await posted({ keysAsked: true });
+    expect([offers.length, h.client.status().offer]).toEqual([1, null]);
+    await h.client.offerAttach();
+    await h.client.attachLocalData();
+    expect(h.partitions.attach).toHaveBeenCalledWith('local', 'cus_1', [{ namespace: 'llm', vendor: 'openai' }]);
+  });
+
+  it('a question that still waits goes with the sign-out, or once the button asked it (UA-663)', async () => {
+    const h = fakes(LOCAL);
+    const offers: string[] = [];
+    h.client.onAttachOffer((offer) => offers.push(offer.account.id));
+    const signIn = async (id: string) => {
+      h.who.identity = LOCAL;
+      await h.client.identityChanged();
+      h.partitions.counts.mockRejectedValueOnce(new SyncError('ENGINE_STARTING'));
+      h.who.identity = { mode: 'signedIn', user: { ...USER, id } };
+      await h.client.identityChanged();
+    };
+    const posted = async (account: string) => {
+      h.client.statusPosted({ ...STATUS, account, keysAsked: true });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await signIn('cus_1');
+    h.who.identity = LOCAL;
+    await h.client.identityChanged();
+    await posted('cus_1');
+    expect(offers).toEqual([]);
+    await signIn('cus_2');
+    await h.client.offerAttach();
+    h.client.dismissAttachOffer();
+    await posted('cus_2');
+    expect(offers).toEqual(['cus_2']);
+  });
+
   it("nothing is asked while the sidecar can't say what is here: the button says so, a sign-in goes on without, and a refused Sync keeps its own reason (UA-663)", async () => {
     const h = fakes(LOCAL);
     await h.client.identityChanged();
@@ -204,7 +264,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
     expect(h.client.status().offer).toBeNull();
-    expect(h.log).toHaveBeenCalledWith('attach not offered', expect.objectContaining({ reason: expect.any(String) }));
+    expect(h.log).toHaveBeenCalledWith('attach not offered yet', expect.objectContaining({ reason: expect.any(String) }));
     await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
     // The accounts' list does without the numbers.
     expect((await h.client.partitions()).map((p) => p.counts.conversations)).toEqual([0]);

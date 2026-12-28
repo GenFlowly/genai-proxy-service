@@ -127,6 +127,8 @@ class SyncClient:
         self._keys_due: Optional[dict] = None
         # Hooks for a pull page's other tables: fn(account, page).
         self.appliers: list[Callable[[str, dict], None]] = []
+        # Told which account isn't the app's any more.
+        self.leavers: list[Callable[[str], None]] = []
 
     # --- Electron's calls --------------------------------------------------------
     def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], app_version: str, runner_id: str,
@@ -134,6 +136,9 @@ class SyncClient:
         """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
         probing; local or none stops everything. The runner id and the device name are this Mac's
         in `macKeys`."""
+        if self._account and (mode not in ("signedIn", "cached") or partition != self._account):
+            for leaver in self.leavers:
+                leaver(self._account)
         self._mode = mode
         self._device = {"id": runner_id, "name": device_name} if runner_id and device_name else None
         if mode in ("signedIn", "cached") and partition:
@@ -188,6 +193,8 @@ class SyncClient:
     def status(self) -> dict:
         account = self._account if self._mode in ("signedIn", "cached") else None
         state = self._state.get(account) if account else None
+        from hosts.mac.sync import keys
+
         return {
             "account": account,
             "phase": self._phase if account else "signedOut",
@@ -200,6 +207,7 @@ class SyncClient:
             "local": self._local_counts(),
             "offer": None,
             "detached": False,
+            "keysAsked": bool(account and keys.asked(self._storage, account)),
         }
 
     async def stop(self) -> None:

@@ -78,12 +78,15 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | -- | -- |
 | `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
 | `GET /engine/version` | `{"version"}` |
-| `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
+| `POST /engine/partitions/attach` | `{"from", "to", "staying": [{"namespace", "vendor"}]}`: This Mac's rows become the account's, in one transaction, but for the rows of the vendor keys in `staying`, which `key-set` hands over; the counts per table |
+| `GET /engine/partitions/{accountId}/vendor-keys` | the vendor keys the partition has a row of: `{"keys": [{"namespace", "vendor"}]}` |
+| `GET /engine/partitions/{accountId}/keys-in-cloud` | those the cloud has a copy of as they are here; 503 until the cloud was asked since the sign-in |
+| `POST /engine/partitions/{accountId}/key-set` | `{"namespace", "vendor"}`: the app has put This Mac's key in the vault as the account's; the account's row takes over what This Mac's says of it and is set here now. 503, and nothing written, when a keys pull holds it up too long |
 | `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints, `blobs/<accountId>/` and `blobs/customers/<accountId>/`; the counts |
 | `POST /engine/sync/account` | `{"mode", "partition", "user", "appVersion", "runnerId", "deviceName", "apiOrigin"}` on every identity change (UA-630): `signedIn` starts the account's sync loop against `apiOrigin`, `cached` waits offline and probes, `local`/`none` stops it; the runner id and device name are this Mac's in `macKeys`; the SyncStatus |
 | `POST /engine/sync/now` | a forced sync run (a halted one tries too); the SyncStatus after it |
 | `POST /engine/sync/changed` | something of this Mac's the sidecar doesn't see changed (a Mac-run server's secret kept or removed): a run follows as after a local write |
-| `GET /engine/sync/status` | the SyncStatus: `{"account", "phase": signedOut\|idle\|syncing\|offline\|backoff\|halted, "online", "lastSyncAt", "pendingCount", "lastError", "nextRetryAt", "local": {counts}, "offer": null, "detached": false}` |
+| `GET /engine/sync/status` | the SyncStatus: `{"account", "phase": signedOut\|idle\|syncing\|offline\|backoff\|halted, "online", "lastSyncAt", "pendingCount", "lastError", "nextRetryAt", "local": {counts}, "offer": null, "detached": false, "keysAsked": the account's keys were asked for since it signed in}` |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `{"results": [{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]}` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |

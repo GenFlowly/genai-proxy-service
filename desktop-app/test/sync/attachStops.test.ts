@@ -37,8 +37,8 @@ const DEVICE_PUBLIC = device.publicKey.export({ format: 'der', type: 'spki' }).t
 const OPENAI = { namespace: 'llm', vendor: 'openai' } as const;
 const at = (tick: number) => new Date(Date.UTC(2026, 11, 24, 12, tick)).toISOString();
 
-/** The sidecar's row of a partition's OpenAI key: when it was set, whether on this Mac, and what the cloud had then. */
-interface VendorRow { set: number; here: boolean; cloud?: number }
+/** The sidecar's row of a partition's OpenAI key: which key its settings are for, when that was set, whether on this Mac, and what the cloud had then. */
+interface VendorRow { of: string; set: number; here: boolean; cloud?: number }
 
 class Stopped extends Error {}
 
@@ -71,6 +71,8 @@ class Mac {
   /** The OpenAI key's rows in the sidecar, and each account's key in the cloud. */
   readonly vendorRows = new Map<string, VendorRow>();
   readonly vendorCloud = new Map<string, { value: string; set: number }>();
+  /** What went up as a key with another one's settings. */
+  readonly mixed: string[] = [];
   private asked = 0;
   private tick = 0;
   /** How often a sign-out said that it waits. */
@@ -142,7 +144,10 @@ class Mac {
       client: {
         sealingKey: async () => ({ status: 200, body: { keyId: 'k', algorithm: 'RSAES_OAEP_SHA_256', publicKey } }),
         post: async () => {
-          this.vendorCloud.set(account()!, { value: vault.values.get(`llm:${account()}/openai`)!, set: this.next() });
+          const value = vault.values.get(`llm:${account()}/openai`)!;
+          const { of } = this.vendorRows.get(account()!)!;
+          if (of !== value) this.mixed.push(`${value} as ${of}`);
+          this.vendorCloud.set(account()!, { value, set: this.next() });
           return { status: 200, body: {} };
         },
       } as never,
@@ -151,14 +156,19 @@ class Mac {
     const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, notice: () => undefined, log: () => undefined });
     const vendorKind = attachableVendorKeys(written, {
       inCloud: async (partition) => this.vendorInCloud(partition),
-      setHere: async (partition) => this.write(() => void this.vendorRows.set(partition, { ...this.vendorRows.get(partition), set: this.next(), here: true })),
+      named: async (partition) => (this.vendorRows.has(partition) ? [OPENAI] : []),
+      setHere: async (partition) => this.write(() => {
+        const [its, theirs] = [this.vendorRows.get(L), this.vendorRows.get(partition)];
+        this.vendorRows.set(partition, { ...theirs, of: (its ?? theirs)!.of, set: this.next(), here: true });
+        this.vendorRows.delete(L);
+      }),
     });
     const kind = attachableConnectorKeys(keys, now, (partition, ref) => uploader.cloudHasOne(partition, ref));
     const client: EngineSync = new EngineSync({
       request: async () => ({ status: 200, headers: {}, body: Buffer.from('null') }), identity: () => this.identity, appVersion: '1', runnerId: 'r', deviceName: 'Mac', apiOrigin: 'https://api.example', log: () => undefined,
       partitions: {
         counts: async (partition: string) => ({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: rows.get(partition)!.length }),
-        attach: async (from: string, to: string) => {
+        attach: async (from: string, to: string, staying: readonly unknown[]) => {
           const { answer } = this;
           this.answer = null;
           await this.during.before?.();
@@ -167,7 +177,8 @@ class Mac {
             this.write(() => {
               rows.set(to, [...rows.get(to)!, ...moved]).set(from, []);
               const its = this.vendorRows.get(from);
-              if (its) this.vendorRows.set(to, its);
+              if (!its || staying.length) return;
+              this.vendorRows.set(to, its);
               this.vendorRows.delete(from);
             });
           }
@@ -217,7 +228,7 @@ class Mac {
 
   /** The person saves an OpenAI key on this Mac, as whoever the app is. */
   typeOpenAi(partition: string, value: string): void {
-    this.vendorRows.set(partition, { ...this.vendorRows.get(partition), set: this.next(), here: true });
+    this.vendorRows.set(partition, { ...this.vendorRows.get(partition), of: value, set: this.next(), here: true });
     this.vault.values.set(`llm:${partition}/openai`, value);
   }
 
@@ -239,7 +250,7 @@ class Mac {
         kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', blob, updatedAt: at(cloud.set), setOn: 'website', localUpdatedAt: its ? at(its.set) : null, setHere: its?.here,
       }]).catch(() => null);
       if (!outcome) return;
-      this.vendorRows.set(account, outcome.accepted.length ? { set: cloud.set, here: false, cloud: cloud.set } : { ...row()!, cloud: cloud.set });
+      this.vendorRows.set(account, outcome.accepted.length ? { of: cloud.value, set: cloud.set, here: false, cloud: cloud.set } : { ...row()!, cloud: cloud.set });
     }
     this.asked = now;
     const its = row();
@@ -303,7 +314,7 @@ async function before(): Promise<Mac> {
   await mac.add(L, 'GITHUB', 'mac github');
   await mac.add(L, 'NAS', 'mac nas');
   await mac.add(L, 'WIKI', 'mac wiki');
-  await mac.vault.set('llm', `${L}/openai`, 'mac openai');
+  mac.typeOpenAi(L, 'mac openai');
   expect(await mac.signIn(A)).toEqual(['GITHUB', 'NAS', 'WIKI (replaces)', 'OpenAI']);
   return mac;
 }
@@ -473,7 +484,7 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
       mac.rows.get(A)!.push('NAS');
       const copiesSent = () => mac.sentTo(A).filter((value) => value !== 'a wiki');
       answers(new UnsureError('ENGINE_STARTING'), did);
-      await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+      await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_UNFINISHED' });
       await mac.app.uploader.upload(A);
       expect(copiesSent()).toEqual(did ? ['mac github', 'mac nas'] : []);
       // A refusal now says nothing of what the one before did: the copies stay, and so does what holds them back.
@@ -488,7 +499,7 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
 
     it("no answer, and a refusal never sent: This Mac's second account doesn't get what the first one's Sync left", async () => {
       answers(new UnsureError('ENGINE_STARTING'), true);
-      await expect(mac.sync()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+      await expect(mac.sync()).rejects.toMatchObject({ code: 'ATTACH_UNFINISHED' });
       await syncsAs(mac, 2, true);
     });
 
@@ -536,7 +547,7 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
           if (calls++ === (what === 'set' ? 3 : 0)) throw new Error('the Keychain is locked');
           return does(...args);
         }) as never;
-        await expect(its.sync()).rejects.toThrow('the Keychain is locked');
+        await expect(its.sync()).rejects.toThrow('ATTACH_UNFINISHED');
         noneLost(its);
         expect(its.app.client.status().offer).not.toBeNull();
         await its.sync();
@@ -571,7 +582,7 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
 
     it.each([['a new one', false], ["one that replaces the account's", true]])('signed out while a key is being copied, %s: the copy goes too', async (_what, replaces) => {
       if (replaces) {
-        await mac.vault.set('llm', `${A}/openai`, 'a openai');
+        mac.typeOpenAi(A, 'a openai');
         await mac.app.client.offerAttach();
       }
       const set = mac.vault.set.bind(mac.vault);
@@ -629,7 +640,7 @@ describe('"Sync this Mac" (UA-663, UA-666)', () => {
     it('a key that can\'t be read any more once the rows moved is no success, and pressing again ends it', async () => {
       const get = mac.vault.get.bind(mac.vault);
       mac.during.after = () => { mac.vault.get = async (namespace, key) => (key === `${L}/NAS` ? null : get(namespace, key)); };
-      await expect(mac.sync()).rejects.toThrow("A key can't be read now.");
+      await expect(mac.sync()).rejects.toThrow('ATTACH_UNFINISHED');
       expect(mac.app.client.status().offer).not.toBeNull();
       [mac.vault.get, mac.during] = [get, {}];
       await mac.sync();
@@ -656,7 +667,11 @@ describe("a vendor's key that \"Sync this Mac\" puts in the place of the account
   const openAi = (mac: Mac) => ({ here: mac.kept()[`llm:${A}/openai`], thisMac: mac.kept()[`llm:${L}/openai`], cloud: mac.vendorCloud.get(A)?.value });
   const REPLACED = { here: 'mac openai', thisMac: undefined, cloud: 'mac openai' };
   /** The sidecar's next runs: what comes down after what went up. */
-  const runs = async (mac: Mac) => { for (let n = 0; n < 3; n += 1) await mac.vendorRun(A); };
+  const runs = async (mac: Mac) => {
+    for (let n = 0; n < 3; n += 1) await mac.vendorRun(A);
+    // A connection's address and its token, a key and its model: one Mac's with the other's reaches no other device.
+    expect(mac.mixed).toEqual([]);
+  };
 
   it.each([['typed after it', {}], ['typed before it', { typedFirst: true }], ["which isn't on this Mac now", { here: false }], ["which isn't on this Mac now, typed before it", { here: false, typedFirst: true }]])('%s: whenever the sidecar runs, the new one ends here and in the cloud, and the older never goes up', async (_what, how) => {
     for (const when of ['before', 'after'] as const) {
@@ -686,7 +701,7 @@ describe("a vendor's key that \"Sync this Mac\" puts in the place of the account
     mac.cleanup();
   });
 
-  it("without an answer about the rows, a copy waits where the account's row alone would send it", async () => {
+  it.each([['moved', true], ["didn't move", false]])("without an answer about the rows, which the sidecar %s, a copy waits only where the account's row alone would send it", async (_what, did) => {
     const mac = new Mac();
     mac.launch();
     await mac.add(L, 'GITHUB', 'mac github');
@@ -695,13 +710,40 @@ describe("a vendor's key that \"Sync this Mac\" puts in the place of the account
     mac.typeOpenAi(A, 'gone');
     mac.vault.values.delete(`llm:${A}/openai`);
     expect(await mac.signIn(A)).toEqual(['GITHUB', 'OpenAI']);
-    mac.answer = { error: new UnsureError('ENGINE_STARTING'), did: false };
-    await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    mac.answer = { error: new UnsureError('ENGINE_STARTING'), did };
+    await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_UNFINISHED' });
     await runs(mac);
-    expect(openAi(mac)).toEqual({ here: 'mac openai', thisMac: 'mac openai', cloud: undefined });
+    expect(openAi(mac)).toEqual({ here: 'mac openai', thisMac: 'mac openai', cloud: did ? 'mac openai' : undefined });
     await mac.app.client.attachLocalData();
     await runs(mac);
     expect(openAi(mac)).toEqual(REPLACED);
+    mac.cleanup();
+  });
+
+  it("an error once the rows moved leaves the account its own key with its own settings, here and in the cloud, and pressing again ends it", async () => {
+    const mac = await withBoth();
+    const get = mac.vault.get.bind(mac.vault);
+    mac.during.after = () => { mac.vault.get = async () => { throw new Error('the Keychain is locked'); }; };
+    await expect(mac.app.client.attachLocalData()).rejects.toThrow('ATTACH_UNFINISHED');
+    [mac.vault.get, mac.during] = [get, {}];
+    await runs(mac);
+    expect([openAi(mac), mac.vendorRows.get(A)!.of, mac.vendorRows.get(L)!.of]).toEqual([{ here: 'a openai', thisMac: 'mac openai', cloud: 'a openai' }, 'a openai', 'mac openai']);
+    await mac.app.client.attachLocalData();
+    await runs(mac);
+    expect([openAi(mac), mac.vendorRows.has(L)]).toEqual([REPLACED, false]);
+    mac.cleanup();
+  });
+
+  it("a key typed as This Mac's after the question goes nowhere, nor do its settings", async () => {
+    const mac = await withBoth();
+    mac.vault.values.delete(`llm:${L}/openai`);
+    mac.vendorRows.delete(L);
+    await mac.app.client.offerAttach();
+    expect(mac.offered()).toEqual(['GITHUB']);
+    mac.typeOpenAi(L, 'mac openai');
+    await mac.app.client.attachLocalData();
+    await runs(mac);
+    expect([openAi(mac), mac.vendorRows.get(A)!.of]).toEqual([{ here: 'a openai', thisMac: 'mac openai', cloud: 'a openai' }, 'a openai']);
     mac.cleanup();
   });
 

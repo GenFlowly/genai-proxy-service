@@ -19,7 +19,7 @@ import { ConnectorTarget, VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { AccountSession, EngineHost } from './hostServer';
-import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloud } from './partitions';
+import { EnginePartitions, enginePartitions, vendorKeyNames, type VendorKeysOf } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
 import { AfterLoad, EngineItems, ItemSource, type ListedConnector } from './items';
@@ -105,7 +105,9 @@ export interface EngineApp {
   connectorsNow(partition: string): Promise<readonly ListedConnector[] | null>;
   /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
   partitions: EnginePartitions;
-  vendorKeysInCloud: VendorKeysInCloud;
+  /** The partition's vendor keys the cloud has a copy of, and those the sidecar has a row of. */
+  vendorKeysInCloud: VendorKeysOf;
+  vendorKeysNamed: VendorKeysOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -356,7 +358,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     items,
     connectorsNow: async (partition) => (buildStoreImported(dataDir) ? items.connectorsNow(partition) : null),
     partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
-    vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
+    vendorKeysInCloud: vendorKeyNames({ link, request: (request) => supervisor.request(request), log: deps.log }, 'keys-in-cloud'),
+    vendorKeysNamed: vendorKeyNames({ link, request: (request) => supervisor.request(request), log: deps.log }, 'vendor-keys'),
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,

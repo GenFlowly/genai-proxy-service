@@ -17,6 +17,11 @@ export class SyncError extends Error {
 /** One without an answer that says so: what was asked for may have been done all the same. */
 export class UnsureError extends SyncError {}
 
+/** Why "Sync this Mac" stopped once the data may have moved: pressing it again ends it. The page has a text for it. */
+export const ATTACH_CODES = {
+  ATTACH_UNFINISHED: 'ATTACH_UNFINISHED',
+} as const;
+
 /** Why "Sync this Mac" was refused over keys; the page has a text for each. */
 export const KEYS_REFUSED = {
   ATTACH_KEYS_UNREADABLE: 'ATTACH_KEYS_UNREADABLE',

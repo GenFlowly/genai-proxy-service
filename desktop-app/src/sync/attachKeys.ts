@@ -29,6 +29,8 @@ export interface AttachableKeys {
   copy(from: Partition, to: Partition, id: string, text: string, was: string | null | undefined, confirmed: boolean): Promise<boolean>;
   /** Deletes the partition's key while it is `only`. */
   delete(partition: Partition, id: string, only: string): Promise<void>;
+  /** Of `from`'s vendor keys those whose rows don't go along with the rest: all but `going`. */
+  staying(from: Partition, going: ReadonlySet<string>): VendorKeyName[];
   /** After a Sync without an answer: whether the rows of This Mac's that use the key are seen to have moved. */
   moved(from: Partition, id: string): Promise<boolean>;
 }
@@ -59,15 +61,18 @@ export function attachableConnectorKeys(keys: Pick<ConnectorKeys, 'text' | 'copy
     text: (partition, ref) => keys.text(partition, ref),
     copy: (from, to, ref, text, was, confirmed) => keys.copy(from, to, ref, text, was, confirmed ? 'typed' : 'moved'),
     delete: (partition, ref, only) => keys.delete(partition, ref, only),
+    staying: () => [],
     moved: async (from, ref) => (await inUse(from))?.has(ref) === false,
   };
 }
 
 /** The sidecar's rows of the vendor keys: when each was set, on which Mac, and what the cloud has. */
 export interface VendorKeyRows {
-  /** The partition's keys the cloud has as they are here, one a sign-out deleted here too; null when that can't be told. */
+  /** The partition's keys the cloud has as they are here, one a sign-out deleted here too; null when that can't be told, as before the cloud was first asked. */
   inCloud(partition: Partition): Promise<readonly VendorKeyName[] | null>;
-  /** The partition's key is set on this Mac now: it goes up, and the cloud's older one doesn't come down over it. */
+  /** The keys the partition has a row of; null when that can't be told. */
+  named(partition: Partition): Promise<readonly VendorKeyName[] | null>;
+  /** This Mac's key becomes the partition's: its row takes over what This Mac's says of the key, and is set on this Mac now, so it goes up and the cloud's older one doesn't come down over it. */
   setHere(partition: Partition, key: VendorKeyName): Promise<void>;
 }
 
@@ -78,36 +83,39 @@ export function attachableVendorKeys(vault: Secrets, rows: VendorKeyRows): Attac
     const slash = id.indexOf('/');
     return [id.slice(0, slash) as VendorKeyNamespace, `${partition}${id.slice(slash)}`];
   };
+  const rowOf = (id: string) => (id.endsWith(STAGED_KEY_SUFFIX) ? id.slice(0, -STAGED_KEY_SUFFIX.length) : id);
   const text = async (partition: Partition, id: string) => {
     const [namespace, name] = place(partition, id);
     return vault.names(namespace).includes(name) ? vault.get(namespace, name) : undefined;
   };
   return {
     async offer(from, to) {
+      const its = vendorKeysOf(vault, from);
+      if (!its.length) return [];
       const inCloud = await rows.inCloud(to);
       if (!inCloud) throw new SyncError('ENGINE_STARTING');
       const held = new Set([...vendorKeysOf(vault, to), ...inCloud].map(idOf));
-      return vendorKeysOf(vault, from).map((key) => ({ name: vendorKeyLabel(key.namespace, key.vendor), replaces: held.has(idOf(key)), vendorKey: key }));
+      return its.map((key) => ({ name: vendorKeyLabel(key.namespace, key.vendor), replaces: held.has(idOf(key)), vendorKey: key }));
     },
     named: ({ vendorKey }) => (vendorKey ? [idOf(vendorKey), `${idOf(vendorKey)}${STAGED_KEY_SUFFIX}`] : []),
     inUse: async () => new Set(),
     text,
     async copy(_from, to, id, value, was, confirmed) {
       const now = await text(to, id);
-      if (now === value) return true;
-      if (now !== was) return false;
-      // Before the value: from then on none of the cloud's comes down in its place.
-      if (confirmed && !id.endsWith(STAGED_KEY_SUFFIX)) {
-        const [namespace, name] = place(to, id);
-        await rows.setHere(to, { namespace, vendor: name.slice(to.length + 1) });
-        if ((await text(to, id)) !== was) return false;
+      if (now !== value) {
+        if (now !== was) return false;
+        await vault.set(...place(to, id), value);
       }
-      await vault.set(...place(to, id), value);
-      return true;
+      if (!confirmed || id.endsWith(STAGED_KEY_SUFFIX)) return true;
+      // Only then: a row set now sends what the vault has to the account's other devices, which must never be the key before it with this one's address.
+      const [namespace, name] = place(to, id);
+      await rows.setHere(to, { namespace, vendor: name.slice(to.length + 1) });
+      return (await text(to, id)) === value;
     },
     async delete(partition, id, only) {
       if ((await text(partition, id)) === only) await vault.delete(...place(partition, id));
     },
-    moved: async () => false,
+    staying: (from, going) => vendorKeysOf(vault, from).filter((key) => !going.has(idOf(key))),
+    moved: async (from, id) => (await rows.named(from))?.every((key) => idOf(key) !== rowOf(id)) ?? false,
   };
 }

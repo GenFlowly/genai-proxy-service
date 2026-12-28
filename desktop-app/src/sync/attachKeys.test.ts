@@ -49,7 +49,7 @@ describe('the vendor keys as "Sync this Mac" takes them (UA-666)', () => {
     return vault;
   }
 
-  const rows = (inCloud: VendorKeyName[] | null = []) => ({ inCloud: jest.fn(async () => inCloud), setHere: jest.fn(async () => undefined) });
+  const rows = (inCloud: VendorKeyName[] | null = []) => ({ inCloud: jest.fn(async () => inCloud), named: jest.fn(async (): Promise<VendorKeyName[] | null> => []), setHere: jest.fn(async () => undefined) });
 
   it('offers every one by its vendor, a staged twin with it, flagging a vendor the account has', async () => {
     const keys = attachableVendorKeys(await vaultWith(), rows());
@@ -67,9 +67,23 @@ describe('the vendor keys as "Sync this Mac" takes them (UA-666)', () => {
     expect((await attachableVendorKeys(await vaultWith(), account).offer('local', 'cus_1')).filter((key) => key.replaces).map((key) => key.name)).toEqual(['OpenAI', 'Anthropic']);
     expect(account.inCloud).toHaveBeenCalledWith('cus_1');
     await expect(attachableVendorKeys(await vaultWith(), rows(null)).offer('local', 'cus_1')).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    // Without a key of This Mac's there is nothing to tell.
+    expect(await attachableVendorKeys(new MemoryVault(), rows(null)).offer('local', 'cus_1')).toEqual([]);
   });
 
-  it('a confirmed one is said to be set here before it is written, and not written when that fails; one nobody confirmed, or that is being tried, says nothing', async () => {
+  it("the rows of all that don't go along stay, and one is seen to have moved once This Mac has no row of it", async () => {
+    const its = rows();
+    const keys = attachableVendorKeys(await vaultWith(), its);
+    expect(keys.staying('local', new Set(['llm/openai', `llm/openai${STAGED_KEY_SUFFIX}`]))).toEqual([{ namespace: 'llm', vendor: 'anthropic' }, { namespace: 'embedding', vendor: 'voyage' }]);
+    its.named.mockResolvedValue([{ namespace: 'llm', vendor: 'openai' }]);
+    const moved = async () => Promise.all(['llm/openai', `llm/openai${STAGED_KEY_SUFFIX}`, 'llm/anthropic'].map((id) => keys.moved('local', id)));
+    expect(await moved()).toEqual([false, false, true]);
+    expect(its.named).toHaveBeenCalledWith('local');
+    its.named.mockResolvedValue(null);
+    expect(await moved()).toEqual([false, false, false]);
+  });
+
+  it('a confirmed one is said to be set here once it is written, and again when that failed; one nobody confirmed, or that is being tried, says nothing', async () => {
     const vault = await vaultWith();
     const said = rows();
     const keys = attachableVendorKeys(vault, said);
@@ -80,10 +94,9 @@ describe('the vendor keys as "Sync this Mac" takes them (UA-666)', () => {
     expect(seen).toEqual([]);
     said.setHere.mockRejectedValueOnce(new Error('the engine is gone'));
     await expect(keys.copy('local', 'cus_1', 'llm/anthropic', 'an-local', 'an-account', true)).rejects.toThrow('the engine is gone');
-    expect(await vault.get('llm', 'cus_1/anthropic')).toBe('an-account');
-    expect(await keys.copy('local', 'cus_1', 'llm/anthropic', 'an-local', 'an-account', true)).toBe(true);
-    expect([seen, await vault.get('llm', 'cus_1/anthropic')]).toEqual([['cus_1', { namespace: 'llm', vendor: 'anthropic' }, 'an-account'], 'an-local']);
-    // Another one that came while the sidecar was told stays.
+    expect(await keys.copy('local', 'cus_1', 'llm/anthropic', 'an-local', 'an-local', true)).toBe(true);
+    expect(seen).toEqual(['cus_1', { namespace: 'llm', vendor: 'anthropic' }, 'an-local']);
+    // Another one typed while the sidecar was told stays.
     said.setHere.mockImplementation(() => vault.set('embedding', 'cus_1/voyage', 'pa-later') as never);
     expect([await keys.copy('local', 'cus_1', 'embedding/voyage', 'pa-local', undefined, true), await vault.get('embedding', 'cus_1/voyage')]).toEqual([false, 'pa-later']);
   });
