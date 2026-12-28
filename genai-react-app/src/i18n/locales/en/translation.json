@@ -3019,7 +3019,7 @@
         },
         "auth": {
             "loginFirst": "Please log in first.",
-            "sessionExpiredDraftSaved": "Session expired. Your draft is saved — log in to continue."
+            "sessionExpiredDraftSaved": "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again."
         },
         "conversation": {
             "noAccess": "You do not have access to this conversation"

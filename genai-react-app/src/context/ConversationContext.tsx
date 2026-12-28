@@ -1679,8 +1679,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 err?.error === 'consent_required' ||
                 err?.message?.includes('Login required')
             ) {
-                // Session expired mid-use. Draft is already persisted to localStorage by the
-                // editor (Request.tsx). Reset block state then logout so the Login button appears.
+                // Session expired mid-use. Reset block state then logout so the Login button appears. The logout
+                // clears what this browser holds of the account, the draft too.
                 updateConversationBlock(id, { isLoading: false, status: 'draft' })
                 showToast(i18n.t('toasts.auth.sessionExpiredDraftSaved'))
                 logout({ returnTo: window.location.origin, localOnly: true })
