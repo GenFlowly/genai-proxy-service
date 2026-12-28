@@ -359,7 +359,7 @@ struct LearnedMemorySheet: View {
         memory.deleting.insert(fact.memoryId)
         defer { memory.deleting.remove(fact.memoryId) }
         do {
-            _ = try await memories.delete(fact.memoryId)
+            guard try await memories.delete(fact.memoryId) != nil else { return }
             memory.facts.removeAll { $0.memoryId == fact.memoryId }
             toasts.showToast(L("memoryPage.delete.deleted"))
             if memory.facts.isEmpty { onClose() }

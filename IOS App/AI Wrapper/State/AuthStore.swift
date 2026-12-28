@@ -114,6 +114,33 @@ final class AuthStore: ObservableObject {
     /// since, and perhaps in again.
     var session: Int { auth0.sessionGeneration }
 
+    /// Asks the server as the person signed in now. Nil when they have signed out before it answered: nothing of theirs, not
+    /// even a failure, is the next person's. `session` is the one the question belongs to, when that began before. Every
+    /// store asks this way (LateAnswersTests).
+    func ask<Answer>(in session: Int? = nil, _ question: (_ token: String) async throws -> Answer) async -> Result<Answer, Error>? {
+        let session = session ?? self.session
+        guard session == self.session else { return nil }
+        let answer: Result<Answer, Error>
+        do { answer = .success(try await question(try await getAccessTokenSilently())) } catch { answer = .failure(error) }
+        return session == self.session ? answer : nil
+    }
+
+    /// The same for a caller that needs an answer: the end of the session is thrown.
+    func askOrThrow<Answer>(_ question: (_ token: String) async throws -> Answer) async throws -> Answer {
+        guard let answer = await ask(question) else { throw Auth0Service.AuthError.loginRequired }
+        return try answer.get()
+    }
+
+    /// The token of the person signed in now, for what goes on asking later, such as the saves of a draft. Never the next
+    /// person's.
+    func tokenSource() -> () async throws -> String {
+        let session = session
+        return { [weak self] in
+            guard let self, session == self.session else { throw Auth0Service.AuthError.loginRequired }
+            return try await getAccessTokenSilently()
+        }
+    }
+
     /// Signs out when `session`, which the server refused, is still the one that is there.
     func endSession(_ session: Int) {
         if session == self.session { logout() }
@@ -165,10 +192,7 @@ final class AuthStore: ObservableObject {
 
     /// Not optimistic: the consent screen stays up until the server has recorded the agreement.
     func acceptAiDataConsent() async throws {
-        let session = session
-        let token = try await getAccessTokenSilently()
-        let agreedAt = try await OnboardingService.acceptAiDataConsent(token: token)
-        guard session == self.session else { return }
+        guard let agreedAt = try await ask({ try await OnboardingService.acceptAiDataConsent(token: $0) })?.get() else { return }
         aiDataConsentAt = agreedAt
         aiDataConsentRequired = false
     }
@@ -177,13 +201,11 @@ final class AuthStore: ObservableObject {
 
     func onboard() async {
         guard isAuth0Authenticated, let auth0User = auth0.currentUser() else { return }
-        let session = session
         isOnboarding = true
-        defer { if session == self.session { isOnboarding = false } }
+        guard let answer = await ask({ try await OnboardUserService.onboardCustomer(user: auth0User, token: $0) }) else { return }
+        defer { isOnboarding = false }
         do {
-            let token = try await getAccessTokenSilently()
-            let data = try await OnboardUserService.onboardCustomer(user: auth0User, token: token)
-            guard session == self.session else { return }
+            let data = try answer.get()
 
             if let newCustomerId = data.customerId {
                 if newCustomerId != customerId {
@@ -224,12 +246,9 @@ final class AuthStore: ObservableObject {
             aiDataConsentAt = data.aiDataConsentAt
             onboardFailed = false
             // Names and options follow when it arrives; a slow catalog mustn't hold the app back.
-            Task { await ProviderCatalog.shared.load(token: token) }
-        } catch Auth0Service.AuthError.loginRequired {
-            // Already logged out by getAccessTokenSilently
+            Task { await ProviderCatalog.shared.load(auth: self) }
         } catch {
             AppObservability.capture(error, context: ["where": "onboard"])
-            guard session == self.session else { return }
             onboardFailed = true
             // Transient failure: keep the session on cached data and retry later.
             onboardRetryTask?.cancel()
@@ -300,19 +319,20 @@ final class AuthStore: ObservableObject {
             isInstructionsLoaded = true
             return
         }
-        do {
-            var token = ""
-            if isAuth0Authenticated {
-                token = (try? await getAccessTokenSilently()) ?? ""
-            }
-            let session = customerId
-            let response = try await InstructionService.getCustomerInstructions(token: token)
-            guard session == customerId else { return }
-            applyFetchedInstructions(response.instructions, signedIn: !token.isEmpty, stamp: stamp)
-        } catch {
-            // Keep cached data
-        }
+        let signedIn = isAuth0Authenticated
+        guard let answer = signedIn
+            ? await ask({ try await InstructionService.getCustomerInstructions(token: $0) })
+            : await askAsGuest({ try await InstructionService.getCustomerInstructions(token: "") }) else { return }
+        // A failure keeps the cached data.
+        if case .success(let response) = answer { applyFetchedInstructions(response.instructions, signedIn: signedIn, stamp: stamp) }
         isInstructionsLoaded = true
+    }
+
+    /// Asks for what everyone may read. Nil when somebody has signed in before it answered: theirs is more than that.
+    private func askAsGuest<Answer>(_ question: () async throws -> Answer) async -> Result<Answer, Error>? {
+        let answer: Result<Answer, Error>
+        do { answer = .success(try await question()) } catch { answer = .failure(error) }
+        return isAuth0Authenticated ? nil : answer
     }
 
     /// The instruction as it is now, its latest version; an older one isn't kept.
@@ -341,17 +361,13 @@ final class AuthStore: ObservableObject {
         guard isAuth0Authenticated else { return }
         let stamp = cacheVersions?["parts"]
         if !force, isPartsLoaded, let stamp, stamp == partsStamp { return }
-        guard let token = try? await getAccessTokenSilently() else { return }
-        let session = customerId
-        do {
+        guard let answer = await ask({ token in
             async let mine = PartService.list(token: token, scope: .mine)
             async let shared = PartService.list(token: token, scope: .shared)
-            let (own, others) = try await (mine, shared)
-            guard session == customerId else { return }
-            applyParts(mine: own, shared: others, stamp: stamp)
-        } catch {
-            // Keep cached data
-        }
+            return try await (mine, shared)
+        }) else { return }
+        // A failure keeps the cached data.
+        if case .success(let (mine, shared)) = answer { applyParts(mine: mine, shared: shared, stamp: stamp) }
         isPartsLoaded = true
     }
 

@@ -312,9 +312,8 @@ final class ConversationStore: ObservableObject {
 
     /// Cancels generations on the server by client generation id. Replaced in tests.
     lazy var cancelOnServer: ([String]) async -> Void = { [weak self] ids in
-        guard let token = try? await self?.auth?.getAccessTokenSilently() else { return }
-        for id in ids {
-            await StreamRecoveryService.cancelGeneration(token: token, id: id)
+        _ = await self?.auth?.ask { token in
+            for id in ids { await StreamRecoveryService.cancelGeneration(token: token, id: id) }
         }
     }
 
@@ -323,9 +322,12 @@ final class ConversationStore: ObservableObject {
     /// Fork at [messageId]: the backend copies every message up to it into a new
     /// conversation; history nests it under its parent, and we open it.
     func forkFromMessage(_ messageId: String) async {
-        guard let auth, !conversationId.isEmpty, let token = try? await auth.getAccessTokenSilently() else { return }
+        let id = conversationId
+        guard !id.isEmpty, let answer = await auth?.ask({
+            try await ConversationHistoryService.forkConversation(token: $0, conversationId: id, messageId: messageId)
+        }) else { return }
         do {
-            let fork = try await ConversationHistoryService.forkConversation(token: token, conversationId: conversationId, messageId: messageId)
+            let fork = try answer.get()
             history?.didFork(fork)
             toasts?.showToast(L("conversation.conversationHistory.forkedToast"))
             await loadConversation(fork.conversationId)
@@ -674,6 +676,7 @@ final class ConversationStore: ObservableObject {
             .responseMessages.first { $0.messageId == messageId }?.aiVendor
         let key = "\(blockId)-\(vendor?.rawValue ?? messageId)"
         let session = streamSession
+        let signIn = auth?.session
         let cursor = ReplyCursor(runId: runId)
         updateMessage(blockId: blockId, matching: ids) { $0.isLoading = true; $0.text = "" }
         let replyText = StreamedReplyText { [weak self] text in
@@ -772,7 +775,7 @@ final class ConversationStore: ObservableObject {
                 }
                 block.isLoading = block.responseMessages.contains { $0.isLoading }
             }
-            self.replyEnded(conversationId: conversationId)
+            self.replyEnded(conversationId: conversationId, in: signIn)
         }
         // Stop cancels the run by its reply id; the server answered long ago.
         generationIds[key] = messageId
@@ -815,12 +818,9 @@ final class ConversationStore: ObservableObject {
 
     /// A reply ended. One in the chat on screen has been read; any other leaves its chat unread,
     /// which the history lists show on their next refresh.
-    private func replyEnded(conversationId replyConversationId: String) {
+    private func replyEnded(conversationId replyConversationId: String, in signIn: Int?) {
         guard replyConversationId == conversationId, let auth else { return }
-        Task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            markRead(replyConversationId, token: token)
-        }
+        Task { _ = await auth.ask(in: signIn) { markRead(replyConversationId, token: $0) } }
     }
 
     /// The owner has read the conversation: its dot goes now, and the server is told.
@@ -838,10 +838,10 @@ final class ConversationStore: ObservableObject {
         guard let pending = awaitingInputs[messageId], let runId = pending.runId else { return false }
         var failure = L("conversation.approval.notSent")
         var isTaken = false
+        let id = conversationId
+        guard let sent = await auth?.ask({ try await sendRunAnswer($0, runId, id, answer) }) else { return false }
         do {
-            if let token = try await auth?.getAccessTokenSilently() {
-                isTaken = try await sendRunAnswer(token, runId, conversationId, answer)
-            }
+            isTaken = try sent.get()
         } catch {
             failure = error.changeFailure(failure)
         }
@@ -1132,10 +1132,9 @@ final class ConversationStore: ObservableObject {
                     let instructionName = instruction?.name
                     let createTitle = createTitle
                     Task { [weak self] in
-                        if let response = try? await createTitle(
-                            token,
-                            CreateConversationTitleRequest(conversationId: newId, prompt: titlePrompt, instructionName: instructionName)
-                        ), let title = response.title {
+                        if case .success(let response)? = await auth.ask(in: signIn, {
+                            try await createTitle($0, CreateConversationTitleRequest(conversationId: newId, prompt: titlePrompt, instructionName: instructionName))
+                        }), let title = response.title {
                             if self?.streamSession == session { self?.conversationTitle = title }
                             self?.history?.didTitleConversation(id: newId, title: title, vendors: titleVendors, pendingProjectId: self?.pendingProjectId)
                         }
@@ -1187,9 +1186,9 @@ final class ConversationStore: ObservableObject {
             }
         }
 
-        if let repliedId, auth.isAuthenticated {
+        if let repliedId, auth.isAuthenticated, auth.session == signIn {
             history?.didReply(id: repliedId, vendors: prep.aiConfigs.map(\.aiVendor))
-            replyEnded(conversationId: repliedId)
+            replyEnded(conversationId: repliedId, in: signIn)
         }
         // A regenerate that already took a key over keeps it.
         for (key, generationId) in turnGenerationIds where generationIds[key] == nil || generationIds[key] == generationId {

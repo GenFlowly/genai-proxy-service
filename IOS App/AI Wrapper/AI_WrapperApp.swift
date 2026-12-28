@@ -58,6 +58,7 @@ struct AI_WrapperApp: App {
                 .onAppear {
                     AppObservability.start()
                     conversation.configure(auth: auth, ai: ai, toasts: toasts, history: history)
+                    ai.configure(auth: auth)
                     history.configure(auth: auth, toasts: toasts)
                     memories.configure(auth: auth, history: history)
                     auth.onLogout = { [ai, conversation, history, memories] in
@@ -159,10 +160,8 @@ struct AI_WrapperApp: App {
                     if CommandLine.arguments.contains("--edit-first-agent") {
                         Task { @MainActor in
                             for _ in 0..<60 { if auth.isAuthenticated && !auth.isOnboarding { break }; try? await Task.sleep(nanoseconds: 200_000_000) }
-                            if let token = try? await auth.getAccessTokenSilently() {
-                                await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
-                                if let first = ai.conversationAgents.first { router.navigate(.editAgent(first)) }
-                            }
+                            await ai.fetchAgents(version: auth.cacheVersions?["agents"])
+                            if let first = ai.conversationAgents.first { router.navigate(.editAgent(first)) }
                         }
                     }
                     // Headless capture: open the agent editor on `-editAgentId <graphId>`.
@@ -359,8 +358,7 @@ struct AI_WrapperApp: App {
         async let instructions: Void = auth.refreshInstructions(force: true)
         async let parts: Void = auth.refreshParts(force: true)
         _ = await (chats, memory, instructions, parts)
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
-        await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"], force: true)
+        await ai.fetchAgents(version: auth.cacheVersions?["agents"], force: true)
     }
 
     #if DEBUG

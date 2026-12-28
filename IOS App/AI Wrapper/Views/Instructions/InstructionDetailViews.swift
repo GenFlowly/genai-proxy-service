@@ -361,14 +361,16 @@ struct InstructionDetailView: View {
         guard !opened else { return }
         let auth = auth
         let router = router
-        model.getToken = { try await auth.getAccessTokenSilently() }
+        model.getToken = auth.tokenSource()
         model.toast = { [toasts] in toasts.showToast($0) }
-        model.onPartCreated = { auth.updatePart($0) }
+        let session = auth.session
+        model.onPartCreated = { if session == auth.session { auth.updatePart($0) } }
         if isNew {
             guard auth.isAuthenticated else { return }
             model.draft.create = { snapshot in
-                let token = try await auth.getAccessTokenSilently()
-                return try await InstructionService.createInstructionDraft(token: token, request: CreateInstructionDraftRequest(name: snapshot.name, blocks: snapshot.blocks)).id
+                try await auth.askOrThrow {
+                    try await InstructionService.createInstructionDraft(token: $0, request: CreateInstructionDraftRequest(name: snapshot.name, blocks: snapshot.blocks))
+                }.id
             }
             model.draft.onCreated = { [model] id in
                 let snapshot = model.snapshot
@@ -379,7 +381,7 @@ struct InstructionDetailView: View {
                 InstructionsPageView.remember(id, customerId: auth.customerId)
                 if router.addingPartTo == .newInstruction { router.addingPartTo = .instruction(id) }
             }
-            model.draft.start(published: Self.empty) { try await auth.getAccessTokenSilently() }
+            model.draft.start(published: Self.empty, getToken: auth.tokenSource())
             model.sync(model.draft.snapshot)
             opened = true
             takePartToAdd()
@@ -388,9 +390,7 @@ struct InstructionDetailView: View {
         guard let latest, latest.role != "VIEW", auth.isAuthenticated else { return }
         model.learn(latest.parts ?? [])
         model.draft.onStale = { Task { await auth.refreshInstructions(force: true) } }
-        await model.draft.load(published: Self.published(latest), version: latest.version, restoreFrom: restoreFrom) {
-            try await auth.getAccessTokenSilently()
-        }
+        await model.draft.load(published: Self.published(latest), version: latest.version, restoreFrom: restoreFrom, getToken: auth.tokenSource())
         model.sync(model.draft.snapshot)
         opened = true
         takePartToAdd()
@@ -410,8 +410,8 @@ struct InstructionDetailView: View {
         guard let id = model.instructionId else { return }
         let first = !committed
         Task {
-            if let token = try? await auth.getAccessTokenSilently(),
-               var fresh = try? await InstructionService.getInstructionVersion(token: token, instructionId: id, version: version) {
+            guard let answer = await auth.ask({ try await InstructionService.getInstructionVersion(token: $0, instructionId: id, version: version) }) else { return }
+            if case .success(var fresh) = answer {
                 fresh.draft = nil
                 auth.updateInstruction(fresh)
             } else {
@@ -509,8 +509,7 @@ struct InstructionDetailView: View {
     private func delete() async {
         guard let currentId else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await InstructionService.deleteInstruction(token: token, instructionId: currentId)
+            guard try await auth.ask({ try await InstructionService.deleteInstruction(token: $0, instructionId: currentId) })?.get() != nil else { return }
             auth.removeInstruction(currentId)
             router.navigate(.instructions)
         } catch {

@@ -2116,7 +2116,7 @@ struct RefreshModelsTests {
         #expect(store.modelsByVendor[.openai] == ["stale"])
         store.setSelectedModel(for: .openai, model: "gpt-saved")
 
-        await store.refreshModels(token: "t", vendors: [])
+        await store.refreshModels(vendors: [])
 
         #expect(store.modelsByVendor.isEmpty)
         #expect(CacheStore.shared.read([AIVendorModelList].self, key: key) == nil)

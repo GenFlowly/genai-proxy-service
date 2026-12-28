@@ -467,17 +467,16 @@ struct PartDetailView: View {
         let auth = auth
         if isNew {
             draft.create = { snapshot in
-                let token = try await auth.getAccessTokenSilently()
-                return try await PartService.createDraft(token: token, request: CreatePartDraftRequest(name: snapshot.name, text: snapshot.text)).id
+                try await auth.askOrThrow { try await PartService.createDraft(token: $0, request: CreatePartDraftRequest(name: snapshot.name, text: snapshot.text)) }.id
             }
-            draft.start(published: Self.empty) { try await auth.getAccessTokenSilently() }
+            draft.start(published: Self.empty, getToken: auth.tokenSource())
             opened = true
             return
         }
         await reload()
         guard let part, part.role != "VIEW" else { return }
         draft.onStale = { Task { await auth.refreshParts(force: true) } }
-        await draft.load(published: Self.published(part), version: part.version, restoreFrom: nil) { try await auth.getAccessTokenSilently() }
+        await draft.load(published: Self.published(part), version: part.version, restoreFrom: nil, getToken: auth.tokenSource())
         opened = true
     }
 
@@ -500,8 +499,10 @@ struct PartDetailView: View {
     private func committed(_ version: Int) {
         toasts.showToast(L("versionDraft.committed", ["version": version]))
         let first = !committed
+        let session = auth.session
         Task {
             await reload()
+            guard session == auth.session else { return }
             if let part { auth.updatePart(part) }
             // The instructions that follow it were re-rendered.
             await auth.refreshInstructions(force: true)
@@ -521,15 +522,18 @@ struct PartDetailView: View {
         publishing = true
         defer { publishing = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            if publish {
-                try await PartService.share(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
-            } else {
-                try await PartService.unshare(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
-            }
+            let session = auth.session
+            guard let answer = await auth.ask({ token in
+                if publish {
+                    try await PartService.share(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
+                } else {
+                    try await PartService.unshare(token: token, partId: currentId, targetCustomerId: PublicShare.customerId)
+                }
+            }) else { return }
+            try answer.get()
             toasts.showToast(L(publish ? "instructionsPage.part.published" : "instructionsPage.part.unpublished", ["name": name]))
             await reload()
-            if let part { auth.updatePart(part) }
+            if let part, session == auth.session { auth.updatePart(part) }
         } catch where error.isReplaced {
         } catch {
             toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? error.changeFailure(L("instructionsPage.partPage.publishFailed")))
@@ -539,8 +543,7 @@ struct PartDetailView: View {
     private func delete() async {
         guard let currentId else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await PartService.delete(token: token, partId: currentId, freezeOwn: true)
+            guard try await auth.ask({ try await PartService.delete(token: $0, partId: currentId, freezeOwn: true) })?.get() != nil else { return }
             auth.removePart(currentId)
             await auth.refreshInstructions(force: true)
             toasts.showToast(L("instructionsPage.part.deleted", ["name": part?.name ?? ""]))

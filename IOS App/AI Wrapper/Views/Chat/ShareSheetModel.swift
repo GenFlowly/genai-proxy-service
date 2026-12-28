@@ -132,9 +132,9 @@ final class ShareSheetModel: ObservableObject {
     func block(_ user: SearchUserResponse, auth: AuthStore, toasts: ToastCenter) async {
         isBlocking = true
         defer { isBlocking = false }
+        guard let answer = await auth.ask({ try await ModerationService.block(token: $0, customerId: user.customerId) }) else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.block(token: token, customerId: user.customerId)
+            try answer.get()
             selectedUsers.removeAll { $0.customerId == user.customerId }
             initialUsers.removeAll { $0.customerId == user.customerId }
             toasts.showToast(L("common.shareModal.blocked", ["name": "@\(user.username)"]))

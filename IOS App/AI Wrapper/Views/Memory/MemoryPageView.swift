@@ -674,9 +674,10 @@ struct MoveMemoryForm: View {
         saving = true
         defer { saving = false }
         do {
-            let updated = copy
+            let result = copy
                 ? try await memories.copy(memory, fromProjectId: from.projectId ?? "", toProjectId: target, kind: kind)
                 : try await memories.move(memory, from: from, toProjectId: target == Self.profileKey ? nil : target, kind: kind)
+            guard let updated = result else { return }
             toasts.showToast(L(copy ? "memoryPage.move.copied" : "memoryPage.move.moved"))
             onDone?(updated)
             onClose()
@@ -733,7 +734,7 @@ struct DeleteMemoryForm: View {
         busy = true
         defer { busy = false }
         do {
-            let deleted = try await memories.delete(memory.memoryId, projectId: onlyHere ? from.projectId : nil)
+            guard let deleted = try await memories.delete(memory.memoryId, projectId: onlyHere ? from.projectId : nil) else { return }
             toasts.showToast(L(deleted ? "memoryPage.delete.deleted" : "memoryPage.delete.removed"))
             onClose()
             onDone(deleted)

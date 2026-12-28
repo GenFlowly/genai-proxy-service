@@ -225,6 +225,7 @@ enum GenerateTextStreamService {
     /// `StreamTruncatedError` if the stream closes before a `done` frame. A PAYGO refusal in an
     /// error frame is also remembered (PaygoStore).
     static func readNdjsonStream(_ bytes: URLSession.AsyncBytes, _ cb: StreamCallbacks) async throws {
+        let asker = PaygoStore.shared.customerId
         var doneFrameReceived = false
         do {
             for try await line in bytes.lines {
@@ -232,7 +233,7 @@ enum GenerateTextStreamService {
                 if try processLine(line, cb) { doneFrameReceived = true }
             }
         } catch let error as StreamGenerationError {
-            if PaygoStore.isRefusal(error.serverMessage) { PaygoStore.shared.record(error.serverMessage) }
+            PaygoStore.shared.record(error.serverMessage, of: asker)
             throw error
         }
         if !doneFrameReceived { throw StreamTruncatedError() }
@@ -240,9 +241,9 @@ enum GenerateTextStreamService {
 
     /// A FREE cap (429) or no provider for the plan (503), refused before any stream: the
     /// error says so in the app's wording, and PaygoStore remembers it. Nil for any other body.
-    static func paygoRefusal(status: Int, body: Data) -> APIError? {
+    static func paygoRefusal(status: Int, body: Data, of asker: String?) -> APIError? {
         guard status == 429 || status == 503, let message = ServerMessage(body: body), PaygoStore.isRefusal(message) else { return nil }
-        PaygoStore.shared.record(message)
+        PaygoStore.shared.record(message, of: asker)
         return APIError(status: status, message: serverMessageText(message), body: body)
     }
 
@@ -256,12 +257,12 @@ enum GenerateTextStreamService {
 
     /// The error of a turn refused before any stream. `opensChat`: the turn is the first of a new chat, which the server
     /// opens before it finds that it has no room for the reply.
-    static func refusal(status: Int, body: Data, opensChat: Bool) -> Error {
+    static func refusal(status: Int, body: Data, opensChat: Bool, of asker: String?) -> Error {
         if status == 401 || status == 403 { return authRefusal(status: status, body: body) }
         if status == 422, ModerationRefusal(body: body) == .contentBlocked {
             return APIError(status: status, message: L("moderation.postRefusedByFilter"))
         }
-        if let refusal = paygoRefusal(status: status, body: body) { return refusal }
+        if let refusal = paygoRefusal(status: status, body: body, of: asker) { return refusal }
         let message = ServerMessage(body: body)
         let outcome = RepeatRule.outcome(status: status, code: message?.code)
         if outcome == .unknown || (opensChat && message?.code == RepeatRule.serverBusy) { return APIClient.answerLost(status: status) }
@@ -300,6 +301,7 @@ enum GenerateTextStreamService {
             request.timeoutInterval = 300
 
             let wasOnline = APIClient.transport.isOnline()
+            let asker = PaygoStore.shared.customerId
             let bytes: URLSession.AsyncBytes
             let http: HTTPURLResponse
             do {
@@ -310,13 +312,13 @@ enum GenerateTextStreamService {
                 if !(200..<300).contains(answer.statusCode) {
                     var refused = Data()
                     for try await byte in stream { refused.append(byte) }
-                    throw refusal(status: answer.statusCode, body: refused, opensChat: body.conversationId.isEmpty && body.testRun != true)
+                    throw refusal(status: answer.statusCode, body: refused, opensChat: body.conversationId.isEmpty && body.testRun != true, of: asker)
                 }
                 (bytes, http) = (stream, answer)
             } catch let error as URLError where error.code != .cancelled && !APIClient.neverLeft(wasOnline: wasOnline) {
                 throw APIClient.answerLost()
             }
-            PaygoStore.shared.clearRefusal()
+            PaygoStore.shared.clearRefusal(of: asker)
 
             onMetadata?(StreamMetadata(
                 conversationId: http.value(forHTTPHeaderField: "X-Conversation-Id"),

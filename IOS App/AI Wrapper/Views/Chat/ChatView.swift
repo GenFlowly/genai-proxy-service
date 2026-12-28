@@ -163,10 +163,10 @@ struct ChatView: View {
 
     /// `useDefaultsPrefetch` + the AI widget's query: warm what the page reads.
     private func loadSharedQueries() async {
-        guard auth.isAuthenticated, let token = try? await auth.getAccessTokenSilently() else { return }
+        guard auth.isAuthenticated else { return }
         let vendors = auth.aiVendorAPIKeyStatusList.filter(\.isValid).map { AIVendor(rawValue: $0.aiVendor) }
-        await ai.fetchModels(token: token, vendors: vendors)
-        await ai.fetchAgents(token: token, version: auth.cacheVersions?["agents"])
+        await ai.fetchModels(vendors: vendors)
+        await ai.fetchAgents(version: auth.cacheVersions?["agents"])
     }
 
     /// A build conversation in place of itself: no messages and no composer.
