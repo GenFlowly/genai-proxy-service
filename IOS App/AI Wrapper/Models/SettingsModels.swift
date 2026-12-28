@@ -168,6 +168,8 @@ struct StoreToolCredentialsRequest {
     var credentials: [String: String]?
     /// Omit to update credentials only; stored settings are left untouched.
     var settings: [String: String]?
+    /// Where a connector's key was typed for: it is sent to no other address.
+    var addresses: [String]?
 }
 
 /// `POST /api/v1/tool-credentials`, as sent.
@@ -176,6 +178,16 @@ struct StoreToolCredentialsBody: Encodable {
     var authType: String
     var sealed: SealedCredential?
     var settings: [String: String]?
+    var addresses: [String]?
+}
+
+extension StoreToolCredentialsBody {
+    init(_ request: StoreToolCredentialsRequest, sealed: SealedCredential?, takesAddresses: Bool) {
+        self.init(toolType: request.toolType, authType: request.authType, sealed: sealed, settings: request.settings)
+        guard takesAddresses, sealed != nil, let typed = request.addresses else { return }
+        // One that isn't an address goes as it is, so that the refusal names it.
+        addresses = typed.map { KeyAddress.of($0) ?? $0 }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
 }
 
 struct StoreToolCredentialsResponse: Codable { var toolCredentialStatus: ToolCredentialStatus }
@@ -198,6 +210,8 @@ struct Connector: Codable, Equatable, Identifiable {
     var macs: [ConnectorMac] = []
     /// For kind "local": the server on the Mac.
     var local: LocalMcpServer?
+    /// The addresses its requests go to, as the cloud reads them (KeyAddress).
+    var addresses: [String] = []
 
     var runsOnMac: Bool { kind == "local" }
 
@@ -218,6 +232,29 @@ struct Connector: Codable, Equatable, Identifiable {
     func needsKey(_ statuses: [ToolCredentialStatus]) -> Bool {
         !runsOnMac && isConnectedNowhere(statuses)
     }
+
+    /// The connectors at other addresses that use the same key: a new one is sent there only if the person says so.
+    func keySharers(in connectors: [Connector]) -> [Connector] {
+        connectors.filter { other in
+            other.credentialRef == credentialRef && other.addresses.contains { !addresses.contains($0) }
+        }
+    }
+
+    /// The name for a new connector's key: the suggested one, or its first free variant where a
+    /// connector at another address has that one, whose key would be replaced.
+    static func freeCredentialRef(_ suggested: String, for url: String, in connectors: [Connector]) -> String {
+        let goesTo = KeyAddress.of(url)
+        func taken(_ ref: String) -> Bool {
+            connectors.contains { $0.credentialRef == ref && $0.addresses.contains { $0 != goesTo } }
+        }
+        var ref = suggested
+        var next = 2
+        while !ref.isEmpty, taken(ref) {
+            ref = "\(suggested)_\(next)"
+            next += 1
+        }
+        return ref
+    }
 }
 
 extension Connector {
@@ -233,6 +270,7 @@ extension Connector {
         cloud = try container.decodeIfPresent(Bool.self, forKey: .cloud)
         macs = try container.decodeIfPresent([ConnectorMac].self, forKey: .macs) ?? []
         local = try container.decodeIfPresent(LocalMcpServer.self, forKey: .local)
+        addresses = try container.decodeIfPresent([String].self, forKey: .addresses) ?? []
     }
 }
 

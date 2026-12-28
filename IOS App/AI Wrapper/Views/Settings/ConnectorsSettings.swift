@@ -31,6 +31,8 @@ struct ConnectorsSettingsView: View {
     @State private var keyTarget: Connector?
     /// Typed this session only, like `secret`.
     @State private var keyInput = ""
+    /// The other connectors, by id, that the key being typed is for too.
+    @State private var keyAlsoFor: [String] = []
     @State private var savingKey = false
 
     @State private var chooserOpen = false
@@ -57,10 +59,14 @@ struct ConnectorsSettingsView: View {
 
     private var trimmedUrl: String { url.trimmingCharacters(in: .whitespaces) }
 
+    /// What a new connector's key is filed under: what was typed, else one from the URL.
     private var effectiveCredentialRef: String {
         let typed = credentialRef.trimmingCharacters(in: .whitespaces)
-        return typed.isEmpty ? Self.suggestedCredentialRef(trimmedUrl) : typed
+        return typed.isEmpty ? Connector.freeCredentialRef(Self.suggestedCredentialRef(trimmedUrl), for: keyUrl, in: connectors) : typed
     }
+
+    /// Where the key being typed goes: an API's own server, not the address of its description.
+    private var keyUrl: String { preview?["server_url"]?.string ?? trimmedUrl }
 
     private var selectionFull: Bool { selected.count >= Self.maxImportedOperations }
 
@@ -198,6 +204,23 @@ struct ConnectorsSettingsView: View {
                 )
                 .accessibilityIdentifier("connector-key-input")
                 .padding(.bottom, 16)
+                if !connector.addresses.isEmpty {
+                    WebFieldHelp(L("settingsPage.connectorsSettings.keySentOnlyTo", ["addresses": Self.shown(connector.addresses)]))
+                        .accessibilityIdentifier("connector-key-addresses")
+                        .padding(.bottom, 16)
+                    ForEach(connector.keySharers(in: connectors)) { other in
+                        ToggleRow(
+                            label: L("settingsPage.connectorsSettings.keyAlsoFor", ["name": other.label, "addresses": Self.shown(other.addresses)]),
+                            isOn: keyAlsoFor.contains(other.id),
+                            disabled: savingKey,
+                            identifier: "key-also-for-\(other.id)"
+                        ) { on in
+                            keyAlsoFor.removeAll { $0 == other.id }
+                            if on { keyAlsoFor.append(other.id) }
+                        }
+                        .padding(.bottom, 16)
+                    }
+                }
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     PillButton(label: L("settingsPage.connectorsSettings.cancel"), style: .secondary, disabled: savingKey) { closeKeyDialog() }
@@ -215,8 +238,13 @@ struct ConnectorsSettingsView: View {
         }
     }
 
+    private static func shown(_ addresses: [String]) -> String {
+        addresses.map(KeyAddress.shown).joined(separator: ", ")
+    }
+
     private func openKeyDialog(_ connector: Connector) {
         keyInput = ""
+        keyAlsoFor = []
         keyTarget = connector
     }
 
@@ -277,7 +305,7 @@ struct ConnectorsSettingsView: View {
         InputTextWithHint(
             hint: L("settingsPage.connectorsSettings.credentialNameHint"),
             placeholder: {
-                let suggested = Self.suggestedCredentialRef(trimmedUrl)
+                let suggested = Connector.freeCredentialRef(Self.suggestedCredentialRef(trimmedUrl), for: keyUrl, in: connectors)
                 return suggested.isEmpty ? L("settingsPage.connectorsSettings.credentialNamePlaceholder") : suggested
             }(),
             text: $credentialRef,
@@ -644,7 +672,8 @@ struct ConnectorsSettingsView: View {
                 try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
                     toolType: ref,
                     authType: "api_key",
-                    credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) })
+                    credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
+                    addresses: [keyUrl]
                 ))
                 secret = ""
             }
@@ -670,7 +699,9 @@ struct ConnectorsSettingsView: View {
             // below names the key rather than carrying it.
             let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty {
-                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key]))
+                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
+                    toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key], addresses: [trimmedUrl]
+                ))
                 secret = ""
             }
             let result = try await ConnectorsService.discoverMcp(token: token, serverUrl: trimmedUrl, credentialRef: ref, headers: Self.mcpAuthHeaders)
@@ -734,10 +765,12 @@ struct ConnectorsSettingsView: View {
         do {
             let token = try await auth.getAccessTokenSilently()
             let names = try await credentialNames(connector, token: token)
+            let others = connector.keySharers(in: connectors).filter { keyAlsoFor.contains($0.id) }
             try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
                 toolType: ref,
                 authType: "api_key",
-                credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) })
+                credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
+                addresses: connector.addresses.isEmpty ? nil : connector.addresses + others.flatMap(\.addresses)
             ))
             closeKeyDialog()
             toasts.showToast(L("settingsPage.connectorsSettings.keySavedToast"))

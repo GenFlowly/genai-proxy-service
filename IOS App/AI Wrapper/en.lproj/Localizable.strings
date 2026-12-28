@@ -1309,7 +1309,7 @@
 "settingsPage.toolsSettings.cancel" = "Cancel";
 "settingsPage.toolsSettings.credentialConnected" = "Secret saved";
 "settingsPage.toolsSettings.credentialErrorToast" = "Error saving the secret values.";
-"settingsPage.toolsSettings.credentialHelp" = "Anything written as {{credential.name}} in the call is filled in from here. Values are encrypted, are never shown again, and stay hidden in dry run results.";
+"settingsPage.toolsSettings.credentialHelp" = "Anything written as {{credential.name}} in the call is filled in from here. Values are encrypted, are sent only to the address of this call, are never shown again, and stay hidden in dry run results.";
 "settingsPage.toolsSettings.credentialMissing" = "No secret";
 "settingsPage.toolsSettings.credentialNameHint" = "Saved under";
 "settingsPage.toolsSettings.credentialNamePlaceholder" = "e.g. my_api";
@@ -1430,7 +1430,7 @@
 "settingsPage.connectorsSettings.connectedOn" = "Connected on {{mac}}";
 "settingsPage.connectorsSettings.connectedToast_one" = "Connected. 1 tool approved.";
 "settingsPage.connectorsSettings.connectedToast_other" = "Connected. {{count}} tools approved.";
-"settingsPage.connectorsSettings.credentialNameHelp" = "The name the key is stored under. Anything else that uses the same key can share it.";
+"settingsPage.connectorsSettings.credentialNameHelp" = "The name the key is stored under. A key is sent only to the address it was typed for.";
 "settingsPage.connectorsSettings.credentialNameHint" = "Saved under";
 "settingsPage.connectorsSettings.credentialNamePlaceholder" = "e.g. EXAMPLE";
 "settingsPage.connectorsSettings.disconnectErrorToast" = "Error disconnecting.";
@@ -1448,10 +1448,12 @@
 "settingsPage.connectorsSettings.importedToast_one" = "1 tool imported as a draft.";
 "settingsPage.connectorsSettings.importedToast_other" = "{{count}} tools imported as drafts.";
 "settingsPage.connectorsSettings.importingLabel" = "Importing...";
+"settingsPage.connectorsSettings.keyAlsoFor" = "Use it for {{name}} too ({{addresses}})";
 "settingsPage.connectorsSettings.keyHint" = "Key";
 "settingsPage.connectorsSettings.keyPlaceholder" = "Paste the key";
 "settingsPage.connectorsSettings.keySave" = "Save";
 "settingsPage.connectorsSettings.keySavedToast" = "Key saved.";
+"settingsPage.connectorsSettings.keySentOnlyTo" = "The key is sent only to {{addresses}}.";
 "settingsPage.connectorsSettings.keyStaysOnMac" = "The key was added on {{mac}} and stays there, to keep it safe.";
 "settingsPage.connectorsSettings.loadErrorToast" = "Error loading your connectors.";
 "settingsPage.connectorsSettings.loading" = "Loading…";

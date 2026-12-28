@@ -76,6 +76,35 @@ struct ConnectorListTests {
         #expect(!local.needsKey([]))
     }
 
+    private func connector(_ id: String, _ addresses: String..., key: String = "NOTION") -> Connector {
+        Connector(id: id, kind: "mcp", label: id, ref: "https://\(id).example.com/mcp", toolCount: 1, credentialRef: key, addresses: addresses)
+    }
+
+    @Test func theAddressesOfAConnectorAreRead() throws {
+        let connectors = try decode("""
+        {"connectors":[{"id":"a","kind":"mcp","label":"A","ref":"https://a.example.com/mcp","toolCount":1,"addresses":["https://a.example.com"]},
+        {"id":"b","kind":"mcp","label":"B","ref":"https://b.example.com/mcp","toolCount":1}]}
+        """)
+        #expect(connectors.map(\.addresses) == [["https://a.example.com"], []])
+    }
+
+    /// UA-810: the person is asked before a key goes to another connector's address too.
+    @Test func aConnectorAtAnotherAddressWithTheSameKeyIsAskedAbout() {
+        let own = connector("own", "https://a.example.com")
+        let all = [own, connector("same", "https://a.example.com"), connector("other", "https://a.example.com", "https://b.example.com"),
+                   connector("unrelated", "https://b.example.com", key: "CRM"), connector("local")]
+        #expect(own.keySharers(in: all).map(\.id) == ["other"])
+    }
+
+    /// UA-810: a new connector's key never replaces the one of a connector elsewhere.
+    @Test func aNewConnectorsKeyGetsANameOfItsOwn() {
+        let all = [connector("a", "https://a.example.com"), connector("b", "https://b.example.com", key: "NOTION_2")]
+        #expect(Connector.freeCredentialRef("NOTION", for: "https://A.example.com/mcp", in: all) == "NOTION")
+        #expect(Connector.freeCredentialRef("NOTION", for: "https://b.example.com/mcp", in: all) == "NOTION_2")
+        #expect(Connector.freeCredentialRef("NOTION", for: "https://c.example.com/mcp", in: all) == "NOTION_3")
+        #expect(Connector.freeCredentialRef("", for: "", in: all) == "")
+    }
+
     /// Connected nowhere is what lets the phone remove a connector nothing else can reach.
     @Test func onlyAConnectorWithNoCloudAndNoMacIsConnectedNowhere() {
         var local = Connector(id: "lp-x", kind: "local", label: "X", ref: "x", toolCount: 1, credentialRef: "", cloud: false)
