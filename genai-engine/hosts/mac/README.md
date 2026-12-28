@@ -16,6 +16,7 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 * `wokeFromSleep` is true on the launch that follows a sleep which parked the sidecar mid-run (see Sleep). Absent counts as false.
 * Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
+* A push to main that changes `hosts/mac/VERSION` publishes that version, and a published version is never replaced. So `VERSION` goes up only when main has both halves of the rule that a deleted conversation keeps no message on the Mac: `PortTurnStore.put_message` (`engine/turn_semantics/turn.py`) looks for the conversation again after it stored a message, and `apply_page` (`hosts/mac/sync/rows.py`) writes a pulled deletion, the conversation and its messages, in one `storage.db.write`. With one of them alone, a reply that ends while the deletion is pulled can stay without its conversation.
 * Other exit codes:
   * 64: a bad launch line.
   * 66: `engine.sqlite` was migrated by a newer engine. The app must not start an older engine on it.
