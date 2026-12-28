@@ -322,8 +322,8 @@ class BuildSyncServiceTest {
         // A 0.4.x pull carries no memory operations at all; the first pull that asks gets the whole state as CREATEs.
         assertNull(service.pull(cid, null, 50)["memoryOps"])
         val page = pullOps(null)
-        assertEquals(listOf("CREATE:${first.memoryId}:ADDED_BY_YOU", "CREATE:${second.memoryId}:ADDED_BY_YOU"), page.opSummary())
-        assertEquals("Likes tea." to "CORE", page.ops().first().let { it.field("text") to it.field("kind") })
+        assertEquals(listOf(first.memoryId, second.memoryId).sorted().map { "CREATE:$it:ADDED_BY_YOU" }, page.opSummary())
+        assertEquals("Likes tea." to "CORE", page.ops().single { it.field("target") == first.memoryId }.let { it.field("text") to it.field("kind") })
         assertEquals(emptyList(), pullOps(page.cursor()).ops())
 
         memoryService.editMemory(cid, first.memoryId, EditMemoryRequest("Likes green tea.", baseVersion = 1))
