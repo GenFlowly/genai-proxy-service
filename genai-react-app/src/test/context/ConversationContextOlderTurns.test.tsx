@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { ConversationProvider, useConversation } from '../../context/ConversationContext'
 import { useOlderTurns } from '../../context/OlderTurnsContext'
 import { getConversation, getConversationOutline } from '../../services/conversationService'
-import { generateTextStream, StreamTruncatedError } from '../../services/generateTextStreamService'
+import { generateTextStream, StreamGenerationError, StreamTruncatedError } from '../../services/generateTextStreamService'
 import { createConversationTitle } from '../../services/createConversationTitleService'
 import { markConversationRead } from '../../services/conversationHistoryService'
 import { ServerMessageError } from '../../utils/serverMessage'
@@ -348,6 +348,22 @@ describe('loading the page before', () => {
         expect(result.current.older.hasFailed).toBe(false)
     })
 
+    test.each([
+        ['the same page', () => page(51, 75)],
+        ['nothing', () => page(51, 75, { blocks: [] })],
+    ])('a page that leads no further back (%s) ends in Try again, not in one request after the other', async (_, stuck) => {
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(stuck()).mockResolvedValueOnce(page(26, 50))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+        expect(result.current.older).toMatchObject({ hasFailed: true, isLoading: false, older: { turns: 50 } })
+        expect(numbers(result)).toHaveLength(25)
+
+        await loadOlder(result)
+        expect(result.current.older.hasFailed).toBe(false)
+        expect(numbers(result)).toHaveLength(50)
+    })
+
     test('access lost meanwhile leaves the chat, as opening it would', async () => {
         mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(403))
         const { result } = setUp()
@@ -364,7 +380,7 @@ describe('a cursor the server refuses', () => {
     test('the chat opens again from its newest page; a second refusal ends in Try again', async () => {
         mockGet.mockResolvedValueOnce(page(51, 75))
             .mockRejectedValueOnce(failure(400)).mockResolvedValueOnce(page(61, 85))
-            .mockRejectedValueOnce(failure(400))
+            .mockRejectedValueOnce(failure(400)).mockResolvedValueOnce(page(62, 86)).mockResolvedValueOnce(page(37, 61))
         const { result } = setUp()
         await open(result)
 
@@ -377,6 +393,32 @@ describe('a cursor the server refuses', () => {
         expect(mockGet).toHaveBeenCalledTimes(4)
         expect(result.current.older.hasFailed).toBe(true)
         expect(numbers(result)[0]).toBe('61')
+
+        // Try again doesn't send the refused cursor once more: it brings a new one
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenCalledTimes(5)
+        expect(mockGet).toHaveBeenLastCalledWith('token', 'c1')
+        expect(result.current.older).toMatchObject({ hasFailed: false, isLoading: false, older: { turns: 61 } })
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenLastCalledWith('token', 'c1', 'before-62')
+        expect(numbers(result)[0]).toBe('37')
+    })
+
+    test('a chat that can\'t be opened anew leaves Try again, which opens it when it can be', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(400))
+            .mockRejectedValueOnce(failure(500)).mockRejectedValueOnce(failure(500)).mockResolvedValueOnce(page(52, 76))
+        const { result } = setUp()
+        await open(result)
+        for (let i = 0; i < 2; i++) {
+            await loadOlder(result)
+            expect(result.current.older).toMatchObject({ hasFailed: true, isLoading: false })
+            expect(numbers(result)[0]).toBe('51')
+        }
+        await loadOlder(result)
+        expect(mockGet.mock.calls.slice(2)).toEqual([['token', 'c1'], ['token', 'c1'], ['token', 'c1']])
+        expect(result.current.older.hasFailed).toBe(false)
+        expect(numbers(result)[0]).toBe('52')
     })
 
     test('not while a reply is written: that would throw the reply away', async () => {
@@ -396,7 +438,7 @@ describe('a cursor the server refuses', () => {
     test('nor when one is sent while the chat is on its way: Try again opens it anew later', async () => {
         const anew = later<ReturnType<typeof page>>()
         mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(400)).mockReturnValueOnce(anew.promise)
-            .mockRejectedValueOnce(failure(400)).mockResolvedValueOnce(page(52, 76))
+            .mockResolvedValueOnce(page(52, 76))
         mockGenerate.mockResolvedValue(undefined)
         const { result } = setUp()
         await open(result)
@@ -551,8 +593,27 @@ describe('the outline of a chat in parts', () => {
         expect(mockOutline.mock.calls).toEqual([['token', 'c1'], ['token', 'c1']])
         expect(result.current.older.outline).toEqual(lines)
 
+    })
+
+    test('is asked for again when its chat loads anew: the Outline may be open over it', async () => {
+        const anew = later<unknown>()
+        mockGet.mockResolvedValue(page(51, 75))
+        mockOutline.mockResolvedValueOnce(lines).mockReturnValueOnce(anew.promise)
+        const { result } = setUp()
         await open(result)
+        await open(result)
+        expect(mockOutline).not.toHaveBeenCalled()
+
+        await act(async () => { await result.current.older.loadOutline() })
+        await open(result)
+        expect(mockOutline).toHaveBeenCalledTimes(2)
+        await act(async () => anew.resolve([{ ...lines[0], preview: 'Question 1, anew' }]))
+        expect(result.current.older.outline?.[0].preview).toBe('Question 1, anew')
+
+        mockGet.mockResolvedValue(page(51, 75, { conversationId: 'c2' }))
+        await open(result, 'c2')
         expect(result.current.older.outline).toBeNull()
+        expect(mockOutline).toHaveBeenCalledTimes(2)
     })
 
     test('is not asked for when every turn is loaded', async () => {
@@ -573,6 +634,53 @@ describe('the outline of a chat in parts', () => {
         await open(result, 'c2')
         await act(async () => slow.resolve(lines))
         expect(result.current.older.outline).toBeNull()
+    })
+})
+
+describe('Regenerate names the question it answers', () => {
+    const fail = () => mockGenerate.mockRejectedValue(new StreamGenerationError('Busy'))
+    const again = async (result: Chat, blockId: string) => {
+        act(() => { void result.current.chat.generateResponsesStream(blockId, undefined, undefined, 'OPENAI' as any) })
+        await act(async () => undefined)
+    }
+    const named = () => mockGenerate.mock.calls.map(call => call[1].regenerateMessageId)
+
+    beforeEach(() => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        mockGenerate.mockReset()
+    })
+
+    test('of a chat of one turn, also after a try that failed', async () => {
+        mockGet.mockResolvedValue(page(1, 1))
+        fail()
+        const { result } = setUp()
+        await open(result)
+        await again(result, 'block-r-1')
+        await again(result, 'block-r-1')
+        expect(named()).toEqual(['p-1', 'p-1'])
+    })
+
+    test('of a turn sent from this page, also after a try that failed', async () => {
+        mockGet.mockResolvedValue(page(1, 1))
+        mockGenerate.mockImplementationOnce(async (...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'p-2', responseMessageId: 'r-2' })
+        })
+        fail()
+        const { result } = setUp()
+        await open(result)
+        await send(result, 'Question 2')
+        await again(result, 'sent-1')
+        await again(result, 'sent-1')
+        expect(named()).toEqual([undefined, 'p-2', 'p-2'])
+    })
+
+    test('of a turn that has no reply', async () => {
+        mockGet.mockResolvedValue(page(1, 1, { blocks: [turn(1, { responseMessages: [] })] }))
+        fail()
+        const { result } = setUp()
+        await open(result)
+        await again(result, 'block-r-1')
+        expect(named()).toEqual(['p-1'])
     })
 })
 

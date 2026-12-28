@@ -13,7 +13,7 @@ import { resumeRun as resumeRunApi } from '../services/resumeRunService'
 import { getAIUsageActivity } from '../services/getAIUsageService'
 import { usageByModelOf, withUsage } from '../utils/replyUsage'
 import { getConversation, getConversationOutline } from '../services/conversationService'
-import { OlderTurnsContext, useOlderTurnsLoader, withOlderTurns } from './OlderTurnsContext'
+import { OlderTurnsContext, promptIdOf, useOlderTurnsLoader, withOlderTurns } from './OlderTurnsContext'
 import { cancelGeneration } from '../services/cancelGenerationService'
 import {
     ConversationBlock,
@@ -331,9 +331,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationIdRef.current = conversationId
     }, [conversationId])
 
-    // Changes when the user leaves the conversation. A turn from an earlier
-    // session belongs to a conversation no longer on screen: it must not write
-    // into this one, and a new chat's first block reuses its block id.
+    // Changes when another conversation takes the screen, not when one is asked for:
+    // the user may come back before it is there. A turn from an earlier session
+    // belongs to a conversation no longer on screen: it must not write into this
+    // one, and a new chat's first block reuses its block id.
     const streamSessionRef = useRef(0)
 
     // Counts what makes an opening answer still on its way out of date: a chat that came on
@@ -445,8 +446,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             projectId: conversationIdRef.current ? undefined : pendingProjectIdRef.current,
         })
 
-        console.log('DEBUGGING response RECEVIEVED:', response)
-
         // ✅ Extract conversationId from the first result if missing at root
         const newConversationId =
             response.conversationId ??
@@ -458,13 +457,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             setConversationId(newConversationId)
             setConversationSpace(space)
             conversationIdRef.current = newConversationId
-            console.log('SET Conversation ID', newConversationId)
 
             // Sync URL
             navigate(spacePath(space, newConversationId))
         }
-
-        console.log('DEBUG response:', response)
 
         // ✅ Normalize single vs multi-response structure
         const rawResults = Array.isArray(response.results)
@@ -589,17 +585,21 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     })
 
     const loadConversation = useCallback(async (id: string) => {
-        if (id !== conversationIdRef.current) streamSessionRef.current++
         const changes = chatChangesRef.current
+        const askedAt = pathnameRef.current
+        // The user went elsewhere before the answer came, maybe back to the chat on screen
+        const isGivenUp = () => ![askedAt, spacePath('chat', id), spacePath('build', id)].includes(pathnameRef.current)
         try {
             const token = await readToken(id)
             const data = await getConversation(token, id)
+            if (isGivenUp()) return
 
             // The server may have written this answer before the turn sent meanwhile
             if (data?.conversationId === conversationIdRef.current && chatChangesRef.current !== changes) return
 
             if (data && data.blocks) {
                 chatChangesRef.current++
+                if (data.conversationId !== conversationIdRef.current) streamSessionRef.current++
                 const loadedSpace = data.space ?? 'chat'
                 // In the Mac app a conversation opens on its own space's page,
                 // when it was asked for on the other's. Same tick as the state
@@ -764,6 +764,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
             }
         } catch (err: any) {
+            if (isGivenUp()) return
             // Only while the address still asks for it: another chat may have opened meanwhile.
             const isAskedFor = pathnameRef.current === spacePath(spaceRef.current, id)
             if (err?.status === 403) {
@@ -774,6 +775,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 console.error("Failed to load conversation", err)
                 const failure = openFailureOf(err, id === conversationIdRef.current)
                 if (failure && isAskedFor) {
+                    if (id !== conversationIdRef.current) streamSessionRef.current++
                     setConversationId(id)
                     setConversationSpace(null)
                     setContentWithheld(false)
@@ -1036,13 +1038,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // Regeneration resends the turn's original attachments as part of the input
         const attachmentsToUse = attachments ?? prep.conversationBlock.attachments ?? []
 
-        // Regenerate reuses the turn's existing user message — its id travels
-        // on every response in the block as previousMessageId — instead of
-        // letting the backend guess from prompt text, which only works while
-        // the original send is still mid-flight, never for a later Regenerate.
-        const regenerateMessageId = vendorToRegenerate
-            ? prep.conversationBlock.responseMessages.find(m => m.previousMessageId)?.previousMessageId
-            : undefined
+        // Regenerate reuses the turn's existing user message instead of letting
+        // the backend guess from prompt text, which only works while the
+        // original send is still mid-flight, never for a later Regenerate.
+        const regenerateMessageId = vendorToRegenerate ? promptIdOf(prep.conversationBlock) : undefined
 
         if (vendorToRegenerate) {
              aiConfigs = aiConfigs.filter(c => c.aiVendor === vendorToRegenerate)
@@ -1057,6 +1056,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         
         const session = streamSessionRef.current
         const onScreen = () => streamSessionRef.current === session
+        const sentFrom = pathnameRef.current
 
         const turnControllers = new Map<string, AbortController>()
         aiConfigs.forEach(c => {
@@ -1093,6 +1093,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                          model: aiConfigs[0]?.model ?? null,
                          text: '',
                          messageId: `resp-${timestamp}-regen`,
+                         // The turn keeps the id of its prompt when this try fails too
+                         previousMessageId: regenerateMessageId,
                          isLoading: true
                      }
                      if (existingIndex !== -1) {
@@ -1638,6 +1640,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 prompt: promptToUse
             })
             setSelectedResponseForBlock(id, '')
+
+            // Another chat was asked for and is on its way: the end of this turn doesn't undo that
+            const { current: address } = pathnameRef
+            if (address !== sentFrom && address.startsWith(`${spacePath(spaceRef.current)}/`)) return
 
             // Navigate securely after all streams are done to avoid cancellation
             if (conversationIdRef.current && conversationIdRef.current !== id) {

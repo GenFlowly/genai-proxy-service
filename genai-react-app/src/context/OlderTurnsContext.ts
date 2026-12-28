@@ -91,6 +91,8 @@ interface OpenChat {
     isLoading?: boolean
     /** A page was asked for after the session had ended. */
     needsSignIn?: boolean
+    /** The server refused its cursor, so only opening the chat again leads further back. */
+    isCursorRefused?: boolean
     /** Its outline is loaded, or on its way. */
     hasOutline?: boolean
 }
@@ -120,9 +122,24 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
     // A chat opened anew because its cursor was refused; a second refusal ends in Try again, not in a loop
     const reopenedRef = useRef<string | null>(null)
 
+    // The turns that aren't loaded don't change any more, so one answer lasts as long as the chat is open
+    const loadOutline = useCallback(async () => {
+        const chat = chatRef.current
+        if (!chat.older || chat.hasOutline) return
+        chat.hasOutline = true
+        try {
+            const turns = await ownerRef.current.fetchOutline(chat.conversationId)
+            if (chatRef.current === chat) setOutline(turns)
+        } catch (error) {
+            console.warn('Loading the outline failed', error)
+            chat.hasOutline = false
+        }
+    }, [])
+
     const startOpening = useCallback((conversationId: string, olderTurns: OlderTurns | null) => {
+        const before = chatRef.current
         // The page can load a chat twice as it starts: what was asked for in it stays asked for
-        if (chatRef.current.conversationId !== conversationId) setSoughtTurn(null)
+        if (before.conversationId !== conversationId) setSoughtTurn(null)
         chatRef.current = { conversationId, older: olderTurns }
         if (reopenedRef.current !== conversationId) reopenedRef.current = null
         setOlder(olderTurns)
@@ -131,7 +148,9 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
         setLoading(false)
         setFailure(null)
         setOutline(null)
-    }, [])
+        // The Outline may be open over the chat, and asks for its turns only as it opens
+        if (before.conversationId === conversationId && before.hasOutline) loadOutline()
+    }, [loadOutline])
 
     const loadOlderTurns = useCallback(async (whenAtRest?: () => Promise<void>) => {
         const chat = chatRef.current
@@ -142,11 +161,22 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
             return
         }
         const isOnScreen = () => chatRef.current === chat
+        const openAnew = () => {
+            reopenedRef.current = chat.conversationId
+            return ownerRef.current.openAnew(chat.conversationId)
+        }
         chat.isLoading = true
         setLoading(true)
         setFailure(null)
         try {
+            if (chat.isCursorRefused) {
+                await openAnew()
+                if (isOnScreen()) setFailure({})
+                return
+            }
             const page = await ownerRef.current.fetchPage(chat.conversationId, chat.older.cursor)
+            // A page that leads no further back would be asked for again and again
+            if (page.older && page.older.turns >= chat.older.turns) throw new Error('The page brought no older turns')
             await whenAtRest?.()
             if (!isOnScreen()) return
             ownerRef.current.prepend(page.blocks)
@@ -160,12 +190,10 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
             // Not to the sign-in at once: that leaves the page, and the prompt being written with it
             chat.needsSignIn = hasSessionEnded(error)
             if (status === 403) ownerRef.current.accessRefused()
-            if (status === 400 && reopenedRef.current !== chat.conversationId) {
-                reopenedRef.current = chat.conversationId
-                await ownerRef.current.openAnew(chat.conversationId)
+            chat.isCursorRefused = status === 400
+            if (chat.isCursorRefused && reopenedRef.current !== chat.conversationId) {
+                await openAnew()
                 if (!isOnScreen()) return
-                // It wasn't opened anew: Try again may do it
-                reopenedRef.current = null
             }
             setFailure({
                 refusal: status === 403 || status === 413 ? (error as Error).message : undefined,
@@ -180,20 +208,6 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
     const seekTurn = useCallback((turn: SoughtTurn | null) => {
         setSoughtTurn(turn)
         if (turn) setFailure(null)
-    }, [])
-
-    // The turns that aren't loaded don't change any more, so one answer lasts as long as the chat is open
-    const loadOutline = useCallback(async () => {
-        const chat = chatRef.current
-        if (!chat.older || chat.hasOutline) return
-        chat.hasOutline = true
-        try {
-            const turns = await ownerRef.current.fetchOutline(chat.conversationId)
-            if (chatRef.current === chat) setOutline(turns)
-        } catch (error) {
-            console.warn('Loading the outline failed', error)
-            chat.hasOutline = false
-        }
     }, [])
 
     const value = useMemo<OlderTurnsContextValue>(() => ({
