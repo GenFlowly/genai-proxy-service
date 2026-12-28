@@ -31,10 +31,13 @@ class ConversationHeapTest {
                 assertNull(server.exitCode(), "out of memory reading $id: $statuses")
                 assertEquals(setOf(200, 503), statuses.keys, "$id: $statuses")
             }
-            assertEquals(mapOf(413 to 1), server.readAtOnce("too-large", 1))
-            val refused = server.readAtOnce("too-large", 24)
-            assertNull(server.exitCode(), "out of memory reading too-large: $refused")
-            assertTrue(setOf(413, 503).containsAll(refused.keys), "$refused")
+            assertEquals(mapOf(200 to 1), server.readAtOnce("too-large", 1), "its newest turns")
+            for (request in listOf("chat?conversationId=too-large", "chat?conversationId=too-large&limit=50", "chat?conversationId=too-large&view=outline")) {
+                val statuses = server.atOnce(24) { server.get(request, holdMs = 0, "CU-$it") }
+                println("HEAP $request x24: $statuses")
+                assertNull(server.exitCode(), "out of memory reading $request: $statuses")
+                assertTrue(200 in statuses.keys && setOf(200, 503).containsAll(statuses.keys), "$request: $statuses")
+            }
             assertEquals(mapOf(200 to 40), server.readAtOnce("ordinary", 40), "ordinary chats all open")
             assertEquals(0L, server.number("/held"))
             assertTrue(server.readAtOnce("large", 1).keys == setOf(200))

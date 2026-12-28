@@ -21,5 +21,7 @@ enum class ConversationMessage(override val english: String) : ServerMessage {
     CONVERSATION_TOO_LARGE("This chat is too long to open here. If it's yours, it still opens in Unbiase Code on your Mac. To keep going, start a new chat."),
     CONVERSATION_FULL("This chat has reached its maximum length. Start a new chat to keep going."),
     CONVERSATION_FORK_LIMIT("You've copied a lot of long chats in a short time. Try again in {minutes} minutes."),
+    /** A `cursor` that is none of this conversation's; the apps load the conversation anew. */
+    CONVERSATION_CURSOR_INVALID("These messages can't be loaded. Open the chat again."),
     CONVERSATION_OPENS_IN_MAC_APP("Open in Unbiase Code."),
 }

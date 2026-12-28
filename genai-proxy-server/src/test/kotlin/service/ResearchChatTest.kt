@@ -53,6 +53,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.Dispatchers
@@ -368,11 +369,11 @@ class ResearchChatTest {
 
     @Test
     fun `someone without access learns nothing of a chat, however long it is`() = runBlocking<Unit> {
-        val instance = Instance(ConversationLimits(readHeapBytes = 100_000))
+        val instance = Instance(ConversationLimits(readHeapBytes = 400_000))
         instance.chat("long", 30, ActivityFixtures["completed_six_searches"].activityJson)
         assertFailsWith<ConversationAccessDeniedException> { instance.opened("long", "CU-stranger") }
         ShareRepository(ddb, logger).shareConversationWithCustomer("long", "CU-friend", ada, ShareRole.VIEW)
-        assertEquals(ConversationMessage.CONVERSATION_TOO_LARGE, assertFailsWith<ConversationRefusedException> { instance.opened("long", "CU-friend") }.serverMessage)
+        assertNotNull(instance.opened("long", "CU-friend").older, "too long to come whole")
         assertFailsWith<ConversationAccessDeniedException>("nor once it is known to be too large") { instance.opened("long", "CU-stranger") }
     }
 }

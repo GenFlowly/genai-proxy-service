@@ -57,6 +57,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -168,14 +169,16 @@ class ConversationLimitsTest {
     // ─── Opening ──────────────────────────────────────────────────────────────
 
     @Test
-    fun `a public link to a conversation over the limit is refused with a code, and one of a few MB opens whole`() = runBlocking<Unit> {
+    fun `a public link to a conversation over the limit opens its newest turns that fit, and one of a few MB opens whole`() = runBlocking<Unit> {
         conversation("long", 20)
         shares.shareConversationWithCustomer("long", "PUBLIC", ada, ShareRole.VIEW)
 
         read(limited, "long") { response ->
-            assertEquals(HttpStatusCode.PayloadTooLarge, response.status)
+            assertEquals(HttpStatusCode.OK, response.status)
             val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-            assertEquals("CONVERSATION_TOO_LARGE", body["code"]!!.jsonPrimitive.content)
+            val before = body["older"]!!.jsonObject["turns"]!!.jsonPrimitive.content.toInt()
+            assertTrue(before in 1..9, "$before turns left out")
+            assertEquals((before * 2 until 20 step 2).map { text(it) }, body["promptAndResponseList"]!!.jsonArray.map { it.jsonObject["prompt"]!!.jsonObject["prompt"]!!.jsonPrimitive.content })
         }
         read(unlimited, "long") { response ->
             assertEquals(HttpStatusCode.OK, response.status)
@@ -189,17 +192,20 @@ class ConversationLimitsTest {
     fun `an over-long conversation stops being read at the limit, not at its end`() = runBlocking<Unit> {
         conversation("long", 30)
         val pages = mutableListOf<Int>()
-        val counting = mockk<DynamoDbClient> { every { query(any<QueryRequest>()) } answers { ddb.query(firstArg<QueryRequest>()).also { if (firstArg<QueryRequest>().tableName() == MESSAGE_TABLE) pages += it.count() } } }
+        val counting = spyk(ddb)
+        every { counting.query(any<QueryRequest>()) } answers {
+            ddb.query(firstArg<QueryRequest>()).also { if (firstArg<QueryRequest>().tableName() == MESSAGE_TABLE && firstArg<QueryRequest>().indexName() == null) pages += it.count() }
+        }
         val conversations = ConversationRepository(counting, logger, mockk(), reads = limited.reads)
         val service = ConversationService(conversations, shares, mockk(relaxed = true), projects, mockk(relaxed = true), ContentFilter(emptyList()))
 
-        refusal(ConversationMessage.CONVERSATION_TOO_LARGE) { service.getConversationHistory("long", ada) }
+        assertNotNull(service.getConversationHistory("long", ada).older)
         assertTrue(pages.size in 3..5, "read $pages of 30")
         assertEquals(0L, limited.reads.inUse)
 
         val read = pages.size
-        refusal(ConversationMessage.CONVERSATION_TOO_LARGE) { service.getConversationHistory("long", ada) }
-        assertEquals(read, pages.size, "asked again, it isn't read again")
+        assertNotNull(service.getConversationHistory("long", ada).older)
+        assertEquals(read, pages.size, "asked again, it isn't read whole again")
     }
 
     // ─── Copying ──────────────────────────────────────────────────────────────
