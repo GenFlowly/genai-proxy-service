@@ -1,6 +1,8 @@
 import { takeLostChange } from '../../stores/engineStore';
 import { fetchWithRetry, retryAfterMs } from '../../utils/apiUtils';
 import { clearHostRefusal, getHostRefusal } from '../../stores/hostRefusalStore';
+import { setPageAccount } from '../../utils/accountFetch';
+import { hostToken } from '../../utils/macBridge';
 
 describe('fetchWithRetry', () => {
     beforeEach(() => {
@@ -231,6 +233,24 @@ describe('fetchWithRetry and a host refusal (I-9 rule 39)', () => {
         expect(global.fetch).toHaveBeenCalledTimes(1);
         expect(Date.now() - started).toBeLessThan(100);
         expect(getHostRefusal()).toMatchObject({ code, params });
+    });
+
+    it("tells the person on the page nothing of what another account's call needed, only what became of its change (UA-852)", async () => {
+        const call = (method: string) => fetchWithRetry('https://api.example.com/data', { method, headers: { Authorization: `Bearer ${hostToken('local')}` } });
+        try {
+            for (const [onPage, told] of [['cust-b', null], ['local', 'LOGIN_REQUIRED']] as const) {
+                setPageAccount(hostToken(onPage));
+                (global.fetch as jest.Mock).mockResolvedValue(refusal(401, { code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } }));
+                await call('GET');
+                expect(getHostRefusal()?.code ?? null).toBe(told);
+            }
+            setPageAccount(hostToken('cust-b'));
+            (global.fetch as jest.Mock).mockResolvedValue(refusal(409, { code: 'ACCOUNT_CHANGED' }));
+            await call('DELETE');
+            expect(getHostRefusal()?.code).toBe('ACCOUNT_CHANGED');
+        } finally {
+            setPageAccount(undefined);
+        }
     });
 
     it('leaves the notice out when the caller shows the refusal itself', async () => {

@@ -23,6 +23,7 @@ jest.mock('../context/LayoutContext', () => ({
 jest.mock('../context/ToastContext', () => ({
     useToast: jest.fn(() => ({ showToast: jest.fn() })),
     ToastProvider: ({ children }: any) => <>{children}</>,
+    PageToasts: ({ children }: any) => <>{children}</>,
 }))
 jest.mock('../components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier', () => () => null)
 jest.mock('../components/common/CodingAgentModelGuard/CodingAgentModelGuard', () => () => null)

@@ -2,7 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
-import { ToastProvider, useToast } from '../../context/ToastContext';
+import { PageToasts, ToastProvider, useToast } from '../../context/ToastContext';
+import { setPageAccount } from '../../utils/accountFetch';
+import { hostToken } from '../../utils/macBridge';
 
 // Mock Toast component to avoid animation timing issues
 jest.mock('@genflowly/component-library', () => ({
@@ -189,4 +191,85 @@ test('updateToast redraws a showing toast in place, and does nothing once it is 
     act(() => { api!.dismissToast(id) })
     act(() => { api!.updateToast(id, 'Gone', { sticky: true }) })
     expect(screen.queryAllByTestId('toast-item')).toEqual([])
+})
+
+describe('PageToasts, the toasts of one account\'s pages (UA-852)', () => {
+    const A = hostToken('cust-a')
+    const B = hostToken('cust-b')
+    let app: ReturnType<typeof useToast>
+    let page: ReturnType<typeof useToast>
+    const App = () => { app = useToast(); return null }
+    const Page = () => { page = useToast(); return null }
+    const tree = (account: string | null) => (
+        <ToastProvider><App />{account !== null && <PageToasts account={account}><Page /></PageToasts>}</ToastProvider>
+    )
+    const texts = () => screen.queryAllByTestId('toast-item').map(toast => toast.textContent)
+
+    beforeEach(() => setPageAccount(A))
+    afterEach(() => setPageAccount(undefined))
+
+    test('are shown, changed and taken away while their account is on the page', () => {
+        render(tree(A))
+        let id = ''
+        act(() => { id = page.showToast('Saving', { sticky: true }) })
+        act(() => { page.updateToast(id, 'Saved', { sticky: true }) })
+        expect(texts()).toEqual(['Saved'])
+        act(() => { page.dismissToast(id) })
+        expect(texts()).toEqual([])
+    })
+
+    test('are not shown from the moment the host says who is next, before the page has changed', () => {
+        render(tree(A))
+        setPageAccount(B)
+        act(() => { page.showToast("Couldn't delete the memory.") })
+        expect(texts()).toEqual([])
+    })
+
+    test('are not shown by a page of the account before once the next one\'s is there, whose own are', () => {
+        const { rerender } = render(tree(A))
+        const before = page
+        setPageAccount(B)
+        rerender(tree(null))
+        rerender(tree(B))
+        act(() => {
+            before.showToast('of A')
+            page.showToast('of B', 5000)
+        })
+        expect(texts()).toEqual(['of B'])
+    })
+
+    test('go with their account, the app\'s own notices stay', () => {
+        const { rerender } = render(tree(A))
+        act(() => {
+            page.showToast('Private to A was deleted.', { sticky: true })
+            app.showToast('No internet', { sticky: true })
+        })
+        setPageAccount(B)
+        rerender(tree(null))
+        expect(texts()).toEqual(['No internet'])
+        act(() => { app.showToast("You switched accounts, so this wasn't done.") })
+        expect(texts()).toEqual(['No internet', "You switched accounts, so this wasn't done."])
+    })
+
+    test('what became of a sign-out is said after it, and stays through the switch', () => {
+        const { rerender } = render(tree(A))
+        const before = page
+        act(() => { before.showToast('Removed from this Mac.', { acrossAccounts: true }) })
+        setPageAccount(B)
+        rerender(tree(null))
+        rerender(tree(B))
+        act(() => { before.showToast('Your keys for Ada were removed from this Mac.', { acrossAccounts: true }) })
+        expect(texts()).toEqual(['Removed from this Mac.', 'Your keys for Ada were removed from this Mac.'])
+    })
+
+    test('where no host says who it is, a page says what it says', () => {
+        setPageAccount(null)
+        const { rerender } = render(tree(''))
+        act(() => { page.showToast('Copied') })
+        expect(texts()).toEqual(['Copied'])
+        setPageAccount(B)
+        rerender(tree(B))
+        act(() => { page.showToast('of B') })
+        expect(texts()).toEqual(['of B'])
+    })
 })

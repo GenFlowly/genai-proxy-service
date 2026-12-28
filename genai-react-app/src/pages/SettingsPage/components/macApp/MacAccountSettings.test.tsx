@@ -144,7 +144,7 @@ describe('MacAccountSettings', () => {
 
         await userEvent.click(await screen.findByTestId('mac-account-sign-out'))
         await waitFor(() => expect(bridge.signOut).toHaveBeenCalled())
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Your keys for Neel K were removed from this Mac.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Your keys for Neel K were removed from this Mac.', { acrossAccounts: true }))
 
         showToast.mockClear()
         bridge.signOut.mockResolvedValue(undefined)
@@ -176,7 +176,7 @@ describe('MacAccountSettings', () => {
         await waitFor(() => expect(screen.getByTestId('mac-account-attach')).toBeEnabled())
         expect(showToast).not.toHaveBeenCalled()
         await userEvent.click(screen.getByTestId('mac-account-attach'))
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Starting the engine…'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Starting the engine…', { acrossAccounts: true }))
         expect(sync.attachLocalData).not.toHaveBeenCalled()
     })
 
@@ -203,7 +203,7 @@ describe('MacAccountSettings', () => {
         await userEvent.click(screen.getByTestId('mac-account-attach'))
 
         expect(sync.attachLocalData).toHaveBeenCalledTimes(1)
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Synced with Neel K.', { acrossAccounts: true }))
         await waitFor(() => expect(screen.getByTestId('mac-account-local')).toHaveTextContent('Everything on this Mac belongs to an account.'))
     })
 
@@ -214,9 +214,9 @@ describe('MacAccountSettings', () => {
         renderSettingsPage(<MacAccountSettings />)
 
         await userEvent.click(await screen.findByTestId('mac-account-attach'))
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Runs are still going on this Mac. Let them finish or stop them, then try again.', { acrossAccounts: true }))
         await userEvent.click(await screen.findByTestId('mac-account-attach'))
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again.", { acrossAccounts: true }))
     })
 
     test('a Mac whose only data of its own is connectors lists them, with Sync, and the runs it has with the rest', async () => {
@@ -258,7 +258,7 @@ describe('MacAccountSettings', () => {
         await userEvent.click(screen.getByTestId('mac-account-remove-confirm'))
 
         expect(sync.removeAccountData).toHaveBeenCalledWith('cus_2')
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Removed from this Mac.'))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith('Removed from this Mac.', { acrossAccounts: true }))
         await waitFor(() => expect(screen.queryByTestId('mac-account-partition-cus_2')).not.toBeInTheDocument())
     })
 
@@ -294,7 +294,7 @@ describe('MacAccountSettings', () => {
 
         await userEvent.click(await screen.findByTestId('mac-account-sync-now'))
 
-        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again."))
+        await waitFor(() => expect(showToast).toHaveBeenCalledWith("The Mac app couldn't do that. Please try again.", { acrossAccounts: false }))
         expect(screen.getByTestId('mac-account-pending')).toHaveTextContent('1')
     })
 

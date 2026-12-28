@@ -11,7 +11,7 @@ import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
-import { isHostIdentity } from './utils/macBridge'
+import { hostToken, isHostIdentity } from './utils/macBridge'
 import ChatPage from './pages/ChatPage'
 import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -46,7 +46,7 @@ import { AIProvider } from './context/AIContext'
 import { ConversationProvider } from './context/ConversationContext'
 import { EdgeSwipeProvider } from './context/EdgeSwipeContext'
 import { LayoutProvider } from './context/LayoutContext'
-import { ToastProvider } from './context/ToastContext'
+import { PageToasts, ToastProvider } from './context/ToastContext'
 import { SentryRoutes } from './observability/SentryRoutes'
 
 /**
@@ -144,7 +144,7 @@ export default function AppContent(): React.ReactElement | null {
                 <HostRefusalNotice />
                 <TakenOverNotice />
                 <ConnectivityNotice />
-                {!isSwitchingAccount && <AIProvider>
+                {!isSwitchingAccount && <PageToasts account={isHostIdentity(hostIdentity) ? hostToken(hostIdentity.user.id) : ''}><AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>
                         <EdgeSwipeProvider>
@@ -191,7 +191,7 @@ export default function AppContent(): React.ReactElement | null {
                         </EdgeSwipeProvider>
                         {!isNarrow && pathname !== '/' && <AppFooter />}
                     </ConversationProvider>
-                </AIProvider>}
+                </AIProvider></PageToasts>}
             </ToastProvider>
         </LayoutProvider>
     )

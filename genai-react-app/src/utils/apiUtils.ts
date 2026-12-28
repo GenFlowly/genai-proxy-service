@@ -5,7 +5,7 @@ import { noteNetworkFailure } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
 import { ServerMessage, serverMessageOf } from './serverMessage'
 // In place of the browser's: the answer to a call for an account that has left the page is dropped there
-import { accountFetch as fetch } from './accountFetch'
+import { accountFetch as fetch, hasLeftPage, tokenOf } from './accountFetch'
 
 export interface FetchRetryOptions extends RequestInit {
     retries?: number;
@@ -35,10 +35,11 @@ function isPaygoRefusalResponse(response: Response, message: ServerMessage | nul
 /**
  * Whether the person gets a notice of a host's refusal. What became of a change is told for each one the person asked
  * for; also where the caller would show it (notice: false) when its account, and with it that place, is off the page.
+ * Any other refusal of an account that has left is nothing to the one on the page.
  */
-function tellsPerson(code: string | null | undefined, method: string | undefined, notice: boolean, background: boolean): boolean {
-    if (!saysOutcome(code)) return notice
-    const reads = !method || method === 'GET' || method === 'HEAD'
+function tellsPerson(code: string | null | undefined, call: RequestInit, notice: boolean, background: boolean): boolean {
+    if (!saysOutcome(code)) return notice && !hasLeftPage(tokenOf(call))
+    const reads = !call.method || call.method === 'GET' || call.method === 'HEAD'
     return !reads && !background && (notice || code === 'ACCOUNT_CHANGED')
 }
 
@@ -89,7 +90,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                     continue;
                 }
                 if (message?.code === 'ENGINE_STOPPED') noteLostChange();
-                if (tellsPerson(message?.code, fetchOptions.method, notice, background)) recordHostRefusal(message);
+                if (tellsPerson(message?.code, fetchOptions, notice, background)) recordHostRefusal(message);
                 return response;
             }
 

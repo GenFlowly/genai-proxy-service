@@ -1,13 +1,15 @@
-import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, ReactNode } from 'react'
 import { Toast, ToastContainer, ToastMessage } from '@genflowly/component-library'
+import { hasLeftPage } from '../utils/accountFetch'
 import styles from './ToastContext.module.scss'
 
 /**
  * How long a toast shows, or its buttons and whether it stays until one of them, or its close
  * button, is pressed; `progress` draws a bar under the message, from 0 to 1, or one that moves on
- * its own with null.
+ * its own with null. `acrossAccounts`: a page's toast shows whoever is on the page by then, for what became
+ * of a sign-out or of an account's data on this Mac.
  */
-export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'> & { progress?: number | null }
+export type ToastOptions = Pick<ToastMessage, 'duration' | 'actions' | 'sticky'> & { progress?: number | null; acrossAccounts?: boolean }
 
 interface ToastContextType {
     /** Shows a toast and returns its id, for `dismissToast` and `updateToast`. */
@@ -54,6 +56,33 @@ export const ToastProvider = ({ children }: { children: ReactNode }) => {
             </div>
         </ToastContext.Provider>
     )
+}
+
+/**
+ * The toasts of the pages of one account, by its host token ('' where no host says who it is). Once that account
+ * has left the page, what its pages say is not shown, and what they said goes with it: a change that was done would
+ * read as failed there, since its answer is dropped (utils/accountFetch.ts). What became of it is HostRefusalNotice's
+ * to say, which stands outside with the app's other notices.
+ */
+export const PageToasts = ({ account, children }: { account: string; children: ReactNode }) => {
+    const { showToast, updateToast, dismissToast } = useToast()
+    const page = useMemo(() => {
+        const shown = new Set<string>()
+        const toasts: ToastContextType = {
+            showToast: (message, durationOrOptions) => {
+                const across = typeof durationOrOptions === 'object' && durationOrOptions.acrossAccounts
+                if (!across && hasLeftPage(account)) return ''
+                const id = showToast(message, durationOrOptions)
+                if (!across) shown.add(id)
+                return id
+            },
+            updateToast,
+            dismissToast,
+        }
+        return { shown, toasts }
+    }, [account, showToast, updateToast, dismissToast])
+    useEffect(() => () => page.shown.forEach(dismissToast), [page, dismissToast])
+    return <ToastContext.Provider value={page.toasts}>{children}</ToastContext.Provider>
 }
 
 export const useToast = (): ToastContextType => {

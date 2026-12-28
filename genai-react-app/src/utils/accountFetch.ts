@@ -8,11 +8,16 @@ export function setPageAccount(token: string | null | undefined): void {
     onPage = token
 }
 
+/** Whether [token] is that of a host's account that is not on the page any more. A browser's own token never is. */
+export function hasLeftPage(token: string): boolean {
+    return isHostToken(token) && onPage !== undefined && onPage !== token
+}
+
 const BODY = ['json', 'text', 'blob', 'arrayBuffer'] as const
 
-function accountOf(init: RequestInit | undefined): string | null {
-    const token = new Headers(init?.headers).get('Authorization')?.replace(/^Bearer /, '') ?? ''
-    return isHostToken(token) ? token : null
+/** The token a call is made with, empty for none. */
+export function tokenOf(init: RequestInit | undefined): string {
+    return new Headers(init?.headers).get('Authorization')?.replace(/^Bearer /, '') ?? ''
 }
 
 /**
@@ -22,11 +27,11 @@ function accountOf(init: RequestInit | undefined): string | null {
  * says in it what became of the call. A call that names no account of a host is fetch, unchanged.
  */
 export async function accountFetch(input: string, init?: RequestInit): Promise<Response> {
-    const account = accountOf(init)
+    const token = tokenOf(init)
     const response = await fetch(input, init)
-    if (account === null || !response.ok) return response
+    if (!isHostToken(token) || !response.ok) return response
     const drop = () => {
-        if (onPage !== undefined && onPage !== account) throw new DOMException('Another account is on the page', 'AbortError')
+        if (hasLeftPage(token)) throw new DOMException('Another account is on the page', 'AbortError')
     }
     drop()
     for (const name of BODY) {
