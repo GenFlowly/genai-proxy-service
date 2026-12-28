@@ -143,7 +143,19 @@ describe('IdentityService', () => {
     }
   });
 
-  it('/onboard refusing the token (401) fails the sign-in; 404 or 410 marks the account detached', async () => {
+  it.each([404, 410])('a %i of /onboard that does not say that the account is gone deletes nothing: the account waits, as with no server (UA-663)', async (status) => {
+    const t = setup();
+    try {
+      await t.service.start();
+      t.onboard.mockResolvedValueOnce({ status, body: { code: 'NOT_FOUND' } });
+      await t.service.signIn();
+      expect([t.service.state.mode, t.service.detached, t.accountGone.mock.calls.length]).toEqual(['cached', false, 0]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("/onboard refusing the token (401) fails the sign-in; the server's word that the account is gone marks it detached", async () => {
     const t = setup();
     try {
       await t.service.start();
@@ -151,7 +163,7 @@ describe('IdentityService', () => {
       await expect(t.service.signIn()).rejects.toThrow(SignInFailed);
       expect(t.service.state.mode).toBe('local');
       expect(t.service.detached).toBe(false);
-      t.onboard.mockResolvedValueOnce({ status: 410, body: null });
+      t.onboard.mockResolvedValueOnce({ status: 404, body: { code: 'ACCOUNT_PROFILE_NOT_FOUND' } });
       await t.service.signIn();
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'auth0|u1', name: 'Neel', email: 'n@example.com', picture: 'https://img.example/n.png' } });
       expect(t.service.detached).toBe(true);

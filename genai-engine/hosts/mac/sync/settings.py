@@ -359,8 +359,8 @@ def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
     """The pull's settings snapshot: every connector, Mac-run server and coding preference the account
     has is written, unless this Mac changed it later and hasn't pushed that yet; a row of the
     partition the snapshot doesn't name was removed there, unless it is pending, refused, or this
-    Mac's own. Returns the counts and what the removals leave for Electron's vault: the keys no
-    connector on this Mac uses any more, and each removed server's secret names."""
+    Mac's own. Returns the counts and what the removals leave for Electron's vault: the account's
+    keys none of its connectors uses any more, and each removed server's secret names."""
     out = {"written": 0, "removed": 0, "removedKeys": [], "removedServers": []}
     with applying():
         seen = set()
@@ -378,10 +378,9 @@ def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
                 removed_refs.add(row["credentialRef"])
             out["removed"] += 1
         if removed_refs:
-            # Across every partition of this Mac: a key another account's connector still uses stays in the vault.
-            in_use = {r[0] for r in storage.db.conn().execute(
-                "SELECT json_extract(body, '$.credentialRef') FROM items WHERE tbl = ?", (CONNECTORS,)).fetchall()}
-            out["removedKeys"] = sorted(ref for ref in removed_refs if ref not in in_use)
+            # The account's own connectors alone: Electron keeps a key per account, and another account's of that name is not this one.
+            in_use = {row.get("credentialRef") for row in storage.query(account, CONNECTORS)}
+            out["removedKeys"] = sorted(removed_refs - in_use)
         seen = set()
         for pulled in settings.get("localMcpServers") or []:
             if isinstance(pulled, dict) and _text(pulled.get("id")):

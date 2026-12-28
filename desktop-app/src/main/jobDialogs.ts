@@ -318,8 +318,13 @@ export function parseLocalServerAnswer(rawUrl: string): LocalServerAnswer | null
 /** Where the connector address dialog's answers go; the window catches them. */
 export const CONNECTOR_ADDRESS_URL = 'https://connector-address.unbiase.invalid/';
 
-/** The addresses of a name shown at most; the rest are counted. */
+/** The addresses of a name, or of a key, shown at most; the rest are counted. */
 const SHOWN_ADDRESSES = 4;
+
+function someOf(addresses: readonly string[]): string {
+  const more = addresses.length - SHOWN_ADDRESSES;
+  return `${addresses.slice(0, SHOWN_ADDRESSES).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
 
 const ADDRESS_PURPOSES: Record<AddressApprovalRequest['purpose'], string> = {
   run: 'A coding run wants to use this connector.',
@@ -328,7 +333,8 @@ const ADDRESS_PURPOSES: Record<AddressApprovalRequest['purpose'], string> = {
 };
 
 /** The dialog's title: like the local server's, without the connector's name. */
-export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'viaProxy'>): string {
+export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'isPublic' | 'viaProxy'>): string {
+  if (request.isPublic) return "Send this connector's key to this address?";
   return `Let this connector connect ${request.viaProxy ? 'through your network or proxy app' : 'to your private network'}?`;
 }
 
@@ -336,24 +342,39 @@ export function connectorAddressTitle(request: Pick<AddressApprovalRequest, 'via
  * Asks before a connector reaches a server at a private address (UA-801): its address can come from
  * the account, so the page shows the exact one, in a monospace block, where it leads, and that the
  * connector's key is sent there. Where a proxy app answered for the name, it says so, and claims
- * nothing about where the server is. Deny has the focus.
+ * nothing about where the server is. Of a server on the internet it asks about the key alone, by its
+ * name, before the key first goes to that address (UA-663). A connector can name a key the person
+ * gave to another server, so both say where that key goes already, and that "Always allow" also
+ * saves it to the account where that follows. Deny has the focus.
  */
 export function connectorAddressPage(request: AddressApprovalRequest): string {
   const title = connectorAddressTitle(request);
+  const goesUp = request.keyGoesUp ? '<p data-testid="key-goes-up">Always allow also saves this key to your account, encrypted.</p>' : '';
+  const goesTo = request.keyGoesTo?.length ? `<dt>Its addresses so far</dt><dd data-testid="key-goes-to"><code>${escapeText(someOf(request.keyGoesTo))}</code></dd>` : '';
+  if (request.isPublic) {
+    return dataPage(page(title, `<form class="ask" method="get" action="${CONNECTOR_ADDRESS_URL}answer">
+<h1>${escapeText(title)}</h1>
+${mustRead(`${askedBy(request.by)}
+<p>${escapeText(ADDRESS_PURPOSES[request.purpose])} The key wasn't allowed to go to this address on this Mac yet. Whoever runs the server there can read it, so allow it only if you know this address.</p>
+${goesUp}
+<h2>Address</h2><pre class="command exact" data-testid="address">${textHtml(shellWord(request.origin))}</pre>
+<dl><dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd>${goesTo}<dt>Connector</dt><dd>${nameHtml(request.name)}</dd></dl>`, 'Scroll to the end to allow it.')}
+${allowFooter(CONNECTOR_ADDRESS_URL)}
+</form>`, CONNECTOR_ADDRESS_URL));
+  }
   const key = request.credentialRef ? " The connector's key is sent there." : '';
   const where = request.viaProxy
     ? `${request.internalName ? 'This name belongs to a private network, such as your home network, your office or a VPN. ' : ''}This Mac's network, or a proxy app on it, gives a private address for ${request.internalName ? 'it' : 'this name'}, so Unbiase Code can't tell where the server really is.`
     : 'Its address is not on the internet but on a private network, such as your home network, your office or a VPN.';
   const when = request.viaProxy ? 'Allow it only if you know this address and use such a network or app.' : 'Allow it only if you know this server.';
-  const more = request.addresses.length - SHOWN_ADDRESSES;
-  const leadsTo = `${request.addresses.slice(0, SHOWN_ADDRESSES).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
   return dataPage(page(title, `<form class="ask" method="get" action="${CONNECTOR_ADDRESS_URL}answer">
 <h1>${escapeText(title)}</h1>
 ${mustRead(`${request.changed ? '<p class="warn" data-testid="address-changed">Its address, its key or where it leads changed since you allowed it.</p>' : ''}
 ${askedBy(request.by)}
 <p>${escapeText(ADDRESS_PURPOSES[request.purpose])} ${where}${key} ${when}</p>
+${goesUp}
 <h2>Address</h2><pre class="command exact" data-testid="address">${textHtml(shellWord(request.origin))}</pre>
-<dl><dt>Connector</dt><dd>${nameHtml(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(leadsTo)}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd>` : ''}</dl>`, 'Scroll to the end to allow it.')}
+<dl><dt>Connector</dt><dd>${nameHtml(request.name)}</dd><dt>Leads to</dt><dd><code>${escapeText(someOf(request.addresses))}</code></dd>${request.credentialRef ? `<dt>Key it gets</dt><dd><code>${nameHtml(request.credentialRef)}</code></dd>` : ''}${goesTo}</dl>`, 'Scroll to the end to allow it.')}
 ${allowFooter(CONNECTOR_ADDRESS_URL)}
 </form>`, CONNECTOR_ADDRESS_URL));
 }

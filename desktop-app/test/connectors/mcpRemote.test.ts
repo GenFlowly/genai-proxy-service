@@ -52,7 +52,7 @@ describe('a server reached by its address (Streamable HTTP)', () => {
   afterEach(async () => server.close());
 
   it("lists its tools with the key in the header, keeps each one's schema and cuts nothing else", async () => {
-    const checked = await checkServer(server.url, async () => false, { allowLoopbackHttp: true });
+    const checked = await checkServer(server.url, async () => true, { allowLoopbackHttp: true });
     const found = await discoverTools(checked, { Authorization: `Bearer ${decoys.token}` }, { allowLoopbackHttp: true });
     expect(found.serverName).toBe('fake-remote');
     expect(found.tools.map((t) => t.name)).toEqual(['echo', 'authorized', 'slow', 'fail']);
@@ -61,7 +61,7 @@ describe('a server reached by its address (Streamable HTTP)', () => {
   });
 
   it('is refused without the key, and calls a tool on one connection, an error result said as one', async () => {
-    const checked = await checkServer(server.url, async () => false, { allowLoopbackHttp: true });
+    const checked = await checkServer(server.url, async () => true, { allowLoopbackHttp: true });
     await expect(discoverTools(checked, {}, { allowLoopbackHttp: true })).rejects.toThrow();
     const client = await connectRemote(checked, { Authorization: `Bearer ${decoys.token}` });
     try {

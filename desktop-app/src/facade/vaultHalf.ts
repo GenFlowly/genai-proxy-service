@@ -1,13 +1,18 @@
 import type { Device } from '../connectors/device';
-import { BUILT_IN_TOOL_TYPES } from '../connectors/held';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, savedOrigins } from '../connectors/keys';
+import type { ItemSource } from '../engine/items';
 import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
-import type { ConnectorKeys, SecretStore } from '../runner/secrets';
+import type { SecretStore } from '../runner/secrets';
 import { json, message } from './respond';
 import type { FacadeRequest } from './types';
 
 /** What Electron holds of a relayed connector call (UA-613, P-UA-41): the vault's connector keys, the Mac-run servers' secrets, this Mac. */
 export interface VaultHalfDeps {
-  keys: Pick<ConnectorKeys, 'set' | 'delete' | 'has'>;
+  keys: Pick<ConnectorKeys, 'set' | 'delete' | 'has' | 'addressesOf'>;
+  /** The partition's connectors, read afresh: which one a saved key is for, and whether another still uses a removed one's. */
+  items: Pick<ItemSource, 'load' | 'connector' | 'connectors'>;
+  /** Resolves once the partition has the keys an earlier version kept for it (connectors/oldKeys.ts). */
+  keysReady?: (partition: string) => Promise<void>;
   localSecrets: Pick<SecretStore, 'has'>;
   device: Device;
   /** Forgets a removed local server's "Always allow" on this Mac (UA-681); a failed removal only means it is asked about again. */
@@ -50,15 +55,18 @@ const builtIn = (toolType: string) => BUILT_IN_TOOL_TYPES.has(toolType);
 
 /**
  * The half of a connector call that is Electron's, while the engine runs (UA-613): a tool
- * credential's value goes to the vault's `connector` namespace and the sidecar gets the name and
- * settings only (it refuses a body with `credentials` or `sealed`); a removal takes the vault's copy
- * too. The connector routes are sent with `X-Device`, this Mac, for the list's "Connected on".
+ * credential's value goes to the vault, as the partition's own key for the addresses it was typed for
+ * (UA-663), and the sidecar gets the name and settings only (it refuses a body with `credentials` or
+ * `sealed`); a removal takes the vault's copy too. The connector routes are sent with `X-Device`, this
+ * Mac, for the list's "Connected on".
  */
 export function vaultHalf(deps: VaultHalfDeps) {
+  /** The key a connector the page removes names, until the sidecar says that it is gone. */
+  const removing = new WeakMap<FacadeRequest, string>();
   const here = (holds: boolean): Device[] => (holds && deps.device.id ? [deps.device] : []);
 
   /** A connector as the page gets it: "Connected on this Mac" from what the vault holds, the other Macs as the sidecar named them. */
-  const overlaid = async (entry: Record<string, unknown>): Promise<Record<string, unknown>> => {
+  const overlaid = async (partition: string, entry: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const others = (Array.isArray(entry.macs) ? (entry.macs as Device[]) : []).filter((m) => m && isString(m.id) && m.id !== deps.device.id);
     if (entry.kind === 'local') {
       const local = (entry.local ?? {}) as { secretNames?: unknown };
@@ -67,7 +75,7 @@ export function vaultHalf(deps: VaultHalfDeps) {
       return { ...entry, macs: [...others, ...here(holds)] };
     }
     const ref = isString(entry.credentialRef) ? entry.credentialRef : '';
-    return { ...entry, macs: [...others, ...here(!ref || deps.keys.has(ref))] };
+    return { ...entry, macs: [...others, ...here(!ref || deps.keys.has(partition, ref))] };
   };
 
   return {
@@ -79,11 +87,13 @@ export function vaultHalf(deps: VaultHalfDeps) {
       if (removed) {
         deps.forgetApproval?.(decodeURIComponent(removed[1]));
         deps.addressGate?.forget(request.partition, decodeURIComponent(removed[1]));
+        await deps.items.load(request.partition);
+        removing.set(request, deps.items.connector(request.partition, decodeURIComponent(removed[1]))?.credentialRef ?? '');
       }
       if (request.method === 'DELETE' && request.path.startsWith('/v1/tool-credentials/')) {
         const toolType = decodeURIComponent(request.path.slice('/v1/tool-credentials/'.length));
         if (toolType && !toolType.includes('/') && !builtIn(toolType)) {
-          await deps.keys.delete(toolType);
+          await deps.keys.delete(request.partition, toolType);
           deps.log?.('connector key removed', { credentialRef: toolType });
         }
         return { body: bytes, headers };
@@ -104,11 +114,12 @@ export function vaultHalf(deps: VaultHalfDeps) {
       const settings = stringMap(body.settings);
       if (!credentials || !settings) return message(400, 'INVALID_REQUEST_FORMAT');
       if (Object.keys(credentials).length) {
-        await deps.keys.set(toolType, credentials);
+        await deps.items.load(request.partition);
+        await deps.keys.set(request.partition, toolType, credentials, savedOrigins(deps.keys, request.partition, toolType, body, deps.items));
         deps.log?.('connector key kept', { credentialRef: toolType });
       } else if (body.settings === undefined || body.settings === null) {
         return message(400, 'KEY_TOOL_CREDENTIALS_EMPTY');
-      } else if (!deps.keys.has(toolType)) {
+      } else if (!deps.keys.has(request.partition, toolType)) {
         return message(409, 'KEY_VENDOR_KEY_MISSING', { vendor: toolType });
       }
       const authType = isString(body.authType) && body.authType ? body.authType : AUTH_TYPE;
@@ -119,17 +130,23 @@ export function vaultHalf(deps: VaultHalfDeps) {
 
     /** The sidecar's answer as the page gets it: a connector list or a new connector with this Mac's part laid over. */
     async after(request: FacadeRequest, response: Response): Promise<Response> {
+      const removed = removing.get(request);
+      if (response.ok && removed && !builtIn(removed)) {
+        await deps.items.load(request.partition);
+        if (!deps.items.connectors(request.partition).some((c) => c.credentialRef === removed)) await deps.keys.delete(request.partition, removed);
+      }
       if (!response.ok || !CONNECTOR_PATHS.includes(request.path) || (request.method === 'GET') !== (request.path === '/v1/connectors')) return response;
       const body = (await response.clone().json().catch(() => null)) as { connectors?: unknown; connector?: unknown } | null;
       if (!body || typeof body !== 'object') return response;
+      await deps.keysReady?.(request.partition);
       if (Array.isArray(body.connectors)) {
-        const connectors = await Promise.all(body.connectors.map((c) => (c && typeof c === 'object' ? overlaid(c as Record<string, unknown>) : c)));
+        const connectors = await Promise.all(body.connectors.map((c) => (c && typeof c === 'object' ? overlaid(request.partition, c as Record<string, unknown>) : c)));
         return json({ ...body, connectors }, { status: response.status });
       }
       if (body.connector && typeof body.connector === 'object') {
         const { kind, id, ref, credentialRef } = body.connector as Record<string, unknown>;
         if (kind === 'mcp' && isString(id) && isString(ref)) deps.addressGate?.connected(request.partition, { id, ref, credentialRef: isString(credentialRef) ? credentialRef : '' });
-        return json({ ...body, connector: await overlaid(body.connector as Record<string, unknown>) }, { status: response.status });
+        return json({ ...body, connector: await overlaid(request.partition, body.connector as Record<string, unknown>) }, { status: response.status });
       }
       return response;
     },

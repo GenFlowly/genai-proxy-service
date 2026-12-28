@@ -676,7 +676,7 @@ class Partitions(SyncTest):
         await h.synced()
         local = h.conversation("Local work", partition="local")
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual(h.server.conversations[local]["title"], "Local work")
         self.assertEqual(h.state.pending_count(P), 0)
@@ -697,6 +697,17 @@ class StatusToTheHost(SyncTest):
         await h.settle()
         self.assertEqual(h.sink.phases()[-1], "signedOut")
         self.assertIsNone(h.sink.statuses[-1]["account"])
+
+    async def test_a_later_status_has_a_higher_number_posted_or_answered_and_one_that_says_the_same_is_not_posted(self):
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        posted = [status["seq"] for status in h.sink.statuses]
+        self.assertEqual(posted, sorted(set(posted)))
+        self.assertGreater(h.client.status()["seq"], posted[-1])
+        h.client._emit()
+        await h.settle()
+        self.assertEqual(len(h.sink.statuses), len(posted))
 
 
 class Routes(unittest.TestCase):

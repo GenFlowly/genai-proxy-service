@@ -4,8 +4,8 @@ did from Electron. One run at a time: push what is pending in the server's
 order and under its caps, then pull from the stored cursor; a trigger during
 a run queues one more. Runs on sign-in, 10 s after a local write (each write
 starts the wait over), every 5 minutes while signed in, when the origin
-answers again, on Sync now, after an attach, and before a turn on a
-conversation the cloud wrote. Server errors and no connection back off
+answers again, on Sync now (which is what the app asks for after an attach too),
+and before a turn on a conversation the cloud wrote. Server errors and no connection back off
 (1 m, 5 m, 30 m, 2 h) and keep the marks; a 426 halts until Sync now.
 
 Electron drives it through routes.py (identity changes, Sync now, status) and
@@ -98,9 +98,9 @@ class AppLink(Protocol):
         """Of `servers` ([{id, secretNames}]), the ids this Mac's vault holds every secret of."""
 
 
-async def _in_thread(fn: Callable, *args):
+async def in_thread(fn: Callable, *args, **kwargs):
     """asyncio.to_thread, but a cancelled run ends only once the storage call it is in has: `leave` waits for that."""
-    call = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    call = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
     try:
         return await asyncio.shield(call)
     except asyncio.CancelledError:
@@ -134,6 +134,7 @@ class SyncClient:
         self._again = False
         self._debounce = self._periodic = self._probe_timer = self._retry = None
         self._posted: Optional[dict] = None
+        self._statuses = 0
         # Every task in flight, with the account it works for.
         self._tasks: dict[asyncio.Task, Optional[str]] = {}
         self._device: Optional[dict] = None
@@ -144,6 +145,8 @@ class SyncClient:
         self._keys_due: Optional[dict] = None
         # Hooks for a pull page's other tables: fn(account, page).
         self.appliers: list[Callable[[str, dict], None]] = []
+        # Told which account isn't the app's any more.
+        self.leavers: list[Callable[[str], None]] = []
 
     # --- Electron's calls --------------------------------------------------------
     def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], runner_id: str,
@@ -151,6 +154,9 @@ class SyncClient:
         """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
         probing; local or none stops everything. The runner id and the device name are this Mac's
         in `macKeys`, and the runner id names it to the account's keys route (keys.py)."""
+        if self._account and (mode not in ("signedIn", "cached") or partition != self._account):
+            for leaver in self.leavers:
+                leaver(self._account)
         self._mode = mode
         self.runner_id = runner_id or None
         self._device = {"id": runner_id, "name": device_name} if runner_id and device_name else None
@@ -183,12 +189,13 @@ class SyncClient:
 
     async def sync_now(self) -> dict:
         """Sync now: a halted client tries once more too."""
+        self._look_again()
         await self.run("sync-now", force=True)
         return self.status()
 
     async def leave(self, account_id: str) -> None:
-        """The account's rows are about to go from this Mac (api.py): its sync ends first, with the
-        write it is in, so nothing of the account comes down after them."""
+        """The account's rows are about to go from this Mac (api.py): its sync ends first, an ask for its
+        keys too (keys.py), with the write it is in, so nothing of the account comes down after them."""
         if self._account == account_id:
             self.account(mode="none", partition=None, user=None, runner_id=self.runner_id or "")
         ending = [task for task, account in self._tasks.items() if account == account_id]
@@ -197,16 +204,23 @@ class SyncClient:
         if ending:
             await asyncio.wait(ending)
 
-    def attached(self, account_id: str) -> None:
-        if account_id == self.partition():
-            self.run("attach")
+    def _look_again(self) -> None:
+        from hosts.mac.sync import keys
+
+        partition = self.partition()
+        if partition:
+            keys.look_again(partition)
+
+    def stalled(self) -> bool:
+        """Whether the last run didn't get through."""
+        return self._phase in ("offline", "backoff", "halted")
 
     async def pull_before_turn(self, partition: str, conversation_id: str) -> None:
         """Before a turn on a conversation the cloud wrote (`syncOrigin: cloud`), while online: one run
         so the conversation is current here. Anything else returns at once."""
         if self.partition() != partition or self._phase in ("offline", "halted"):
             return
-        row = await _in_thread(self._storage.get_item, partition, "Conversation", {"conversationId": conversation_id})
+        row = await in_thread(self._storage.get_item, partition, "Conversation", {"conversationId": conversation_id})
         if not row or row.get("syncOrigin") != "cloud":
             return
         await self.run("turn")
@@ -217,7 +231,12 @@ class SyncClient:
     def status(self) -> dict:
         account = self._account if self._mode in ("signedIn", "cached") else None
         state = self._state.get(account) if account else None
+        from hosts.mac.sync import keys
+
+        self._statuses += 1
         return {
+            # Posts and answers reach the app on connections of their own: this says which one is the later.
+            "seq": self._statuses,
             "account": account,
             "phase": self._phase if account else "signedOut",
             "online": self._mode == "signedIn" and self._phase != "offline",
@@ -229,15 +248,19 @@ class SyncClient:
             "local": self._local_counts(),
             "offer": None,
             "detached": False,
+            "keysAsked": bool(account and keys.answered(account) is not None),
+            "unregistered": bool(account and keys.unregistered(account)),
         }
 
     async def stop(self) -> None:
         self._cancel_run_timers()
         self._clear("_probe_timer")
         self._clear("_periodic")
-        if self._running is not None:
-            self._running.cancel()
-        await asyncio.gather(self._running or asyncio.sleep(0), *list(self._tasks), return_exceptions=True)
+        tasks = dict(self._tasks)
+        for task, account in tasks.items():
+            if account or task is self._running:
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     # --- the storage listener -------------------------------------------------
     def changed(self, account_id: str, table: str, pk: str) -> None:
@@ -280,7 +303,8 @@ class SyncClient:
             self._timers.soon(self._debounce_run)
 
     def local_changed(self) -> None:
-        """Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret): a run as after a write."""
+        """Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret, its registration): a run as after a write."""
+        self._look_again()
         if self.partition() and self._phase != "halted":
             self._timers.soon(self._debounce_run)
 
@@ -301,7 +325,7 @@ class SyncClient:
 
     def _schedule_probe(self) -> None:
         self._clear("_probe_timer")
-        self._probe_timer = self._timers.later(PROBE_MS / 1000, lambda: self._spawn(self._probe()))
+        self._probe_timer = self._timers.later(PROBE_MS / 1000, lambda: self.spawn(self._probe()))
 
     async def _probe(self) -> None:
         """While the account is cached or our API can't be reached: does it answer? An offline account
@@ -330,7 +354,7 @@ class SyncClient:
             self._timers.cancel(handle)
             setattr(self, name, None)
 
-    def _spawn(self, coro: Awaitable, account: Optional[str] = None) -> asyncio.Task:
+    def spawn(self, coro: Awaitable, account: Optional[str] = None) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
         self._tasks[task] = account
         task.add_done_callback(lambda done: self._tasks.pop(done, None))
@@ -346,7 +370,7 @@ class SyncClient:
             done = asyncio.get_running_loop().create_future()
             done.set_result(None)
             return done
-        self._running = self._spawn(self._run_once(reason, force), self.partition())
+        self._running = self.spawn(self._run_once(reason, force), self.partition())
         self._running.add_done_callback(self._run_done)
         return self._running
 
@@ -434,7 +458,7 @@ class SyncClient:
         mac_keys = await self._mac_keys(partition)
         for _ in range(MAX_PUSHES_PER_RUN):
             due = mac_keys if mac_keys and self._mac_keys_said.get(partition) != json.dumps(mac_keys, sort_keys=True) else None
-            batch = await _in_thread(rows.build_batch, self._storage, self._state, partition, requeued,
+            batch = await in_thread(rows.build_batch, self._storage, self._state, partition, requeued,
                                             self._push_bytes, wire.MAX_ROWS_PER_TABLE, due)
             if batch is None:
                 break
@@ -443,7 +467,7 @@ class SyncClient:
                 # Only our API's own answer settles a push: anything else that says 200 took nothing.
                 if not isinstance(reply.body, dict) or not isinstance(reply.body.get("rejected"), list):
                     raise SyncError(CODES["SERVER_ERROR"])
-                await _in_thread(rows.accept, self._storage, self._state, partition, batch, reply.body, requeued, iso(self._clock()))
+                await in_thread(rows.accept, self._storage, self._state, partition, batch, reply.body, requeued, iso(self._clock()))
                 if batch.mac_keys:
                     self._mac_keys_said[partition] = batch.mac_keys
                 if batch.connectors:
@@ -471,13 +495,13 @@ class SyncClient:
 
     async def _refuse(self, partition: str, batch: rows.Batch, keys: list, code: str) -> None:
         logger.info("sync rows refused code=%s rows=%s", code, len(keys))
-        await _in_thread(rows.refuse, self._storage, self._state, partition, batch, dict.fromkeys(keys, code))
+        await in_thread(rows.refuse, self._storage, self._state, partition, batch, dict.fromkeys(keys, code))
 
     async def _mac_keys(self, partition: str) -> Optional[dict]:
         """This Mac's macKeys row: Electron's vault says which Mac-run servers it holds every secret of."""
         if self._device is None:
             return None
-        servers = await _in_thread(settings.servers_with_secret_names, self._storage, partition)
+        servers = await in_thread(settings.servers_with_secret_names, self._storage, partition)
         try:
             held = await self._app.held_servers(partition, servers)
         except Exception as e:
@@ -503,10 +527,10 @@ class SyncClient:
             reply = await self._wire.pull(since, wire.MAX_PULL_LIMIT, self._state.get(partition)["settings_hash"])
             if reply.status == 200 and isinstance(reply.body, dict):
                 page = reply.body
-                applied = await _in_thread(rows.apply_page, self._storage, self._state, partition, page)
+                applied = await in_thread(rows.apply_page, self._storage, self._state, partition, page)
                 written = sum(applied.values())
-                written += sum((await _in_thread(items.apply_page, self._storage, self._state, partition, page)).values())
-                written += await _in_thread(memory_ops.apply_page, self._storage, partition, page)
+                written += sum((await in_thread(items.apply_page, self._storage, self._state, partition, page)).values())
+                written += await in_thread(memory_ops.apply_page, self._storage, partition, page)
                 for applier in self.appliers:
                     try:
                         applier(partition, page)
@@ -536,7 +560,7 @@ class SyncClient:
     async def _apply_settings(self, partition: str, snapshot: dict) -> int:
         """The settings snapshot, its hash kept so the next pull carries the settings only when they
         change; what its removals leave behind on this Mac goes to Electron's vault after the run."""
-        applied = await _in_thread(settings.apply_snapshot, self._storage, self._state, partition, snapshot)
+        applied = await in_thread(settings.apply_snapshot, self._storage, self._state, partition, snapshot)
         self._state.set(partition, settings_hash=snapshot["hash"])
         due = self._keys_due or {"removedKeys": [], "removedServers": []}
         due["removedKeys"] = sorted(set(due["removedKeys"]) | set(applied["removedKeys"]))
@@ -554,10 +578,11 @@ class SyncClient:
     def _emit(self) -> None:
         """Electron hears the status whenever it changed."""
         status = self.status()
-        if status == self._posted:
+        said = {**status, "seq": None}
+        if said == self._posted:
             return
-        self._posted = status
-        self._spawn(self._post(status))
+        self._posted = said
+        self.spawn(self._post(status))
 
     async def _post(self, status: dict) -> None:
         try:

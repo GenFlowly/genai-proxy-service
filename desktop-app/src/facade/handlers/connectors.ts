@@ -1,13 +1,14 @@
 import type { Device } from '../../connectors/device';
 import { holdsPlainSecret, PLACEHOLDER_PREFIX } from '../../connectors/credentialHeaders';
-import { BUILT_IN_TOOL_TYPES, HeldConnectors } from '../../connectors/held';
-import { ADDRESS_NOT_ALLOWED, addressNotAllowedText, checkServer, checkServerUrl, ConnectorCallError, discoverTools, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
+import { HeldConnectors } from '../../connectors/held';
+import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type HeldKey, keyUser, mayLeave, savedOrigins } from '../../connectors/keys';
+import { ADDRESS_NOT_ALLOWED, addressNotAllowedText, checkServer, checkServerUrl, ConnectorCallError, discoverTools, KEY_NOT_ALLOWED, keyNotAllowedText, MAX_TOOL_DESCRIPTION_CHARS, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
 import { ConnectorError, messageText } from '../../connectors/messages';
 import { availableId, CONNECTOR_NAME, connectorNameFrom } from '../../connectors/names';
 import { importOperations, labelFor, previewSpec } from '../../connectors/openapi';
 import type { FetchDeps } from '../../connectors/safeClient';
 import { isSealingKey, seal, sealText, type SealingKey, vectorDbAad, vendorKeyAad } from '../../connectors/sealing';
-import { connectorKeys, MemoryVault, type ConnectorKeys, type CredentialMap, type SecretStore } from '../../runner/secrets';
+import type { SecretStore } from '../../runner/secrets';
 import type { BuildStore, ConnectorTool, LocalMcpServer, Partition, StoredConnector } from '../../store/buildStore';
 import type { ConnectorAddressGate } from '../../runner/mcp-bridge/addressApproval';
 import type { ServerCall } from '../forward';
@@ -40,6 +41,7 @@ const DISCOVERY_ENGLISH: Record<string, string> = {
   UNSAFE_REQUEST_HOST_NO_ADDRESSES: messageText('UNSAFE_REQUEST_HOST_NO_ADDRESSES'),
   UNSAFE_REQUEST_HOST_NOT_PUBLIC: messageText('UNSAFE_REQUEST_HOST_NOT_PUBLIC'),
   [ADDRESS_NOT_ALLOWED]: addressNotAllowedText('{address}'),
+  [KEY_NOT_ALLOWED]: keyNotAllowedText('{address}'),
   UNSAFE_REQUEST_HEADER_NEWLINE: "Header '{header}' contains a newline and would allow header injection",
   TEMPLATE_ARGUMENT_MISSING: "'{name}' is not present in the call arguments",
   TEMPLATE_CREDENTIAL_MISSING: "'{name}' is not present in the stored credentials",
@@ -187,8 +189,10 @@ function approvedTools(value: unknown): ConnectorTool[] | null {
 export interface ConnectorHandlerDeps {
   /** This Mac, as the list names where a connector works. */
   device?: Device;
-  /** Remote connectors' keys: the vault's `connector` namespace. */
+  /** Remote connectors' keys, each partition's its own; without them no key is kept or read. */
   keys?: ConnectorKeys;
+  /** Resolves once the partition has the keys an earlier version kept for it (connectors/oldKeys.ts). */
+  keysReady?: (partition: Partition) => Promise<void>;
   /** Local MCP servers' secrets, by server and name: whether this Mac holds them all, and removing them with the server. Never read. */
   localSecrets?: Pick<SecretStore, 'has' | 'delete'>;
   /** Forgets a removed local server's "Always allow" on this Mac (UA-681). */
@@ -197,15 +201,20 @@ export interface ConnectorHandlerDeps {
   server?: ServerCall;
   /** How an MCP server is reached from this Mac. */
   remote?: RemoteOptions;
-  /** Whether a server at a private address may be reached: the person's approval on this Mac (UA-801). Without it none may. */
+  /** Whether a server at a private address may be reached (UA-801) and whether a key may be sent to a server (UA-663): the person's approval on this Mac. Without it neither may. */
   addressGate?: Pick<ConnectorAddressGate, 'allow' | 'connected' | 'forget'>;
   /** How an OpenAPI spec is fetched (connectors/safeClient.ts); without it, the OpenAPI routes answer 501. */
   fetch?: FetchDeps;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }
 
-/** Until the app hands in its own: a device with no name, keys held in memory only, no local secrets. */
+/** Until the app hands in its own: a device with no name, no keys, no local secrets. */
 const NO_DEVICE: Device = { id: '', name: '' };
+type Keys = Pick<ConnectorKeys, 'read' | 'has' | 'refs' | 'revision' | 'set' | 'delete' | 'addressesOf' | 'goesTo' | 'uploaded'>;
+const NO_KEYS: Keys = {
+  read: async () => null, has: () => false, refs: () => [], revision: () => 0, addressesOf: () => [], goesTo: () => false,
+  set: async () => { throw new Error('No key can be kept here.'); }, delete: async () => undefined, uploaded: () => undefined,
+};
 const NO_SECRETS: Pick<SecretStore, 'has' | 'delete'> = { has: async () => false, delete: async () => undefined };
 
 /**
@@ -218,7 +227,7 @@ const NO_SECRETS: Pick<SecretStore, 'has' | 'delete'> = { has: async () => false
  */
 export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps = {}): Record<string, Handler> {
   const device = deps.device ?? NO_DEVICE;
-  const keys = deps.keys ?? connectorKeys(new MemoryVault());
+  const keys: Keys = deps.keys ?? NO_KEYS;
   const localSecrets = deps.localSecrets ?? NO_SECRETS;
   const held = new HeldConnectors(store, keys);
   const log = deps.log ?? (() => undefined);
@@ -229,14 +238,15 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
 
   /** The partition's connectors as this Mac knows them, in the cloud's order. */
   const localList = async (partition: Partition): Promise<ListedConnector[]> => {
+    await deps.keysReady?.(partition);
     const remote = store.connectors(partition).map((c) => remoteConnectorOf(c, here(held.holdsKey(c))));
     const locals = await Promise.all(store.localServers(partition).map(async (s) => localConnectorOf(s, [...elsewhere(s), ...here(await holdsAllSecrets(s))])));
     return [...remote, ...locals].sort(byLabel);
   };
 
-  /** This Mac's copy of a removed connector's key goes, unless a connector here still uses it or it is a built-in tool's. */
-  const forgetKey = async (credentialRef: string) => {
-    if (credentialRef && !BUILT_IN_TOOL_TYPES.has(credentialRef) && !store.credentialRefInUse(credentialRef)) await keys.delete(credentialRef);
+  /** This Mac's copy of a removed connector's key goes, unless a connector of the partition still uses it or it is a built-in tool's. */
+  const forgetKey = async (partition: Partition, credentialRef: string) => {
+    if (credentialRef && !BUILT_IN_TOOL_TYPES.has(credentialRef) && !store.credentialRefInUse(partition, credentialRef)) await keys.delete(partition, credentialRef);
   };
 
   /** The key a connector only the cloud has names, from the cloud's list; empty when it names none or can't be found. */
@@ -272,7 +282,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       }
       const ref = isString(entry.credentialRef) ? entry.credentialRef : '';
       const inCloud = typeof entry.cloud === 'boolean' ? entry.cloud : !ref || (refsInCloud ?? []).includes(ref);
-      out.push({ ...entry, cloud: inCloud, macs: [...others, ...here(!inCloud && !!ref && keys.has(ref))] });
+      out.push({ ...entry, cloud: inCloud, macs: [...others, ...here(!inCloud && !!ref && keys.has(partition, ref))] });
     }
     for (const connector of await localList(partition)) {
       if (!seen.has(`${connector.kind === 'local' ? 'local' : 'remote'}:${connector.id}`)) out.push(connector as unknown as Record<string, unknown>);
@@ -357,18 +367,19 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     const plain = plainKeyHeader(headers);
     if (plain) return plain;
     const credentialRef = isString(body.credentialRef) ? body.credentialRef.trim() : '';
-    let credentials: CredentialMap = {};
+    let key: HeldKey | null = null;
     if (credentialRef) {
-      const kept = await keys.get(credentialRef);
-      if (!kept || !Object.keys(kept).length) return noDiscovery('CONNECTOR_DISCOVER_NO_CREDENTIALS');
-      credentials = kept;
+      await deps.keysReady?.(request.partition);
+      key = await keys.read(request.partition, credentialRef);
+      if (!key || !Object.keys(key.credentials).length) return noDiscovery('CONNECTOR_DISCOVER_NO_CREDENTIALS');
     }
     let found: Awaited<ReturnType<typeof discoverTools>>;
     try {
-      // The person is adding it, so a server at a private address is put to them here.
+      // The person is adding it, so a server at a private address is put to them here, and so is a key that is kept already but not for this address.
       const server = await checkServer(serverUrl, async (found) => (await deps.addressGate?.allow(
-        { ...found, partition: request.partition, connectorId: null, name: labelFor(serverUrl) || found.origin, credentialRef }, 'connect')) ?? false, deps.remote);
-      found = await discoverTools(server, renderHeaders(headers, credentials), deps.remote);
+        { ...found, partition: request.partition, connectorId: null, name: labelFor(serverUrl) || found.origin, credentialRef }, 'connect')) ?? (!!found.isPublic && !credentialRef), deps.remote);
+      if (key && !key.unchanged()) return noDiscovery('CONNECTOR_DISCOVER_NO_CREDENTIALS');
+      found = await discoverTools(server, renderHeaders(headers, key?.credentials ?? {}), deps.remote);
     } catch (error) {
       if (error instanceof ConnectorCallError) return noDiscovery(error.code, error.params);
       log('connector discovery failed', { reason: (error as Error).name || 'Error' });
@@ -439,7 +450,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
         if (!cloud) return forward();
         if (cloud.ok) {
           deps.addressGate?.forget(partition, id);
-          await forgetKey(credentialRef);
+          await forgetKey(partition, credentialRef);
           log('connector removed', { connector: id });
         }
         return cloud;
@@ -448,7 +459,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       if (connector) {
         store.deleteConnector(partition, id);
         deps.addressGate?.forget(partition, id);
-        await forgetKey(connector.credentialRef);
+        await forgetKey(partition, connector.credentialRef);
         const count = connector.kind === 'mcp' ? connector.tools.length : connector.operations.length;
         answer = { id, removed: count, rowsDeleted: connector.kind === 'mcp' ? 1 : count };
       } else {
@@ -500,14 +511,17 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       return sealedToCloud(request, '/v1/store-vector-db-config', body, 'vendor', JSON.stringify({ endpoint: body.endpoint, token: body.token }), vectorDbAad);
     },
 
-    /** GET /tool-credentials, as This Mac: which keys the vault holds, never a value. */
-    'credentials.list': async () =>
-      json({ toolCredentialStatuses: keys.refs().sort().map((toolType) => ({ toolType, authType: AUTH_TYPE, connected: true, connectedAt: null, settings: null })) }),
+    /** GET /tool-credentials, as This Mac: which keys the vault holds for it, never a value. */
+    'credentials.list': async (request) =>
+      json({ toolCredentialStatuses: keys.refs(request.partition).sort().map((toolType) => ({ toolType, authType: AUTH_TYPE, connected: true, connectedAt: null, settings: null })) }),
 
     /**
-     * POST /tool-credentials {toolType, authType, credentials, settings?}: the key goes into the vault;
-     * signed in, it is also sealed for the cloud and sent as `{sealed}`. A body that is sealed already
-     * isn't the page's to send. Settings alone need the account.
+     * POST /tool-credentials {toolType, authType, credentials, settings?, addresses?, connectorId?}: the
+     * key goes into the vault, for the addresses it was typed for (savedOrigins); signed in, it is also
+     * sealed for the cloud and sent as `{sealed}`, unless a connector of the account would take it to an
+     * address it isn't allowed to: it then waits for the person's answer, as a synced one does
+     * (sync/keyUpload.ts). A body that is sealed already isn't the page's to send. Settings alone need
+     * the account.
      */
     'credentials.store': async (request) => {
       const body = await bodyOf(request);
@@ -520,20 +534,24 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       if (!credentials || !settings) return refuse(400, 'INVALID_REQUEST_FORMAT');
       if (!Object.keys(credentials).length) return forward();
       const authType = isString(body.authType) && body.authType ? body.authType : AUTH_TYPE;
-      await keys.set(toolType, credentials);
+      const { partition } = request;
+      await keys.set(partition, toolType, credentials, savedOrigins(keys, partition, toolType, body, store));
       log('connector key kept', { credentialRef: toolType });
-      if (hostOnly(request)) return json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
+      const waits = !BUILT_IN_TOOL_TYPES.has(toolType) && !mayLeave(keys, partition, toolType, store.connectors(partition).map(keyUser));
+      if (hostOnly(request) || waits) return json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
+      const held = await keys.read(partition, toolType);
       const key = await sealingKey();
       if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
       const sealed = seal(credentials, key, request.partition, toolType);
       const cloud = await deps.server?.('POST', '/v1/tool-credentials', { toolType, authType, sealed, ...(body.settings !== undefined && body.settings !== null && { settings }) });
+      if (cloud?.ok && held) keys.uploaded(partition, toolType, held);
       return cloud ?? offline('connectors');
     },
 
     /** DELETE /tool-credentials/:toolType: the vault's copy goes; signed in, the cloud's too. */
     'credentials.delete': async (request, params) => {
       const toolType = params.toolType ?? '';
-      if (toolType) await keys.delete(toolType);
+      if (toolType) await keys.delete(request.partition, toolType);
       return hostOnly(request) ? noContent() : forward();
     },
   };

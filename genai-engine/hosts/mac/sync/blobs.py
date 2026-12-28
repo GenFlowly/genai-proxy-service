@@ -232,7 +232,7 @@ class BlobSync:
         if self._pass is not None and not self._pass.done():
             self._again.add(account_id)
             return
-        self._pass = self._client._spawn(self._run_pass(account_id), account_id)
+        self._pass = self._client.spawn(self._run_pass(account_id), account_id)
         self._pass.add_done_callback(self._pass_done)
 
     def _pass_done(self, _task) -> None:

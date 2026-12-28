@@ -3,9 +3,9 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
-import { enginePartitions, PARTITION_READY_MS } from '../../src/engine/partitions';
+import { enginePartitions, PARTITION_READY_MS, vendorKeysInCloud } from '../../src/engine/partitions';
 import { authedServer, closeServer, engineRequest, listenOn, requestPartition } from '../../src/engine/unixHttp';
-import { SyncError } from '../../src/sync/syncEngine';
+import { SyncError, UnsureError } from '../../src/sync/syncError';
 
 /** What the fake sidecar saw: the method, the path, the body, and the partition header (none is expected). */
 interface Seen {
@@ -69,10 +69,14 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     expect(await engine.attach('local', 'cus_1')).toEqual({ rows: 12 });
     await engine.remove('cus_1');
     expect(await engine.counts('local')).toEqual({ conversations: 3, projects: 6, agents: 1, jobs: 0, instructions: 2, parts: 4, connectors: 1, onlyHere: 25 });
+    await engine.keysQuiet('cus_1');
+    await engine.keySet('cus_1', { namespace: 'llm', vendor: 'openai' });
     expect(seen).toEqual([
       { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1' }, partition: null },
       { method: 'DELETE', path: '/engine/partitions/cus_1', body: null, partition: null },
       { method: 'GET', path: '/engine/partitions/local/counts', body: null, partition: null },
+      { method: 'POST', path: '/engine/partitions/cus_1/keys-quiet', body: null, partition: null },
+      { method: 'POST', path: '/engine/partitions/cus_1/key-set', body: { namespace: 'llm', vendor: 'openai' }, partition: null },
     ]);
     expect(log.mock.calls.map(([event]) => event)).toEqual(['engine partition attached', 'engine partition removed']);
   });
@@ -117,8 +121,43 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
   it('a sidecar that cannot be reached, or answers without a code, is a coded failure too', async () => {
     await closeServer(server);
     expect(await partitions().remove('cus_1').catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_STARTING' });
+    expect(await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)).toBeInstanceOf(UnsureError);
     await listenOn(server, socket);
     answer = () => ({ status: 500, body: { detail: 'boom' } });
     expect(await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)).toMatchObject({ code: 'ENGINE_FAILED' });
+  });
+
+  it('a refusal says that nothing was done; no answer or a failure of the sidecar leaves that open', async () => {
+    const refused = async (status: number, body: unknown) => {
+      answer = () => ({ status, body });
+      return (await partitions().attach('local', 'cus_1').catch((e: SyncError) => e)) instanceof UnsureError;
+    };
+    expect(await refused(409, { code: 'PARTITION_BUSY' })).toBe(false);
+    expect(await refused(400, { code: 'INVALID_BODY' })).toBe(false);
+    expect(await refused(503, { code: 'ENGINE_STARTING' })).toBe(false);
+    expect(await refused(500, { detail: 'boom' })).toBe(true);
+  });
+
+  it("names the partition's vendor keys in the cloud and whether that was asked; an older sidecar, a failing one or one that isn't up can't tell", async () => {
+    const inCloud = vendorKeysInCloud({ link: { gate: () => gate, ready: async () => ready }, request: (request) => engineRequest(socket, token, request), log });
+    const keys = [{ namespace: 'llm', vendor: 'openai' }];
+    for (const [answered, told] of [[true, true], [false, false], [null, null], [undefined, false]]) {
+      answer = () => ({ status: 200, body: { answered, keys: [...keys, { namespace: 'llm' }, null] } });
+      expect(await inCloud('cus_1')).toEqual({ keys, answered: told });
+    }
+    expect(seen.at(-1)).toMatchObject({ method: 'GET', path: '/engine/partitions/cus_1/keys-in-cloud' });
+    await inCloud('cus_1', true);
+    expect(seen.at(-1)).toMatchObject({ method: 'GET', path: '/engine/partitions/cus_1/keys-in-cloud?ask=1' });
+    for (const reply of [{ status: 404, body: { detail: 'Not Found' } }, { status: 503, body: { code: 'ENGINE_STARTING' } }, { status: 200, body: { keys: 'none' } }]) {
+      answer = () => reply;
+      expect(await inCloud('cus_1')).toBeNull();
+    }
+    const asked = seen.length;
+    gate = { code: 'ENGINE_STARTING', retryAfterMs: 1_000 };
+    expect([await inCloud('cus_1'), seen.length]).toEqual([null, asked]);
+    gate = null;
+    await closeServer(server);
+    expect(await inCloud('cus_1')).toBeNull();
+    await listenOn(server, socket);
   });
 });

@@ -54,9 +54,3 @@ async def leave(account_id: str) -> None:
     """The account's rows are about to go from this Mac: its sync ends first."""
     if _client is not None:
         await _client.leave(account_id)
-
-
-def after_attach(account_id: str) -> None:
-    """Rows attached to the account are pending: they go up now rather than at the next trigger."""
-    if _client is not None:
-        _client.attached(account_id)

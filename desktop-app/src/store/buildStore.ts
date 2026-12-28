@@ -1742,15 +1742,14 @@ export class BuildStore {
     return row ? String(row.ref) : null;
   }
 
-  /** Whether a live connector of any partition uses the key: the vault keeps one per credentialRef for them all. */
-  credentialRefInUse(credentialRef: string): boolean {
-    return !!this.db.prepare('select 1 from build_connectors where credential_ref = ? and deleted_at is null limit 1').get(credentialRef);
+  /** Whether a live connector of the partition uses the key. */
+  credentialRefInUse(partition: Partition, credentialRef: string): boolean {
+    return !!this.db.prepare('select 1 from build_connectors where account_id = ? and credential_ref = ? and deleted_at is null limit 1').get(partition, credentialRef);
   }
 
-  /** The partition's connectors the server has and whose key it hasn't: live, pushed, not refused, needing a key. */
-  connectorsWithoutCloudKey(partition: Partition): StoredConnector[] {
-    return this.db.prepare(`select * from build_connectors where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null and in_cloud = 0 and credential_ref != ''
-      order by credential_ref, id`).all(partition).map(connectorFrom);
+  /** The ids of the partition's connectors the server has: live, pushed, not refused. */
+  syncedConnectors(partition: Partition): string[] {
+    return this.db.prepare('select id from build_connectors where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null order by id').all(partition).map((row) => String(row.id));
   }
 
   /** The cloud holds the key now, for every connector of the partition that uses it. */

@@ -254,25 +254,32 @@ class SqliteStorage:
         """This Mac's rows become the account's, in one transaction. A row the
         account already has under the same key is replaced by this Mac's. What
         This Mac deleted was never the account's, so those records don't move:
-        a connector removed here would remove the account's of that name. The
+        a connector removed here would remove the account's of that name. A
+        vendor key's row stays: it goes with its key, which only the app can
+        move (hosts/mac/sync/keys.py set_here); the account's keys are asked for
+        from the start, so one deleted on the way comes down again. The
         blobs follow once the rows are the account's: a message's attachment
         keys and the files under them take the account's prefix, so the same
         key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py)."""
         from hosts.mac.sync.blobs import BlobMarks
+        from hosts.mac.sync.keys import META_SINCE
         from hosts.mac.sync.state import TOMBSTONES_TABLE, SyncState
 
         def attach(conn):
             out = {}
+            conn.execute("DELETE FROM engine_meta WHERE key = ?", (META_SINCE.format(partition=to_account),))
             for table in _account_tables(conn):
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND tbl = ?", (from_account, TOMBSTONES_TABLE))
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
-                                 " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
+                                 " (SELECT tbl, pk FROM items WHERE account_id = ? AND tbl != 'VendorKeys')",
+                                 (to_account, from_account))
                     # Every row moved is pending for the account (hosts/mac/sync): marked before it changes hands.
                     out["sync_marks"] = SyncState.mark_moved(conn, from_account, to_account)
                     out["attachments"] = _rekey_attachments(conn, from_account, to_account)
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
-                                       " WHERE account_id = ?", (to_account, to_account, from_account))
+                                       " WHERE account_id = ? AND tbl != 'VendorKeys'",
+                                       (to_account, to_account, from_account))
                     # What This Mac made is the account's own now: the author fields that named the old partition follow.
                     for field in ("creator", "ownerId", "authorId", "setBy"):
                         conn.execute(f"UPDATE items SET body = json_set(body, '$.{field}', ?) WHERE account_id = ?"

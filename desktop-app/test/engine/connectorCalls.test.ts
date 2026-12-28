@@ -3,16 +3,18 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { HeldConnectors } from '../../src/connectors/held';
-import type { RemoteOptions } from '../../src/connectors/mcpRemote';
+import { keyNotAllowedText, type RemoteOptions } from '../../src/connectors/mcpRemote';
 import type { FetchDeps } from '../../src/connectors/safeClient';
 import { newToken } from '../../src/engine/auth';
 import { connectorCalls } from '../../src/engine/connectorCalls';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
-import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import { DENIED_FOR_MS, deniedText } from '../../src/runner/mcp-bridge/questions';
+import { MemoryVault } from '../../src/runner/secrets';
 import { tempStore } from '../facade/handlers/fakeRequest';
 import { addressGate } from '../helpers/addressGate';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../helpers/privateServer';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -23,6 +25,8 @@ const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as {
 const KEY = `ck-connector-${'c'.repeat(20)}`;
 const HEADERS = { Authorization: 'Bearer {{credential.token}}' };
 const TOOLS = [{ name: 'echo', description: 'Returns its text.' }, { name: 'authorized', description: 'Says whether the key was right.' }];
+
+const API = 'https://api.example.com';
 
 describe("a Chat agent's call to a remote connector, over the host socket (UA-832)", () => {
   const token = newToken();
@@ -48,8 +52,9 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
   beforeEach(async () => {
     temp = tempStore();
     keys = connectorKeys(new MemoryVault());
-    await keys.set('KEY', { token: KEY });
-    gate = addressGate(['deny']);
+    // Allowed to go to the public servers, and to nothing on a private network.
+    await keys.set('local', 'KEY', { token: KEY }, [new URL(server.url).origin, API]);
+    ask(['deny']);
     remote = { allowLoopbackHttp: true };
     apiFetch = {};
     lines.length = kept.length = server.calls.length = server.headers.length = nas.calls.length = nas.headers.length = nas.dialed.length = 0;
@@ -84,6 +89,9 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
     await nas.close();
   });
 
+  /** A gate over this Mac's keys, whose dialog gives these answers in turn. */
+  const ask = (answers: Parameters<typeof addressGate>[0], attended = true) => { gate = addressGate(answers, attended, keys); };
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const saved = (id: string, ref: string, more: object = {}, partition = 'local') => temp.store.putConnector(partition, { id, kind: 'mcp', label: 'Notes', ref, headers: HEADERS, credentialRef: 'KEY', tools: TOOLS, ...more });
   const call = async (id: string, body: object, partition = 'local') => {
     const reply = await engineRequest(socket, token, { method: 'POST', path: `/mcp/connectors/${id}/call`, partition, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
@@ -117,18 +125,93 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
     expect(await call('gone', { tool: 'echo' })).toMatchObject({ status: 404, code: 'MCP_SERVER_NOT_FOUND' });
     expect(await call('notes', { tool: 'echo', arguments: 'text' })).toMatchObject({ status: 400, code: 'INVALID_INPUT' });
     expect(await call('notes', { tool: 'echo', arguments: { text: 'x'.repeat(100_001) } })).toMatchObject({ status: 200, isError: true });
-    expect([server.headers, kept]).toEqual([[], []]);
+    // Not even one with the same name, whose key by that name is another account's (UA-663).
+    saved('notes', server.url, {}, 'acct-2');
+    expect(await call('notes', { tool: 'echo' }, 'acct-2')).toMatchObject({ status: 200, isError: true, text: "Notes's key isn't on this Mac." });
+    expect([server.headers, kept, gate.asked]).toEqual([[], [], []]);
   });
 
-  it("says a connector's key isn't on this Mac, and sends nothing without it", async () => {
-    saved('notes', server.url, { credentialRef: 'NONE' });
-    expect(await call('notes', { tool: 'echo' })).toMatchObject({ status: 200, isError: true, text: "Notes's key isn't on this Mac." });
-    expect(server.headers).toEqual([]);
+  it("says a connector's key isn't on this Mac, and sends nothing without it; a built-in tool's key is no connector's (UA-663)", async () => {
+    await keys.set('local', 'WEB_SEARCH', { token: KEY }, [new URL(server.url).origin, API]);
+    const sent: string[] = [];
+    apiFetch = { lookup: async () => ['93.184.216.34'], fetch: async (url) => { sent.push(url); return new Response('{}'); } };
+    for (const credentialRef of ['NONE', 'WEB_SEARCH']) {
+      saved('notes', server.url, { credentialRef });
+      expect([credentialRef, await call('notes', { tool: 'authorized' })]).toEqual([credentialRef, expect.objectContaining({ status: 200, isError: true, text: "Notes's key isn't on this Mac." })]);
+      operation(`${API}/v1/items`, { credentialRef });
+      expect((await call('api', { tool: 'find_items', arguments: { q: 'x' } })).text).toContain('is not connected yet');
+    }
+    expect([server.headers, sent, kept, gate.asked]).toEqual([[], [], [], []]);
+  });
+
+  it('a connector that needs no key goes to a public address unasked', async () => {
+    saved('notes', server.url, { credentialRef: '', headers: {} });
+    await call('notes', { tool: 'authorized' });
+    expect([gate.asked, server.headers.map((h) => h.authorization)]).toEqual([[], [undefined]]);
+  });
+
+  /** An MCP server and an API's operation: a call, where its key goes, and whether anything arrived there. */
+  const kinds: [string, () => { origin: string; address: string; go(): ReturnType<typeof call>; arrived(): number }][] = [
+    ['an MCP server', () => {
+      saved('notes', server.url);
+      return { origin: new URL(server.url).origin, address: '127.0.0.1', go: () => call('notes', { tool: 'authorized' }), arrived: () => server.headers.length };
+    }],
+    ["an API's operation", () => {
+      const sent: string[] = [];
+      apiFetch = { lookup: async () => ['93.184.216.34'], fetch: async (url) => { sent.push(url); return new Response('"done"'); } };
+      operation(`${API}/v1/items`);
+      return { origin: API, address: '', go: () => call('api', { tool: 'find_items', arguments: { q: 'x' } }), arrived: () => sent.length };
+    }],
+  ];
+
+  it.each(kinds)('%s gets a key that was never allowed there only once the person allows it (UA-663)', async (_what, connector) => {
+    const { origin, go, arrived } = connector();
+    const elsewhere = [`${origin}.evil.example`, `${origin}1`, 'https://elsewhere.example.com'];
+    const withKeyFor = async (goesTo: string[], answers: Parameters<typeof addressGate>[0], attended = true) => {
+      await keys.set('local', 'KEY', { token: KEY }, goesTo);
+      ask(answers, attended);
+    };
+    const denied = `The person at this Mac chose Deny for sending this connector's key to ${origin}, so they aren't asked about it again until `;
+
+    await withKeyFor(elsewhere, [null]);
+    const closed = await go();
+    expect([closed.isError, closed.text]).toEqual([true, expect.stringContaining(keyNotAllowedText(origin))]);
+    expect(gate.asked).toEqual([expect.objectContaining({ origin, credentialRef: 'KEY', isPublic: true, purpose: 'agent', keyGoesTo: elsewhere })]);
+    // Nobody is at this Mac: refused unasked.
+    await withKeyFor([], ['always'], false);
+    expect([(await go()).text, gate.asked]).toEqual([expect.stringContaining(keyNotAllowedText(origin)), []]);
+    await withKeyFor([], ['deny', 'always']);
+    for (let i = 0; i < 2; i++) expect((await go()).text).toContain(denied);
+    expect([gate.asked.length, arrived()]).toEqual([1, 0]);
+
+    await withKeyFor([], ['always', 'deny']);
+    for (let i = 0; i < 2; i++) expect((await go()).isError).toBe(false);
+    expect([gate.asked.length, keys.addressesOf('local', 'KEY')]).toEqual([1, [origin]]);
+    expect(arrived()).toBeGreaterThan(0);
+  });
+
+  it.each(kinds)('%s gets no key that was replaced, or whose address was taken back, while the person was asked (UA-663)', async (_what, connector) => {
+    const { origin, go, arrived } = connector();
+    for (const change of [
+      () => keys.set('local', 'KEY', { token: 'another' }, [origin]),
+      () => keys.takeBack('local', 'KEY', 'https://elsewhere.example.com'),
+      () => keys.delete('local', 'KEY'),
+    ]) {
+      await keys.set('local', 'KEY', { token: KEY }, ['https://elsewhere.example.com']);
+      let give: (answer: 'once') => void = () => undefined;
+      ask([new Promise((resolve) => { give = resolve; })]);
+      const answer = go();
+      while (!gate.asked.length) await pause(5);
+      await change();
+      give('once');
+      expect(await answer).toMatchObject({ isError: true, text: expect.stringContaining("key isn't on this Mac") });
+    }
+    expect(arrived()).toBe(0);
   });
 
   it('a server on a private network is reached once the person allows it, at the address that was checked, and not asked about again until the app quits', async () => {
     remote = nas.remote;
-    gate = addressGate(['once', 'deny']);
+    ask(['once', 'deny']);
     saved('nas', nas.url);
     for (let i = 0; i < 3; i++) expect(await call('nas', { tool: 'authorized', agentName: 'Researcher' })).toMatchObject({ text: 'authorized', isError: false });
     expect(gate.asked).toHaveLength(1);
@@ -138,7 +221,7 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
 
   it('a Deny is said as one, holds without another question, and ends when the person takes it back', async () => {
     remote = nas.remote;
-    gate = addressGate(['deny', 'once']);
+    ask(['deny', 'once']);
     saved('nas', nas.url);
     for (let i = 0; i < 2; i++) {
       const refused = await call('nas', { tool: 'authorized' });
@@ -146,18 +229,25 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
       expect(refused.text).toMatch(/^The person at this Mac chose Deny for https:\/\/nas\.home\.arpa:\d+, so they aren't asked about it again until .+ Settings › Connectors/);
     }
     expect([gate.asked.length, nas.headers.length, nas.dialed.length]).toEqual([1, 0, 0]);
+    const [{ connectorId, until }] = gate.gate.denials('local');
+    expect([connectorId, Math.abs(until.getTime() - Date.now() - DENIED_FOR_MS) < 60_000]).toEqual(['nas', true]);
+    expect((await call('nas', { tool: 'authorized' })).text).toBe(deniedText(nas.origin, until));
     expect(gate.gate.askAgain('local', 'nas')).toBe(true);
     expect(await call('nas', { tool: 'authorized' })).toMatchObject({ text: 'authorized' });
   });
 
   it('a question nobody answers is a no in words; a sidecar that hung up takes it back, and nothing is sent however it is answered then', async () => {
     remote = nas.remote;
-    gate = addressGate([null]);
     saved('nas', nas.url);
-    expect((await call('nas', { tool: 'authorized' })).text).toContain("wasn't allowed on this Mac");
+    for (const attended of [true, false]) {
+      ask([null], attended);
+      for (let i = 0; i < 2; i++) expect((await call('nas', { tool: 'authorized' })).text).toContain("leads to a private address and wasn't allowed on this Mac");
+      // No Deny: asked again, where somebody is there to answer.
+      expect(gate.asked).toHaveLength(attended ? 2 : 0);
+    }
 
     let give: (answer: 'always') => void = () => undefined;
-    gate = addressGate([new Promise((resolve) => { give = resolve; })]);
+    ask([new Promise((resolve) => { give = resolve; })]);
     const left = new AbortController();
     const request = openRequest(socket, token, { method: 'POST', path: '/mcp/connectors/nas/call', partition: 'local', signal: left.signal }, () => undefined);
     request.on('error', () => undefined);
@@ -171,21 +261,24 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
   });
 
   it('an address no connector may use is refused unasked, an API on a private network too', async () => {
-    const lookup = async (name: string) => (name === 'meta.example.com' ? ['169.254.169.254'] : ['10.0.0.5']);
+    const lookup = async (name: string) => (name === 'meta.example.com' ? ['169.254.169.254'] : name === 'fake.example.com' ? ['198.18.0.5'] : ['10.0.0.5']);
     remote = { lookup };
     const sent: string[] = [];
     apiFetch = { lookup, fetch: async (url) => { sent.push(url); return new Response('{}'); } };
-    gate = addressGate(['always']);
+    ask(['always']);
     saved('meta', 'https://meta.example.com/mcp');
     expect((await call('meta', { tool: 'echo' })).isError).toBe(true);
-    operation('https://api.corp.example/v1/items');
-    expect((await call('api', { tool: 'find_items', arguments: { q: 'x' } })).text).toContain('could not be called');
+    // Nor does a proxy app on this Mac answer for an API.
+    for (const host of ['api.corp.example', 'fake.example.com']) {
+      operation(`https://${host}/v1/items`);
+      expect((await call('api', { tool: 'find_items', arguments: { q: 'x' } })).text).toContain('could not be called');
+    }
     expect([gate.asked, sent]).toEqual([[], []]);
   });
 
-  const operation = (url: string) => temp.store.putConnector('local', {
+  const operation = (url: string, more: object = {}) => temp.store.putConnector('local', {
     id: 'api', kind: 'openapi', label: 'Items', ref: 'https://api.example.com/openapi.json', credentialRef: 'KEY',
-    operations: [{ name: 'find_items', description: 'Finds items.', parameters: { type: 'object', properties: { q: { type: 'string' } } }, request: { method: 'GET', url, headers: { 'X-Key': '{{credential.token}}' }, query: { q: '{{args.q}}' } }, responseTransform: null }],
+    operations: [{ name: 'find_items', description: 'Finds items.', parameters: { type: 'object', properties: { q: { type: 'string' } } }, request: { method: 'GET', url, headers: { 'X-Key': '{{credential.token}}' }, query: { q: '{{args.q}}' } }, responseTransform: null }], ...more,
   });
 
   it("an API's operation goes out with its key to its own address, and not at all with a placeholder among the arguments", async () => {

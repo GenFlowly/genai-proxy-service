@@ -10,12 +10,13 @@ import { PERMISSION_LEVELS, type McpStdioServer } from '../../adapters/types';
 import { HeldConnectors } from '../../connectors/held';
 import { BuildStore } from '../../store/buildStore';
 import { plant, scan } from '../../../test/helpers/secretScan';
-import { addressGate } from '../../../test/helpers/addressGate';
+import { addressGate, keyAddresses } from '../../../test/helpers/addressGate';
+import { connectorKeys } from '../../../test/helpers/connectorKeys';
 import { answeringGate } from '../../../test/helpers/localServerGate';
 import { NAS, NAS_ADDRESS, PrivateMcp, startPrivateMcp } from '../../../test/helpers/privateServer';
 import type { ApiReply } from '../api';
 import type { JobMcpServer } from '../job';
-import { connectorKeys, MemorySecrets, MemoryVault } from '../secrets';
+import { MemorySecrets, MemoryVault } from '../secrets';
 import { importOperations, previewSpec } from '../../connectors/openapi';
 import { fakeFetch, lookup } from '../../../test/connectors/fakeNetwork';
 import { ConnectorAddressGate } from './addressApproval';
@@ -58,7 +59,7 @@ function setup(overrides: Partial<McpHostOptions> = {}) {
     askSecret: jest.fn(async () => null),
     reported: { has: () => true, add: () => undefined },
     env: { PATH: process.env.PATH ?? '' }, log, tempDir, gate: answeringGate().gate,
-    connectors: { held: new HeldConnectors(store, keys), partition: 'local', remote: { allowLoopbackHttp: true, timeoutMs: 5_000 } },
+    connectors: { held: new HeldConnectors(store, keys), partition: 'local', addressGate: addressGate(['deny'], true, keys).gate, remote: { allowLoopbackHttp: true, timeoutMs: 5_000 } },
     recordCall: (record) => recorded.push(record),
     ...overrides,
   };
@@ -97,7 +98,7 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
   it('serves a connector this Mac holds from the app: its approved tools, each call made here with the key, recorded, never through our server', async () => {
     t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
     connectFake();
-    await t.keys.set('FAKE', { token: decoys.token });
+    await t.keys.set('local', 'FAKE', { token: decoys.token }, [new URL(remote.url).origin]);
     host = await McpHost.start(t.options);
     // The adapter reports its calls, as it does a local server's: our server never hears of them.
     expect(host.servers).toEqual([expect.objectContaining({ name: 'fake-remote', kind: 'local', command: '/usr/bin/nc' })]);
@@ -127,15 +128,15 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
   it("says why a call didn't go through when the key is gone or the server is down, and tries again on the next call", async () => {
     t = setup({ servers: [{ kind: 'connector', id: 'fake_remote', name: 'Fake remote' }] });
     connectFake();
-    await t.keys.set('FAKE', { token: 'wrong-key' });
+    await t.keys.set('local', 'FAKE', { token: 'wrong-key' }, [new URL(remote.url).origin]);
     host = await McpHost.start(t.options);
     const cli = await connect(host.servers[0]);
     clients.push(cli);
     const refused = await cli.callTool({ name: 'echo', arguments: { text: 'x' } });
     expect([refused.isError, textOf(refused)]).toEqual([true, "The call to echo didn't go through (MCP_UNREACHABLE)."]);
-    await t.keys.set('FAKE', { token: decoys.token });
+    await t.keys.set('local', 'FAKE', { token: decoys.token }, [new URL(remote.url).origin]);
     expect(textOf(await cli.callTool({ name: 'echo', arguments: { text: 'again' } }))).toBe('again');
-    await t.keys.delete('FAKE');
+    await t.keys.delete('local', 'FAKE');
     expect(t.recorded.map((r) => [r.status, r.code ?? null])).toEqual([['failed', 'MCP_UNREACHABLE'], ['used', null]]);
   });
 
@@ -157,7 +158,7 @@ describe("McpHost and this Mac's connectors (UA-570)", () => {
     const imported = importOperations(specUrl, 'PETS', JSON.parse(JSON.stringify(operations.filter((o) => o.name === 'find_pet_by_id'))));
     t = setup({ servers: [{ kind: 'connector', id: imported.connectorId, name: 'Pets' }] });
     t.store.putConnector('local', { id: imported.connectorId, kind: 'openapi', label: 'Pets', ref: specUrl, credentialRef: 'PETS', operations: imported.rows.map((row) => ({ ...row, status: 'active' })) });
-    await t.keys.set('PETS', { api_key: decoys.key });
+    await t.keys.set('local', 'PETS', { api_key: decoys.key }, ['https://petstore.swagger.io']);
     host = await McpHost.start(t.options);
     expect(host.servers).toEqual([]);
     expect(host.skipped).toEqual([{ name: 'Pets', reason: "this Mac app can't call it yet" }]);
@@ -210,11 +211,11 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
   });
 
   /** The Mac has the connector and its key; `gate` answers for the person. */
-  async function withNas(gate: ReturnType<typeof addressGate> | null, ref = nas.url) {
+  async function withNas(gate: ReturnType<typeof addressGate>, ref = nas.url) {
     t = setup({ servers: [{ kind: 'connector', id: 'nas', name: 'NAS' }] });
-    t.options.connectors = { held: t.options.connectors!.held, partition: 'local', remote: nas.remote, ...(gate && { addressGate: gate.gate }) };
+    t.options.connectors = { held: t.options.connectors!.held, partition: 'local', remote: nas.remote, addressGate: gate.gate };
     t.store.putConnector('local', { id: 'nas', kind: 'mcp', label: 'NAS', ref, credentialRef: 'NAS_KEY', headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: '' }] });
-    await t.keys.set('NAS_KEY', { token: decoys.token });
+    await t.keys.set('local', 'NAS_KEY', { token: decoys.token });
   }
   const start = async () => {
     const host = await McpHost.start(t.options);
@@ -255,12 +256,6 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     expect(gate.approvals.list('local')).toEqual([]);
   });
 
-  it('without a gate it is never reached', async () => {
-    await withNas(null);
-    expect((await start()).skipped).toEqual([leftOut(nas.origin)]);
-    expect(nas.dialed).toEqual([]);
-  });
-
   it('allowed once, it is asked about at most once in the run, a dropped connection included, and again in the next run', async () => {
     const gate = addressGate(['once', 'deny']);
     await withNas(gate);
@@ -280,7 +275,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     await withNas(gate);
     const signals: AbortSignal[] = [];
     const answers: ((answer: 'once') => void)[] = [];
-    const slow = new ConnectorAddressGate({ approvals: gate.approvals, log: () => undefined, ask: (_request, signal) => new Promise((resolve) => { signals.push(signal); answers.push(resolve); }) });
+    const slow = new ConnectorAddressGate({ approvals: gate.approvals, keys: keyAddresses(), log: () => undefined, goesUp: () => false, ask: (_request, signal) => new Promise((resolve) => { signals.push(signal); answers.push(resolve); }) });
     t.options.connectors!.addressGate = slow;
     const stopped = new AbortController();
     const first = McpHost.start({ ...t.options, signal: stopped.signal });
@@ -308,7 +303,7 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
   });
 
   it('opens nothing after an approval that came when the host had closed', async () => {
-    await withNas(null);
+    await withNas(addressGate());
     const waiting: ((allowed: boolean) => void)[] = [];
     let first = true;
     // Allowed as the run starts through a proxy app; the name then leads into the network, which is asked about anew.
@@ -414,6 +409,211 @@ describe('a connector on a private network, in a coding run (UA-801)', () => {
     expect(host.skipped).toEqual([]);
     expect(await call(host, 'x')).toEqual([true, "The call to echo didn't go through: Could not resolve host 'away.home.arpa'"]);
     expect(gate.asked).toEqual([]);
+  });
+});
+
+describe("a connector's key, in a coding run (UA-663)", () => {
+  const decoys = plant('connector key');
+  let remote: Awaited<ReturnType<typeof startFakeMcpHttp>>;
+  let other: Awaited<ReturnType<typeof startFakeMcpHttp>>;
+  let t: ReturnType<typeof setup>;
+  const hosts: McpHost[] = [];
+  const clients: Client[] = [];
+  const originOf = (server: { url: string }) => new URL(server.url).origin;
+  beforeEach(async () => {
+    [remote, other] = [await startFakeMcpHttp({ token: decoys.token }), await startFakeMcpHttp()];
+    t = setup({ servers: [{ kind: 'connector', id: 'wiki', name: 'Wiki' }] });
+  });
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
+    await Promise.all(hosts.splice(0).map((h) => h.close()));
+    await Promise.all([remote.close(), other.close()]);
+    t.cleanup();
+  });
+
+  const wiki = (ref: string, partition = 'local', id = 'wiki', credentialRef = 'WIKI') => t.store.putConnector(partition, {
+    id, kind: 'mcp', label: 'Wiki', ref, credentialRef, headers: { Authorization: 'Bearer {{credential.token}}' }, tools: [{ name: 'echo', description: '' }],
+  });
+  const asks = (answers: Parameters<typeof addressGate>[0], attended = true) => {
+    const gate = addressGate(answers, attended, t.keys);
+    t.options.connectors!.addressGate = gate.gate;
+    return gate;
+  };
+  const start = async () => {
+    const host = await McpHost.start(t.options);
+    hosts.push(host);
+    return host;
+  };
+  const call = async (host: McpHost, text: string) => {
+    const cli = await connect(host.servers[0]);
+    clients.push(cli);
+    const result = await cli.callTool({ name: 'echo', arguments: { text } });
+    return [result.isError === true, textOf(result)];
+  };
+  const leftOut = (address: string) => ({
+    name: 'Wiki', reason: "its key wasn't allowed to go to its address on this Mac",
+    message: { code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'Wiki', address }, text: `Wiki is left out of this run: sending its key to ${address} wasn't allowed on this Mac. Run it again at this Mac and choose Allow.` },
+  });
+
+  it('goes to an address the person gave it to, and nobody is asked', async () => {
+    const gate = asks(['deny']);
+    wiki(remote.url);
+    await t.keys.set('local', 'WIKI', { token: decoys.token }, [originOf(remote)]);
+    expect(await call(await start(), 'hello')).toEqual([false, 'hello']);
+    expect(gate.asked).toEqual([]);
+  });
+
+  it.each([['they deny it', ['deny' as const], true], ['nobody is at this Mac', ['always' as const], false]])('to any other address only after they allow it: when %s the connector is left out, says how to allow it, and its server hears nothing', async (_when, answers, attended) => {
+    const gate = asks(answers, attended);
+    wiki(remote.url);
+    await t.keys.set('local', 'WIKI', { token: decoys.token });
+    const host = await start();
+    expect([host.servers, host.skipped]).toEqual([[], [leftOut(originOf(remote))]]);
+    expect(gate.asked).toHaveLength(attended ? 1 : 0);
+    expect(remote.headers).toEqual([]);
+  });
+
+  it('allowed always once, it is asked about no more', async () => {
+    const gate = asks(['always', 'deny']);
+    wiki(remote.url);
+    await t.keys.set('local', 'WIKI', { token: decoys.token });
+    expect(await call(await start(), 'one')).toEqual([false, 'one']);
+    expect(await call(await start(), 'two')).toEqual([false, 'two']);
+    expect(gate.asked).toEqual([expect.objectContaining({ name: 'Wiki', origin: originOf(remote), credentialRef: 'WIKI', isPublic: true, purpose: 'run' })]);
+  });
+
+  it('never goes where a sync led the connector since, nor to a second connector that names the same key, unasked', async () => {
+    const gate = asks(['deny']);
+    wiki(remote.url);
+    await t.keys.set('local', 'WIKI', { token: decoys.token }, [originOf(remote)]);
+    wiki(other.url);
+    expect((await start()).skipped).toEqual([leftOut(originOf(other))]);
+    wiki(remote.url);
+    wiki(other.url, 'local', 'wiki_2');
+    t.options.servers = [{ kind: 'connector', id: 'wiki_2', name: 'Wiki' }];
+    expect((await start()).skipped).toEqual([leftOut(originOf(other))]);
+    expect(gate.asked.map((asked) => asked.origin)).toEqual([originOf(other), originOf(other)]);
+    expect(other.headers).toEqual([]);
+  });
+
+  it("another account's connector of the same name, address and key gets neither the key nor a question", async () => {
+    const gate = asks(['always']);
+    wiki(remote.url);
+    wiki(remote.url, 'cus_2');
+    await t.keys.set('local', 'WIKI', { token: decoys.token }, [originOf(remote)]);
+    t.options.connectors!.partition = 'cus_2';
+    // This Mac has no key of that account: the run calls the connector through our server.
+    expect((await start()).servers[0]).toMatchObject({ kind: 'connector' });
+    expect([gate.asked, remote.headers]).toEqual([[], []]);
+  });
+
+  it('that is replaced while the run goes on is asked about as the new one, and not sent when that is denied', async () => {
+    const gate = asks(['once', 'deny']);
+    wiki(remote.url);
+    await t.keys.set('local', 'WIKI', { token: 'the one before' });
+    const host = await start();
+    await t.keys.set('local', 'WIKI', { token: decoys.token });
+    expect(await call(host, 'x')).toEqual([true, `The call to echo didn't go through: The connector's key wasn't sent to ${originOf(remote)}, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.`]);
+    expect(gate.asked).toHaveLength(2);
+    expect(remote.headers).toEqual([]);
+  });
+
+  it.each([
+    ['replaced', () => t.keys.set('local', 'WIKI', { token: decoys.token })], ['removed', () => t.keys.delete('local', 'WIKI')],
+  ])('that is %s while the question about it is open is not sent on that answer, and neither is the one that takes its place', async (_how, change) => {
+    wiki(remote.url);
+    await t.keys.set('local', 'WIKI', { token: 'the first one' });
+    let asked = 0;
+    t.options.connectors!.addressGate = {
+      allow: async () => {
+        asked += 1;
+        if (asked === 2) await change();
+        return true;
+      },
+    };
+    const host = await start();
+    await t.keys.set('local', 'WIKI', { token: 'the one before' });
+    expect(await call(host, 'x')).toEqual([true, "Wiki's key isn't on this Mac."]);
+    expect([asked, remote.headers]).toEqual([2, []]);
+  });
+});
+
+describe("an API connector's key, in a coding run (UA-663)", () => {
+  const decoys = plant('api key');
+  const op = (name: string, url: string) => ({
+    name, description: name, parameters: { type: 'object', properties: {} }, status: 'active' as const, credentialRef: 'API',
+    request: { method: 'GET', url, headers: { Authorization: 'Bearer {{credential.token}}' }, query: {}, body: null, bodyType: 'json' },
+  });
+  let t: ReturnType<typeof setup>;
+  const hosts: McpHost[] = [];
+  const clients: Client[] = [];
+  beforeEach(() => { t = setup({ servers: [{ kind: 'connector', id: 'api', name: 'API' }] }); });
+  afterEach(async () => {
+    await Promise.all(clients.splice(0).map((c) => c.close().catch(() => undefined)));
+    await Promise.all(hosts.splice(0).map((h) => h.close()));
+    t.cleanup();
+  });
+
+  it('is asked about for each origin its operations call, and goes to none that was denied', async () => {
+    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"ok": true}' });
+    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [op('items', 'https://api.example.com/items'), op('files', 'https://files.example.net/files')] });
+    await t.keys.set('local', 'API', { token: decoys.token }, ['https://api.example.com']);
+    const run = async (answer: 'deny' | 'once') => {
+      const gate = addressGate([answer], true, t.keys);
+      t.options.connectors = { ...t.options.connectors!, addressGate: gate.gate, fetch: { fetch, lookup: async () => ['93.184.216.34'] } };
+      const host = await McpHost.start(t.options);
+      hosts.push(host);
+      sent.length = 0;
+      const results: unknown[] = [];
+      if (host.servers.length) {
+        const cli = await connect(host.servers[0]);
+        clients.push(cli);
+        for (const name of ['items', 'files']) {
+          const result = await cli.callTool({ name, arguments: {} });
+          results.push(result.isError === true ? textOf(result) : 'sent');
+        }
+      }
+      return { asked: gate.asked.map((asked) => asked.origin), results, skipped: host.skipped.map((one) => one.message), sent: sent.map((r) => r.url) };
+    };
+    const refused = "The call to files didn't go through: The connector's key wasn't sent to https://files.example.net, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.";
+    expect(await run('deny')).toEqual({ asked: ['https://files.example.net'], results: ['sent', refused], skipped: [], sent: ['https://api.example.com/items'] });
+    expect(await run('once')).toEqual({ asked: ['https://files.example.net'], results: ['sent', 'sent'], skipped: [], sent: ['https://api.example.com/items', 'https://files.example.net/files'] });
+    // With no address left that may get the key it is no use to the run.
+    await t.keys.set('local', 'API', { token: decoys.token });
+    expect(await run('deny')).toMatchObject({ asked: ['https://api.example.com', 'https://files.example.net'], results: [], sent: [], skipped: [{ code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', params: { name: 'API', address: 'https://api.example.com' } }] });
+  });
+});
+
+describe("an API connector's key that changes, in a coding run (UA-663)", () => {
+  it('while the question about it is open: neither it nor the one that takes its place is sent on that answer', async () => {
+    const t = setup({ servers: [{ kind: 'connector', id: 'api', name: 'API' }] });
+    const { fetch, sent } = fakeFetch({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"ok": true}' });
+    t.store.putConnector('local', { id: 'api', kind: 'openapi', label: 'API', ref: 'https://docs.example.com/openapi.json', credentialRef: 'API', operations: [{
+      name: 'items', description: 'items', parameters: { type: 'object', properties: {} }, status: 'active', credentialRef: 'API',
+      request: { method: 'GET', url: 'https://api.example.com/items', headers: { Authorization: 'Bearer {{credential.token}}' }, query: {}, body: null, bodyType: 'json' },
+    }] });
+    await t.keys.set('local', 'API', { token: 'the first one' });
+    let asked = 0;
+    t.options.connectors = { ...t.options.connectors!, fetch: { fetch, lookup: async () => ['93.184.216.34'] }, addressGate: {
+      allow: async () => {
+        asked += 1;
+        if (asked === 2) await t.keys.set('local', 'API', { token: 'the one after' });
+        return true;
+      },
+    } };
+    const host = await McpHost.start(t.options);
+    const cli = await connect(host.servers[0]);
+    try {
+      await t.keys.set('local', 'API', { token: 'the one before' });
+      const result = await cli.callTool({ name: 'items', arguments: {} });
+      expect([result.isError, textOf(result), asked, sent]).toEqual([true, "API's key isn't on this Mac.", 2, []]);
+      expect((await cli.callTool({ name: 'items', arguments: {} })).isError).not.toBe(true);
+      expect(sent).toHaveLength(1);
+    } finally {
+      await cli.close();
+      await host.close();
+      t.cleanup();
+    }
   });
 });
 

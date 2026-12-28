@@ -34,9 +34,9 @@ export interface MacConnectorAddressApproval {
     approvedAt: string
 }
 
-/** A local server or an MCP connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
+/** A local server or a connector agents may not use `until` then (ISO 8601), because the person chose Deny when one wanted it. */
 export interface MacAgentDenial {
-    kind: 'local' | 'mcp'
+    kind: 'local' | 'mcp' | 'openapi'
     id: string
     until: string
 }
@@ -294,6 +294,10 @@ export interface MacBridge {
     agentDenials?(): Promise<MacAgentDenial[]>
     /** Takes a Deny back, so the Mac app asks again the next time an agent wants it; true when there was one. Settings only. */
     askAgain?(kind: MacAgentDenial['kind'], id: string): Promise<boolean>
+    /** The names of the connector keys on this Mac that no connector on it uses. Absent in a Mac app older than keys per account. */
+    oldConnectorKeys?(): Promise<string[]>
+    /** Asks in the Mac app's own window, then deletes those keys; how many went. Settings only. */
+    removeOldConnectorKeys?(names: string[]): Promise<number>
     /** This Mac. Absent in a Mac app older than connectors that sync (P-UA-41). */
     device?(): Promise<MacDevice>
     folders(): Promise<MacFolder[]>
@@ -652,6 +656,8 @@ export interface MacSyncStatus {
         conversations: number; agents: number; jobs: number; instructions: number; parts: number
         /** Remote connectors and Mac-run servers; absent from a Mac app older than connectors that sync (P-UA-41). */
         connectors?: number
+        /** Model, search and storage providers' keys; absent from an older Mac app. */
+        vendorKeys?: number
     }
     offer: MacAttachOffer | null
     /** The account is gone from the server; its data on this Mac stays until removed. */
@@ -673,7 +679,9 @@ export interface MacSyncBridge extends HostIdentityBridge {
     syncStatus(): Promise<MacSyncStatus>
     /** Runs a sync now; the status once it is done. */
     syncNow(): Promise<MacSyncStatus>
-    /** Attaches this Mac's own Build data to the account; how many rows moved. */
+    /** Brings the attach offer up again (onAttachOffer). Absent in a Mac app older than keys that sync with the data. */
+    offerAttach?(): Promise<void>
+    /** Attaches this Mac's own Build data to the account, as last offered; how many rows moved. */
     attachLocalData(): Promise<{ rows: number }>
     /** Not now: the offer goes away until the next sign-in. */
     dismissAttachOffer(): Promise<void>

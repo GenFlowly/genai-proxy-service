@@ -1,3 +1,4 @@
+import { ConnectorCallError } from './mcpRemote';
 import { ConnectorError } from './messages';
 import { fromJs, get, head, isDict, or, parseInt10, PyDict, PyError, PyValue, strip, toJs, truthy, typeName } from './py';
 import { dumps, JsonDecodeError, loads } from './pyJson';
@@ -238,7 +239,8 @@ export function checkOperation(row: OperationRow): { name: string; description: 
 /**
  * The text the model reads for one call of `row` with `args`, as the cloud's HttpTool.run
  * returns it. `credentials` are the stored values for `row.credentialRef` (null when none are
- * stored). Throws when the row is no tool the cloud would bind (see checkOperation).
+ * stored). Throws when the row is no tool the cloud would bind (see checkOperation), and the
+ * ConnectorCallError of a `permit` that refused.
  */
 export async function runOperation(row: OperationRow, args: unknown, credentials: Record<string, string> | null | undefined, deps: FetchDeps): Promise<string> {
   const tool = toolFor(row);
@@ -266,12 +268,14 @@ export async function runOperation(row: OperationRow, args: unknown, credentials
         formBody: tool.bodyType === 'form' ? prepared.body : null,
       }, deps);
     } catch (e) {
+      if (e instanceof ConnectorCallError) throw e;
       if (e instanceof UnsafeRequestError) return `'${tool.name}' could not be called: ${e.message}`;
       return `'${tool.name}' failed to reach ${tool.origin}. Try again, or answer without it and say the call did not go through.`;
     }
     if (!response.ok) return `'${tool.name}' returned HTTP ${response.status}.\n${head(response.text, 1000)}`;
     return tool.transformResponse(response);
   } catch (e) {
+    if (e instanceof ConnectorCallError) throw e;
     const detail = e instanceof PyError || e instanceof RequestFailed ? e.message : '';
     return `Error executing ${tool.name}: ${detail || (e instanceof Error ? e.name : 'Error')}`;
   }

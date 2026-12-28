@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import type { Device } from '../connectors/device';
 import type { HostUser } from '../facade/types';
+import type { ConnectorKeys } from '../connectors/keys';
 import type { LogFields } from '../runner/log';
-import { Secrets, VendorKeyNamespace } from '../runner/secrets';
+import { type Secrets, VENDOR_KEY_NAMESPACES } from '../runner/secrets';
 import { updateRequired } from '../runner/api';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, AppSecretStore } from './appSecrets';
@@ -32,9 +33,6 @@ function isDeviceRefusal(code: unknown): code is DeviceRefusalCode {
 /** The page's notice when the signed-in account no longer exists on the server (UA-636). */
 export const ACCOUNT_DELETED_CODE = 'ACCOUNT_DELETED';
 
-/** The vault namespaces an account's vendor keys live in, keyed `<partition>/<vendor>` (I-9 rule 2). */
-const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
-
 /** The device key pair: the private half as PEM for the vault, the public half as SPKI base64 for the server. */
 export interface DeviceKeyPair {
   privateKeyPem: string;
@@ -60,22 +58,20 @@ export function publicKeyOf(privateKeyPem: string): string | null {
   }
 }
 
-/** How many vendor keys the vault holds for the account: what removeAccountKeys would delete. */
-export function countAccountKeys(vault: Pick<Secrets, 'names'>, partition: string): number {
-  const prefix = `${partition}/`;
-  return VENDOR_KEY_NAMESPACES.reduce((count, namespace) => count + vault.names(namespace).filter((name) => {
-    const vendor = name.startsWith(prefix) ? name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '') : '';
-    return vendor !== '' && !vendor.includes('/');
-  }).length, 0);
+/** Where an account's keys are on this Mac: the vault's vendor keys, and its connectors' (UA-663). */
+export interface AccountKeys {
+  vault: Secrets;
+  connectorKeys: Pick<ConnectorKeys, 'own' | 'removePartition'>;
 }
 
 /**
- * Deletes every vendor key the vault holds for the account (`<partition>/<vendor>` and the staged
- * one in each namespace); nothing else of the vault, and nothing of the Build data. How many went.
+ * Deletes every key this Mac holds for the account: its connectors', with the addresses they were
+ * allowed to go to, and its vendor keys (`<partition>/<vendor>` and the staged one in each
+ * namespace); nothing else of the vault, and nothing of the Build data. How many went.
  */
-export async function removeAccountKeys(vault: Secrets, partition: string): Promise<number> {
+export async function removeAccountKeys({ vault, connectorKeys }: AccountKeys, partition: string): Promise<number> {
   const prefix = `${partition}/`;
-  let removed = 0;
+  let removed = await connectorKeys.removePartition(partition);
   for (const namespace of VENDOR_KEY_NAMESPACES) {
     for (const name of vault.names(namespace)) {
       if (!name.startsWith(prefix)) continue;
@@ -89,14 +85,14 @@ export async function removeAccountKeys(vault: Secrets, partition: string): Prom
 }
 
 /**
- * The account was deleted on the server (identity.accountGone): its vendor keys leave the vault,
+ * The account was deleted on the server (identity.accountGone): its keys leave the vault,
  * its Build data stays on this Mac as a detached partition, and the page is told once. How many keys went.
  */
 export async function accountDeleted(
-  deps: { vault: Secrets; notice(code: string, params: Record<string, string>): void; log(event: string, fields?: LogFields): void },
+  deps: AccountKeys & { notice(code: string, params: Record<string, string>): void; log(event: string, fields?: LogFields): void },
   user: HostUser,
 ): Promise<{ keysRemoved: number }> {
-  const keysRemoved = await removeAccountKeys(deps.vault, user.id);
+  const keysRemoved = await removeAccountKeys(deps, user.id);
   deps.log('account deleted on the server: its keys left this Mac', { account: user.id, keysRemoved });
   deps.notice(ACCOUNT_DELETED_CODE, { account: user.name });
   return { keysRemoved };
@@ -113,8 +109,8 @@ export interface DeviceRegistrarDeps {
   userAgent: string;
   /** The app's own secrets: the device key's private half lives there. */
   secrets: AppSecretStore;
-  /** The vault the account's vendor keys live in, for a revoked Mac. */
-  vault: Secrets;
+  /** The account's keys on this Mac, for a revoked one. */
+  keys: AccountKeys;
   device: Device;
   appVersion: string;
   /** The account revoked this Mac: its keys for the account are gone, and the page is told. */
@@ -140,13 +136,16 @@ function parseJson(text: string): unknown {
 /**
  * This Mac's device key and its registration with the account (UA-633). The key pair is made once
  * per Mac and its private half kept in the vault's `app` namespace; the public half goes up with
- * the Mac's name and version at every interactive sign-in, never on a token refresh. A 403
+ * the Mac's name and version at every interactive sign-in, never on a token refresh, and again when
+ * the account turns out not to know this Mac. A 403
  * DEVICE_REVOKED means the account removed this Mac: its vendor keys for the account are deleted
  * here, the Build data stays, and the page hears of it.
  */
 export class DeviceRegistrar {
   private readonly fetchImpl: Fetch;
   private readonly timeoutMs: number;
+  /** The last registration, and what came of it. */
+  private last: { account: string; outcome: Promise<RegisterOutcome> } | null = null;
 
   constructor(private readonly deps: DeviceRegistrarDeps) {
     this.fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init));
@@ -165,7 +164,20 @@ export class DeviceRegistrar {
   }
 
   /** Registers this Mac on the account it just signed in to. Idempotent: a later sign-in refreshes the row. */
-  async register(user: HostUser): Promise<RegisterOutcome> {
+  register(user: HostUser): Promise<RegisterOutcome> {
+    const outcome = this.send(user);
+    this.last = { account: user.id, outcome };
+    return outcome;
+  }
+
+  /** The account has no row of this Mac: registers it again where the last try got no answer. A refusal stands until the next sign-in. Whether it is registered now. */
+  async again(user: HostUser): Promise<boolean> {
+    const last = this.last?.account === user.id ? await this.last.outcome.catch(() => null) : null;
+    if (last === 'refused' || last === 'revoked') return false;
+    return last === 'registered' || (await this.register(user)) === 'registered';
+  }
+
+  private async send(user: HostUser): Promise<RegisterOutcome> {
     const publicKey = await this.publicKey();
     const token = await this.deps.token();
     if (!token) return 'no-token';
@@ -191,7 +203,7 @@ export class DeviceRegistrar {
     }
     const code = (reply.body as { code?: unknown } | null)?.code;
     if (reply.status === 403 && code === DEVICE_REVOKED_CODE) {
-      const removed = await removeAccountKeys(this.deps.vault, user.id);
+      const removed = await removeAccountKeys(this.deps.keys, user.id);
       this.deps.log('device revoked: the account’s keys left this Mac', { account: user.id, keysRemoved: removed });
       this.deps.revoked(user, removed);
       return 'revoked';

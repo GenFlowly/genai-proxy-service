@@ -13,6 +13,7 @@ from hosts.mac.tests.harness import FakeCloud, FakeHost, Script, Sidecar, cleanu
 P = "cust-1"
 USER = {"id": P, "name": "Ana", "email": None}
 IDENTITY = {"X-Identity": json.dumps({"mode": "signedIn", "partition": P, "user": USER})}
+THIS_MAC = {"X-Identity": json.dumps({"mode": "local", "partition": "local", "user": {"id": "local", "name": "This Mac"}})}
 RUNNER = "99999999-9999-4999-8999-999999999999"
 THEIRS = "33333333-3333-4333-8333-333333333333"
 # More than one read of the file or of the socket.
@@ -91,6 +92,32 @@ class SidecarSyncTest(unittest.TestCase):
         for name in ("engine.sqlite", "engine.sqlite-wal"):
             path = self.base / "data" / name
             self.assertNotIn(self.cloud.token.encode(), path.read_bytes() if path.exists() else b"")
+
+    def test_nothing_of_this_mac_goes_up_before_it_is_attached_and_nothing_attached_before_the_app_asks_for_a_run(self):
+        """The app attaches This Mac's rows once the person said yes to its question, and moves the keys
+        after them: neither the sign-in nor the attach may send anything ahead of that (UA-663)."""
+        def projects() -> list:
+            return sorted(p["name"] for p in self.api.projects.values())
+
+        def make(name: str, identity: dict) -> None:
+            self.assertLess(self.sidecar.post("/api/v1/project", json={"name": name, "space": "build"}, headers=identity).status_code, 300)
+
+        def now() -> None:
+            self.assertEqual(self.sidecar.post("/engine/sync/now").json()["lastError"], None)
+
+        make("This Mac's", THIS_MAC)
+        self.sign_in()
+        make("The account's", IDENTITY)
+        now()
+        self.wait("the account's own goes up", lambda: projects() == ["The account's"])
+
+        attached = self.sidecar.post("/engine/partitions/attach", json={"from": "local", "to": P})
+        self.assertEqual(attached.status_code, 200, attached.text)
+        # Several times the wait after a write, which is what would start a run here.
+        time.sleep(1.0)
+        self.assertEqual(projects(), ["The account's"])
+        now()
+        self.assertEqual(projects(), ["The account's", "This Mac's"])
 
     def test_without_a_connection_it_waits_and_syncs_once_our_api_answers(self):
         self.api.drops = 3

@@ -1,4 +1,4 @@
-import { addressNotAllowedText } from '../connectors/mcpRemote';
+import { addressNotAllowedText, keyNotAllowedText } from '../connectors/mcpRemote';
 import { FACADE_CODES, FacadeCode, Feature } from './types';
 
 /** The header a generation answers with, naming the conversation the turn went into. */
@@ -37,7 +37,9 @@ const ENGLISH: Record<FacadeCode, (params: Record<string, string>) => string> = 
   NO_INTERNET: () => 'No internet. Replies need your model provider; search, memory and notes still work here.',
   VENDOR_UNREACHABLE: () => "Your model provider couldn't be reached. Check the connection and try again.",
   KEY_REPLACED_ELSEWHERE: (params) => `Your ${params.vendor ?? ''} key was replaced on ${params.setOn ?? 'another device'} (${params.replacedAt ?? 'another day'}). The newer key is the one in use.`,
+  SIGN_OUT_AFTER_SYNC: () => 'This Mac is still syncing. Signing out goes on as soon as that is done.',
   CONNECTOR_ADDRESS_NOT_ALLOWED: (params) => addressNotAllowedText(params.address ?? 'That address'),
+  CONNECTOR_KEY_NOT_ALLOWED: (params) => keyNotAllowedText(params.address ?? 'its address'),
 };
 
 /** A server message in the proxy's envelope: `code` and `params` for the apps, `error` for anyone else. */

@@ -259,6 +259,8 @@ class Pull(SettingsTest):
                                    headers={"Authorization": "Bearer {{credential.token}}"}, tools=[{"name": "list_issues", "description": "Lists."}])
         h.server.put_mcp_connector(name="search", url="https://search.example/mcp", credential_ref="WEB_SEARCH", tools=[{"name": "q"}])
         h.server.put_mcp_connector(name="shared", url="https://shared.example/mcp", credential_ref="SHARED", tools=[{"name": "s"}])
+        for name in ("wiki", "wiki2"):
+            h.server.put_mcp_connector(name=name, url=f"https://{name}.example/mcp", credential_ref="WIKI", tools=[{"name": "w"}])
         h.server.store_key("LINEAR")
         h.server.put_local_server({"id": SERVER_ID, "name": "Playwright", "command": "npx", "args": ["@playwright/mcp"], "secretNames": ["TOKEN"],
                                    "updatedAt": "2026-12-20T00:00:00Z", "devices": {WORK_MAC["id"]: {"name": WORK_MAC["name"], "at": "2026-12-20T00:00:00Z"}}})
@@ -286,19 +288,20 @@ class Pull(SettingsTest):
         self.assertEqual(sorted(h.server.local_servers[SERVER_ID]["devices"]), sorted([RUNNER, WORK_MAC["id"]]))
         self.assertEqual(sorted(m["id"] for m in h.local_server(SERVER_ID)["macs"]), sorted([RUNNER, WORK_MAC["id"]]))
 
-        for connector_id in ("linear", "search", "shared"):
+        for connector_id in ("linear", "search", "shared", "wiki"):
             h.server.remove_connector(connector_id)
         h.server.remove_local_server(SERVER_ID)
         h.sink.keys.clear()
         with self.assertLogs("hosts.mac.sync.engine", level="INFO") as logs:
             await h.client.sync_now()
 
-        self.assertEqual([c["id"] for c in h.connectors()], [])
+        self.assertEqual([c["id"] for c in h.connectors()], ["wiki2"])
         self.assertIsNone(h.local_server(SERVER_ID))
         self.assertEqual(h.saved("project", project)["mcpServers"], [])
-        # The removed connectors' keys go, except one a connector of This Mac still uses; Electron keeps the built-in tool's itself.
-        self.assertEqual(h.sink.keys, [{"account": P, "removedKeys": ["LINEAR", "WEB_SEARCH"], "removedServers": [{"id": SERVER_ID, "secretNames": ["TOKEN"]}]}])
-        self.assertTrue(any("sync settings pulled written=1 removed=4" in line for line in logs.output))
+        # The removed connectors' keys go, except one the account's own connector still uses. This Mac's key of the
+        # name SHARED is another one, so its connector keeps nothing of the account's. Electron keeps the built-in tool's itself.
+        self.assertEqual(h.sink.keys, [{"account": P, "removedKeys": ["LINEAR", "SHARED", "WEB_SEARCH"], "removedServers": [{"id": SERVER_ID, "secretNames": ["TOKEN"]}]}])
+        self.assertTrue(any("sync settings pulled written=2 removed=5" in line for line in logs.output))
 
     async def test_a_pulled_name_longer_than_one_can_be_is_cut_as_it_is_kept(self):
         from hosts.mac.sync import settings
@@ -392,7 +395,7 @@ class ThisMacsKeys(SettingsTest):
         self.assertEqual(len(h.server.tools) + len(h.server.local_servers), 0)
 
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual(h.server.tools["github"]["url"], "https://api.githubcopilot.com/mcp/")
         self.assertEqual(h.server.local_servers[SERVER_ID]["name"], "Playwright")
@@ -413,7 +416,7 @@ class ThisMacsKeys(SettingsTest):
         self.assertEqual(sorted(c["id"] for c in h.connectors()), ["deepwiki", "notion"])
 
         h.storage.attach_partition("local", P)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
 
         self.assertEqual(sorted((c["id"], c["ref"], c["label"]) for c in h.connectors()), sorted([

@@ -12,6 +12,7 @@ import os
 import sqlite3
 import threading
 import time
+from typing import Optional
 
 from hosts.mac.config import env_int
 
@@ -293,6 +294,13 @@ class Database:
     def set_meta(self, key: str, value: str) -> None:
         self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)"
                             " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def swap_meta(self, key: str, was: Optional[str], value: str) -> None:
+        """Sets the value, but not over what another write made of it since `was` was read."""
+        if was is None:
+            self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", (key, value))
+        else:
+            self.conn().execute("UPDATE engine_meta SET value = ? WHERE key = ? AND value = ?", (value, key, was))
 
     def close(self) -> None:
         with self._lock:

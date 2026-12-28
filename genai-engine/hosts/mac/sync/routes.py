@@ -5,7 +5,7 @@
       offline and probes, local or none stops it (phase signedOut).
   POST /engine/sync/now     a forced run (a halted client tries too); the status after it.
   POST /engine/sync/changed something of this Mac's the sidecar doesn't see changed (a server's
-      secret kept or removed): a run follows as after a local write.
+      secret kept or removed, its registration): a run follows as after a local write.
   GET  /engine/sync/status  the last SyncStatus.
 """
 import re

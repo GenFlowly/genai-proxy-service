@@ -13,7 +13,7 @@ import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { connectLocal } from '../runner/mcp-bridge/localServer';
 import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets';
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
-import { snapshotBuildStoreOnce } from './buildImport';
+import { buildStoreImported, snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
 import { CloudGateway, type CloudGatewayOptions } from './cloud';
 import { connectorCalls } from './connectorCalls';
@@ -21,10 +21,10 @@ import { VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { EngineHost } from './hostServer';
-import { EnginePartitions, enginePartitions } from './partitions';
+import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloudOf } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
-import { EngineItems } from './items';
+import { AfterLoad, EngineItems, type ListedConnector } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
@@ -60,7 +60,9 @@ export interface EngineAppDeps {
   /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
   notice?(code: string, params: Record<string, string>): void;
   /** Keys set on this Mac go up (`POST /host/keys/upload`, UA-634): our API as the account, and the token's refusal. */
-  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected'>;
+  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected' | 'held'>;
+  /** Whether a "Sync this Mac" runs, while which no key comes down. */
+  syncing(): boolean;
   /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
   syncKeys?(body: Record<string, unknown>): void;
   /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
@@ -70,6 +72,8 @@ export interface EngineAppDeps {
   stopJob(jobId: string): void;
   mcpSecrets: SecretStore;
   connectors: HeldConnectors;
+  /** Done with a partition's connectors each time they were read, once the engine has the Build store's. */
+  connectorsLoaded?: AfterLoad;
   /** The environment a Mac-run server starts from (the login shell's PATH and the basics). */
   serverEnv(): Promise<Record<string, string>>;
   /** Whether a Mac-run server's command line may start: the person's approval on this Mac (UA-681). */
@@ -100,8 +104,12 @@ export interface EngineApp {
   link: EngineLink;
   /** Its item layer as the runs on this Mac read it (UA-613, UA-614): Mac-run servers, connectors, saved levels. */
   items: EngineItems;
+  /** The partition's connectors as they are now; null while that can't be told, as before the engine has the Build store's. */
+  connectorsNow(partition: string): Promise<readonly ListedConnector[] | null>;
   /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
   partitions: EnginePartitions;
+  /** The partition's vendor keys the cloud has a copy of. */
+  vendorKeysInCloud: VendorKeysInCloudOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -201,6 +209,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const items = new EngineItems((request) => {
     if (!holder.supervisor) return Promise.reject(new Error('The engine is not running.'));
     return holder.supervisor.request(request);
+  }, async (partition, connectors) => {
+    // Without the Build store's rows, a partition that lists none may have some.
+    if (connectors.length || buildStoreImported(dataDir)) await deps.connectorsLoaded?.(partition, connectors);
   });
   const packages = new EnginePackages({ dir: path.join(deps.userData, 'engine', 'packages'), feedUrl: deps.feedUrl, log: deps.log, inUse: () => holder.supervisor?.runningRoot ?? null });
   const vault = testKeys(deps) ?? deps.vault;
@@ -243,6 +254,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         vault,
         deviceId: deps.runnerId,
         privateKey: deps.deviceKey,
+        syncing: () => deps.syncing(),
         notice: (code, params) => deps.notice?.(code, params),
         kept: (value) => gateway.scrubAlso(value),
         log: deps.log,
@@ -302,7 +314,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
     link,
     items,
+    connectorsNow: async (partition) => (buildStoreImported(dataDir) ? items.connectorsNow(partition) : null),
     partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
+    vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,
