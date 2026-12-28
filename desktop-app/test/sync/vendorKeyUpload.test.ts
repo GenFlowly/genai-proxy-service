@@ -29,7 +29,7 @@ function open(sealed: Sealed, aad: Buffer): string {
 const item = (kind: VendorKeyUploadItem['kind'], vendor: string, namespace: VendorKeyUploadItem['namespace'], name: string, rest: Partial<VendorKeyUploadItem> = {}): VendorKeyUploadItem =>
   ({ kind, vendor, namespace, name, ...rest });
 
-function harness(values: Record<string, string>) {
+function harness(values: Record<string, string>, held?: jest.Mock<Promise<boolean>>) {
   const vault = new MemoryVault();
   for (const [key, value] of Object.entries(values)) vault.values.set(key, value);
   const posts: { path: string; body: Record<string, unknown> }[] = [];
@@ -46,6 +46,7 @@ function harness(values: Record<string, string>) {
       },
     },
     keys: vendorKeys(vault),
+    ...(held && { held }),
     tokenRejected,
     log,
     now: () => '2026-12-24T12:30:00.000Z',
@@ -113,6 +114,15 @@ describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
     cold.noSealingKey();
     expect((await cold.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai')])).failed).toEqual([{ kind: 'llm', vendor: 'OPENAI', code: 'KEY_SEALING_KEY_UNAVAILABLE', permanent: false }]);
     expect(cold.posts).toEqual([]);
+  });
+
+  it('one that waits for a "Sync this Mac" is not sent and is tried again, also where the vault has none yet (UA-663)', async () => {
+    const held = jest.fn(async (_partition: string, key: { vendor: string }) => key.vendor !== 'xai');
+    const h = harness({ 'llm:cus_1/openai': 'sk-1', 'llm:cus_1/xai': 'xai-1' }, held as never);
+    const outcome = await h.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai'), item('llm', 'CLAUDE', 'llm', 'anthropic'), item('llm', 'xai', 'llm', 'xai')]);
+    expect(outcome.failed).toEqual([{ kind: 'llm', vendor: 'OPENAI', code: 'ATTACH_RUNNING', permanent: false }, { kind: 'llm', vendor: 'CLAUDE', code: 'ATTACH_RUNNING', permanent: false }]);
+    expect([outcome.uploaded.map((each) => each.vendor), h.posts.length]).toEqual([['xai'], 1]);
+    expect(held).toHaveBeenCalledWith(P, { namespace: 'llm', vendor: 'openai' });
   });
 
   it('seals again once when the cloud changed its sealing key, and a refused token stops the upload', async () => {

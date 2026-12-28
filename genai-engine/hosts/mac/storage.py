@@ -6,7 +6,7 @@ value of that table's key field (ports.storage.TABLE_KEYS). The item layer
 """
 import json
 import logging
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
 from ports.storage import TABLE_KEYS
 
@@ -255,26 +255,34 @@ class SqliteStorage:
     # --- partitions (I-9 rule 20) ----------------------------------------------
     # Callers refuse both while any run is pending (api.py, 409 PARTITION_BUSY):
     # a run's input, checkpoints and finalizer name its partition.
-    def attach_partition(self, from_account: str, to_account: str) -> dict:
+    def attach_partition(self, from_account: str, to_account: str, staying: Sequence[str] = ()) -> dict:
         """This Mac's rows become the account's, in one transaction. A row the
-        account already has under the same key is replaced by this Mac's. The
+        account already has under the same key is replaced by this Mac's; the
+        vendor keys in `staying` (keyName) are not, since the account keeps its
+        own key and row until the app has replaced both. The
         blobs follow once the rows are the account's: a message's attachment
         keys and the files under them take the account's prefix, so the same
         key names the same bytes here and in the cloud (hosts/mac/sync/blobs.py)."""
         from hosts.mac.sync.blobs import BlobMarks
         from hosts.mac.sync.state import SyncState
 
+        stay = json.dumps(list(staying))
+
         def attach(conn):
             out = {}
             for table in _account_tables(conn):
                 if table == "items":
                     conn.execute("DELETE FROM items WHERE account_id = ? AND (tbl, pk) IN"
-                                 " (SELECT tbl, pk FROM items WHERE account_id = ?)", (to_account, from_account))
+                                 " (SELECT tbl, pk FROM items WHERE account_id = ?"
+                                 " AND NOT (tbl = 'VendorKeys' AND pk IN (SELECT value FROM json_each(?))))",
+                                 (to_account, from_account, stay))
                     # Every row moved is pending for the account (hosts/mac/sync): marked before it changes hands.
                     out["sync_marks"] = SyncState.mark_moved(conn, from_account, to_account)
                     out["attachments"] = _rekey_attachments(conn, from_account, to_account)
                     cur = conn.execute("UPDATE items SET account_id = ?, body = json_set(body, '$.customerId', ?)"
-                                       " WHERE account_id = ?", (to_account, to_account, from_account))
+                                       " WHERE account_id = ?"
+                                       " AND NOT (tbl = 'VendorKeys' AND pk IN (SELECT value FROM json_each(?)))",
+                                       (to_account, to_account, from_account, stay))
                     # What This Mac made is the account's own now: the author fields that named the old partition follow.
                     for field in ("creator", "ownerId", "authorId", "setBy"):
                         conn.execute(f"UPDATE items SET body = json_set(body, '$.{field}', ?) WHERE account_id = ?"

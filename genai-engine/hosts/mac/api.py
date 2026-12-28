@@ -71,9 +71,14 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def attach_partition(request: Request):
         body = await request.json()
         source, target = body.get("from"), body.get("to")
-        if not _partition_id(source) or not _partition_id(target) or source == target:
+        staying = body.get("staying") or []
+        if (not _partition_id(source) or not _partition_id(target) or source == target or not isinstance(staying, list)
+                or not all(isinstance(key, dict) and _vendor_key(key.get("namespace"), key.get("vendor")) for key in staying)):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        response = await _partition_change(lambda store: store.attach_partition(source, target))
+        from hosts.mac import keys
+
+        names = [keys._key_name(key["namespace"], key["vendor"]) for key in staying]
+        response = await _partition_change(lambda store: store.attach_partition(source, target, names))
         if not isinstance(response, JSONResponse):
             from hosts.mac import sync
 
@@ -106,7 +111,31 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
         if not _ready():
             return _starting()
-        return {"keys": await asyncio.to_thread(keys.in_cloud, ports.installed("storage"), account_id)}
+        its = await asyncio.to_thread(keys.in_cloud, ports.installed("storage"), account_id)
+        return _starting() if its is None else {"keys": its}
+
+    @app.get("/engine/partitions/{account_id}/vendor-keys")
+    async def partition_vendor_keys(account_id: str):
+        import ports
+        from hosts.mac.sync import keys
+
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return {"keys": await asyncio.to_thread(keys.named, ports.installed("storage"), account_id)}
+
+    @app.post("/engine/partitions/{account_id}/key-set")
+    async def partition_key_set(account_id: str, request: Request):
+        from hosts.mac.sync import keys as cloud_keys
+
+        body = await request.json()
+        namespace, vendor = (body.get("namespace"), body.get("vendor")) if isinstance(body, dict) else (None, None)
+        if not _partition_id(account_id) or not _vendor_key(namespace, vendor):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return {"set": True} if await cloud_keys.set_here(account_id, namespace, vendor) else _starting()
 
     app.include_router(turns.router)
     from hosts.mac.sync import routes as sync_routes
@@ -117,6 +146,12 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
 
 
 _partition_lock = asyncio.Lock()
+
+
+def _vendor_key(namespace, vendor) -> bool:
+    from hosts.mac import keys
+
+    return isinstance(namespace, str) and namespace in keys.NAMESPACES and isinstance(vendor, str) and vendor.isidentifier()
 
 
 def _partition_id(value) -> bool:

@@ -7,7 +7,8 @@ the vault; the sidecar never sees a key's value. For every key Electron
 accepted, the `VendorKeys` row here takes the cloud's `updatedAt` and `setOn`,
 so Settings shows where and when the key in use was set.
 
-The cursor is the proxy's `now` of the last ask, kept in `engine_meta`. It is
+The cursor is the proxy's `now` of the last ask, kept in `engine_meta` until the
+account signs out; without one, which keys the cloud has isn't known yet. It is
 dropped whenever the vault holds no key for the account (a sign-out deleted
 them; a fresh Mac): then everything is asked for again. One ask at a time; a
 pull that ends during one queues exactly one more.
@@ -40,13 +41,44 @@ META_SINCE = "cloud_keys_since:{partition}"
 CLOUD_UPDATED_AT = "cloudUpdatedAt"
 CLOUD_REFUSED_AT = "cloudRefusedAt"
 HOST_TIMEOUT_S = 30.0
+# Less than the app waits for the call that needs it (desktop-app/src/engine/partitions.ts KEY_SET_MS).
+SET_HERE_WAIT_S = 30.0
+# What a VendorKeys row says of itself and of when and where its key was set; the rest is what the key is for.
+_OF_THE_ROW = ("customerId", "keyName", "namespace", "vendor", "updatedAt", "setOn", CLOUD_UPDATED_AT, CLOUD_REFUSED_AT)
 _RUNNER_ID = re.compile(r"runner/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 _EMBEDDING_LABELS = {"VOYAGE": "Voyage", "HUGGINGFACE": "Hugging Face"}
+_cloud_keys: Optional["CloudKeys"] = None
 
 
 def register(client) -> None:
     """Hooks the keys pull on the sync client's pull pages (engine.SyncClient.appliers)."""
-    client.appliers.append(CloudKeys(client).page_applied)
+    global _cloud_keys
+    _cloud_keys = CloudKeys(client)
+    client.appliers.append(_cloud_keys.page_applied)
+    client.leavers.append(_cloud_keys.account_left)
+
+
+async def set_here(partition: str, namespace: str, vendor: str) -> bool:
+    """The app has put This Mac's key in the vault as the account's ("Sync this Mac" replaces it):
+    the account's row takes over what This Mac's says the key is for, its address among it, and it is
+    set on this Mac now, so it goes up. Not while an ask runs, which may have the key before it on its
+    way: False, and nothing is written, when that takes too long."""
+    if _cloud_keys is not None and not await _cloud_keys.idle(SET_HERE_WAIT_S):
+        return False
+    await asyncio.to_thread(_take_over, partition, namespace, vendor)
+    return True
+
+
+def _take_over(partition: str, namespace: str, vendor: str) -> None:
+    from hosts.mac.sync.engine import LOCAL_PARTITION
+
+    its = vault_keys.meta(LOCAL_PARTITION, namespace, vendor)
+    vault_keys._write_meta(partition, namespace, vendor, **{
+        **{field: value for field, value in its.items() if field not in _OF_THE_ROW},
+        "updatedAt": vault_keys.now_iso(), "setOn": vault_keys.device_name()})
+    # One left there would go to the next account in the place of its own.
+    if its:
+        vault_keys._drop_meta(LOCAL_PARTITION, namespace, vendor)
 
 
 def runner_id_of(user_agent: Optional[str]) -> Optional[str]:
@@ -108,11 +140,25 @@ def label(kind: str, vendor: str) -> str:
     return vendor
 
 
-def in_cloud(storage, partition: str) -> list[dict]:
+def asked(storage, partition: str) -> bool:
+    """Whether the account's keys were asked for since it signed in."""
+    return bool(storage.db.meta(META_SINCE.format(partition=partition)))
+
+
+def named(storage, partition: str) -> list[dict]:
+    """The vendor keys the partition has a row of, by their vault names."""
+    return [{"namespace": row["namespace"], "vendor": row["vendor"]} for row in storage.query(partition, vault_keys.TABLE)
+            if row.get("namespace") and row.get("vendor")]
+
+
+def in_cloud(storage, partition: str) -> Optional[list[dict]]:
     """The partition's vendor keys the cloud has a copy of as they are here, by their vault names:
-    the ones a sign-in brings back after a sign-out deleted them on this Mac."""
+    the ones a sign-in brings back after a sign-out deleted them on this Mac. None before the
+    cloud was asked."""
     from hosts.mac.sync.rows import after
 
+    if not asked(storage, partition):
+        return None
     return [{"namespace": row["namespace"], "vendor": row["vendor"]} for row in storage.query(partition, vault_keys.TABLE)
             if row.get("namespace") and row.get("vendor") and row.get(CLOUD_UPDATED_AT)
             and not after(row.get("updatedAt"), row[CLOUD_UPDATED_AT])]
@@ -134,6 +180,16 @@ class CloudKeys:
             return
         self._task = asyncio.ensure_future(self._ask(partition))
         self._task.add_done_callback(self._done)
+
+    async def idle(self, limit_s: float) -> bool:
+        """Whether the ask that runs now has ended within the limit, its keys down and up with it."""
+        if self._task is None:
+            return True
+        return bool((await asyncio.wait({self._task}, timeout=limit_s))[0])
+
+    def account_left(self, partition: str) -> None:
+        """What the cloud has may be another by the time the account signs in again."""
+        self._storage().db.set_meta(META_SINCE.format(partition=partition), "")
 
     def _done(self, task: asyncio.Task) -> None:
         self._task = None
@@ -168,11 +224,12 @@ class CloudKeys:
             return
         raws = reply.body.get("keys") or []
         items = await asyncio.to_thread(lambda: [item for item in (self._item(partition, raw) for raw in raws) if item])
-        if items:
-            await self._hand_over(partition, items)
+        if items and not await self._hand_over(partition, items):
+            return
         now = reply.body.get("now")
-        if isinstance(now, str) and now:
-            await asyncio.to_thread(self._storage().db.set_meta, META_SINCE.format(partition=partition), now)
+        if isinstance(now, str) and now and self._client.partition() == partition:
+            self._storage().db.set_meta(META_SINCE.format(partition=partition), now)
+            self._client._emit()
         await self._push_up(partition)
 
     def _storage(self):
@@ -201,7 +258,8 @@ class CloudKeys:
             "localUpdatedAt": local.get("updatedAt"), "setHere": local.get("setOn") == vault_keys.device_name(),
         }
 
-    async def _hand_over(self, partition: str, items: list[dict]) -> None:
+    async def _hand_over(self, partition: str, items: list[dict]) -> bool:
+        """Whether the app looked at them; one that can't now (503) is handed them again after the next pull."""
         from hosts.mac import hostclient
 
         async with hostclient.host().async_client(timeout=HOST_TIMEOUT_S, partition=partition) as client:
@@ -209,12 +267,13 @@ class CloudKeys:
         vault_keys._forget(partition)
         if response.status_code != 200:
             logger.warning("The app did not take the pulled keys status=%s", response.status_code)
-            return
+            return response.status_code != 503
         answer = response.json()
         accepted = {(a.get("kind"), a.get("vendor")): a for a in answer.get("accepted") or [] if isinstance(a, dict)}
         for item in items:
             await asyncio.to_thread(self._record, partition, item, accepted.get((item["kind"], item["vendor"])))
         logger.info("Pulled keys accepted=%s kept=%s", len(accepted), len(items) - len(accepted))
+        return True
 
     def _record(self, partition: str, item: dict, taken: Optional[dict]) -> None:
         """What the cloud said of the key: its time there always; the row's time and origin when Electron took it."""

@@ -67,6 +67,8 @@ export interface SyncStatus {
   offer: AttachOffer | null;
   /** The account is gone from the server; its data here stays until removed. */
   detached: boolean;
+  /** Whether the cloud was asked for the account's vendor keys since it signed in; only the sidecar's sync says so. */
+  keysAsked?: boolean;
 }
 
 export interface PartitionInfo {
@@ -267,7 +269,7 @@ export class SyncEngine {
         const synced = new Set(deps.store.syncedConnectors(partition));
         return deps.store.connectors(partition).map((c) => ({ ...keyUser(c), synced: synced.has(c.id), inCloud: c.inCloud }));
       },
-      held: (partition, ref) => this.attach.holds(partition, ref),
+      held: (partition, ref) => this.attach.holds(partition, { connectorKey: ref }),
       uploaded: (partition, ref) => deps.store.markKeyInCloud(partition, ref),
       tokenRejected: () => deps.identity.tokenRejected(),
       log: deps.log,
@@ -428,7 +430,7 @@ export class SyncEngine {
     if (identity.mode === 'signedIn') {
       this.clear(this.probeTimer);
       this.probeTimer = null;
-      if (previous === 'local' && !starting) void this.raiseOffer(identity.user);
+      if (previous === 'local' && !starting) void this.raiseOffer(identity.user).catch((error: Error) => this.deps.log('attach not offered', { reason: error.message }));
       if (this.phase === 'signedOut' || this.phase === 'offline') this.setPhase('idle');
       this.attempt = 0;
       void this.run('sign-in');

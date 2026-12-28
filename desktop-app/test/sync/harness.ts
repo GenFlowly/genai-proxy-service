@@ -139,7 +139,7 @@ export function thisMac(vault: MemoryVault, store: BuildStore, device = DEVICE):
     },
     keys: connectorKeys(vault),
     attachable: {
-      keys: [attachableConnectorKeys(connectorKeys(vault), async (partition) => store.connectors(partition), cloudHas), attachableVendorKeys(vault)],
+      keys: [attachableConnectorKeys(connectorKeys(vault), async (partition) => store.connectors(partition), cloudHas), attachableVendorKeys(vault, { inCloud: async () => [], named: async () => [], setHere: async () => undefined })],
       addresses: { prune: async () => undefined, copy: () => [], forget: () => undefined },
     },
   };

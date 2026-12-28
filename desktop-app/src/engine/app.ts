@@ -19,7 +19,7 @@ import { ConnectorTarget, VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
 import { AccountSession, EngineHost } from './hostServer';
-import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloud } from './partitions';
+import { EnginePartitions, enginePartitions, vendorKeyNames, type VendorKeysOf } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
 import { AfterLoad, EngineItems, ItemSource, type ListedConnector } from './items';
@@ -60,7 +60,9 @@ export interface EngineAppDeps {
   /** Something the page must hear: a server message code and its params (a key replaced elsewhere). */
   notice?(code: string, params: Record<string, string>): void;
   /** Keys set on this Mac go up (`POST /host/keys/upload`, UA-634): our API as the account, and the token's refusal. */
-  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected'>;
+  vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected' | 'held'>;
+  /** Whether a "Sync this Mac" runs, while which no key comes down. */
+  syncing(): boolean;
   /** A sync run moved the settings (`POST /host/sync-keys`): the vault's work, in Electron. */
   syncKeys?(body: Record<string, unknown>): void;
   /** Of the given Mac-run servers, the ids this Mac's vault holds every secret of (`POST /host/mac-keys`). */
@@ -103,7 +105,9 @@ export interface EngineApp {
   connectorsNow(partition: string): Promise<readonly ListedConnector[] | null>;
   /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
   partitions: EnginePartitions;
-  vendorKeysInCloud: VendorKeysInCloud;
+  /** The partition's vendor keys the cloud has a copy of, and those the sidecar has a row of. */
+  vendorKeysInCloud: VendorKeysOf;
+  vendorKeysNamed: VendorKeysOf;
   /** Every secret the engine side holds now: the launch's token and the keys the gateway has read. */
   secrets(): string[];
   /** Writes the diagnostics zip to the file given (the save panel's); returns it. */
@@ -291,6 +295,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
         vault,
         deviceId: deps.runnerId,
         privateKey: deps.deviceKey,
+        syncing: () => deps.syncing(),
         notice: (code, params) => deps.notice?.(code, params),
         kept: (value) => gateway.scrubAlso(value),
         log: deps.log,
@@ -353,7 +358,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     items,
     connectorsNow: async (partition) => (buildStoreImported(dataDir) ? items.connectorsNow(partition) : null),
     partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
-    vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
+    vendorKeysInCloud: vendorKeyNames({ link, request: (request) => supervisor.request(request), log: deps.log }, 'keys-in-cloud'),
+    vendorKeysNamed: vendorKeyNames({ link, request: (request) => supervisor.request(request), log: deps.log }, 'vendor-keys'),
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({
       file,

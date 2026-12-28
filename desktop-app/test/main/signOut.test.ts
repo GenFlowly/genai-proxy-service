@@ -37,9 +37,11 @@ async function mac(identity: HostIdentity = ACCOUNT, answer: boolean | Error | P
   const log = jest.fn();
   /** A "Sync this Mac" that runs, if one does. */
   const attach = { running: Promise.resolve() as Promise<unknown> };
+  const waits = jest.fn();
   const sign = new AskedSignOut({
     identity: () => who.identity,
     apart: async (step) => { await attach.running; return step(); },
+    waits,
     keysLeaving: (partition) => keysLeaving(deps, partition, 50),
     confirm: async (request) => {
       asked.push(request);
@@ -50,7 +52,7 @@ async function mac(identity: HostIdentity = ACCOUNT, answer: boolean | Error | P
     signOut,
     log,
   });
-  return { vault, keys, deps, who, asked, signOut, attach, during, log, sign };
+  return { vault, keys, deps, who, asked, signOut, attach, waits, during, log, sign };
 }
 
 /** Each key by its name, and whether the cloud has it. */
@@ -85,6 +87,9 @@ describe('every sign-out the person starts (UA-663)', () => {
     const out = t.sign.run();
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect([t.asked, t.signOut.mock.calls.length]).toEqual([[], 0]);
+    // The person hears of it at once, and once.
+    void t.sign.run();
+    expect(t.waits).toHaveBeenCalledTimes(1);
     await t.keys.set('cus_3', 'WIKI', { token: 'x' });
     end();
     await out;
@@ -206,6 +211,6 @@ describe('every sign-out the person starts (UA-663)', () => {
     // Both that delete the keys wait for a Sync, and none begins before they ended.
     expect(main).toContain('const apart = <T>(step: () => Promise<T>): Promise<T> => localAttach()?.apart(step) ?? step();');
     expect(main).toMatch(/keysLeaving: accountKeysLeaving,\s+apart,\s+sync: syncBridge,/);
-    expect(main).toMatch(/const signOut = new AskedSignOut\(\{\s+identity: \(\) => identityService\.state,\s+apart,[^}]*confirm: \(request\) => dialogs\.confirm\(request\),\s+signOut: \(\) => identityService\.signOut\(\),/);
+    expect(main).toMatch(/const signOut = new AskedSignOut\(\{\s+identity: \(\) => identityService\.state,\s+apart,\s+waits: [^\n]+\s+keysLeaving: accountKeysLeaving,\s+confirm: \(request\) => dialogs\.confirm\(request\),\s+signOut: \(\) => identityService\.signOut\(\),/);
   });
 });

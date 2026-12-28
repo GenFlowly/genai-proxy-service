@@ -253,6 +253,19 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     });
   });
 
+  it("a question that can't be asked yet is left out: the sign-in and its sync go on", async () => {
+    h = await harness({ identity: LOCAL });
+    h.store.createConversation(LOCAL_PARTITION, { title: 'Done as This Mac' });
+    jest.spyOn((h.engine as unknown as { attach: { offer(): Promise<unknown> } }).attach, 'offer').mockRejectedValueOnce(new SyncError('ENGINE_STARTING'));
+    h.engine.start();
+    h.identity.set(SIGNED_IN);
+    await synced(h);
+    expect(h.log).toHaveBeenCalledWith('attach not offered', { reason: 'ENGINE_STARTING' });
+    expect(h.engine.status()).toMatchObject({ phase: 'idle', offer: null });
+    await h.engine.offerAttach();
+    expect(h.engine.status().offer).toMatchObject({ conversations: 1 });
+  });
+
   it('Keep apart changes nothing, and the question comes back on the next sign-in', async () => {
     h = await harness({ identity: LOCAL });
     h.store.createConversation(LOCAL_PARTITION, { title: 'Stays local' });
@@ -343,6 +356,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
           if (options.countsFail) throw new SyncError('ENGINE_STARTING');
           return ENGINE_COUNTS;
         }),
+        keySet: jest.fn(async () => undefined),
       };
       return { engine, calls };
     }
