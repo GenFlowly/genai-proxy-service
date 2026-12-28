@@ -111,6 +111,7 @@ export interface ListCustomerToolsResponse {
 export interface ToolCredentialStatus {
     toolType: string
     authType: string
+    /** Whether the key works for any connector or tool that uses it; hasKeyFor answers for one address. */
     connected: boolean
     connectedAt?: string | null
     /** Plain non-secret per-tool config, e.g. WEB_SEARCH's max_searches_per_turn. */
@@ -119,12 +120,14 @@ export interface ToolCredentialStatus {
     addresses?: string[] | null
 }
 
-/** Whether a key is saved under `ref` that goes to the address of `url`: any other has to be typed again. */
+/**
+ * Whether a key is saved under `ref` that goes to the address of `url`: any other has to be typed again.
+ * Its addresses say so where it has them; `connected` is about the connectors that use it already.
+ */
 export function hasKeyFor(statuses: ToolCredentialStatus[], ref: string, url: string): boolean {
     const address = keyAddress(url.trim())
-    return !!ref && statuses.some(status => (
-        status.toolType === ref && status.connected && (!status.addresses || (!!address && status.addresses.includes(address)))
-    ))
+    const status = ref ? statuses.find(({ toolType }) => toolType === ref) : undefined
+    return status?.addresses ? !!address && status.addresses.includes(address) : !!status?.connected
 }
 
 export interface GetToolCredentialStatusListResponse {
