@@ -639,8 +639,8 @@ extension RepeatedChangesTests {
             }
         }
 
-        /// What was being taken away goes out right then.
-        @Test func aWaitEndsWhenItsPersonSignsOut() async {
+        /// The server may still be making the grant when its person has signed out.
+        @Test func aRemovalWaitsForAnOlderGrantAlsoAfterASignOut() async {
             chat.auth.wipeDevice = {}
             let server = AccessServer()
             await onServer(server.answer) {
@@ -648,14 +648,35 @@ extension RepeatedChangesTests {
                 _ = await closedWhileSaving(to: Self.everyone) { _, saving in
                     newer = saving()
                     await pass()
-                    #expect(server.calls.isEmpty)
                     chat.auth.logout()
-                    await settle { !server.calls.isEmpty }
-                    #expect(server.calls == ["unshare PUBLIC"])
-                    await newer?.value
+                    chat.signIn(as: "second")
+                    await pass()
+                    #expect(server.calls.isEmpty)
                 }
+                await newer?.value
             }
-            #expect(told.isEmpty)
+            #expect(server.calls == ["share PUBLIC VIEW", "unshare PUBLIC"])
+            #expect(server.access.isEmpty && told.isEmpty)
+        }
+
+        @Test func aGrantThatWaitsForAnOlderRemovalIsGivenUpAsItsPersonSignsOut() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ada": "VIEW"])
+            await onServer(server.answer) {
+                StubServer.isHolding = true
+                let older = Task { await set("ada", role: nil, on: Self.item) }
+                await settle { StubServer.asked("/share") == 1 }
+                var given: Result<SharingFailure?, Error>?
+                let newer = Task { given = await set("ada", role: "EDIT", on: Self.item) }
+                await pass()
+                chat.auth.logout()
+                await settle { given != nil }
+                #expect(isReplaced(given))
+                StubServer.release()
+                _ = await older.value
+                await newer.value
+            }
+            #expect(server.calls == ["unshare ada"])
         }
 
         /// A removal that goes on after its person has signed out is still theirs, not the next one's.

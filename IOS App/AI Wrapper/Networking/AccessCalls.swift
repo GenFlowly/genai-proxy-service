@@ -60,9 +60,9 @@ final class AccessCalls {
     }
 
     /// Returns once every call of `account` for the same access has ended, or has been out for the longest wait, and at the
-    /// latest when `isHere` says that the account is gone.
-    func olderEnd(than access: Access, by account: String?, while isHere: () -> Bool) async {
-        while isHere(), let last = older(than: access, by: account).filter(\.isOut).map(\.sentAt).max(), last + longestWait > .now {
+    /// latest when `isWanted` says that `access` isn't to be set any more.
+    func olderEnd(than access: Access, by account: String?, while isWanted: () -> Bool) async {
+        while isWanted(), let last = older(than: access, by: account).filter(\.isOut).map(\.sentAt).max(), last + longestWait > .now {
             await nextEnd(until: last + longestWait)
         }
     }

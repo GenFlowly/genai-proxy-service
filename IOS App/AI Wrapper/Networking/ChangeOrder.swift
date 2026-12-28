@@ -60,7 +60,8 @@ final class ChangeOrder {
 
     func learnOwner(_ customerId: String, of item: SharedItem) { owners[item.standInId] = customerId }
 
-    /// The person signs out. Nothing is given for them any more. What they take away still is, without a wait.
+    /// The person signs out. Nothing is given for them any more. What they take away still is, and waits for their older
+    /// calls as before: it mustn't overtake a grant of theirs.
     func leave() {
         author.stay += 1
         owners = [:]
@@ -77,7 +78,7 @@ final class ChangeOrder {
     }
 
     fileprivate func olderEnd(than access: Access, by author: Author) async {
-        await calls.olderEnd(than: access, by: author.account) { author.stay == self.author.stay }
+        await calls.olderEnd(than: access, by: author.account) { access.role == nil || author.stay == self.author.stay }
     }
 
     fileprivate func note(_ access: Access, by author: Author) -> AccessCalls.Call { calls.goesOut(access, by: author.account) }
