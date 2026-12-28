@@ -17,7 +17,7 @@ const mockFetchWithRetry = fetchWithRetry as jest.Mock;
 describe('conversationService', () => {
     const mockToken = 'mock-token';
     const mockConversationId = 'conv-123';
-    const mockUrl = `${config.backend.baseUrl}/api/v1/chat?conversationId=${mockConversationId}`;
+    const mockUrl = `${config.backend.baseUrl}/api/v1/chat?conversationId=${mockConversationId}&limit=50`;
 
     beforeEach(() => {
         jest.clearAllMocks();

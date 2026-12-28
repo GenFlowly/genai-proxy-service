@@ -1,0 +1,474 @@
+import React from 'react'
+import { act, renderHook } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { ConversationProvider, useConversation } from '../../context/ConversationContext'
+import { useOlderTurns } from '../../context/OlderTurnsContext'
+import { getConversation, getConversationOutline } from '../../services/conversationService'
+import { generateTextStream, StreamTruncatedError } from '../../services/generateTextStreamService'
+import { createConversationTitle } from '../../services/createConversationTitleService'
+import { markConversationRead } from '../../services/conversationHistoryService'
+import { ServerMessageError } from '../../utils/serverMessage'
+
+const mockSetInstruction = jest.fn()
+const mockShowToast = jest.fn()
+const mockNavigate = jest.fn()
+const mockGetToken = jest.fn()
+jest.mock('react-router', () => ({ ...jest.requireActual('react-router'), useNavigate: () => mockNavigate }))
+jest.mock('../../context/AuthContext', () => ({
+    useAuth: () => ({
+        customerId: 'user123',
+        isAuthenticated: true,
+        isSessionAuthenticated: true,
+        getAccessTokenSilently: mockGetToken,
+    }),
+}))
+jest.mock('../../context/AIContext', () => ({
+    useAI: () => ({
+        config: [{ aiVendor: 'OPENAI', model: 'gpt-4' }],
+        setSupplementalText: jest.fn(),
+        customerInstructions: [],
+        systemPrompt: '',
+        setSystemPrompt: jest.fn(),
+        selectedInstructionId: null,
+        setSelectedInstructionId: mockSetInstruction,
+        selectedAgentId: null,
+    }),
+}))
+jest.mock('../../context/LayoutContext', () => ({
+    useLayout: () => ({
+        setLeftSidebarExpanded: jest.fn(),
+        setRightSidebarExpanded: jest.fn(),
+        setLeftSidebarMinimized: jest.fn(),
+        setHistoryWidgetExpanded: jest.fn(),
+    }),
+}))
+jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }))
+jest.mock('../../services/generateTextStreamService', () => ({
+    ...jest.requireActual('../../services/generateTextStreamService'),
+    generateTextStream: jest.fn(),
+}))
+jest.mock('../../services/conversationService')
+jest.mock('../../services/createConversationTitleService')
+jest.mock('../../services/conversationHistoryService')
+jest.mock('../../services/getAIUsageService')
+jest.mock('../../services/cancelGenerationService')
+
+const mockGet = getConversation as jest.Mock
+const mockOutline = getConversationOutline as jest.Mock
+const mockGenerate = generateTextStream as jest.Mock
+
+const turn = (n: number, overrides: Record<string, unknown> = {}) => ({
+    conversationBlockId: `block-r-${n}`,
+    promptMessageId: `p-${n}`,
+    prompt: `Question ${n}`,
+    attachments: [],
+    responseMessages: [{ messageId: `r-${n}`, previousMessageId: `p-${n}`, text: `Answer ${n}`, aiVendor: 'OPENAI' }],
+    isLoading: false,
+    status: 'resolved',
+    ...overrides,
+})
+const turns = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => turn(from + i))
+const before = (count: number) => (count > 0 ? { cursor: `before-${count + 1}`, turns: count, usage: [] } : null)
+const page = (from: number, to: number, overrides: Record<string, unknown> = {}) => ({
+    conversationId: 'c1', blocks: turns(from, to), older: before(from - 1), title: 'Title', instructionId: 'I-1', role: 'OWNER', pendingRuns: [], space: 'chat', ...overrides,
+})
+const failure = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status })
+
+/** An answer that arrives when the test says so. */
+function later<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+}
+
+const setUp = (path = '/') => renderHook(() => ({ chat: useConversation(), older: useOlderTurns() }), {
+    wrapper: ({ children }: { children: React.ReactNode }) => (
+        <MemoryRouter initialEntries={[path]}><ConversationProvider>{children}</ConversationProvider></MemoryRouter>
+    ),
+})
+type Chat = ReturnType<typeof setUp>['result']
+const numbers = (result: Chat) => result.current.chat.conversationBlockList.map(b => b.prompt.replace('Question ', ''))
+const open = async (result: Chat, id = 'c1') => act(async () => { await result.current.chat.loadConversation(id) })
+const loadOlder = async (result: Chat) => act(async () => { await result.current.older.loadOlderTurns() })
+
+beforeEach(() => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mockGetToken.mockResolvedValue('token')
+    ;(createConversationTitle as jest.Mock).mockResolvedValue({ title: 'A title' })
+    ;(markConversationRead as jest.Mock).mockResolvedValue(undefined)
+})
+
+describe('opening a chat', () => {
+    test('a chat in parts opens with its newest turns and what lies before them', async () => {
+        mockGet.mockResolvedValue(page(51, 75))
+        const { result } = setUp()
+        await open(result)
+
+        expect(mockGet).toHaveBeenCalledWith('token', 'c1')
+        expect(numbers(result)).toHaveLength(25)
+        expect(result.current.older).toMatchObject({ isPaged: true, older: { turns: 50 }, isLoading: false, hasFailed: false })
+    })
+
+    test('a chat of exactly one page, and a whole chat, have nothing to load', async () => {
+        mockGet.mockResolvedValue(page(1, 25))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+
+        expect(result.current.older).toMatchObject({ isPaged: false, older: null })
+        expect(mockGet).toHaveBeenCalledTimes(1)
+    })
+
+    test('a chat opened again keeps the prompt being written, and another chat does not', async () => {
+        mockGet.mockResolvedValue(page(51, 52))
+        const { result } = setUp()
+        await open(result)
+        act(() => { result.current.chat.addNewConversationBlockWithId('draft-1') })
+        expect(result.current.chat.conversationBlockList).toHaveLength(3)
+
+        await open(result)
+        expect(result.current.chat.conversationBlockList.map(b => b.conversationBlockId)).toEqual(['block-r-51', 'block-r-52', 'draft-1'])
+
+        mockGet.mockResolvedValue(page(1, 2, { conversationId: 'c2' }))
+        await open(result, 'c2')
+        expect(result.current.chat.conversationBlockList).toHaveLength(2)
+    })
+
+    test('a chat that cannot be opened has nothing before it', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(new ServerMessageError('Try again later', 503))
+        const { result } = setUp('/chat/c2')
+        await open(result)
+        await open(result, 'c2')
+        expect(result.current.chat.openFailure).not.toBeNull()
+        expect(result.current.older).toMatchObject({ isPaged: false, older: null })
+    })
+
+    test('a new chat has nothing before it', async () => {
+        mockGet.mockResolvedValue(page(51, 75))
+        const { result } = setUp()
+        await open(result)
+        act(() => { result.current.chat.resetConversation() })
+        expect(result.current.older).toMatchObject({ isPaged: false, older: null })
+    })
+})
+
+describe('loading the page before', () => {
+    test('its turns come first, and what lies before it replaces what was known', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(page(26, 50)).mockResolvedValueOnce(page(1, 25))
+        const { result } = setUp()
+        await open(result)
+
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenLastCalledWith('token', 'c1', 'before-51')
+        expect(numbers(result)).toEqual(Array.from({ length: 50 }, (_, i) => String(26 + i)))
+        expect(result.current.older.older).toEqual(before(25))
+
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenLastCalledWith('token', 'c1', 'before-26')
+        expect(numbers(result)).toEqual(Array.from({ length: 75 }, (_, i) => String(1 + i)))
+        expect(result.current.older).toMatchObject({ older: null, isPaged: true })
+
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenCalledTimes(3)
+    })
+
+    test('it touches nothing else of the chat', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75))
+            .mockResolvedValueOnce(page(26, 50, { title: 'Other', role: 'VIEW', instructionId: 'I-9', space: 'build' }))
+        const { result } = setUp()
+        await open(result)
+        mockSetInstruction.mockClear()
+        ;(markConversationRead as jest.Mock).mockClear()
+        const loaded = result.current.chat.conversationBlockList
+
+        await loadOlder(result)
+        expect(result.current.chat).toMatchObject({ conversationId: 'c1', conversationTitle: 'Title', conversationRole: 'OWNER' })
+        expect(mockSetInstruction).not.toHaveBeenCalled()
+        expect(markConversationRead).not.toHaveBeenCalled()
+        // The loaded turns are the same objects: nothing of theirs is drawn anew
+        result.current.chat.conversationBlockList.slice(25).forEach((block, i) => expect(block).toBe(loaded[i]))
+    })
+
+    test('one request at a time', async () => {
+        const slow = later<unknown>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(slow.promise)
+        const { result } = setUp()
+        await open(result)
+        await act(async () => {
+            result.current.older.loadOlderTurns()
+            result.current.older.loadOlderTurns()
+        })
+        expect(result.current.older.isLoading).toBe(true)
+        expect(mockGet).toHaveBeenCalledTimes(2)
+
+        await act(async () => slow.resolve(page(26, 50)))
+        expect(result.current.older.isLoading).toBe(false)
+        expect(numbers(result)).toHaveLength(50)
+    })
+
+    test('two pages with the same prompt text are different turns; a turn on both pages is one', async () => {
+        const same = (from: number, to: number) => turns(from, to).map(t => ({ ...t, prompt: 'Go on' }))
+        mockGet.mockResolvedValueOnce(page(51, 52, { blocks: same(51, 52) }))
+            .mockResolvedValueOnce(page(49, 51, { blocks: same(49, 51) }))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+        expect(result.current.chat.conversationBlockList.map(b => b.conversationBlockId))
+            .toEqual(['block-r-49', 'block-r-50', 'block-r-51', 'block-r-52'])
+    })
+
+    test('a page that arrives after another chat was opened is dropped', async () => {
+        const slow = later<unknown>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(slow.promise)
+            .mockResolvedValueOnce(page(11, 12, { conversationId: 'c2' }))
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { result.current.older.loadOlderTurns() })
+        await open(result, 'c2')
+        expect(result.current.older.isLoading).toBe(false)
+
+        await act(async () => slow.resolve(page(26, 50)))
+        expect(numbers(result)).toEqual(['11', '12'])
+        expect(result.current.older.older).toEqual(before(10))
+    })
+
+    test('so is one of an earlier opening of the same chat', async () => {
+        const slow = later<unknown>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(slow.promise).mockResolvedValueOnce(page(76, 100))
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { result.current.older.loadOlderTurns() })
+        await open(result)
+        await act(async () => slow.resolve(page(26, 50)))
+        expect(numbers(result)).toEqual(Array.from({ length: 25 }, (_, i) => String(76 + i)))
+        expect(result.current.older.older).toEqual(before(75))
+    })
+
+    test('a failure of a chat that was left says nothing about the one on screen', async () => {
+        const slow = later<unknown>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(slow.promise)
+            .mockResolvedValueOnce(page(11, 12, { conversationId: 'c2' }))
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { result.current.older.loadOlderTurns() })
+        await open(result, 'c2')
+        await act(async () => slow.reject(failure(403)))
+        expect(result.current.older.hasFailed).toBe(false)
+        expect(mockNavigate).not.toHaveBeenCalled()
+    })
+
+    test('a page of a chat that was left ends its own loading only', async () => {
+        const left = later<unknown>()
+        const slow = later<unknown>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(left.promise)
+            .mockResolvedValueOnce(page(51, 75, { conversationId: 'c2' })).mockReturnValueOnce(slow.promise)
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { result.current.older.loadOlderTurns() })
+        await open(result, 'c2')
+        await act(async () => { result.current.older.loadOlderTurns() })
+        await act(async () => left.resolve(page(26, 50)))
+        expect(result.current.older.isLoading).toBe(true)
+        await act(async () => slow.resolve(page(26, 50)))
+        expect(result.current.older.isLoading).toBe(false)
+    })
+
+    test('a page that fails leaves the chat as it is, and can be asked for again', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(500)).mockResolvedValueOnce(page(26, 50))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+        expect(result.current.older).toMatchObject({ hasFailed: true, isLoading: false, older: { turns: 50 } })
+        expect(numbers(result)).toHaveLength(25)
+        expect(result.current.chat.openFailure).toBeNull()
+
+        await loadOlder(result)
+        expect(result.current.older.hasFailed).toBe(false)
+        expect(numbers(result)).toHaveLength(50)
+    })
+
+    test('a failure is over when a turn is asked for, and when a chat opens', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(500))
+            .mockRejectedValueOnce(failure(500)).mockResolvedValueOnce(page(51, 75, { conversationId: 'c2' }))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+        act(() => result.current.older.seekTurn(null))
+        expect(result.current.older.hasFailed).toBe(true)
+        act(() => result.current.older.seekTurn({ number: 3 }))
+        expect(result.current.older.hasFailed).toBe(false)
+
+        await loadOlder(result)
+        expect(result.current.older.hasFailed).toBe(true)
+        await open(result, 'c2')
+        expect(result.current.older.hasFailed).toBe(false)
+    })
+
+    test('access lost meanwhile leaves the chat, as opening it would', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(403))
+        const { result } = setUp()
+        await open(result)
+        await loadOlder(result)
+        expect(mockShowToast).toHaveBeenCalledTimes(1)
+        expect(mockNavigate).toHaveBeenCalledWith('/chat')
+    })
+})
+
+describe('a cursor the server refuses', () => {
+    test('the chat opens again from its newest page; a second refusal ends in Try again', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75))
+            .mockRejectedValueOnce(failure(400)).mockResolvedValueOnce(page(61, 85))
+            .mockRejectedValueOnce(failure(400))
+        const { result } = setUp()
+        await open(result)
+
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenLastCalledWith('token', 'c1')
+        expect(numbers(result)[0]).toBe('61')
+        expect(result.current.older).toMatchObject({ hasFailed: false, isLoading: false, older: { turns: 60 } })
+
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenCalledTimes(4)
+        expect(result.current.older.hasFailed).toBe(true)
+        expect(numbers(result)[0]).toBe('61')
+    })
+
+    test('not while a reply is written: that would throw the reply away', async () => {
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(400))
+        mockGenerate.mockImplementation(() => new Promise(() => undefined))
+        const { result } = setUp()
+        await open(result)
+        act(() => { result.current.chat.addNewConversationBlockWithId('draft-1') })
+        await act(async () => { result.current.chat.generateResponsesStream('draft-1') })
+
+        await loadOlder(result)
+        expect(mockGet).toHaveBeenCalledTimes(2)
+        expect(result.current.older.hasFailed).toBe(true)
+        expect(result.current.chat.conversationBlockList).toHaveLength(26)
+    })
+})
+
+describe('a reply being written', () => {
+    test('one that finishes while an older page loads is whole, after all the turns', async () => {
+        const slow = later<unknown>()
+        const reply = later<void>()
+        let write!: (chunk: string) => void
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(slow.promise)
+        mockGenerate.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'p-76', responseMessageId: 'r-76' })
+            write = args[2]
+            write('Half')
+            return reply.promise
+        })
+        const { result } = setUp()
+        await open(result)
+        act(() => { result.current.chat.addNewConversationBlockWithId('draft-1') })
+        await act(async () => { result.current.chat.generateResponsesStream('draft-1') })
+        await act(async () => { result.current.older.loadOlderTurns() })
+
+        await act(async () => { write(' and whole'); reply.resolve() })
+        await act(async () => slow.resolve(page(26, 50)))
+        const blocks = result.current.chat.conversationBlockList
+        expect(blocks).toHaveLength(51)
+        expect(blocks[0].conversationBlockId).toBe('block-r-26')
+        expect(blocks[50]).toMatchObject({ isLoading: false, responseMessages: [{ messageId: 'r-76', text: 'Half and whole' }] })
+    })
+
+    test('one still written when the page comes in goes on in its place', async () => {
+        let write!: (chunk: string) => void
+        const reply = later<void>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(page(26, 50))
+        mockGenerate.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'p-76', responseMessageId: 'r-76' })
+            write = args[2]
+            write('Half')
+            return reply.promise
+        })
+        const { result } = setUp()
+        await open(result)
+        act(() => { result.current.chat.addNewConversationBlockWithId('draft-1') })
+        await act(async () => { result.current.chat.generateResponsesStream('draft-1') })
+        await loadOlder(result)
+        await act(async () => { write(' and whole'); reply.resolve() })
+        expect(result.current.chat.conversationBlockList[50].responseMessages[0].text).toBe('Half and whole')
+    })
+
+    test('a dropped connection looks for the saved reply on the newest page only', async () => {
+        jest.useFakeTimers()
+        try {
+            mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValue(page(52, 76))
+            mockGenerate.mockImplementation((...args: any[]) => {
+                args[3]?.({ conversationId: 'c1', messageId: 'p-76', responseMessageId: 'r-76' })
+                return Promise.reject(new StreamTruncatedError('Connection lost'))
+            })
+            const { result } = setUp()
+            await open(result)
+            act(() => { result.current.chat.addNewConversationBlockWithId('draft-1') })
+            mockGet.mockClear()
+            await act(async () => { result.current.chat.generateResponsesStream('draft-1') })
+            await act(async () => { jest.advanceTimersByTime(5000) })
+
+            expect(mockGet.mock.calls).toEqual([['token', 'c1']])
+            const blocks = result.current.chat.conversationBlockList
+            expect(blocks).toHaveLength(26)
+            expect(blocks[25].responseMessages[0].text).toBe('Answer 76')
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+})
+
+describe('the outline of a chat in parts', () => {
+    const lines = [{ promptMessageId: 'p-1', responseMessageIds: ['r-1'], preview: 'Question 1' }]
+
+    test('is loaded once for each opening, and after a failure again', async () => {
+        mockGet.mockResolvedValue(page(51, 75))
+        mockOutline.mockRejectedValueOnce(failure(500)).mockResolvedValue(lines)
+        const { result } = setUp()
+        await open(result)
+        const ask = () => act(async () => { await result.current.older.loadOutline() })
+
+        await ask()
+        expect(result.current.older.outline).toBeNull()
+        await ask()
+        await ask()
+        expect(mockOutline.mock.calls).toEqual([['token', 'c1'], ['token', 'c1']])
+        expect(result.current.older.outline).toEqual(lines)
+
+        await open(result)
+        expect(result.current.older.outline).toBeNull()
+    })
+
+    test('is not asked for when every turn is loaded', async () => {
+        mockGet.mockResolvedValue(page(1, 25))
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { await result.current.older.loadOutline() })
+        expect(mockOutline).not.toHaveBeenCalled()
+    })
+
+    test('of a chat that was left is dropped', async () => {
+        const slow = later<unknown>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(page(11, 12, { conversationId: 'c2' }))
+        mockOutline.mockReturnValue(slow.promise)
+        const { result } = setUp()
+        await open(result)
+        await act(async () => { result.current.older.loadOutline() })
+        await open(result, 'c2')
+        await act(async () => slow.resolve(lines))
+        expect(result.current.older.outline).toBeNull()
+    })
+})
+
+test('a turn asked for stays asked for when its chat loads again, and not when another opens', async () => {
+    mockGet.mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(page(51, 75)).mockResolvedValueOnce(page(1, 2, { conversationId: 'c2' }))
+    const { result } = setUp()
+    await open(result)
+    act(() => result.current.older.seekTurn({ number: 3 }))
+    await open(result)
+    expect(result.current.older.soughtTurn).toEqual({ number: 3 })
+    await open(result, 'c2')
+    expect(result.current.older.soughtTurn).toBeNull()
+})

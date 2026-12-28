@@ -2,7 +2,7 @@ import { moderationErrorFrom } from './moderationService';
 import { fetchWithRetry } from "../utils/apiUtils";
 import { endpoints } from '../config/endpoints';
 import { HttpMethod } from '../constants/http';
-import { ConversationBlock, LearnedFact, MessageSender, ModelUsageShare, ReplyMessage, WebSource } from '../models/conversation.models';
+import { ConversationTurn, LearnedFact, MessageSender, ModelUsageShare, OlderTurns, OutlineTurn, ReplyMessage, VendorUsage, WebSource } from '../models/conversation.models';
 import { ActivityEvent, isActivityEvent } from '@genflowly/component-library';
 import { AttachmentRef } from '../models/attachment.models';
 import { AIVendor } from '../constants/vendors';
@@ -13,6 +13,9 @@ import { ServerMessage, serverMessageText, translatedActivity, serverMessageErro
 import i18n from '../i18n';
 
 export type ConversationRole = 'OWNER' | 'EDIT' | 'VIEW';
+
+/** Messages asked for in one page of a chat; the server sends whole turns, so a page can hold fewer. */
+export const PAGE_MESSAGES = 50;
 
 // Backend types matching Kotlin data classes
 interface BackendPrompt {
@@ -66,6 +69,15 @@ interface BackendPromptAndResponse {
     promptMessageId?: string | null;
 }
 
+/** What lies before the page; absent when nothing does, and from a server that sends a chat whole. */
+interface BackendOlder {
+    cursor: string;
+    turns: number;
+    usage?: VendorUsage[] | null;
+    /** The last instruction the viewer used in those turns. */
+    instruction?: { instructionId: string; instructionVersion: string } | null;
+}
+
 interface BackendGetConversationResponse {
     promptAndResponseList: BackendPromptAndResponse[];
     title?: string | null;
@@ -75,6 +87,7 @@ interface BackendGetConversationResponse {
     space?: Space | null;
     /** A build conversation asked for outside the Mac app: title and space only, no messages. */
     contentWithheld?: boolean | null;
+    older?: BackendOlder | null;
 }
 
 /** An in-flight durable run to reattach to on reload, and the response message it feeds. */
@@ -85,7 +98,9 @@ export interface PendingRunRef {
 
 export interface GetConversationResponse {
     conversationId: string;
-    blocks: ConversationBlock[];
+    blocks: ConversationTurn[];
+    /** What lies before these turns; null when they are the whole chat, or its start. */
+    older: OlderTurns | null;
     title?: string | null;
     instructionId?: string | null;
     role: ConversationRole;
@@ -101,13 +116,7 @@ export interface GetConversationResponse {
     contentWithheld?: boolean;
 }
 
-export async function getConversation(
-    token: string,
-    conversationId: string
-): Promise<GetConversationResponse | null> { // Changed return type to include null
-
-    const url = endpoints.getConversation(conversationId);
-
+async function readChat(token: string, url: string): Promise<unknown> {
     const headers: Record<string, string> = {
         'Content-Type': 'application/json',
     };
@@ -125,13 +134,35 @@ export async function getConversation(
         throw await serverMessageErrorFrom(response, 'Failed to fetch conversation')
     }
 
-    const data: BackendGetConversationResponse = await response.json();
+    return response.json();
+}
+
+/**
+ * Every turn of a chat as one line, oldest first; null from a server that has no such view and
+ * answers with the chat itself.
+ */
+export async function getConversationOutline(token: string, conversationId: string): Promise<OutlineTurn[] | null> {
+    const data = await readChat(token, endpoints.getConversationOutline(conversationId)) as { turns?: OutlineTurn[] | null };
+    return Array.isArray(data.turns) ? data.turns : null;
+}
+
+/**
+ * A page of a chat's turns, oldest first: its newest ones, or the ones before a page's `cursor`.
+ * A server that doesn't know pages answers with the whole chat, and `older` is null.
+ */
+export async function getConversation(
+    token: string,
+    conversationId: string,
+    cursor?: string
+): Promise<GetConversationResponse | null> { // Changed return type to include null
+
+    const data = await readChat(token, endpoints.getConversation(conversationId, PAGE_MESSAGES, cursor)) as BackendGetConversationResponse;
 
     // In-flight durable runs (one per vendor) surfaced as placeholders, collected
     // so loadConversation can reattach to each on reload.
     const pendingRuns: PendingRunRef[] = [];
 
-    const blocks: ConversationBlock[] = data.promptAndResponseList.map((item, index) => {
+    const blocks: ConversationTurn[] = data.promptAndResponseList.map((item, index) => {
         const responses: ReplyMessage[] = [];
 
         const responsesToProcess = item.responses && item.responses.length > 0 
@@ -153,7 +184,7 @@ export async function getConversation(
                     aiVendor: vendor,
                     model: resp.model ?? null,
                     text: resp.text ?? '',
-                    messageId: resp.messageId || `msg-${index}-${respIndex}`,
+                    messageId: resp.messageId || `msg-${item.promptMessageId ?? index}-${respIndex}`,
                     // The turn's user message id — lets Regenerate target this
                     // exact turn instead of guessing from a response's id.
                     previousMessageId: item.promptMessageId ?? undefined,
@@ -190,10 +221,12 @@ export async function getConversation(
         const sentAtMs = parseServerDate(item.promptCreatedAt)?.getTime() ?? NaN;
 
         return {
-            // Use messageId for block ID if available to be stable, otherwise index
+            // The first reply's id, else the prompt's: both name the turn on every page. The index
+            // is left for a server that sends neither, which sends the whole chat.
             conversationBlockId: item.responses && item.responses.length > 0 && item.responses[0].messageId
                 ? `block-${item.responses[0].messageId}`
-                : `block-${index}-${Date.now()}`,
+                : `block-${item.promptMessageId ?? `${index}-${Date.now()}`}`,
+            ...(item.promptMessageId ? { promptMessageId: item.promptMessageId } : {}),
             prompt: item.prompt.prompt,
             attachments: item.prompt.attachments ?? [],
             responseMessages: responses,
@@ -215,7 +248,8 @@ export async function getConversation(
         conversationId,
         blocks,
         title: data.title ?? null,
-        instructionId: lastPromptWithInstruction?.prompt.instructionId ?? null,
+        instructionId: lastPromptWithInstruction?.prompt.instructionId ?? data.older?.instruction?.instructionId ?? null,
+        older: data.older ? { cursor: data.older.cursor, turns: data.older.turns, usage: data.older.usage ?? [] } : null,
         role: data.role ?? 'OWNER',
         pendingRunId: data.pendingRunId ?? null,
         pendingRuns,

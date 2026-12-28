@@ -12,7 +12,8 @@ import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
 import { getAIUsageActivity } from '../services/getAIUsageService'
 import { usageByModelOf, withUsage } from '../utils/replyUsage'
-import { getConversation } from '../services/conversationService'
+import { getConversation, getConversationOutline } from '../services/conversationService'
+import { OlderTurnsContext, useOlderTurnsLoader, withOlderTurns } from './OlderTurnsContext'
 import { cancelGeneration } from '../services/cancelGenerationService'
 import {
     ConversationBlock,
@@ -148,7 +149,7 @@ async function recoverPersistedResponse(
     return null
 }
 
-/** The saved copy of a reply, if it has text yet. */
+/** The saved copy of a reply, if it has text yet. Only the latest turn's replies are looked for: the newest page has them. */
 async function fetchPersistedResponse(
     token: string,
     conversationId: string,
@@ -165,6 +166,10 @@ async function fetchPersistedResponse(
         return null
     }
 }
+
+/** The composer's own block, while its prompt isn't sent. */
+const composerBlocks = (blocks: ConversationBlock[]) =>
+    blocks.slice(-1).filter(b => b.status === 'draft' && !b.isLoading && b.responseMessages.length === 0)
 
 const ConversationUIProvider = ({ children }: { children: ReactNode }) => {
     const [editorPrompt, setEditorPrompt] = useState<string>('')
@@ -518,21 +523,49 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             .finally(listChanged)
     }, [getAccessTokenSilently])
 
+    // Auth0-level check, NOT strict isAuthenticated: right after the
+    // login redirect /onboard hasn't returned a customerId yet, and
+    // fetching anonymously here 403s and bounces straight back to
+    // login — an infinite loop on deep-linked logins.
+    const readToken = useCallback(async (): Promise<string> => {
+        if (!isSessionAuthenticated) return ''
+        try {
+            return await getAccessTokenSilently()
+        } catch (e) {
+            console.warn("Could not get access token", e)
+            return ''
+        }
+    }, [isSessionAuthenticated, getAccessTokenSilently])
+
+    const accessRefused = useCallback(() => {
+        if (!isSessionAuthenticated) {
+            loginWithRedirect({ appState: { returnTo: window.location.pathname } })
+        } else {
+            // 403 with a live Auth0 session is "no access", not
+            // "logged out" — redirecting to login here would loop.
+            showToast(i18n.t('toasts.conversation.noAccess'))
+            navigate(spacePath(spaceRef.current))
+        }
+    }, [isSessionAuthenticated, loginWithRedirect, showToast, navigate])
+
+    const { startOpening, value: olderTurnsValue } = useOlderTurnsLoader({
+        fetchPage: async (id, cursor) => {
+            const page = await getConversation(await readToken(), id, cursor)
+            return { blocks: page?.blocks ?? [], older: page?.older ?? null }
+        },
+        prepend: turns => setConversationBlockList(prev => withOlderTurns(prev, turns)),
+        fetchOutline: async id => getConversationOutline(await readToken(), id),
+        openAnew: async id => {
+            // Opening replaces every turn, the one being written included
+            if (!conversationBlockList.some(block => block.isLoading)) await loadConversation(id)
+        },
+        accessRefused,
+    })
+
     const loadConversation = useCallback(async (id: string) => {
         if (id !== conversationIdRef.current) streamSessionRef.current++
         try {
-            let token = ''
-            // Auth0-level check, NOT strict isAuthenticated: right after the
-            // login redirect /onboard hasn't returned a customerId yet, and
-            // fetching anonymously here 403s and bounces straight back to
-            // login — an infinite loop on deep-linked logins.
-            if (isSessionAuthenticated) {
-                try {
-                    token = await getAccessTokenSilently()
-                } catch (e) {
-                    console.warn("Could not get access token", e)
-                }
-            }
+            const token = await readToken()
             const data = await getConversation(token, id)
 
             if (data && data.blocks) {
@@ -552,7 +585,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 setConversationSpace(loadedSpace)
                 setContentWithheld(!!data.contentWithheld)
                 setOpenFailure(null)
-                setConversationBlockList(data.blocks)
+                // The same chat opened again keeps the prompt being written
+                const isReopened = conversationIdRef.current === data.conversationId
+                setConversationBlockList(prev => isReopened ? [...data.blocks, ...composerBlocks(prev)] : data.blocks)
+                startOpening(data.conversationId, data.older ?? null)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
                     markConversationRead(token, data.conversationId).catch(e => console.warn('Mark read failed', e))
@@ -697,14 +733,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             }
         } catch (err: any) {
             if (err?.status === 403) {
-                if (!isSessionAuthenticated) {
-                    loginWithRedirect({ appState: { returnTo: window.location.pathname } })
-                } else {
-                    // 403 with a live Auth0 session is "no access", not
-                    // "logged out" — redirecting to login here would loop.
-                    showToast(i18n.t('toasts.conversation.noAccess'))
-                    navigate(spacePath(spaceRef.current))
-                }
+                accessRefused()
             } else {
                 console.error("Failed to load conversation", err)
                 // Only while the address still asks for it: another chat may have opened meanwhile.
@@ -714,13 +743,14 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     setConversationSpace(null)
                     setContentWithheld(false)
                     setConversationBlockList([])
+                    startOpening(id, null)
                     setConversationTitle(null)
                     setConversationRole('VIEW')
                     setOpenFailure({ message: err.message, canRetry: err.status === 503 })
                 }
             }
         }
-    }, [isSessionAuthenticated, getAccessTokenSilently, showToast, navigate, setSelectedInstructionId, loginWithRedirect, replyEnded])
+    }, [readToken, accessRefused, startOpening, getAccessTokenSilently, navigate, setSelectedInstructionId, replyEnded])
 
     // Deliver the person's answer to the durable run generating [messageId]. The
     // run resumes from its checkpoint; the still-open stream delivers what follows.
@@ -816,11 +846,12 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 status: 'draft',
             },
         ])
+        startOpening('', null)
         setSelectedResponseByBlock({})
         setConversationTitle(null)
         setConversationRole('OWNER')
         setPendingProjectId(null)
-    }, [navigate, customerId, setPendingProjectId])
+    }, [navigate, customerId, setPendingProjectId, startOpening])
 
     /**
      * Start a fresh conversation that will be created inside the given
@@ -1728,7 +1759,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     return (
         <ConversationContext.Provider value={value}>
             <RunHitlContext.Provider value={hitlValue}>
-                {children}
+                <OlderTurnsContext.Provider value={olderTurnsValue}>
+                    {children}
+                </OlderTurnsContext.Provider>
             </RunHitlContext.Provider>
         </ConversationContext.Provider>
     )
