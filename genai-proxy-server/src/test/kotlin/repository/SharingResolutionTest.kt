@@ -121,6 +121,18 @@ class SharingResolutionTest {
     }
 
     @Test
+    fun `a shared user whose profile name is an email address is listed by username alone (UA-808)`() = runTest {
+        stubQueries(
+            shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,
+            shareRows = listOf(shareRow("cust-2", DynamoDBConstants.INSTRUCTION_ID_KEY, "inst-1", role = "VIEW")),
+            profiles = mapOf("cust-2" to profileRow("cust-2", "alice") + mapOf("name" to s("alice@example.com"))),
+        )
+        val alice = provider.getUsersWithSharedEntity("inst-1").single()
+        assertEquals(null, alice.name)
+        assertEquals("alice-abc123", alice.username)
+    }
+
+    @Test
     fun `a shared user's picture shows only when Auth0's userinfo gave it`() = runTest {
         stubQueries(
             shareTable = DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE,

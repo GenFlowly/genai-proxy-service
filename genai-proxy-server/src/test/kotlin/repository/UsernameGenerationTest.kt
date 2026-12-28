@@ -63,6 +63,18 @@ class UsernameGenerationTest {
     }
 
     @Test
+    fun `a username is never made from a name that is an email address (UA-808)`() = runTest {
+        every { client.putItem(any<PutItemRequest>()) } returns PutItemResponse.builder().build()
+
+        val username = provider.onboardCustomer(
+            sub = "auth0|abc", client = "REACT_APP", customerId = "cust-1",
+            verifiedEmail = "jane.doe@example.com", name = "jane.doe@example.com", picture = null
+        )
+
+        assertTrue(Regex("^user-[0-9a-f]{6}$").matches(username), "unexpected username: $username")
+    }
+
+    @Test
     fun `collision on reservation retries with a fresh suffix`() = runTest {
         val reservations = mutableListOf<String>()
         var lookupCalls = 0

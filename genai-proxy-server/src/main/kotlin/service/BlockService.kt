@@ -14,6 +14,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.nameShownToOthers
 import java.time.Instant
 import org.slf4j.LoggerFactory
 
@@ -85,7 +86,7 @@ class BlockService(
                 blockerCustomerId = blockerCustomerId,
                 blockedCustomerId = blockedCustomerId,
                 blockedUsername = if (via == null) profile[DynamoDBConstants.USERNAME_KEY]?.s() else null,
-                blockedName = profile["name"]?.s(),
+                blockedName = nameShownToOthers(profile["name"]?.s()),
                 createdAt = clock().toString(),
                 viaEntityType = via?.entityType?.name,
                 viaEntityId = via?.entityId,
@@ -118,8 +119,10 @@ class BlockService(
                 val via = block.viaEntityId?.let { id ->
                     block.viaEntityType?.let { type -> runCatching { ReportedEntityType.valueOf(type) }.getOrNull() }?.let { BlockedItem(it, id) }
                 }
-                if (via == null) BlockedUserResponse(block.blockedCustomerId, block.blockedUsername, block.blockedName, block.createdAt)
-                else BlockedUserResponse(via.standInId, name = block.blockedName, blockedAt = block.createdAt, entityType = via.entityType, entityId = via.entityId)
+                // Rows written before names were checked may hold an email address.
+                val name = nameShownToOthers(block.blockedName)
+                if (via == null) BlockedUserResponse(block.blockedCustomerId, block.blockedUsername, name, block.createdAt)
+                else BlockedUserResponse(via.standInId, name = name, blockedAt = block.createdAt, entityType = via.entityType, entityId = via.entityId)
             }
 
     /** Throws when either customer has blocked the other. The PUBLIC pseudo-customer is never blocked. */

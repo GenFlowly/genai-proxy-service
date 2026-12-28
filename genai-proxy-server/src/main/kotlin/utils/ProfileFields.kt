@@ -21,3 +21,11 @@ fun profilePictureUrl(raw: String?): String? {
 /** [raw] trimmed, without control characters and at most [MAX_PROFILE_NAME_CHARS]; null when nothing is left. */
 fun profileName(raw: String?): String? =
     raw?.filterNot { it.isISOControl() }?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_PROFILE_NAME_CHARS)
+
+private val EMAIL_ADDRESS = Regex("[^\\s@]+@[^\\s@]+")
+
+/**
+ * A profile's display name [raw] as anyone but its owner gets it: null when it holds an email address,
+ * which is the name Auth0 gives whoever signed up with one. The apps show no name then.
+ */
+fun nameShownToOthers(raw: String?): String? = raw?.takeUnless { EMAIL_ADDRESS.containsMatchIn(it) }
