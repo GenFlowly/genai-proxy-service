@@ -13,7 +13,9 @@ import tempfile
 import time
 import unittest
 import uuid
+from types import SimpleNamespace
 from typing import Callable, Optional
+from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -320,6 +322,18 @@ class PushAndPull(SyncTest):
         self.assertEqual(h.server.conversations[mine]["title"], "Waiting")
         status = h.status()
         self.assertEqual((status["phase"], status["pendingCount"], status["lastError"]), ("idle", 0, None))
+
+    async def test_a_row_written_while_it_is_pushed_goes_up_again_also_within_the_same_millisecond(self):
+        h = self.h
+        with mock.patch("hosts.mac.sync.state.time", SimpleNamespace(time=lambda: NOW)):
+            mine = h.conversation("As it was read")
+            started, go_on = h.cloud.hold(P, "POST /api/v1/sync/build")
+            h.sign_in()
+            self.assertTrue(await asyncio.to_thread(started.wait, 15))
+            h.edit(mine, at=1, title="As it is now")
+            go_on.set()
+            await h.synced()
+        self.assertEqual((h.server.conversations[mine]["title"], h.pending("Conversation")), ("As it is now", []))
 
     async def test_pushes_again_after_a_lost_200_and_the_server_has_the_row_once(self):
         h = self.h

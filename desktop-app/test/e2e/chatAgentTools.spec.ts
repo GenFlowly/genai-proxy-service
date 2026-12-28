@@ -5,8 +5,9 @@ import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import { HOST_TOKEN_MARKER } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
+import { connectorAddressTitle } from '../../src/main/jobDialogs';
 import { FakeOpenAi, toolResultIn } from '../fake-vendor/openai';
-import { closeApp, launchApp, LaunchedApp, LIVE, localServerDialog, readToEnd, realEngineEnv, refuse, screenshotOnFailure } from './app';
+import { closeApp, launchApp, LaunchedApp, LIVE, localServerDialog, readToEnd, realEngineEnv, refuse, screenshotOnFailure, windowTitled } from './app';
 import { engineRows, hasWebBuild, pageReady, pastFirstRun, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP } from './webBuild';
 
 /*
@@ -182,13 +183,14 @@ test.describe("A Chat agent's tools on this Mac, with the engine in its sandbox,
     expect(engineRows(userDataDir, "SELECT json_extract(body, '$.askBeforeAgentUse') AS asks FROM items WHERE tbl = 'CustomerLocalMcpServers'")).toEqual([{ asks: 0 }]);
   });
 
-  test('a remote connector with a key: its tool answers, the server had the key and the model, the engine and the page never did', async () => {
+  test('a remote connector with a key: its tool answers, the server had the key and the model, the engine and the page never did, nor another address the connector was moved to', async () => {
     test.setTimeout(240_000);
     const remote = await startFakeMcpHttp({ token: REMOTE_KEY });
+    const moved = await startFakeMcpHttp({ token: REMOTE_KEY });
     try {
-      const { window: page, userDataDir } = await launch();
+      const { app, window: page, userDataDir } = await launch();
       const headers = { Authorization: 'Bearer {{credential.token}}' };
-      expect((await api(page, 'POST', '/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: REMOTE_KEY } })).status).toBe(200);
+      expect((await api(page, 'POST', '/tool-credentials', { toolType: 'FAKE', authType: 'api_key', credentials: { token: REMOTE_KEY }, addresses: [remote.url] })).status).toBe(200);
       const found = await api<{ tools: { name: string }[] }>(page, 'POST', '/connectors/mcp/discover', { serverUrl: remote.url, credentialRef: 'FAKE', headers });
       const tools = found.body.tools.filter((t) => t.name === 'echo');
       expect((await api(page, 'POST', '/connectors/mcp/connect', { serverUrl: remote.url.replace('http:', 'https:'), label: 'Fake remote', credentialRef: 'FAKE', headers, tools })).status).toBeLessThan(300);
@@ -207,8 +209,19 @@ test.describe("A Chat agent's tools on this Mac, with the engine in its sandbox,
       const read = fs.readdirSync(userDataDir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && (entry.parentPath.includes('engine') || entry.name.endsWith('.log')));
       expect(read.length).toBeGreaterThan(0);
       for (const entry of read) expect([entry.name, fs.readFileSync(path.join(entry.parentPath, entry.name)).includes(REMOTE_KEY)]).toEqual([entry.name, false]);
+
+      // The account says the connector is somewhere else now, as a pull writes it: its key goes there only once the person allows it (UA-663).
+      inEngine(userDataDir, (db) => db.prepare("UPDATE items SET body = json_set(body, '$.originRef', ?) WHERE tbl = 'CustomerTools'").run(moved.url));
+      const refused = await startTurn(page, 'GRremote', 'USE the remote one, moved');
+      const window = await windowTitled(app, connectorAddressTitle({ isPublic: true, viaProxy: false }), 60_000);
+      await expect(window.getByTestId('address')).toHaveText(new URL(moved.url).origin);
+      await expect(window.getByTestId('key-goes-to')).toHaveText(new URL(remote.url).origin);
+      await refuse(window, 'Deny');
+      expect(await refused.ended()).toContain(`chose Deny for sending this connector's key to ${new URL(moved.url).origin}`);
+      expect([moved.headers, moved.calls, remote.calls.length]).toEqual([[], [], 1]);
     } finally {
       await remote.close();
+      await moved.close();
     }
   });
 });

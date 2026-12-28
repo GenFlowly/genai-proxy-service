@@ -10,6 +10,7 @@ import { connectorCalls } from '../../src/engine/connectorCalls';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
+import { MAX_CONNECTOR_RESULT_CHARS } from '../../src/runner/mcp-bridge/host';
 import { DENIED_FOR_MS, deniedText } from '../../src/runner/mcp-bridge/questions';
 import { MemoryVault } from '../../src/runner/secrets';
 import { tempStore } from '../facade/handlers/fakeRequest';
@@ -43,8 +44,9 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
   let gateway: VendorGateway;
   let server: Awaited<ReturnType<typeof startFakeMcpHttp>>;
   let nas: PrivateMcp;
-  /** The account in use. */
+  /** The account in use, and how the partition's items are loaded. */
   let account: string | null;
+  let load: () => Promise<void>;
 
   beforeAll(async () => {
     server = await startFakeMcpHttp({ token: KEY });
@@ -58,6 +60,7 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
     await keys.set('local', 'KEY', { token: KEY }, [new URL(server.url).origin, API]);
     ask(['deny']);
     account = 'acct-2';
+    load = async () => undefined;
     remote = { allowLoopbackHttp: true };
     apiFetch = {};
     lines.length = kept.length = server.calls.length = server.headers.length = nas.calls.length = nas.headers.length = nas.dialed.length = 0;
@@ -71,7 +74,7 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
       mcp: {
         call: async () => null,
         connector: (...call) => connectorCalls({
-          items: { load: async () => undefined, connector: (partition, id) => temp.store.connector(partition, id) },
+          items: { load: () => load(), connector: (partition, id) => temp.store.connector(partition, id) },
           connectors: new HeldConnectors(temp.store, keys), addressGate: gate.gate, remote, fetch: apiFetch, kept: (value) => kept.push(value),
           inUse: (partition) => partition === 'local' || partition === account,
         })(...call),
@@ -120,6 +123,13 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
     const answer = await call('notes', { tool: 'echo', arguments: { text: `you sent ${KEY}, twice: ${KEY}` } });
     expect(answer.text).toBe('you sent [key], twice: [key]');
     expect(answer.raw).not.toContain(KEY);
+  });
+
+  it('cuts an answer that is too long for a model, and says so', async () => {
+    saved('notes', server.url);
+    const times = MAX_CONNECTOR_RESULT_CHARS + 5_000;
+    expect((await call('notes', { tool: 'echo', arguments: { text: 'x', times } })).text).toBe(`${'x'.repeat(MAX_CONNECTOR_RESULT_CHARS)}\n\n[truncated]`);
+    expect((await call('notes', { tool: 'echo', arguments: { text: 'y', times: MAX_CONNECTOR_RESULT_CHARS } })).text).toBe('y'.repeat(MAX_CONNECTOR_RESULT_CHARS));
   });
 
   it("calls none but the connector's approved tools, and none of another account's connectors", async () => {
@@ -191,6 +201,56 @@ describe("a Chat agent's call to a remote connector, over the host socket (UA-83
     await withKeyFor([], ['always', 'deny']);
     for (let i = 0; i < 2; i++) expect((await go()).isError).toBe(false);
     expect([gate.asked.length, keys.addressesOf('local', 'KEY')]).toEqual([1, [origin]]);
+    expect(arrived()).toBeGreaterThan(0);
+  });
+
+  it('a connector whose saved address became another one is asked about before the other address gets its key: Deny sends nothing there (UA-663)', async () => {
+    const { origin } = new URL(server.url);
+    const other = await startFakeMcpHttp({ token: KEY });
+    try {
+      saved('notes', server.url);
+      expect(await call('notes', { tool: 'authorized' })).toMatchObject({ text: 'authorized', isError: false });
+      expect(gate.asked).toEqual([]);
+      ask(['deny', 'once']);
+      saved('notes', other.url);
+      expect((await call('notes', { tool: 'authorized' })).text).toContain(`chose Deny for sending this connector's key to ${new URL(other.url).origin}`);
+      expect([other.headers, other.calls]).toEqual([[], []]);
+      expect(gate.asked).toEqual([expect.objectContaining({ origin: new URL(other.url).origin, credentialRef: 'KEY', keyGoesTo: [origin, API] })]);
+      gate.gate.askAgain('local', 'notes');
+      expect(await call('notes', { tool: 'authorized' })).toMatchObject({ text: 'authorized', isError: false });
+    } finally {
+      await other.close();
+    }
+  });
+
+  it.each([
+    ['an MCP server with a key', 'notes', 'authorized', {}],
+    ['an MCP server without one', 'notes', 'authorized', { credentialRef: '', headers: {} }],
+    ["an API's operation with a key", 'api', 'find_items', {}],
+    ["an API's operation without one", 'api', 'find_items', { credentialRef: '', operations: [{ name: 'find_items', description: 'Finds items.', parameters: { type: 'object', properties: {} }, request: { method: 'GET', url: `${API}/v1/items` }, responseTransform: null }] }],
+  ])('%s is not called once the sidecar has hung up', async (_what, id, tool, more) => {
+    const sent: string[] = [];
+    apiFetch = { lookup: async () => ['93.184.216.34'], fetch: async (url) => { sent.push(url); return new Response('"done"'); } };
+    if (id === 'api') operation(`${API}/v1/items`, more);
+    else saved('notes', server.url, more);
+    const arrived = () => sent.length + server.headers.length;
+    let begun: () => void = () => undefined;
+    const loading = new Promise<void>((resolve) => { begun = resolve; });
+    let loaded: () => void = () => undefined;
+    const items = new Promise<void>((resolve) => { loaded = resolve; });
+    load = () => { begun(); return items; };
+    const left = new AbortController();
+    const request = openRequest(socket, token, { method: 'POST', path: `/mcp/connectors/${id}/call`, partition: 'local', signal: left.signal }, () => undefined);
+    request.on('error', () => undefined);
+    request.end(JSON.stringify({ tool, arguments: { q: 'x' } }));
+    await loading;
+    left.abort();
+    await pause(50);
+    loaded();
+    await pause(150);
+    expect(arrived()).toBe(0);
+    // The same call, waited for, goes through.
+    await call(id, { tool, arguments: { q: 'x' } });
     expect(arrived()).toBeGreaterThan(0);
   });
 
