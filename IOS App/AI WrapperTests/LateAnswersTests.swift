@@ -296,6 +296,32 @@ extension RepeatedChangesTests {
             }
         }
 
+        /// The first block of every new chat has the same id.
+        @Test(arguments: [true, false], [true, false]) func aReplyThatEndsAfterItsChatWasLeftWritesNothingIntoTheNewOne(isOpened: Bool, fails: Bool) async {
+            signIn(as: Self.customers[0])
+            defer { signOut() }
+            let ending = Pause()
+            chat.store.streamTurn = { _, _, onMetadata, callbacks in
+                if isOpened { onMetadata(Self.headers("c")) }
+                await ending.wait()
+                if fails { throw URLError(.networkConnectionLost) }
+                if !isOpened { onMetadata(Self.headers("c")) }
+                callbacks.onDelta("Hello")
+            }
+            await onServer({ _ in .status(404) }) {
+                let sending = sendFirstMessage()
+                await settle { ending.isOn }
+                #expect(chat.store.blocks[0].prompt == "Hi")
+                chat.store.resetConversation()
+                ending.end()
+                await sending.value
+            }
+            let block = chat.store.blocks[0]
+            #expect(chat.store.blocks.count == 1 && chat.store.conversationId.isEmpty)
+            #expect(block.prompt.isEmpty && block.responseMessages.isEmpty)
+            #expect(block.status == .draft && !block.isLoading)
+        }
+
         @Test func anAnswerToARunThatFailsLateIsNotTheNextPersons() async {
             signIn(as: Self.customers[0])
             defer { signOut() }

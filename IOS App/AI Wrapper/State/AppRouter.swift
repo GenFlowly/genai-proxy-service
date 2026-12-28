@@ -146,6 +146,9 @@ final class AppRouter: ObservableObject {
     @Published var addingPartTo: PartTarget?
     @Published var partToAdd: PartToAdd?
 
+    /// A part is being picked for the instruction, or goes into it next.
+    func isAwaited(instruction id: String) -> Bool { [addingPartTo, partToAdd?.target].contains(.instruction(id)) }
+
     /// Each New instruction is a sheet of its own, even from the one not saved yet.
     @Published private(set) var newInstructionSession = 0
 

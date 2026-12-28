@@ -148,9 +148,12 @@ final class DraftAutosave<Snapshot: Codable & Equatable>: ObservableObject {
         }
     }
 
-    /// Removes the draft as this page saved it last, and no other; whether there was one.
-    func discardSaved() async throws -> Bool {
+    /// Removes the draft of an item without a version when it holds `empty`, is the one this page saved last, and isn't
+    /// needed by then; whether it did. The revision alone doesn't say so: the draft that follows a commit counts from 1 again.
+    func discardEmpty(_ empty: Snapshot, unless isNeeded: () -> Bool) async throws -> Bool {
         guard let rev = try await flush() else { return false }
+        let state = try await server.read()
+        guard state.publishedVersion == 0, let held = state.snapshot, same(held, empty), !isNeeded() else { return false }
         _ = try await removing(.discard) { try await server.discard(rev) }
         reset(baseVersion: baseVersion, rev: nil)
         return true

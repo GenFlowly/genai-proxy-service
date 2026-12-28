@@ -38,6 +38,8 @@ private nonisolated final class DraftServer: @unchecked Sendable {
         lock.withLock { keep(text, id: id, base: state.items[id]?.versions.count ?? 0) }
     }
 
+    func replace(_ id: String, by item: Item) { lock.withLock { state.items[id] = item } }
+
     private func keep(_ text: String, id: String, base: Int, restoredFrom: Int? = nil) {
         guard var item = state.items[id] else { return }
         item.revs += 1
@@ -548,6 +550,93 @@ extension RepeatedChangesTests {
             }
             #expect(server.items["i"]?.draft?.text == "theirs")
         }
+
+        /// Left, and opened again before the last save has its answer, as when a part is picked for it.
+        @Test func anEmptiedItemThatIsOpenAgainStaysAndIsWrittenOn() async {
+            let server = DraftServer(["i": item(0, draft: "one")])
+            await onServer(server.answer) {
+                let told = Told(), first = await opened(version: 0, told: told)
+                StubServer.heldMethod = "PUT"
+                StubServer.isHolding = true
+                first.update(Self.empty)
+                first.leave()
+                await settle { StubServer.asked.last?.hasPrefix("PUT") == true }
+
+                let again = draft(id: "i", told: told)
+                let opening = Task { await again.load(published: Self.empty, version: 0, restoreFrom: nil) { "t" } }
+                await pass()
+                #expect(again.snapshot == nil, "it waits for what the first page still saves")
+                StubServer.release()
+                await opening.value
+                #expect(again.snapshot == Self.empty)
+                await pass()
+                #expect(server.calls == ["save "])
+                await type("two", in: again) { again.status != nil && again.status != .saving }
+                #expect(again.status == .saved && again.error == nil)
+                #expect(server.items["i"]?.draft?.text == "two")
+
+                again.update(Self.empty)
+                again.leave()
+                await settle { !told.left.isEmpty }
+                #expect(told.left == ["i"], "the page that leaves it empty last removes it")
+            }
+            #expect(server.items.isEmpty)
+        }
+
+        /// Side by side on two pages, the first of which made it.
+        @Test func anEmptyItemThatAnotherPageHasOpenGoesWithTheLastOne() async {
+            let server = DraftServer()
+            await onServer(server.answer) {
+                let told = Told(), first = new(told: told)
+                await type("one", in: first) { !first.id.isEmpty }
+                await type("", in: first) { first.status == .saved && server.items["new1"]?.draft?.text == "" }
+                let second = draft(id: "new1", told: told)
+                await second.load(published: Self.empty, version: 0, restoreFrom: nil) { "t" }
+                second.leave()
+                await pass()
+                #expect(told.left.isEmpty && server.items["new1"] != nil)
+
+                first.leave()
+                await settle { !told.left.isEmpty }
+                #expect(told.left == ["new1"])
+            }
+            #expect(server.items.isEmpty)
+        }
+
+        /// Left before it was even made.
+        @Test func aNewItemThatIsEmptiedAndLeftWhileItIsMadeGoes() async {
+            let server = DraftServer()
+            await onServer(server.answer) {
+                let told = Told(), draft = new(told: told)
+                StubServer.isHolding = true
+                draft.update(Self.text("one"))
+                await settle { !StubServer.asked.isEmpty }
+                draft.update(Self.empty)
+                draft.leave()
+                StubServer.release()
+                await settle { !told.left.isEmpty }
+                #expect(told.left == ["new1"])
+            }
+            #expect(server.items.isEmpty)
+        }
+
+        /// The draft that follows a commit has the revision that the emptied one had.
+        @Test(arguments: [
+            DraftServer.Item(versions: ["theirs"], draft: (1, 1, "", nil), revs: 1), DraftServer.Item(draft: (1, 0, "theirs", nil), revs: 1),
+        ]) fileprivate func whatIsThereNowAtTheSameRevisionStays(now: DraftServer.Item) async {
+            let server = DraftServer(["i": item(0, draft: "")])
+            await onServer(server.answer) {
+                let told = Told(), draft = await opened(version: 0, told: told)
+                server.replace("i", by: now)
+                draft.leave()
+                await pass()
+                #expect(told.left.isEmpty)
+            }
+            #expect(server.calls.isEmpty)
+            #expect(server.items["i"]?.draft?.text == now.draft?.text)
+        }
+
+        private func pass() async { try? await Task.sleep(for: .milliseconds(120)) }
 
         /// The page and its state are gone before the save goes out.
         @Test func theLastEditIsSavedAlsoWhenThePageIsGone() async {

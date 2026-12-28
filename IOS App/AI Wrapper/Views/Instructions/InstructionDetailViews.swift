@@ -367,7 +367,7 @@ struct InstructionDetailView: View {
         model.onPartCreated = { if session == auth.session { auth.updatePart($0) } }
         model.listedParts = { Set(auth.myParts.map(\.id)) }
         model.draft.onLeftEmpty = { if session == auth.session { auth.removeInstruction($0) } }
-        model.draft.isKept = { router.addingPartTo == .instruction($0) }
+        model.draft.isKept = router.isAwaited(instruction:)
         if isNew {
             guard auth.isAuthenticated else { return }
             var listedBefore: Set<String> = []

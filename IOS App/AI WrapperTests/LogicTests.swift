@@ -2599,6 +2599,21 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
+    @Test func anInstructionIsAwaitedWhileAPartIsPickedAndUntilItGoesIn() {
+        let router = AppRouter(signedIn: true)
+        #expect(!router.isAwaited(instruction: "i"))
+        router.addingPartTo = .instruction("i")
+        #expect(router.isAwaited(instruction: "i"))
+        #expect(!router.isAwaited(instruction: "j"))
+
+        let part = PartResponse(id: "p", version: 1, name: "Tone", text: "", role: "OWNER", creatorId: "CU", visibility: .private)
+        router.partToAdd = AppRouter.PartToAdd(target: .instruction("i"), part: part, library: false)
+        router.addingPartTo = nil
+        #expect(router.isAwaited(instruction: "i"))
+        router.partToAdd = nil
+        #expect(!router.isAwaited(instruction: "i"))
+    }
+
     @Test func theL1MenuIsADrawerOverAPageAndTheWholeScreenSignedOut() {
         let router = AppRouter(signedIn: false)
         #expect(!router.l1MenuIsDrawer)

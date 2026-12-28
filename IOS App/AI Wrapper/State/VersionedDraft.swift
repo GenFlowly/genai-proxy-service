@@ -1,12 +1,46 @@
 import Combine
 import Foundation
 
+/// The items that the app's pages have open, and what the pages that were left still save of each.
+@MainActor
+private enum OpenItems {
+    private static var pages: [String: NSHashTable<AnyObject>] = [:]
+    private static var leaving: [String: Task<Void, Never>] = [:]
+
+    static func open(_ item: String, on page: AnyObject) {
+        let others = pages[item] ?? .weakObjects()
+        others.add(page)
+        pages[item] = others
+    }
+
+    static func close(_ item: String, on page: AnyObject) {
+        pages[item]?.remove(page)
+        if !isOpen(item) { pages[item] = nil }
+    }
+
+    /// The page is left. `work` is the last that it does with the item.
+    static func leave(_ item: String, on page: AnyObject, _ work: @escaping () async -> Void) {
+        close(item, on: page)
+        let task = Task { await work() }
+        leaving[item] = task
+        Task {
+            await task.value
+            if leaving[item] == task { leaving[item] = nil }
+        }
+    }
+
+    static func isOpen(_ item: String) -> Bool { pages[item]?.allObjects.isEmpty == false }
+
+    /// Returns once the page that was left last is done with the item.
+    static func isLeft(_ item: String) async { await leaving[item]?.value }
+}
+
 /// Your draft of a versioned item: opens on it (or the published item), saves every edit a
 /// moment later, and commits it with an optional message. A draft from before the latest
 /// version says so; an older version restored into it asks first when you already have one.
 ///
 /// A new item is made on its first save. When nobody knows whether that made it, it is looked for once, and made again only
-/// when the person asks. Emptied, it stays as long as its page is open, and goes when it is left that way.
+/// when the person asks. Emptied, it stays as long as a page has it open, and goes when the last one leaves it that way.
 /// Mirrors genai-react-app/src/hooks/useVersionedDraft.ts.
 @MainActor
 final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
@@ -146,6 +180,9 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
     func load(published: Snapshot, version: Int, restoreFrom: Int?, getToken: @escaping () async throws -> String) async {
         self.getToken = getToken
         setPublished(published, version: version)
+        OpenItems.open(item, on: self)
+        // What a page saves as it is left is in the draft that is read now, and at its revision.
+        await OpenItems.isLeft(item)
         let restoring = restoreFrom.flatMap { $0 != version ? $0 : nil }
         do {
             let token = try await getToken()
@@ -247,6 +284,7 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
             autosave.reset(baseVersion: state.draft?.baseVersion ?? state.publishedVersion, rev: state.draft?.rev, snapshot: held)
             draftBase = state.draft?.baseVersion
             id = made
+            OpenItems.open(item, on: self)
             createStatus = .saved
             createFailure = nil
             onCreated(made)
@@ -269,6 +307,8 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
         guard publishedVersion == 0, let snapshot, let published else { return false }
         return same(snapshot, published)
     }
+
+    private var item: String { "\(type):\(id)" }
 
     /// The item isn't made: the person can have it tried again.
     var canTryAgain: Bool { id.isEmpty && createStatus == .failed }
@@ -361,11 +401,16 @@ final class VersionedDraft<Snapshot: Codable & Equatable>: ObservableObject {
     }
 
     /// The page is gone: the edit still waiting is saved. An item without a version that is left with nothing in it goes too,
-    /// as this page saved it last; one that was changed somewhere else since stays.
+    /// as this page saved it last. One that was changed somewhere else since stays, and so does one that is open again or
+    /// waited for by then: the page that has it open removes it when it is left empty itself.
     func leave() {
-        Task {
+        OpenItems.leave(item, on: self) { [self] in
             await saveNow()
-            guard !id.isEmpty, isBlank, !isKept(id), (try? await autosave.discardSaved()) == true else { return }
+            // A new item may be made only now.
+            OpenItems.close(item, on: self)
+            guard !id.isEmpty, isBlank, let published else { return }
+            let isNeeded = { self.isKept(self.id) || OpenItems.isOpen(self.item) }
+            guard (try? await autosave.discardEmpty(published, unless: isNeeded)) == true else { return }
             onLeftEmpty(id)
         }
     }
