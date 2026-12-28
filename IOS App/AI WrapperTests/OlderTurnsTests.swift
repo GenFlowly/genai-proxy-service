@@ -457,8 +457,10 @@ struct OlderTurnsTests {
 
     @Test func oneSavedReplyIsLookedForOnTheNewestPageOnly() async {
         let chat = PagedChat(["a": 60])
-        #expect(await chat.store.fetchPersistedResponse(token: "", conversationId: "a", messageId: "a-r60")?.text == "Answer 60")
-        #expect(await chat.store.fetchPersistedResponse(token: "", conversationId: "a", messageId: "a-r1") == nil)
+        for (id, text) in [("a-r60", "Answer 60"), ("a-r1", nil)] {
+            var look = SavedReplyLook(conversationId: "a", messageId: id)
+            #expect(await chat.store.fetchPersistedResponse(token: "", &look)?.text == text)
+        }
         #expect(chat.server.asked.count == 2)
         #expect(chat.server.olderAsked.isEmpty)
     }

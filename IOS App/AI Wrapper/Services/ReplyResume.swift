@@ -14,6 +14,26 @@ final class ReplyCursor {
     init(runId: String? = nil) { self.runId = runId }
 }
 
+/// A look for the saved copy of a reply whose stream broke. The server saves a reply made again under the id of the one
+/// before, when it is whole: until then, that id still has the text of the old one.
+struct SavedReplyLook {
+    let conversationId: String
+    let messageId: String
+    /// The message that a reply made again answers. It can lie in an older part of the chat.
+    var turnId: String?
+    /// The texts that a reply made again takes the place of; nil for one that was made for the first time.
+    var replaced: Set<String>?
+    /// Where the last look ended.
+    var cursor: String?
+
+    /// Nobody has stopped the reply that is looked for: a stopped one is the one before.
+    func isWanted(_ saved: Message) -> Bool {
+        guard !saved.text.isEmpty else { return false }
+        guard let replaced else { return true }
+        return !replaced.contains(saved.text) && saved.stopReason != StopReasonNote.cancelled
+    }
+}
+
 /// When a dropped reply stream can usefully reconnect: the app is in the foreground and has a
 /// network path. iOS closes a suspended app's sockets, so a retry in the background only fails.
 @MainActor

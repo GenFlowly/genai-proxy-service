@@ -113,6 +113,8 @@ final class ConversationStore: ObservableObject {
     /// Client-minted generation ids per stream key, so Stop can cancel server-side work
     /// even before the response headers arrive.
     var generationIds: [String: String] = [:]
+    /// Every text that a card whose reply was made again has shown, also those of tries that failed, by block and vendor.
+    private var shownReplies: [String: Set<String>] = [:]
     /// Streams Stop was pressed for, and streams whose response headers have arrived. A stream
     /// stopped before its headers keeps its request open until they come: they carry the
     /// conversation id a new chat's other vendors join, and without it the next vendor starts a
@@ -750,9 +752,10 @@ final class ConversationStore: ObservableObject {
                 if runFailure != nil {
                     saved = nil
                 } else if !cursor.active {
-                    saved = await self.fetchPersistedResponse(token: token, conversationId: conversationId, messageId: messageId)
+                    var look = SavedReplyLook(conversationId: conversationId, messageId: messageId)
+                    saved = await self.fetchPersistedResponse(token: token, &look)
                 } else if !gotContent {
-                    saved = await self.recoverPersistedResponse(token: token, conversationId: conversationId, messageId: messageId, maxAttempts: 3)
+                    saved = await self.recoverPersistedResponse(token: token, SavedReplyLook(conversationId: conversationId, messageId: messageId), maxAttempts: 3)
                 } else {
                     saved = nil
                 }
@@ -914,6 +917,7 @@ final class ConversationStore: ObservableObject {
         opensInMacApp = false
         editorPrompt = ""
         awaitingInputs = [:]
+        shownReplies = [:]
         pendingProjectId = nil
         resetAskSession()
     }
@@ -988,6 +992,7 @@ final class ConversationStore: ObservableObject {
         let attachmentsToUse = attachments ?? prep.block.attachments
         // Regenerate reuses the turn's user message.
         let regenerateMessageId = vendorToRegenerate != nil ? prep.block.turnId : nil
+        var replaced: Set<String>?
 
         if let vendor = vendorToRegenerate {
             prep.aiConfigs = prep.aiConfigs.filter { $0.aiVendor == vendor }
@@ -998,6 +1003,10 @@ final class ConversationStore: ObservableObject {
             // A stopped reply's request can stay open until its headers arrive;
             // regenerating it before then would race that stream.
             guard generationIds["\(id)-\(vendor.rawValue)"] == nil else { return }
+            let shown = shownReplies["\(id)-\(vendor.rawValue)", default: []]
+                .union(prep.block.responseMessages.filter { $0.aiVendor == vendor }.map(\.text))
+            shownReplies["\(id)-\(vendor.rawValue)"] = shown
+            replaced = shown
         }
 
         var turnGenerationIds: [String: String] = [:]
@@ -1061,7 +1070,7 @@ final class ConversationStore: ObservableObject {
                     placeholderMessageId: initialMessages[index].messageId,
                     prompt: prep.prompt, selectedResponseId: prep.selectedResponseId,
                     instructionId: instructionId, instructionVersion: instructionVersion,
-                    attachments: attachmentsToUse, regenerateMessageId: regenerateMessageId,
+                    attachments: attachmentsToUse, regenerateMessageId: regenerateMessageId, replaced: replaced,
                     explicitConversationId: explicitId, turnResponseCount: prep.aiConfigs.count,
                     onIdResolved: {
                         isTaken = true
@@ -1242,6 +1251,7 @@ final class ConversationStore: ObservableObject {
         instructionVersion: String,
         attachments: [AttachmentRef],
         regenerateMessageId: String?,
+        replaced: Set<String>?,
         explicitConversationId: String?,
         turnResponseCount: Int? = nil,
         onIdResolved: ((String) -> Void)?
@@ -1277,6 +1287,14 @@ final class ConversationStore: ObservableObject {
         defer {
             streamingTexts.removeValue(forKey: placeholderMessageId)
             streamingTexts.removeValue(forKey: currentMessageId)
+        }
+
+        /// A new reply can say the same as the one before: when all of that has streamed, the saved copy is this one's.
+        func newLook(in conversationId: String) -> SavedReplyLook {
+            SavedReplyLook(
+                conversationId: conversationId, messageId: currentMessageId,
+                turnId: regenerateMessageId, replaced: replaced?.subtracting([replyText.text])
+            )
         }
 
         /// Finish THIS vendor's message only — on failure the streamed text is kept and
@@ -1402,7 +1420,16 @@ final class ConversationStore: ObservableObject {
                 return false
             }
             guard streamSession == session else { return false }
-            if !cursor.active, let saved = await fetchPersistedResponse(token: token, conversationId: targetConversation, messageId: currentMessageId) {
+            if !cursor.active {
+                var look = newLook(in: targetConversation)
+                var saved = await fetchPersistedResponse(token: token, &look)
+                if saved == nil { saved = await recoverPersistedResponse(token: token, look, maxAttempts: 3) }
+                guard streamSession == session else { return false }
+                guard let saved else {
+                    // What streamed isn't all of it.
+                    finish(error: L("errors.ai.generateTextStreamFailed"))
+                    return false
+                }
                 replyText.text = saved.text
                 update { message in
                     message.activity = Self.savedActivity(saved, over: message.activity)
@@ -1418,7 +1445,7 @@ final class ConversationStore: ObservableObject {
             if currentMessageId != placeholderMessageId {
                 let targetConversation = explicitConversationId ?? conversationId
                 let attempts = Self.recoveryAttempts(after: error, streamedText: !replyText.text.isEmpty)
-                if let recovered = await recoverPersistedResponse(token: token, conversationId: targetConversation, messageId: currentMessageId, maxAttempts: attempts) {
+                if let recovered = await recoverPersistedResponse(token: token, newLook(in: targetConversation), maxAttempts: attempts) {
                     replyText.text = recovered.text
                     update { message in
                         message.activity = Self.savedActivity(recovered, over: message.activity)
@@ -1476,21 +1503,33 @@ final class ConversationStore: ObservableObject {
 
     /// Background recovery: the server keeps generating after a cut stream and persists
     /// the response under its deterministic id. Polls every 5s for up to 3 minutes.
-    private func recoverPersistedResponse(token: String, conversationId: String, messageId: String, maxAttempts: Int = 36) async -> Message? {
-        guard !conversationId.isEmpty else { return nil }
+    private func recoverPersistedResponse(token: String, _ look: SavedReplyLook, maxAttempts: Int = 36) async -> Message? {
+        guard !look.conversationId.isEmpty else { return nil }
+        var look = look
         for _ in 0..<maxAttempts {
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            if let found = await fetchPersistedResponse(token: token, conversationId: conversationId, messageId: messageId) {
-                return found
-            }
+            try? await retrySleep(.seconds(5))
+            if let found = await fetchPersistedResponse(token: token, &look) { return found }
         }
         return nil
     }
 
-    /// The saved copy of a reply, if it has text yet. The turn is among the chat's newest.
-    func fetchPersistedResponse(token: String, conversationId: String, messageId: String) async -> Message? {
-        guard !conversationId.isEmpty,
-              let data = try? await fetchPage(token, conversationId, nil) else { return nil }
-        return data.blocks.flatMap(\.responseMessages).first { $0.messageId == messageId && !$0.text.isEmpty }
+    /// The saved copy of a reply, if it has text yet and isn't the one before. The latest turn is among the chat's newest.
+    /// Another one's message is looked for part by part, back from where the last look ended.
+    func fetchPersistedResponse(token: String, _ look: inout SavedReplyLook) async -> Message? {
+        guard !look.conversationId.isEmpty else { return nil }
+        for _ in 0..<Self.mostPartsOfALook {
+            guard let page = try? await fetchPage(token, look.conversationId, look.cursor) else { break }
+            if let saved = page.blocks.lazy.flatMap(\.responseMessages).first(where: { $0.messageId == look.messageId }) {
+                return look.isWanted(saved) ? saved : nil
+            }
+            guard let turnId = look.turnId, !page.blocks.contains(where: { $0.turnId == turnId }),
+                  let older = page.older, older.cursor != look.cursor else { return nil }
+            look.cursor = older.cursor
+        }
+        look.cursor = nil
+        return nil
     }
+
+    /// Some chats go back further than is worth waiting for.
+    private static let mostPartsOfALook = 10
 }

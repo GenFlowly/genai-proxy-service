@@ -314,6 +314,104 @@ struct PagedChatSendingTests {
         }
     }
 
+    // MARK: A reply made again whose connection broke
+
+    /// What the server has of the reply to a turn, one entry for each look at it.
+    private func saves(_ replies: [(text: String, stopReason: String?)], to turn: Int = 60, in chat: PagedChat) {
+        var replies = replies
+        chat.store.fetchPage = { [server = chat.server] token, chat, cursor in
+            var page = try await server.page(chat, cursor, token: token)
+            if let index = page.blocks.firstIndex(where: { $0.turnId == "a-p\(turn)" }) {
+                let saved = replies.count > 1 ? replies.removeFirst() : replies[0]
+                page.blocks[index].responseMessages[0].text = saved.text
+                page.blocks[index].responseMessages[0].stopReason = saved.stopReason
+            }
+            return page
+        }
+    }
+
+    /// Makes the reply to a turn again. `text` of it streams, as part of `run` when it has one, and the connection breaks.
+    private func makeAgain(_ turn: Int = 60, streaming text: String, of run: String? = nil, in chat: PagedChat, _ stream: TestStream) async throws -> Message {
+        let block = try #require(chat.store.blocks.first { $0.turnId == "a-p\(turn)" }?.conversationBlockId)
+        let before = stream.sent.count
+        try await onEmptyServer {
+            let again = Task { await chat.store.generateResponsesStream(blockId: block, vendorToRegenerate: .openai) }
+            await settle { stream.sent.count > before }
+            try #require(stream.sent.count == before + 1)
+            let sent = stream.sent[before]
+            sent.onMetadata(StreamMetadata(conversationId: "a", messageId: "a-p\(turn)", responseMessageId: "a-r\(turn)"))
+            if let run { sent.callbacks.onRun(run, nil) }
+            if !text.isEmpty { sent.callbacks.onDelta(text) }
+            sent.end.resume(throwing: URLError(.networkConnectionLost))
+            await again.value
+        }
+        return try #require(chat.store.blocks.first { $0.conversationBlockId == block }?.responseMessages.first)
+    }
+
+    /// The server saves the new one under the id of the old one, once it is whole.
+    @Test func theReplyBeforeIsNotTakenForTheOneMadeAgain() async throws {
+        let (chat, stream) = await opened(["a": 60])
+        saves([("Answer 60", nil), ("Answer 60", nil), ("A new answer", nil)], in: chat)
+        let reply = try await makeAgain(streaming: "A new", in: chat, stream)
+        #expect(reply.text == "A new answer" && reply.error == nil && !reply.isLoading)
+        #expect(chat.waits == [.seconds(5), .seconds(5), .seconds(5)])
+    }
+
+    /// Neither the last whole one, nor what is left of one that failed or was stopped since.
+    @Test func aReplyThatNeverCameIsNotOneOfThoseBefore() async throws {
+        let (chat, stream) = await opened(["a": 60])
+        saves([("Answer 60", nil)], in: chat)
+        for streamed in ["A second", "", "A third"] {
+            let reply = try await makeAgain(streaming: streamed, in: chat, stream)
+            #expect(reply.text == streamed && reply.error != nil && !reply.isLoading)
+        }
+        saves([("A second", nil)], in: chat)
+        #expect(try await makeAgain(streaming: "", in: chat, stream).text.isEmpty)
+        saves([("A third that somebody stopped", StopReasonNote.cancelled)], in: chat)
+        #expect(try await makeAgain(streaming: "", in: chat, stream).text.isEmpty)
+    }
+
+    @Test func aReplyThatSaysTheSameAgainIsTheNewOneOnceAllOfItStreamed() async throws {
+        let (chat, stream) = await opened(["a": 60])
+        saves([("Answer 60", nil)], in: chat)
+        let reply = try await makeAgain(streaming: "Answer 60", in: chat, stream)
+        #expect(reply.text == "Answer 60" && reply.error == nil)
+        #expect(chat.waits.count == 1)
+    }
+
+    /// Its run is over when the app is back. A copy that isn't there yet is no reason to show the part that streamed as all of it.
+    @Test(arguments: [true, false]) func aRunThatEndedMeanwhileHasTheNewReplyOrNone(isSaved: Bool) async throws {
+        let (chat, stream) = await opened(["a": 60])
+        saves([("Answer 60", nil)] + (isSaved ? [("A new answer", nil)] : []), in: chat)
+        chat.store.reattachRun = { _, _, _, _, _ in false }
+        let reply = try await makeAgain(streaming: "A new", of: "run", in: chat, stream)
+        #expect(reply.text == (isSaved ? "A new answer" : "A new"))
+        #expect((reply.error == nil) == isSaved)
+        #expect(!reply.isLoading)
+    }
+
+    @Test func aReplyFurtherUpIsLookedForWhereItsMessageIs() async throws {
+        let (chat, stream) = await opened(["a": 60])
+        while chat.store.older != nil { #expect(await chat.store.loadOlderTurns()) }
+        saves([("Answer 5", nil), ("A new answer", nil)], to: 5, in: chat)
+        let before = chat.server.asked.count
+        let reply = try await makeAgain(5, streaming: "A new", in: chat, stream)
+        #expect(reply.text == "A new answer" && reply.error == nil)
+        #expect(chat.server.asked[before...].map(\.cursor) == [nil, "35", "10", "10"], "the second look starts where the first one ended")
+    }
+
+    /// Opened again, the card shows what the server has, and only that is the reply before.
+    @Test func whatACardHasShownGoesWithItsChat() async throws {
+        let (chat, stream) = await opened(["a": 60])
+        saves([("Answer 60", nil)], in: chat)
+        for streamed in ["Another", ""] { #expect(try await makeAgain(streaming: streamed, in: chat, stream).error != nil) }
+        chat.store.resetConversation()
+        await chat.store.loadConversation("a")
+        saves([("Another", nil)], in: chat)
+        let reply = try await makeAgain(streaming: "", in: chat, stream)
+        #expect(reply.text == "Another" && reply.error == nil)
+    }
+
     @Test func comingBackBeforeTheOtherChatIsThereFindsTheReplyStillWritten() async throws {
         let (chat, stream) = await opened(["a": 60, "b": 60])
         let sending = send("New question", in: chat)
