@@ -109,6 +109,14 @@ beforeEach(() => {
     }))
     jest.spyOn(versioningService, 'commitDraft').mockResolvedValue({ version: 5 })
     jest.spyOn(versioningService, 'discardDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
+    jest.spyOn(versioningService, 'restoreVersion').mockImplementation(async (_t, _k, _id, req): Promise<any> => ({
+        publishedVersion: 4,
+        draft: { baseVersion: 4, rev: 1, updatedAt: 'now', restoredFrom: req.version },
+        snapshot: { name: VC.name, blocks: [{ type: 'text', text: `Text of v${req.version}` }] },
+    }))
+    jest.spyOn(versioningService, 'getVersion').mockImplementation(async (_t, _k, _id, version): Promise<any> => ({
+        summary: { version, reason: 'COMMITTED', createdAt: '2026-11-30T12:00:00Z', authorId: 'C1' }, snapshot: { name: VC.name, blocks: [], frozen: {} }, text: '',
+    }))
     jest.spyOn(versioningService, 'getVersionHistory').mockResolvedValue({
         type: 'instructions', entityId: 'INS-VC', publishedVersion: 4, versions: HISTORY, draft: null,
     })

@@ -406,12 +406,32 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   lost, it gives the answer that didn't come, or null. Commit, Discard and Restore
   read the draft (`versioningService.ts`). `useDraftAutosave` does the same for a
   save refused for its revision: a draft that holds what this page sent is its
-  own, any other was changed somewhere else and stays.
+  own, any other was changed somewhere else and stays. Discard opens that one
+  instead of removing it, as nobody has seen it here.
 - Something the page makes by itself (a new instruction or part, at a pause in
   typing) isn't made again by itself after a lost answer: `useVersionedDraft`
   looks for it once in the person's list, and otherwise shows Try again.
+- An item without a version is its draft alone: discarding the draft deletes the
+  item. Emptied, it stays while its page is open, and goes when it is left empty.
 - A change that is sent again must not undo a newer one. A call that sets,
   gives or takes away something names it in `changes: startChange('<thing>')`
   (`src/utils/changeOrder.ts`), also the call that undoes it. Several changes
   made one after another go through `changeEach`. A call that gave way ends in
   a `ChangeReplacedError`: say nothing of it, the newer change does.
+
+---
+
+# Tests Never Reach a Real Address
+
+The test build names the development servers, so `src/test/noNetwork.ts` refuses
+every call that isn't mocked (`fetch`, `XMLHttpRequest`, sockets, also to this
+machine) and fails the test that made it, with the method and the address. Mock
+the service, or answer the call:
+
+```ts
+beforeEach(() => answerCalls({ 'GET /api/v1/providers': { providers: [] } }))
+```
+
+`answerCalls` (`src/test/utils/answerCalls.ts`) matches the method and the path,
+and refuses the rest. A test that puts its own function in place of `global.fetch`
+answers for every address itself.

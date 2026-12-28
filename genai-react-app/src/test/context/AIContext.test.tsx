@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '../utils/queryWrapper';
 import { APIKeyStatus } from '../../models/storeCustomerVendorAPIKeys.models';
 import { mockModelsResponse } from '../fixtures/aiConfig';
+import { answerCalls } from '../utils/answerCalls';
 
 let testQueryClient: QueryClient;
 
@@ -66,6 +67,7 @@ const customRender = (ui: React.ReactElement) => {
 
 describe('AIContext UI Integration', () => {
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] }, 'GET /api/v1/agents': { agents: [] } });
         jest.clearAllMocks();
         localStorage.clear();
         testQueryClient = createTestQueryClient();

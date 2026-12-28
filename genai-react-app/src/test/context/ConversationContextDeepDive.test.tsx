@@ -3,6 +3,7 @@ import { render, act, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import { AIVendor } from '../../constants/vendors';
+import { answerCalls } from '../utils/answerCalls';
 
 // Mocks for dependencies
 jest.mock('../../context/AuthContext', () => ({
@@ -56,6 +57,11 @@ const TestComponent = () => {
 
 describe('ConversationContext Deep Dive', () => {
     beforeEach(() => {
+        answerCalls({
+            'GET /api/v1/message/usage': {},
+            'POST /api/v1/conversation/title': { title: 'Hello' },
+            'POST /api/v1/conversation/read': {},
+        });
         jest.clearAllMocks();
     });
 

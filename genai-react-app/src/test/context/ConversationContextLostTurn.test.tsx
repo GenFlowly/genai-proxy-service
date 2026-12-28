@@ -9,6 +9,7 @@ import { cancelGeneration } from '../../services/cancelGenerationService';
 import { reattachRun } from '../../services/reattachRunService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
 import { ServerMessageError } from '../../utils/serverMessage';
+import { answerCalls } from '../utils/answerCalls';
 
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
@@ -69,6 +70,7 @@ const sentTo = () => send.mock.calls.map(([, request]) => [request.aiConfig.aiVe
 
 describe('a message whose answer never came (UA-851)', () => {
     beforeEach(() => {
+        answerCalls({ 'POST /api/v1/conversation/read': {} });
         jest.clearAllMocks();
         mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-4' }];
         jest.spyOn(console, 'error').mockImplementation(() => { });
