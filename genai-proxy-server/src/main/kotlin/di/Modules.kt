@@ -2,6 +2,7 @@ package com.genflowly.di
 
 import com.genflowly.config.AppConfig
 import com.genflowly.config.ConversationReads
+import com.genflowly.config.timeLimited
 import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerCredentialsRepository
@@ -139,6 +140,7 @@ fun appModule(): Module = module {
     single {
         DynamoDbClient.builder()
             .region(Region.of(get<AppConfig>().awsRegion))
+            .timeLimited(get<AppConfig>().database)
             .build()
     }
 
@@ -170,7 +172,10 @@ fun appModule(): Module = module {
     single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
-    single { com.genflowly.repository.CodingAuditRepository(get(), get()) }
+    single {
+        val conversations = get<ConversationRepository>()
+        com.genflowly.repository.CodingAuditRepository(get(), get(), { conversations.getConversationById(it)?.customerId })
+    }
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
     single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }
     single { com.genflowly.providers.EngineKeysClient(get(), get(), get<AppConfig>().retrievalServerUrl) }
@@ -184,8 +189,8 @@ fun appModule(): Module = module {
     single { EncodingServerClient(get(), get(), get<AppConfig>().encodingServerUrl) }
 
     // Per-domain repositories (the dissolved DynamoDBProvider)
-    single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get()) }
-    single { com.genflowly.repository.SyncChangeRepository(get(), get(), get()) }
+    single { com.genflowly.repository.BuildSyncSequenceRepository(get(), get(), background = get<AppScope>()) }
+    single { com.genflowly.repository.SyncChangeRepository(get(), get()) }
     single { ConversationReads(get<AppConfig>().serving.conversations) }
     single { ConversationRepository(get(), get(), get(), syncSequence = get(), reads = get()) }
     single { CustomerProfileRepository(get(), get()) }
@@ -211,7 +216,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
     single { NotesRepository(get(), get()) }
-    single { com.genflowly.repository.MemoryOpLog(get(), get(), get()) }
+    single { com.genflowly.repository.MemoryOpLog(get(), get()) }
     single { com.genflowly.repository.MemoryRepository(get(), get(), get(), ops = get()) }
     single { com.genflowly.repository.UsageSyncRepository(get()) }
     single { com.genflowly.repository.VectorSyncPendingRepository(get(), get()) }
@@ -238,17 +243,27 @@ fun appModule(): Module = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), sealingKeys = get(),
             refusePlaintextCredentials = get<AppConfig>().refusePlaintextToolCredentials,
             refusePlaintextVendorKeys = get<AppConfig>().refusePlaintextVendorKeys,
+            requireKeyAddresses = com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration) ==
+                com.genflowly.service.KeyAddressMigration.Mode.APPLY,
+            keyAddresses = get(),
             accountEmbeddingModel = get(), engineVectors = get(), devices = get(),
         )
     }
     single {
         com.genflowly.service.CustomerToolsService(
-            get(), get(), get(), get<AppConfig>().retrievalServerUrl
+            get(), get(), get(), get<AppConfig>().retrievalServerUrl, keyAddresses = get(),
         )
     }
     single {
         com.genflowly.service.ConnectorsService(
             get(), get(), get(), get<AppConfig>().retrievalServerUrl, localServers = get(), codingPreferences = get(), credentials = get(),
+            keyAddresses = get(),
+        )
+    }
+    single { com.genflowly.service.ConnectorKeyAddresses(get(), get()) }
+    single {
+        com.genflowly.service.KeyAddressMigration(
+            get(), get(), get(), com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration),
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get(), cacheVersionService = get()) }
@@ -337,7 +352,7 @@ fun appModule(): Module = module {
             reads = get(), limits = get<AppConfig>().serving.items,
         )
     }
-    single { ConversationService(get(), get(), get(), get(), get(), get()) }
+    single { ConversationService(get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
     single {
         com.genflowly.service.ContentReportService(

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.models.Conversation
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.Message
 import com.genflowly.models.api.AIConfigPreferences
@@ -69,6 +70,17 @@ class ConversationIndexingPendingTest {
         Thread.sleep(100)
         coVerify(exactly = 0) { pending.markPending(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { encoding.encodeConversation(any(), any()) }
+    }
+
+    @Test
+    fun `an exchange whose conversation was deleted before the reply was kept is not indexed`() = runTest {
+        coEvery { conversations.getMessage("C1", "A1") } returns null
+        indexing(on = true)
+        for (row in listOf(null, Conversation("C1", "CU1", "web", deleted = true))) {
+            coEvery { conversations.getConversationById("C1") } returns row
+            index()
+            assertNothingSent()
+        }
     }
 
     @Test

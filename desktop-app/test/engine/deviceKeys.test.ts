@@ -24,7 +24,7 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
     vault,
     deviceId: MAC,
     privateKey: async () => pair.privateKeyPem,
-    notice: (code, params) => notices.push({ code, params }),
+    syncing: () => false, notice: (code, params) => notices.push({ code, params }),
     kept: (value) => scrubbed.push(value),
     log: (event, fields) => logged.push(`${event} ${JSON.stringify(fields ?? {})}`),
   });
@@ -104,8 +104,18 @@ describe('keys the cloud wrapped for this Mac (UA-634)', () => {
     expect(broken.kept).toEqual([{ kind: 'vectordb', vendor: 'Zilliz' }]);
   });
 
+  it('while a "Sync this Mac" runs none is taken: the sidecar is told to ask again (UA-663)', async () => {
+    let syncing = true;
+    const busy = wrappedKeysPort({ vault, deviceId: MAC, privateKey: async () => pair.privateKeyPem, syncing: () => syncing, notice: () => undefined, log: () => undefined });
+    const pulled = item('llm', 'CLAUDE', 'llm', 'anthropic', 'sk-cloud');
+    await expect(busy.apply(ACCOUNT, [pulled])).rejects.toThrow('A Sync runs');
+    expect(await vault.get('llm', `${ACCOUNT}/anthropic`)).toBeNull();
+    syncing = false;
+    expect((await busy.apply(ACCOUNT, [pulled])).accepted).toHaveLength(1);
+  });
+
   it('without a device key nothing opens', async () => {
-    const none = wrappedKeysPort({ vault, deviceId: MAC, privateKey: async () => null, notice: () => undefined, log: () => undefined });
+    const none = wrappedKeysPort({ vault, deviceId: MAC, privateKey: async () => null, syncing: () => false, notice: () => undefined, log: () => undefined });
     await expect(none.apply(ACCOUNT, [item('llm', 'CLAUDE', 'llm', 'anthropic', 'x')])).rejects.toThrow();
   });
 

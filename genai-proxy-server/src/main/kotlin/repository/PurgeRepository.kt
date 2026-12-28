@@ -39,11 +39,15 @@ class PurgeRepository(
 
     /**
      * Deletes one owned conversation: every share of it (its public link
-     * included), its messages and its row. Returns how many items it deleted.
+     * included), its messages and its row. The row is archived first, so no
+     * message can join while the others go: once the row is gone, nothing would
+     * find it. Returns how many items it deleted.
      */
-    suspend fun deleteConversation(customerId: String, conversationId: String): Int =
-        deleteConversationShares(conversationId) + deleteMessages(conversationId) +
+    suspend fun deleteConversation(customerId: String, conversationId: String): Int {
+        deleteConversationRow(customerId, conversationId)
+        return deleteConversationShares(conversationId) + deleteMessages(conversationId) +
             deleteContextSnapshots(conversationId) + deleteConversationRows(customerId, listOf(conversationId))
+    }
 
     /** Deletes the customer's rows of these conversations and nothing that hangs on their ids. Returns how many. */
     suspend fun deleteConversationRows(customerId: String, conversationIds: List<String>): Int = deleteKeys(
@@ -720,7 +724,7 @@ class PurgeRepository(
         dynamoDbClient.queryPaginator(
             QueryRequest.builder()
                 .tableName(table)
-                .apply { if (indexName != null) indexName(indexName) }
+                .apply { if (indexName != null) indexName(indexName) else consistentRead(true) }
                 .keyConditionExpression(condition)
                 .projectionExpression(attributes.joinToString(", ") { alias.getValue(it) })
                 .expressionAttributeNames(aliases)

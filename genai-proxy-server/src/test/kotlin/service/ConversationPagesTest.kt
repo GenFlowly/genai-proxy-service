@@ -16,6 +16,7 @@ import com.genflowly.config.ConversationReads
 import com.genflowly.config.configureRequestErrors
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.refusal
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Conversation
@@ -57,11 +58,13 @@ import io.mockk.spyk
 import java.time.Instant
 import java.util.Base64
 import kotlin.random.Random
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.toList
@@ -71,6 +74,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -533,6 +537,27 @@ class ConversationPagesTest {
     }
 
     @Test
+    fun `an index that doesn't answer in time isn't followed by the table, which would take as long again`() {
+        runBlocking { plainChat(3) }
+        val ofTable = AtomicInteger()
+        val silent = spyk(ddb).also { client ->
+            every { client.query(any<QueryRequest>()) } answers {
+                val request = firstArg<QueryRequest>()
+                if (request.indexName() == MESSAGE_SEQUENCE_GSI_KEY) throw ApiCallTimeoutException.create(15_000)
+                if (request.tableName() == MESSAGE_TABLE) ofTable.incrementAndGet()
+                ddb.query(request)
+            }
+        }
+        val service = Instance(silent).service
+        runBlocking {
+            for (read in listOf<suspend () -> Any?>({ service.getConversationPage(chat, ada) }, { service.getConversationOutline(chat, ada) }, { service.getLatestMessageId(chat, ada) })) {
+                assertEquals(503 to 5L, assertFailsWith<ApiCallTimeoutException> { read() }.refusal()?.let { it.status.value to it.retryAfterSeconds })
+            }
+        }
+        assertEquals(0, ofTable.get())
+    }
+
+    @Test
     fun `the row, and the table while there is no index, are read as they are now`() {
         runBlocking { plainChat(3) }
         val asked = mutableListOf<Pair<String, Boolean?>>()
@@ -743,7 +768,7 @@ class ConversationPagesTest {
     }
 
     @Test
-    fun `what a deleted chat leaves behind names none of its messages and shows none`() {
+    fun `what a deleted chat leaves behind names none of its messages, and is read like a chat there never was`() {
         val instance = Instance()
         runBlocking {
             conversation()
@@ -755,10 +780,10 @@ class ConversationPagesTest {
             purge.deleteConversationRow(ada, chat)
             purge.deleteMessages(chat)
             assertEquals(emptyList(), instance.conversations.getConversationHead(ada, chat).recentMessageIds)
-            val left = get(limit = 50).chat
-            assertTrue(left.promptAndResponseList.isEmpty() && left.older == null && left.vendorTotals.isEmpty() && left.title == null)
-            assertEquals(emptyList(), get(view = "outline").outline)
-            assertEquals(400 to "CONVERSATION_CURSOR_INVALID", get(limit = 1, cursor = cursor).refusal)
+            assertNotNull(instance.conversations.getConversationRow(ada, chat), "its row stays, marked as deleted")
+            val never = get(conversationId = "never").refusal
+            assertEquals(403 to "ACCESS_DENIED", never)
+            for (answer in listOf(get(), get(limit = 50), get(limit = 1, cursor = cursor), get(view = "outline"))) assertEquals(never, answer.refusal)
         }
     }
 

@@ -5,7 +5,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
-import { ADDRESS_DENIED, ConnectorCallError, MAX_ANSWER_BYTES } from '../../src/connectors/mcpRemote';
+import { ADDRESS_DENIED, ConnectorCallError, KEY_DENIED, KEY_NOT_ALLOWED, MAX_ANSWER_BYTES } from '../../src/connectors/mcpRemote';
 import { newToken } from '../../src/engine/auth';
 import { ConnectorTarget, VendorGateway } from '../../src/engine/gateway';
 import { CodingPort, EngineHost, McpPort } from '../../src/engine/hostServer';
@@ -179,6 +179,17 @@ describe("a connector's calls through the gateway, over TLS to addresses that we
     target('nas', [], async () => { throw new ConnectorCallError('CONNECTOR_ADDRESS_NOT_ALLOWED', { address: origin }); });
     expect(JSON.parse((await call('nas')).text)).toEqual({ error: 'CONNECTOR_ADDRESS_NOT_ALLOWED', code: 'CONNECTOR_ADDRESS_NOT_ALLOWED' });
     expect(taken).toEqual([]);
+  });
+
+  it("a key the person won't have sent there is refused in words that say it is the key, and nothing is dialled (UA-663)", async () => {
+    const until = new Date(Date.now() + 600_000);
+    target('nas', [], async () => { throw new ConnectorCallError(KEY_DENIED, { address: origin, until: until.toISOString() }); });
+    const denied = await call('nas');
+    expect([denied.status, JSON.parse(denied.text)]).toEqual([403, { error: KEY_DENIED, code: KEY_DENIED, message: deniedText(`sending this connector's key to ${origin}`, until) }]);
+    target('nas', [], async () => { throw new ConnectorCallError(KEY_NOT_ALLOWED, { address: origin }); });
+    const refused = await call('nas');
+    expect([refused.status, JSON.parse(refused.text)]).toEqual([403, { error: KEY_NOT_ALLOWED, code: KEY_NOT_ALLOWED, message: `The connector's key wasn't sent to ${origin}, because that wasn't allowed on this Mac. Try again, and choose Allow in the window the Mac app opens.` }]);
+    expect([dialed, taken]).toEqual([[], []]);
   });
 
   it('the log says neither where a connector is nor its key', async () => {

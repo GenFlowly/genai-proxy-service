@@ -4,8 +4,10 @@ import path from 'path';
 import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
-import { accountBody, EngineSync, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
-import { attachableVendorKeys, MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
+import { accountBody, EngineSync, type EngineSyncDeps, REGISTER_AGAIN_MS, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
+import type { VendorKeysInCloud } from '../../src/engine/partitions';
+import { MemoryVault, STAGED_KEY_SUFFIX, type VendorKeyName, vendorKeysOf } from '../../src/runner/secrets';
+import { type AttachableKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
 import type { HostIdentity } from '../../src/facade/types';
@@ -73,6 +75,20 @@ describe('the sync client in the sidecar, as the app drives it (UA-630)', () => 
     expect(log).toHaveBeenCalledWith('engine sync status unreadable');
   });
 
+  it('a status that was overtaken on its way, posted or as an answer, is dropped; those of a sidecar that restarted count anew', async () => {
+    let answers: SyncStatus = { ...STATUS, seq: 2, phase: 'syncing' };
+    const client = sync(fakeEngine(() => ({ status: 200, body: answers })), { mode: 'signedIn', user: USER });
+    client.statusPosted({ ...STATUS, seq: 3, phase: 'idle' });
+    client.statusPosted({ ...STATUS, seq: 1, phase: 'syncing' });
+    expect(client.status().phase).toBe('idle');
+    expect((await client.fetchStatus()).phase).toBe('idle');
+    client.statusPosted({ ...STATUS, seq: 4, phase: 'offline' });
+    expect(client.status().phase).toBe('offline');
+    answers = { ...STATUS, seq: 1, phase: 'syncing' };
+    await client.engineReady();
+    expect(client.status().phase).toBe('syncing');
+  });
+
   it('while the engine is down the calls fail quietly and the last status stands', async () => {
     const engine = fakeEngine();
     const log = jest.fn();
@@ -90,7 +106,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
   const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
   const COUNTS = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
 
-  function fakes(identity: HostIdentity) {
+  function fakes(identity: HostIdentity, more: Partial<EngineSyncDeps> = {}) {
     const calls: string[] = [];
     const accounts = new Map<string, Account>();
     const store = {
@@ -114,19 +130,33 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
       counts: jest.fn(async () => counts),
+      keySet: jest.fn(async () => undefined),
     };
     const engine = fakeEngine();
     const signOut = jest.fn(async () => undefined);
     const log = jest.fn();
     const who = { identity };
+    let cloud: VendorKeysInCloud | null = { keys: [], answered: true };
     const vault = new MemoryVault();
-    const vendorKeys = attachableVendorKeys(vault);
+    const vendors = attachableVendorKeys(vault, { inCloud: async () => cloud, setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
+    /** One connector of This Mac's that needs no key moved. */
+    const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], ofRows: true, inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined };
+    const attachEnded = jest.fn((account: string) => { calls.push(`ended ${account}`); });
     const client = new EngineSync({
       request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
-      partitions, store, signOut, attachKeys: async () => [{ name: 'GitHub', replaces: false }],
-      vendorKeys: { list: vendorKeys.list, move: async (from, to, replace) => { calls.push(`vault move ${from} ${to}`); return vendorKeys.move(from, to, replace); } },
+      partitions, store, signOut, attachEnded,
+      vendorKeysHere: () => vendorKeysOf(vault, 'local').length,
+      attachable: {
+        keys: [connectors, {
+          ...vendors,
+          copy: async (from, to, id, ...rest) => { calls.push(`copy ${id}`); return vendors.copy(from, to, id, ...rest); },
+          delete: async (partition, id, only) => { calls.push(`delete ${partition} ${id}`); return vendors.delete(partition, id, only); },
+        }],
+        addresses: { prune: async () => undefined, copy: () => [], forget: () => undefined },
+      },
+      ...more,
     });
-    return { client, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; } };
+    return { client, connectors, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; }, cloudHas: (keys: VendorKeyName[], answered: boolean | null = true) => { cloud = { keys, answered }; } };
   }
 
   it("a sign-in from This Mac raises the offer from the sidecar's counts, carried in the status the page sees, until Not now or the attach", async () => {
@@ -169,17 +199,216 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await h.client.identityChanged();
     expect(h.client.status().offer).not.toBeNull();
     expect(await h.client.attachLocalData()).toEqual({ rows: 7 });
-    expect(h.calls).toEqual(['engine attach local cus_1', 'vault move local cus_1', 'store attach']);
+    expect(h.calls).toEqual(['engine attach local cus_1', 'store attach', 'ended cus_1']);
     expect(h.store.upsertAccount).toHaveBeenCalledWith({ id: 'local', kind: 'local', displayName: 'This Mac' });
     expect(h.client.status().offer).toBeNull();
-    expect(h.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH, SYNC_ACCOUNT_PATH]);
+    // Its rows, and the vendor keys that waited for it, go up at once.
+    expect(h.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH, SYNC_ACCOUNT_PATH, SYNC_NOW_PATH]);
 
+    // Answered: there is no question to say yes to, until the page asks for it.
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
     h.refuseWith('PARTITION_BUSY');
+    await h.client.offerAttach();
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect(h.calls).toEqual(['engine attach local cus_1', 'vault move local cus_1', 'store attach', 'engine attach local cus_1']);
+    expect(h.calls.slice(3)).toEqual(['engine attach local cus_1', 'ended cus_1']);
+    expect(h.client.status().offer).not.toBeNull();
   });
 
-  it("This Mac's vendor keys are named in the offer after the connectors' and move to the account right after the sidecar's rows; a refusal or Not now moves none (UA-666)", async () => {
+  it("the question of a first sign-in waits until the cloud was asked for the account's keys, and then names the one it replaces (UA-663)", async () => {
+    const h = fakes(LOCAL);
+    const offers: unknown[] = [];
+    h.client.onAttachOffer((offer) => offers.push(offer.keys.map(({ name, replaces }) => [name, replaces])));
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    h.cloudHas([], null);
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    const posted = async (more: Partial<SyncStatus>) => {
+      h.client.statusPosted({ ...STATUS, account: USER.id, ...more });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await posted({ keysAsked: false });
+    // Pressed before that, the button says that it can't be told yet.
+    await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ATTACH_KEYS_UNCHECKED' });
+    expect([offers, h.partitions.counts.mock.calls.length]).toEqual([[], 2]);
+
+    h.cloudHas([{ namespace: 'llm', vendor: 'openai' }]);
+    await posted({ account: 'cus_2', keysAsked: true });
+    expect(offers).toEqual([]);
+    await posted({ keysAsked: true });
+    expect(offers).toEqual([[['GitHub', false], ['OpenAI', true]]]);
+    // Asked once: Not now is the answer until the next sign-in.
+    h.client.dismissAttachOffer();
+    await posted({ keysAsked: true });
+    expect([offers.length, h.client.status().offer]).toEqual([1, null]);
+  });
+
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  /** Signed in with a key of This Mac's, to an account whose cloud doesn't know this Mac. */
+  async function unregistered(registerAgain: jest.Mock<Promise<boolean>, []>) {
+    const h = fakes(LOCAL, { registerAgain });
+    const offers: (string | boolean)[][] = [];
+    h.client.onAttachOffer((offer) => offers.push(offer.keys.map(({ name, replaces }) => `${name} ${replaces}`)));
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    const signIn = async (id = 'cus_1') => {
+      h.who.identity = LOCAL;
+      await h.client.identityChanged();
+      h.cloudHas([], null);
+      h.who.identity = { mode: 'signedIn', user: { ...USER, id } };
+      await h.client.identityChanged();
+    };
+    const posted = async (more: Partial<SyncStatus> = {}) => {
+      h.cloudHas([], more.unregistered === undefined);
+      h.client.statusPosted({ ...STATUS, account: 'cus_1', keysAsked: true, ...more });
+      await settled();
+    };
+    await signIn();
+    return { ...h, offers, signIn, posted, changes: () => h.engine.seen.filter((r) => r.path === SYNC_CHANGED_PATH).length };
+  }
+
+  it("a Mac the account doesn't know registers again, once, and the question waits for the ask after that (UA-663)", async () => {
+    let answer!: (registered: boolean) => void;
+    const registerAgain = jest.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    const h = await unregistered(registerAgain);
+    await h.posted({ unregistered: true });
+    await h.posted({ unregistered: true });
+    expect([registerAgain.mock.calls.length, h.changes(), h.offers]).toEqual([1, 0, []]);
+    answer(true);
+    await settled();
+    expect([h.changes(), h.offers]).toEqual([1, []]);
+    await h.posted();
+    expect(h.offers).toEqual([['GitHub false', 'OpenAI false']]);
+
+    // Refused all the same: no second try, which would never end.
+    await h.signIn();
+    await h.posted({ unregistered: true });
+    answer(true);
+    await settled();
+    await h.posted({ unregistered: true });
+    expect([registerAgain.mock.calls.length, h.changes(), h.offers.at(-1)]).toEqual([2, 2, ['GitHub false', 'OpenAI true']]);
+  });
+
+  it("where it can't be registered the question comes all the same, saying of each key that it replaces, and a later run tries again (UA-663)", async () => {
+    const registerAgain = jest.fn(async () => false);
+    const h = await unregistered(registerAgain);
+    await h.posted({ unregistered: true });
+    expect([h.offers, h.changes()]).toEqual([[['GitHub false', 'OpenAI true']], 0]);
+    registerAgain.mockRejectedValueOnce(new Error('no')).mockResolvedValue(true);
+    const now = jest.spyOn(Date, 'now');
+    try {
+      // Not with every status of a run.
+      await h.posted({ unregistered: true });
+      expect(registerAgain).toHaveBeenCalledTimes(1);
+      for (const [minutes, tries, changes] of [[1, 2, 0], [2, 3, 1], [60, 3, 1]]) {
+        now.mockReturnValue(Date.parse('2099-01-01T00:00:00Z') + minutes * REGISTER_AGAIN_MS);
+        await h.posted({ unregistered: true });
+        expect([registerAgain.mock.calls.length, h.offers.length, h.changes()]).toEqual([tries, 1, changes]);
+      }
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("a status that was overtaken doesn't ask the question (UA-663)", async () => {
+    const h = await unregistered(jest.fn(async () => true));
+    await h.posted({ keysAsked: false, seq: 5 });
+    await h.posted({ seq: 4 });
+    expect(h.offers).toEqual([]);
+    await h.posted({ seq: 6 });
+    expect(h.offers).toHaveLength(1);
+  });
+
+  it('a registration that ends after the person left does nothing for whoever is here then (UA-663)', async () => {
+    let answer!: (registered: boolean) => void;
+    const h = await unregistered(jest.fn(() => new Promise<boolean>((resolve) => { answer ??= resolve; })));
+    await h.posted({ unregistered: true });
+    await h.signIn('cus_2');
+    answer(true);
+    await settled();
+    expect([h.changes(), h.offers]).toEqual([0, []]);
+  });
+
+  it("vendor keys a stopped Sync left under This Mac without data are counted, asked about when the person presses the button, never by themselves (UA-663)", async () => {
+    const h = fakes(LOCAL);
+    h.setCounts({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
+    h.connectors.offer = async () => [];
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    await h.client.offerAttach();
+    expect([h.client.status().local.vendorKeys, h.client.status().offer]).toEqual([0, null]);
+
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    h.who.identity = LOCAL;
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect([h.client.status().local.vendorKeys, h.client.status().offer]).toEqual([1, null]);
+    await h.client.offerAttach();
+    expect(h.client.status().offer?.keys.map(({ name }) => name)).toEqual(['OpenAI']);
+    await h.client.attachLocalData();
+    expect([h.client.status().local.vendorKeys, h.vault.names('llm')]).toEqual([0, ['cus_1/openai']]);
+  });
+
+  it('a question that still waits goes with the sign-out, or once the button asked it (UA-663)', async () => {
+    const h = fakes(LOCAL);
+    const offers: string[] = [];
+    h.client.onAttachOffer((offer) => offers.push(offer.account.id));
+    const signIn = async (id: string) => {
+      h.who.identity = LOCAL;
+      await h.client.identityChanged();
+      h.partitions.counts.mockRejectedValueOnce(new SyncError('ENGINE_STARTING'));
+      h.who.identity = { mode: 'signedIn', user: { ...USER, id } };
+      await h.client.identityChanged();
+    };
+    const posted = async (account: string) => {
+      h.client.statusPosted({ ...STATUS, account, keysAsked: true });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await signIn('cus_1');
+    h.who.identity = LOCAL;
+    await h.client.identityChanged();
+    await posted('cus_1');
+    expect(offers).toEqual([]);
+    await signIn('cus_2');
+    await h.client.offerAttach();
+    h.client.dismissAttachOffer();
+    await posted('cus_2');
+    expect(offers).toEqual(['cus_2']);
+  });
+
+  it("nothing is asked while the sidecar can't say what is here: the button says so, a sign-in goes on without, and a refused Sync keeps its own reason (UA-663)", async () => {
+    const h = fakes(LOCAL);
+    await h.client.identityChanged();
+    h.partitions.counts.mockRejectedValue(new SyncError('ENGINE_STARTING'));
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect(h.client.status().offer).toBeNull();
+    expect(h.log).toHaveBeenCalledWith('attach not offered yet', expect.objectContaining({ reason: expect.any(String) }));
+    await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+    // The accounts' list does without the numbers.
+    expect((await h.client.partitions()).map((p) => p.counts.conversations)).toEqual([0]);
+
+    h.partitions.counts.mockResolvedValue(COUNTS);
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    await h.client.offerAttach();
+    await h.vault.set('llm', 'cus_1/openai', 'sk-account');
+    h.partitions.counts.mockRejectedValue(new SyncError('ENGINE_STARTING'));
+    await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED' });
+  });
+
+  it('a yes counts only for the account the question was about (UA-663)', async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    await h.client.identityChanged();
+    await h.client.offerAttach();
+    h.who.identity = { mode: 'signedIn', user: { ...USER, id: 'cus_2' } };
+    await h.client.identityChanged();
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+    expect(h.calls).toEqual([]);
+  });
+
+  it("This Mac's vendor keys are named in the offer after the connectors', moved once the sidecar's rows did, each with its row; a refusal or Not now moves none (UA-666)", async () => {
     const h = fakes(LOCAL);
     await h.vault.set('llm', 'local/openai', 'sk-local-openai');
     await h.vault.set('llm', `local/openai${STAGED_KEY_SUFFIX}`, 'sk-local-staged');
@@ -204,17 +433,49 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await h.client.identityChanged();
     h.refuseWith('PARTITION_BUSY');
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect(h.calls).toEqual(['engine attach local cus_1']);
-    expect(h.vault.names('vectordb')).toEqual(['local/zilliz']);
+    expect(h.calls).toEqual(['engine attach local cus_1', 'ended cus_1']);
+    expect([h.vault.names('vectordb'), await h.vault.get('llm', 'cus_1/openai')]).toEqual([['local/zilliz'], 'sk-account-openai']);
+    h.calls.length = 0;
 
     h.refuseWith('');
     await h.client.attachLocalData();
-    expect(h.calls).toEqual(['engine attach local cus_1', 'engine attach local cus_1', 'vault move local cus_1', 'store attach']);
+    expect(h.calls).toEqual([
+      'engine attach local cus_1', 'store attach', 'copy llm/openai', 'set here cus_1 openai', 'delete local llm/openai',
+      `copy llm/openai${STAGED_KEY_SUFFIX}`, `delete local llm/openai${STAGED_KEY_SUFFIX}`, 'copy vectordb/zilliz', 'set here cus_1 zilliz', 'delete local vectordb/zilliz', 'ended cus_1',
+    ]);
     expect(h.vault.names('llm').sort()).toEqual(['cus_1/openai', `cus_1/openai${STAGED_KEY_SUFFIX}`]);
     // The offer flagged OpenAI as replaced, which the dialog had confirmed before Sync: this Mac's key wins.
     expect(await h.vault.get('llm', 'cus_1/openai')).toBe('sk-local-openai');
     expect(h.vault.names('vectordb')).toEqual(['cus_1/zilliz']);
     expect(h.log).toHaveBeenCalledWith('local data attached', { account: 'cus_1', rows: 7, keys: 3 });
+  });
+
+  it('a slow sidecar that is still at it holds up nobody who signs out: the sidecar hears of it at once (UA-663)', async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    await h.client.identityChanged();
+    await h.client.offerAttach();
+    let done!: () => void;
+    h.partitions.attach.mockImplementationOnce(() => new Promise((resolve) => { done = () => resolve({ rows: 5 }); }));
+    const sync = h.client.attachLocalData().catch((error: Error) => error.message);
+    await new Promise((resolve) => setImmediate(resolve));
+    h.who.identity = LOCAL;
+    await h.client.identityChanged();
+    expect(h.engine.seen.map((r) => JSON.parse(String(r.body)).mode)).toEqual(['signedIn', 'local']);
+    done();
+    // The rows are the account's all the same, and there was no key to go with them.
+    expect(await sync).toEqual({ rows: 7 });
+    expect([h.calls, h.client.status().offer]).toEqual([['store attach', 'ended cus_1'], null]);
+  });
+
+  it('an account that is gone from the server is offered nothing and gets nothing (UA-663)', async () => {
+    const h = fakes(LOCAL, { detached: () => true });
+    await h.client.identityChanged();
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    expect(h.client.status().offer).toBeNull();
+    await h.client.offerAttach();
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+    expect(h.calls).toEqual([]);
   });
 
   it("the accounts with data on this Mac carry the sidecar's counts; Remove goes to the sidecar first, signs the account in use out, then clears the store", async () => {

@@ -5,7 +5,8 @@ import { LocalServerGate } from '../../src/runner/mcp-bridge/localApproval';
 import { TooLongToShow } from '../../src/runner/mcp-bridge/questions';
 import { answeringGate } from '../helpers/localServerGate';
 import type { EngineReply, EngineRequest } from '../../src/engine/unixHttp';
-import { connectorKeys, MemoryVault } from '../../src/runner/secrets';
+import { MemoryVault } from '../../src/runner/secrets';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { tempStore } from '../facade/handlers/fakeRequest';
 
 /** What the item layer answers for partition `local` (routes/connectors.py, mcp_servers.py, coding_preferences.py). */
@@ -69,7 +70,7 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
       const held = new HeldConnectors(items, keys);
       const body = { runId: 'r1', nodeId: 'n1', prompt: 'Fix it.', settings: { agent: 'codex', workspace: 'site' }, preferences: { conversationId: 'c1' } };
       expect(jobFrom(body, 'local', { store: t.store, items, connectors: held })!.preferences).toMatchObject({ level: 'edit', mcpServers: [{ kind: 'local', id: 'files', command: 'npx' }] });
-      await keys.set('linear_key', { api_key: 'k' });
+      await keys.set('local', 'linear_key', { api_key: 'k' });
       expect((jobFrom(body, 'local', { store: t.store, items, connectors: held })!.preferences!.mcpServers ?? []).map((s) => s.id)).toEqual(['files', 'linear']);
       // The Build store has none of it.
       expect(jobFrom(body, 'local', { store: t.store, connectors: new HeldConnectors(t.store, keys) })!.preferences).toMatchObject({ level: null, mcpServers: [] });
@@ -177,6 +178,29 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     } finally {
       t.cleanup();
     }
+  });
+
+  it("names a partition's connectors as they are now, one that can't be called among them, and says so while it can't tell (UA-663)", async () => {
+    const engine = fakeEngine();
+    const pets = (ANSWERS['/api/v1/connectors'] as { connectors: { id: string }[] }).connectors.find((c) => c.id === 'pets-example')!;
+    const broken = { ...pets, id: 'broken', credentialRef: 'BROKEN_KEY', ref: 'https://broken.example/openapi.json' };
+    const listed = { connectors: [pets] };
+    let reads = 0;
+    const items = new EngineItems(async (request) => {
+      const reply = await engine.request(request);
+      if (request.path !== '/api/v1/connectors') return reply;
+      reads += 1;
+      return { ...reply, body: Buffer.from(JSON.stringify(listed)) };
+    });
+    // A read that runs may have begun before the last change: it is waited for, and another one made.
+    const running = items.load('local');
+    listed.connectors = [pets, broken];
+    expect((await items.connectorsNow('local'))?.map((c) => [c.id, c.credentialRef])).toEqual([['pets-example', ''], ['broken', 'BROKEN_KEY']]);
+    await running;
+    expect([reads, items.connectors('local').map((c) => c.id)]).toEqual([2, ['pets-example']]);
+    engine.down();
+    expect(await items.connectorsNow('local')).toBeNull();
+    expect(items.connector('local', 'pets-example')).not.toBeNull();
   });
 
   it('keeps what it read last while the sidecar is down, saves a level through it, and switches from the Build store', async () => {

@@ -8,9 +8,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, CallToolResult, ListToolsRequestSchema, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { McpStdioServer, PermissionLevel } from '../../adapters/types';
 import type { HeldConnectors } from '../../connectors/held';
-import { ADDRESS_NOT_ALLOWED, ADDRESS_REFUSED, addressNotAllowedText, callRemoteTool, checkServer, connectRemote, ConnectorCallError, MCP_TIMEOUT_MS, type Permit, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
+import { ADDRESS_NOT_ALLOWED, ADDRESS_REFUSED, addressNotAllowedText, callRemoteTool, checkServer, connectRemote, ConnectorCallError, KEY_NOT_ALLOWED, keyNotAllowedText, MCP_TIMEOUT_MS, type Permit, renderHeaders, type RemoteOptions } from '../../connectors/mcpRemote';
 import { type MessageCode, messageText, MESSAGES } from '../../connectors/messages';
 import { checkOperation, OperationRow, runOperation } from '../../connectors/httpTool';
+import { operationOrigins } from '../../connectors/origins';
 import type { FetchDeps } from '../../connectors/safeClient';
 import type { Partition, StoredConnector } from '../../store/buildStore';
 import type { ApiReply } from '../api';
@@ -67,6 +68,8 @@ export const LEFT_OUT_MESSAGES = {
   LOCAL_MCP_SERVER_TOO_LONG: "{name} is left out of this run: its command line is too long to show, so it can't be allowed on this Mac.",
   /** UA-801: the person didn't allow the connector's server, at a private address, on this Mac. */
   CONNECTOR_LEFT_OUT_NOT_ALLOWED: "{name} is left out of this run: {address} leads to a private address and wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
+  /** UA-663: the person didn't allow the connector's key to be sent to its address on this Mac. */
+  CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED: "{name} is left out of this run: sending its key to {address} wasn't allowed on this Mac. Run it again at this Mac and choose Allow.",
   /** UA-801: the connector leads to an address no connector here may use, such as this Mac's own. */
   CONNECTOR_LEFT_OUT_REFUSED: '{name} is left out of this run: {address} leads to an address a connector on this Mac may not use.',
 } as const;
@@ -78,11 +81,14 @@ export function leftOutText(code: LeftOutCode, params: Record<string, string>): 
 }
 
 /** Why a connector whose address was refused is left out, by the refusal's code. */
-const LEFT_OUT_BY: Readonly<Record<string, LeftOutCode>> = { [ADDRESS_NOT_ALLOWED]: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', [ADDRESS_REFUSED]: 'CONNECTOR_LEFT_OUT_REFUSED' };
+const LEFT_OUT_BY: Readonly<Record<string, LeftOutCode>> = {
+  [ADDRESS_NOT_ALLOWED]: 'CONNECTOR_LEFT_OUT_NOT_ALLOWED', [KEY_NOT_ALLOWED]: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', [ADDRESS_REFUSED]: 'CONNECTOR_LEFT_OUT_REFUSED',
+};
 
 /** A refused call in words, for the model; null for a code that has none. */
 function refusalText(error: ConnectorCallError): string | null {
   if (error.code === ADDRESS_NOT_ALLOWED) return addressNotAllowedText(error.params.address);
+  if (error.code === KEY_NOT_ALLOWED) return keyNotAllowedText(error.params.address);
   return error.code in MESSAGES ? messageText(error.code as MessageCode, error.params) : null;
 }
 
@@ -147,7 +153,7 @@ export interface HostConnectors {
   partition: Partition;
   remote?: RemoteOptions;
   /** Whether an MCP connector may reach a server at a private address: the person's approval on this Mac (UA-801). Without it none may. */
-  addressGate?: Pick<ConnectorAddressGate, 'allow'>;
+  addressGate: Pick<ConnectorAddressGate, 'allow'>;
   /** How an OpenAPI connector's operation is sent (connectors/httpTool.ts); without it, such a connector is left out. */
   fetch?: FetchDeps;
 }
@@ -383,9 +389,10 @@ export class McpHost {
    * A connector this Mac holds, served from the app: its approved tools listed as they were approved,
    * each call made here with the key read from the vault just then, and kept in the job's record. An
    * MCP connector keeps one connection for the run, opened at the first call. One that leads to a
-   * private address is put to the person before the run starts, as a local server is, and is left out
-   * when they don't allow it; each connection is checked again, and the same question is asked at
-   * most once a run.
+   * private address, or whose key was never allowed to go to its address, is put to the person before
+   * the run starts, as a local server is, and is left out when they don't allow it; each connection is
+   * checked again, an API connector's call at the origin it really goes to, and the same question is
+   * asked at most once a run while the key stays the same.
    */
   private async heldConnector(name: string, connector: StoredConnector) {
     const { held, fetch, addressGate, partition } = this.options.connectors!;
@@ -399,23 +406,20 @@ export class McpHost {
     }
     const answers = new Map<string, Promise<boolean>>();
     const permit: Permit = (server) => {
-      const question = `${server.origin} ${server.viaProxy}`;
+      const question = JSON.stringify([server.origin, server.isPublic === true, server.viaProxy, held.keyRevision(connector)]);
       const answer = answers.get(question)
-        ?? addressGate?.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', { signal: ended, by: this.options.by })
-        ?? Promise.resolve(false);
+        ?? addressGate.allow({ ...server, partition, connectorId: connector.id, name: connector.label, credentialRef: connector.credentialRef }, 'run', { signal: ended, by: this.options.by });
       answers.set(question, answer);
       return answer;
     };
-    if (connector.kind === 'mcp') {
-      const error: unknown = await checkServer(connector.ref, permit, remote).then(() => null, (e: unknown) => e);
-      // Any other failure is said when a call is made: the server may be back by then.
-      const code = error instanceof ConnectorCallError ? LEFT_OUT_BY[error.code] : undefined;
-      if (code) {
-        const params = { name: connector.label, address: addressOf(connector)?.origin ?? connector.ref };
-        this.skipped.push({ name: connector.label, reason: "its address wasn't allowed on this Mac", message: { code, params, text: leftOutText(code, params) } });
-        log('mcp server skipped', { server: connector.id, reason: 'address not allowed on this Mac' });
-        return null;
-      }
+    const refused = await this.refusedConnector(connector, permit, remote);
+    if (refused) {
+      const { code, address } = refused;
+      const params = { name: connector.label, address };
+      const what = code === 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED' ? 'key' : 'address';
+      this.skipped.push({ name: connector.label, reason: what === 'key' ? "its key wasn't allowed to go to its address on this Mac" : "its address wasn't allowed on this Mac", message: { code, params, text: leftOutText(code, params) } });
+      log('mcp server skipped', { server: connector.id, reason: `${what} not allowed on this Mac` });
+      return null;
     }
     const timeoutMs = remote.timeoutMs ?? MCP_TIMEOUT_MS;
     // The operations the cloud would offer: one it would drop is left out here too.
@@ -430,9 +434,11 @@ export class McpHost {
     let opening: Promise<Client> | null = null;
     const open = (): Promise<Client> => {
       opening ??= (async () => {
-        const credentials = await held.credentials(connector);
-        if (credentials === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
-        return connectRemote(await checkServer(connector.ref, permit, remote), renderHeaders(connector.headers, credentials), remote);
+        const key = await held.key(connector);
+        if (key === null) throw new ConnectorCallError('MCP_NOT_CONNECTED');
+        const server = await checkServer(connector.ref, permit, remote);
+        if (!key.unchanged()) throw new ConnectorCallError('MCP_NOT_CONNECTED');
+        return connectRemote(server, renderHeaders(connector.headers, key.credentials), remote);
       })().catch((error: unknown) => {
         opening = null;
         throw error;
@@ -452,8 +458,13 @@ export class McpHost {
         }
       }
       const operation = operations.find((op) => op.name === tool)!;
-      // runOperation answers every outcome in words for the model, a missing key included, as the cloud's HttpTool does.
-      return { text: await runOperation(operation, args, await held.credentials(connector), fetch!), isError: false };
+      const key = await held.key(connector);
+      const mayGo = async (origin: string): Promise<void> => {
+        if (!(await permit({ origin, addresses: [], isPublic: true, viaProxy: false, internalName: false }))) throw new ConnectorCallError(KEY_NOT_ALLOWED, { address: origin });
+        if (key && !key.unchanged()) throw new ConnectorCallError('MCP_NOT_CONNECTED');
+      };
+      // runOperation answers every other outcome in words for the model, a missing key included, as the cloud's HttpTool does.
+      return { text: await runOperation(operation, args, key && key.credentials, { ...fetch!, permit: mayGo }), isError: false };
     };
     const offered = (): Tool[] => connector.kind === 'mcp'
       ? connector.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: (t.inputSchema ?? { type: 'object' }) as Tool['inputSchema'] }))
@@ -493,6 +504,31 @@ export class McpHost {
         }
       },
     };
+  }
+
+  /**
+   * Whether the connector is left out, asked before the run starts, when a coding agent doesn't wait
+   * for the answer yet: an MCP server that may not be reached or get the key, or an API connector none
+   * of whose addresses may get it. Any other failure is said when a call is made: the server may be
+   * back by then.
+   */
+  private async refusedConnector(connector: StoredConnector, permit: Permit, remote: RemoteOptions): Promise<{ code: LeftOutCode; address: string } | null> {
+    const refusalOf = async (address: string, leave: Permit, options: RemoteOptions): Promise<LeftOutCode | null> => {
+      const error: unknown = await checkServer(address, leave, options).then(() => null, (e: unknown) => e);
+      return (error instanceof ConnectorCallError && LEFT_OUT_BY[error.code]) || null;
+    };
+    if (connector.kind === 'mcp') {
+      const code = await refusalOf(connector.ref, permit, remote);
+      return code && { code, address: addressOf(connector)?.origin ?? connector.ref };
+    }
+    if (!connector.credentialRef) return null;
+    // No API connector reaches a private address, so nobody is asked about one.
+    const onlyPublic: Permit = async (server) => (server.isPublic ? permit(server) : true);
+    const { fetch } = this.options.connectors!;
+    const origins = operationOrigins(connector.operations);
+    const codes: (LeftOutCode | null)[] = [];
+    for (const origin of origins) codes.push(await refusalOf(origin, onlyPublic, { ...remote, lookup: fetch?.lookup ?? remote.lookup }));
+    return origins.length && codes.every((code) => code === 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED') ? { code: 'CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED', address: origins[0] } : null;
   }
 
   /**

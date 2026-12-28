@@ -61,8 +61,22 @@ data class PurgeJob(
 class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
 
     /** Stores [job] unless one already exists under its key. Returns true when it stored it. */
-    suspend fun createIfAbsent(job: PurgeJob, dueAt: Instant): Boolean = withContext(Dispatchers.IO) {
+    suspend fun createIfAbsent(job: PurgeJob, dueAt: Instant): Boolean = create(job, dueAt, restartFinished = false)
+
+    /**
+     * Stores [job] unless one still to finish exists under its key; it replaces a finished one, so
+     * whatever came back since is deleted too. One conditional write: of any requests at once, on
+     * any instance, one gets true and starts the job. Vectors an admin waived of a conversation stay
+     * waived: it gets no new ones once it was deleted, and the vector DB that held them is still gone.
+     * A note can be saved again under its key, so its new vectors go like any other's.
+     */
+    suspend fun createOrRestart(job: PurgeJob, dueAt: Instant): Boolean = create(job, dueAt, restartFinished = true)
+
+    private suspend fun create(job: PurgeJob, dueAt: Instant, restartFinished: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val finished = if (restartFinished) row(job.jobKey) else null
+        if (finished != null && finished[STATE]?.s() != STATE_DONE) return@withContext false
         val item = buildMap {
+            if (job.type == PurgeJobType.CONVERSATION) putAll(finished.orEmpty().filterKeys { it in WAIVER })
             put(JOB_KEY, s(job.jobKey))
             put(TYPE, s(job.type.name))
             put(DynamoDBConstants.CUSTOMER_ID_KEY, s(job.customerId))
@@ -82,7 +96,13 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
                 PutItemRequest.builder()
                     .tableName(TABLE)
                     .item(item)
-                    .conditionExpression("attribute_not_exists($JOB_KEY)")
+                    .apply {
+                        if (restartFinished) {
+                            conditionExpression("attribute_not_exists($JOB_KEY) OR #state = :done")
+                            expressionAttributeNames(mapOf("#state" to STATE))
+                            expressionAttributeValues(mapOf(":done" to s(STATE_DONE)))
+                        } else conditionExpression("attribute_not_exists($JOB_KEY)")
+                    }
                     .build()
             )
             true
@@ -93,14 +113,16 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
 
     suspend fun get(type: PurgeJobType, customerId: String, itemId: String? = null): PurgeJob? =
         withContext(Dispatchers.IO) {
-            dynamoDbClient.getItem(
-                GetItemRequest.builder()
-                    .tableName(TABLE)
-                    .key(mapOf(JOB_KEY to s(jobKey(type, customerId, itemId))))
-                    .consistentRead(true)
-                    .build()
-            ).item()?.takeIf { it.isNotEmpty() }?.let(::toJob)
+            row(jobKey(type, customerId, itemId))?.let(::toJob)
         }
+
+    private fun row(jobKey: String): Map<String, AttributeValue>? = dynamoDbClient.getItem(
+        GetItemRequest.builder()
+            .tableName(TABLE)
+            .key(mapOf(JOB_KEY to s(jobKey)))
+            .consistentRead(true)
+            .build()
+    ).item()?.takeIf { it.isNotEmpty() }
 
     /** Pending jobs of every type whose dueAt has passed, oldest first. */
     suspend fun dueJobs(now: Instant, limit: Int): List<PurgeJob> = withContext(Dispatchers.IO) {
@@ -304,6 +326,7 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         private const val VECTORS_WAIVED_AT = "vectorsWaivedAt"
         private const val VECTORS_WAIVED_BY = "vectorsWaivedBy"
         private const val VECTORS_WAIVED_REASON = "vectorsWaivedReason"
+        private val WAIVER = setOf(VECTORS_WAIVED_AT, VECTORS_WAIVED_BY, VECTORS_WAIVED_REASON)
         private const val LAST_ERROR = "lastError"
         private const val STATE = "state"
         private const val STATE_DONE = "DONE"

@@ -13,7 +13,10 @@ import { SealedCredential, SealingPublicKey, sealText } from '../utils/credentia
  * `GET /tool-credentials/sealing-key`: the cloud's public key, or, from the Mac
  * app, `local` — the Mac app takes the plain value in-process and seals it itself.
  */
-export type SealingKeyResponse = SealingPublicKey | { local: true }
+export type SealingKeyResponse = (SealingPublicKey & {
+    /** The cloud takes the addresses a connector's key is for; one that doesn't say so refuses them. */
+    takesAddresses?: boolean
+}) | { local: true }
 
 const SEALING_UNAVAILABLE = 'KEY_SEALING_UNAVAILABLE'
 const SEALING_UNAVAILABLE_TEXT = "Keys can't be saved right now. Try again shortly."

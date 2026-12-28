@@ -1,5 +1,5 @@
 import { getHostRefusal } from '../../stores/hostRefusalStore';
-import { generateTextStream, readNdjsonStream, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
+import { generateTextStream, readNdjsonStream, REPLY_NOT_SAVED, StreamGenerationError, StreamTruncatedError, STOP_REASON_CANCELLED } from '../../services/generateTextStreamService';
 import { fetchWithRetry } from '../../utils/apiUtils';
 import { endpoints } from '../../config/endpoints';
 import { HttpMethod } from '../../constants/http';
@@ -718,6 +718,16 @@ describe('readNdjsonStream, resuming a durable run', () => {
         const frame = '{"t":"done","status":"error","m":"x","c":"TURN_CONNECTION_LOST"}';
         await expect(readNdjsonStream(responseOf([frame]), { onDelta: jest.fn() }))
             .rejects.toThrow(/^Connection to the retrieval server was lost mid-response\.$/);
+    });
+
+    test("a reply that couldn't be saved says so by its code, after the whole text", async () => {
+        const onDelta = jest.fn();
+        const frames = ['{"t":"c","v":"The whole answer.","s":1}', '{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":2}'];
+        await expect(readNdjsonStream(responseOf(frames), { onDelta })).rejects.toMatchObject({
+            code: REPLY_NOT_SAVED,
+            message: "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.",
+        });
+        expect(onDelta.mock.calls).toEqual([['The whole answer.']]);
     });
 
     test('an unreachable model provider shows on the reply, in the app\'s words, and is no notice (UA-625)', async () => {

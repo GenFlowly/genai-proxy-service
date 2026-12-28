@@ -48,7 +48,7 @@ function setup() {
     folderExists: () => true,
     agentData: recorder('agentData', calls, { sources: [], status: {}, summary: {}, conversations: { items: [] }, folderNotes: null, deleteNote: false, terminalSwitch: { shellFile: '/Users/someone/.zshrc', lines: [] }, reviewRuns: false, recallSetting: {}, proposals: [], removalPlan: null }),
     updates: { state: { kind: 'idle' } as never, action: jest.fn(async () => undefined) },
-    identity: { current: () => ({ mode: 'local', user: { id: 'local', name: 'This Mac' } }), signIn: jest.fn(async () => undefined), signOut: jest.fn(async () => undefined) },
+    identity: { current: () => ({ mode: 'local', user: { id: 'local', name: 'This Mac' } }), signIn: jest.fn(async () => undefined), signOut: { run: jest.fn(async () => ({ keysRemoved: 0 })) } },
     sync: recorder('sync', calls, { status: {}, partitions: [] }),
     search: recorder<NonNullable<SettingsBridgeDeps['search']>>('search', calls, { status: {} }),
     models: recorder<NonNullable<SettingsBridgeDeps['models']>>('models', calls, { installed: [], activeId: null, available: Promise.resolve([]), status: [], partialBytes: 0, download: Promise.resolve(), cancel: false, remove: Promise.resolve() }),

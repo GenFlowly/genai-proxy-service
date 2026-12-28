@@ -11,6 +11,7 @@ import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ModerationMessage
 import com.genflowly.messages.NotFoundException
 import com.genflowly.messages.PartMessage
+import com.genflowly.messages.VersionMessage
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
@@ -211,7 +212,8 @@ fun Route.registerPartRoutes(
             tags("Parts")
             summary = "Delete a part"
             description = "Every version, draft and share of it; only its creator may. 409 PART_IN_USE while " +
-                "instructions place it (params.names), unless `freezeOwn` and they are all yours to edit."
+                "instructions place it (params.names), unless `freezeOwn` and they are all yours to edit; " +
+                "409 PART_DELETE_BUSY while one of them keeps being changed."
             request {
                 pathParameter<String>("partId")
                 queryParameter<Boolean>("freezeOwn") { required = false }
@@ -223,7 +225,12 @@ fun Route.registerPartRoutes(
         }) {
             call.parts(customerProfileService) { customerId ->
                 val freezeOwn = call.request.queryParameters["freezeOwn"]?.toBooleanStrictOrNull() == true
-                partService.deletePart(customerId, call.parameters["partId"].orEmpty(), freezeOwn)
+                try {
+                    partService.deletePart(customerId, call.parameters["partId"].orEmpty(), freezeOwn)
+                } catch (e: ConflictException) {
+                    if (e.serverMessage != VersionMessage.VERSION_DRAFT_CHANGED) throw e
+                    return@parts call.respondMessage(HttpStatusCode.Conflict, PartMessage.PART_DELETE_BUSY)
+                }
                 call.respond(HttpStatusCode.NoContent)
             }
         }

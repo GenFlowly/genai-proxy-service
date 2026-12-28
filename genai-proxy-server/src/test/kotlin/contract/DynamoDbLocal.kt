@@ -7,6 +7,7 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.utility.DockerImageName
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
@@ -46,13 +47,16 @@ object DynamoDbLocal {
             .also { it.start() }
     }
 
-    val client: DynamoDbClient by lazy {
+    val client: DynamoDbClient by lazy { clientWith { } }
+
+    /** Another client of the same tables, as a second server has, configured by [override]. */
+    fun clientWith(override: (ClientOverrideConfiguration.Builder) -> Unit): DynamoDbClient =
         DynamoDbClient.builder()
             .endpointOverride(URI.create("http://${container.host}:${container.getMappedPort(PORT)}"))
             .region(Region.US_EAST_1)
             .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("local", "local")))
+            .overrideConfiguration { override(it) }
             .build()
-    }
 
     /** Every table the CDK stack defines, by table name. */
     val schema: Map<String, TableSchema> by lazy {

@@ -434,7 +434,8 @@ class VoiceSessionService(
                     role, message.messageId, conversationId
                 )
             } catch (e: Exception) {
-                logger.error("Failed to persist voice transcript in conversation $conversationId", e)
+                if (e is ConversationRefusedException && e.isDeleted) logger.info("Kept no voice {} transcript: conversation {} was deleted", role, conversationId)
+                else logger.error("Failed to persist voice transcript in conversation $conversationId", e)
             }
         }
     }

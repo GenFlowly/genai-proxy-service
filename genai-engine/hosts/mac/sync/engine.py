@@ -119,6 +119,7 @@ class SyncClient:
         self._again = False
         self._debounce = self._periodic = self._probe_timer = self._retry = None
         self._posted: Optional[dict] = None
+        self._statuses = 0
         self._tasks: set = set()
         self._device: Optional[dict] = None
         # Per account, the macKeys row the server last took from this Mac in this session.
@@ -127,6 +128,8 @@ class SyncClient:
         self._keys_due: Optional[dict] = None
         # Hooks for a pull page's other tables: fn(account, page).
         self.appliers: list[Callable[[str, dict], None]] = []
+        # Told which account isn't the app's any more.
+        self.leavers: list[Callable[[str], None]] = []
 
     # --- Electron's calls --------------------------------------------------------
     def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], app_version: str, runner_id: str,
@@ -134,6 +137,9 @@ class SyncClient:
         """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
         probing; local or none stops everything. The runner id and the device name are this Mac's
         in `macKeys`."""
+        if self._account and (mode not in ("signedIn", "cached") or partition != self._account):
+            for leaver in self.leavers:
+                leaver(self._account)
         self._mode = mode
         self._device = {"id": runner_id, "name": device_name} if runner_id and device_name else None
         if mode in ("signedIn", "cached") and partition:
@@ -165,12 +171,20 @@ class SyncClient:
 
     async def sync_now(self) -> dict:
         """Sync now: a halted client tries once more too."""
+        self._look_again()
         await self.run("sync-now", force=True)
         return self.status()
 
-    def attached(self, account_id: str) -> None:
-        if account_id == self.partition():
-            self.run("attach")
+    def _look_again(self) -> None:
+        from hosts.mac.sync import keys
+
+        partition = self.partition()
+        if partition:
+            keys.look_again(partition)
+
+    def stalled(self) -> bool:
+        """Whether the last run didn't get through."""
+        return self._phase in ("offline", "backoff", "halted")
 
     async def pull_before_turn(self, partition: str, conversation_id: str) -> None:
         """Before a turn on a conversation the cloud wrote (`syncOrigin: cloud`), while online: one run
@@ -188,7 +202,12 @@ class SyncClient:
     def status(self) -> dict:
         account = self._account if self._mode in ("signedIn", "cached") else None
         state = self._state.get(account) if account else None
+        from hosts.mac.sync import keys
+
+        self._statuses += 1
         return {
+            # Posts and answers reach the app on connections of their own: this says which one is the later.
+            "seq": self._statuses,
             "account": account,
             "phase": self._phase if account else "signedOut",
             "online": self._mode == "signedIn" and self._phase != "offline",
@@ -200,6 +219,8 @@ class SyncClient:
             "local": self._local_counts(),
             "offer": None,
             "detached": False,
+            "keysAsked": bool(account and keys.answered(account) is not None),
+            "unregistered": bool(account and keys.unregistered(account)),
         }
 
     async def stop(self) -> None:
@@ -247,7 +268,8 @@ class SyncClient:
             self._timers.soon(self._debounce_run)
 
     def local_changed(self) -> None:
-        """Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret): a run as after a write."""
+        """Something this Mac holds that the sidecar doesn't see changed (a Mac-run server's secret, its registration): a run as after a write."""
+        self._look_again()
         if self.partition() and self._phase != "halted":
             self._timers.soon(self._debounce_run)
 
@@ -524,9 +546,10 @@ class SyncClient:
     def _emit(self) -> None:
         """Electron hears the status whenever it changed."""
         status = self.status()
-        if status == self._posted:
+        said = {**status, "seq": None}
+        if said == self._posted:
             return
-        self._posted = status
+        self._posted = said
         self._spawn(self._post(status))
 
     async def _post(self, status: dict) -> None:

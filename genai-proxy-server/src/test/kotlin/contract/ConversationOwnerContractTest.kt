@@ -89,7 +89,7 @@ class ConversationOwnerContractTest {
     private val shares = ShareRepository(ddb, logger)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val purge = PurgeRepository(ddb, logger)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
     private val deletions = mockk<ContentDeletionService>(relaxed = true)
     private fun service(over: ConversationRepository) = ConversationService(
         over, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())

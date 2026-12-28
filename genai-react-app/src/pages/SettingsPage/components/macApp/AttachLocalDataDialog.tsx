@@ -7,10 +7,10 @@ import { bridgeErrorText } from '../../../../utils/serverMessage'
 import styles from './MacAppPages.module.scss'
 
 type T = ReturnType<typeof useTranslation>['t']
-const KINDS = ['conversations', 'agents', 'instructions', 'parts', 'connectors'] as const
+const KINDS = ['conversations', 'agents', 'instructions', 'parts', 'connectors', 'vendorKeys'] as const
 
 /** "3 conversations, 1 agent and 2 connectors": what the offer holds, leaving out what it has none of. */
-export function attachItems(t: T, offer: Pick<MacAttachOffer, typeof KINDS[number]>): string {
+export function attachItems(t: T, offer: Partial<Record<typeof KINDS[number], number>>): string {
     const kinds = KINDS.filter(kind => (offer[kind] ?? 0) > 0)
     const named = (kinds.length > 0 ? kinds : [KINDS[0]]).map(kind => t(`settingsPage.macAccount.attachDialog.${kind}`, { count: offer[kind] ?? 0 }))
     if (named.length === 1) return named[0]
@@ -55,6 +55,7 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
     if (!bridge || !offer) return null
 
     const keys = offer.keys ?? []
+    const keysOnly = keys.length > 0 && offer.conversations + offer.agents + offer.jobs + offer.instructions + offer.parts + (offer.connectors ?? 0) === 0
     const replaced = keys.filter(key => key.replaces).map(key => key.name)
     const names = (list: string[]) => list.length === 1
         ? list[0]
@@ -87,9 +88,11 @@ export function AttachLocalDataDialog(): React.ReactElement | null {
         <Modal isOpen onClose={() => !busy && void keepApart()} title={t('settingsPage.macAccount.attachDialog.title')} maxWidth="30rem">
             <div data-testid="attach-local-data-dialog">
                 <p className={styles.dialogText}>
-                    {t('settingsPage.macAccount.attachDialog.text', { items: attachItems(t, offer), account: offer.account.name })}
+                    {keysOnly
+                        ? t('settingsPage.macAccount.attachDialog.keysOnly', { count: keys.length, keys: names(keys.map(key => key.name)), account: offer.account.name })
+                        : t('settingsPage.macAccount.attachDialog.text', { items: attachItems(t, offer), account: offer.account.name })}
                 </p>
-                {keys.length > 0 && (
+                {keys.length > 0 && !keysOnly && (
                     <p className={styles.dialogText} data-testid="attach-local-data-keys">
                         {t('settingsPage.macAccount.attachDialog.keysList', { count: keys.length, keys: names(keys.map(key => key.name)) })}
                     </p>

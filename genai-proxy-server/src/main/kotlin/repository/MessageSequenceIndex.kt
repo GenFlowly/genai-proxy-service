@@ -11,11 +11,13 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import mu.KLogger
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException
 import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -54,6 +56,8 @@ class MessageSequenceIndex(
                 .globalSecondaryIndexes().firstOrNull { it.indexName() == MESSAGE_SEQUENCE_GSI_KEY }
             // UPDATING is a filled index whose capacity is being changed.
             status != null && status.backfilling() != true && status.indexStatus() in setOf(IndexStatus.ACTIVE, IndexStatus.UPDATING)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Could not ask whether $MESSAGE_SEQUENCE_GSI_KEY is filled", e.redactedForLog())
             before?.filled ?: false
@@ -130,8 +134,12 @@ class MessageSequenceIndex(
 
     private fun busy() = ConversationRefusedException.busy(RETRY_SECONDS)
 
-    /** Remembers for a while when [e], of a query that is the same for every chat, says that the index is gone. */
+    /**
+     * Remembers for a while when [e], of a query that is the same for every chat, says that the index is gone. One that had no answer in
+     * the time a request may wait is thrown on: the table would take as long again.
+     */
     private fun failed(e: SdkException) {
+        if (e is ApiCallTimeoutException) throw e
         if ((e as? DynamoDbException)?.awsErrorDetails()?.errorCode() in INDEX_GONE) known = Known(false, time.markNow() + ASK_AGAIN_AFTER)
         else logger.warn("Could not query $MESSAGE_SEQUENCE_GSI_KEY", e.redactedForLog())
     }

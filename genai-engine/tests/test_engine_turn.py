@@ -7,13 +7,19 @@ Run with `python -m unittest tests.test_engine_turn`.
 import asyncio
 import importlib
 import json
+import pathlib
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from items import conversations
 from turn_semantics import ids
 from turn_semantics import turn as turns
+
+TURN_MESSAGES = (pathlib.Path(__file__).resolve().parents[2]
+                 / "genai-proxy-server" / "src" / "main" / "kotlin" / "messages" / "TurnMessage.kt")
 
 
 class MemoryStorage:
@@ -37,6 +43,9 @@ class MemoryStorage:
         if row is not None:
             row.update(changes)
         return row
+
+    def delete_item(self, account_id, table, key):
+        self.rows.pop((account_id, table, self._pk(table, key)), None)
 
     def conversation_messages(self, account_id, conversation_id):
         return [r for (a, t, _), r in self.rows.items() if a == account_id and t == "Message"
@@ -220,6 +229,47 @@ class EngineTurnTest(EngineTurnCase):
                                  [{"status": "completed", "run_id": "r2", "generated_response": "Hey"}], "r2")
         self.assertEqual(again.message_id, first.message_id)
 
+    async def test_a_turn_in_a_deleted_conversation_is_refused_before_anything_is_stored_or_run(self):
+        first = await self._turn(body("hi"), [{"content": "Hi"}, {"status": "completed", "run_id": "r1"}], "r1")
+        self._conversation(first.conversation_id)["archivedAt"] = "2026-12-28T00:00:00Z"
+        before = dict(self.storage.rows)
+        for request in (body("and now?", first.conversation_id),
+                        body("hi", first.conversation_id, regenerateMessageId=first.message_id)):
+            with self.assertRaises(turns.TurnRefused) as refused:
+                await turns.start(self.store, turns.Identity("cust-1"), request, request["aiConfig"])
+            self.assertEqual((refused.exception.status, refused.exception.code), (403, "CONVERSATION_DELETED"))
+        self.assertEqual(self.storage.rows, before)
+        self.assertEqual(len(self.started), 1)
+
+    async def test_a_conversation_deleted_as_its_turn_starts_starts_no_run(self):
+        first = await self._turn(body("hi"), [{"content": "Hi"}, {"status": "completed", "run_id": "r1"}], "r1")
+        read = self.store.conversation_messages
+
+        def deleted_meanwhile(account, conversation_id):
+            messages = read(account, conversation_id)
+            conversations.delete(self.storage, account, conversation_id)
+            return messages
+
+        with patch.object(self.store, "conversation_messages", deleted_meanwhile), self.assertRaises(turns.TurnRefused) as refused:
+            await turns.start(self.store, turns.Identity("cust-1"), body("and now?", first.conversation_id), body("hi")["aiConfig"])
+        self.assertEqual(refused.exception.code, "CONVERSATION_DELETED")
+        self.assertEqual(self.storage.conversation_messages("cust-1", first.conversation_id), [])
+        self.assertEqual(len(self.started), 1)
+
+    async def test_a_reply_that_ends_after_the_deletion_leaves_only_its_cost(self):
+        heard = []
+        started = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id="r1", rates=rates)
+        conversations.delete(self.storage, "cust-1", started.conversation_id)
+        self.run.add("r1", [{"content": "Hi"}, {"usage": {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}},
+                            {"status": "completed", "run_id": "r1"}])
+        with patch.object(turns, "turn_finished", [lambda turn, outcome: heard.append(turn)]):
+            await turns.finalized(self.store, started)
+        self.assertEqual(self.storage.conversation_messages("cust-1", started.conversation_id), [])
+        self.assertIsNone(self._conversation(started.conversation_id))
+        self.assertEqual(heard, [])
+        usage = [r for (_, table, _), r in self.storage.rows.items() if table == "CustomerAIUsage"]
+        self.assertEqual([(r["requestCount"], r["costUsd"]) for r in usage], [(1, 1.0)])
+
     async def test_the_request_checks(self):
         cases = [({**body("hi"), "aiConfig": {"model": "m"}}, "GENERATION_NO_AI_VENDOR"),
                  ({**body("hi"), "testRun": True}, "GENERATION_TEST_RUN_NEEDS_AGENT"),
@@ -247,13 +297,26 @@ class EngineTurnTest(EngineTurnCase):
 
 
 class SlowStore(turns.PortTurnStore):
-    """A store whose reply write waits for `release`, or fails."""
+    """A store whose reply write waits for `release`, or fails, as the writes after it can."""
 
     def __init__(self, storage):
         super().__init__(storage)
         self.release = threading.Event()
         self.release.set()
         self.fails = False
+        self.touch_fails = False
+        self.drops_that_fail = 0
+
+    def touch_conversation(self, *args):
+        if self.touch_fails:
+            raise RuntimeError("the table is gone")
+        super().touch_conversation(*args)
+
+    def remove_pending_run(self, *args):
+        if self.drops_that_fail:
+            self.drops_that_fail -= 1
+            raise RuntimeError("the table is gone")
+        super().remove_pending_run(*args)
 
     def put_message(self, account_id, item):
         if item["role"] == "assistant":
@@ -275,6 +338,7 @@ class DoneAfterTheSaveTest(EngineTurnCase):
         counted = patch.object(turns, "count")
         self.count = counted.start()
         self.addCleanup(counted.stop)
+        self.addCleanup(turns._unsaved.clear)
 
     async def _running(self):
         started = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id="r1")
@@ -327,22 +391,285 @@ class DoneAfterTheSaveTest(EngineTurnCase):
         self.run.add("r1", self.END)
         with patch.object(turns, "SAVE_WAIT_SEC", 0.1), self.assertLogs(turns.logger, "WARNING"):
             frames, saved = await asyncio.wait_for(self._frames(started), 5)
-        self.assertFalse(saved)
-        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
-        self.count.assert_called_once_with("turn_done_unsaved_total", reason="late")
-        self.store.release.set()
-        await turns.finalized(self.store, started)
+            self.assertFalse(saved)
+            self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+            self.count.assert_called_once_with("turn_done_unsaved_total", reason="late")
+            saving = turns._finalizers["r1"]
+            self.store.release.set()
+            await saving
         self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+        frames, saved = await self._frames(started)
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
 
-    async def test_a_save_that_fails_does_not_keep_the_reply_from_ending(self):
-        started = await self._running()
+    async def test_a_reply_lost_after_its_stream_ended_is_counted(self):
+        await self._running()
+        self.store.release.clear()
         self.store.fails = True
         self.run.add("r1", self.END)
+        with patch.object(turns, "SAVE_WAIT_SEC", 0.1), self.assertLogs(turns.logger, "WARNING") as logged:
+            self.assertEqual([f async for f in turns.stream("r1")][-1], self.NOT_SAVED % 2)
+            saving = turns._finalizers["r1"]
+            self.store.release.set()
+            await asyncio.gather(saving, return_exceptions=True)
+        self.assertEqual([c.args[0] for c in self.count.call_args_list], ["turn_done_unsaved_total", "turn_reply_lost_total"])
+        self.assertEqual([r.levelname for r in logged.records], ["WARNING", "ERROR"])
+        self.assertEqual([f async for f in turns.stream("r1")][-1], self.NOT_SAVED % 2)
+
+    async def test_a_saved_reply_ends_ok_while_its_usage_is_still_being_recorded(self):
+        started = await self._running()
+        recorded = threading.Event()
+        self.addCleanup(recorded.set)
+        self.run.add("r1", self.END)
+        with patch.object(self.store, "add_usage", lambda *_: recorded.wait(10)), patch.object(turns, "SAVE_WAIT_SEC", 0.2):
+            frames = [f async for f in turns.stream("r1")]
+            self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+            self.assertIsNotNone(self._message(started.response_message_id))
+            recorded.set()
+            await turns._finalizers["r1"]
+        self.count.assert_not_called()
+
+    async def test_the_other_writes_of_turns_hold_no_reply_up(self):
+        """A database that is silent for the usage of two replies takes both default threads."""
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=2))
+        self.store.save_threads = ThreadPoolExecutor(max_workers=1)
+        self.addCleanup(self.store.save_threads.shutdown)
+        recorded = threading.Event()
+        self.addCleanup(recorded.set)
+        waiting = []
+
+        def silent(*_):
+            waiting.append(1)
+            recorded.wait(10)
+
+        started = [await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id=r)
+                   for r in ("r1", "r2", "r3")]
+        with patch.object(self.store, "add_usage", silent), patch.object(turns, "RATES_WAIT_SEC", 0.05), \
+                patch.object(turns, "SAVE_WAIT_SEC", 2.0), self.assertLogs(turns.logger, "WARNING"):
+            for run_id in ("r1", "r2"):
+                self.run.add(run_id, self.END)
+            async with asyncio.timeout(5):
+                while len(waiting) < 2:
+                    await asyncio.sleep(0.01)
+            self.run.add("r3", self.END)
+            frames = [f async for f in turns.stream("r3")]
+            self.assertEqual(self._message(started[2].response_message_id)["text"], "Hi")
+            self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+            recorded.set()
+            await asyncio.gather(*turns._finalizers.values())
+
+    async def test_a_turn_without_a_stream_gets_its_text_saved_or_not(self):
+        started = await self._running()
+        self.run.add("r1", self.END)
+        result = await turns.finalized(self.store, started)
+        self.assertEqual((result["text"], result["status"], result["saved"]), ("Hi", "ok", True))
+
+        self.store.fails = True
+        lost = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id="r2")
+        self.run.add("r2", [{"content": "Hi"}, {"usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}},
+                            {"status": "completed", "run_id": "r2"}])
         with self.assertLogs(turns.logger, "ERROR"):
+            result = await turns.finalized(self.store, lost)
+        self.assertEqual((result["text"], result["usage"]["total_tokens"], result["saved"]), ("Hi", 4, False))
+        self.assertEqual(await turns.finalized(self.store, lost), result)
+
+    async def test_a_turn_without_a_stream_waits_for_its_save_no_longer_than_one_with(self):
+        started = await self._running()
+        self.store.release.clear()
+        self.run.add("r1", self.END)
+        with patch.object(turns, "SAVE_WAIT_SEC", 0.1), self.assertLogs(turns.logger, "WARNING"):
+            result = await asyncio.wait_for(turns.finalized(self.store, started), 5)
+            self.assertEqual((result["text"], result["saved"]), ("Hi", False))
+            saving = turns._finalizers["r1"]
+            self.store.release.set()
+            await saving
+        self.assertTrue((await turns.finalized(self.store, started))["saved"])
+
+    async def test_a_turn_without_a_stream_that_cannot_be_followed_is_answered_too(self):
+        started = await self._running()
+        await self._reads_that_fail(2, (0.01,))
+        result = await asyncio.wait_for(turns.finalized(self.store, started), 5)
+        self.assertEqual((result["text"], result["status"], result["saved"]), ("", "interrupted", False))
+
+    NOT_SAVED = ('{"t":"done","status":"error","m":"This response may not be saved. Copy it if you want to keep it: '
+                 'it might not be here the next time you open this chat.","c":"TURN_REPLY_NOT_SAVED","s":%d}\n')
+
+    async def _lost(self, events, run_id="r1", status=None):
+        """A turn whose reply the store doesn't take: what started and its frames."""
+        started = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id=run_id)
+        await asyncio.sleep(0.02)
+        self.store.fails = True
+        self.run.add(run_id, events)
+        with patch.object(turns, "_status", AsyncMock(return_value=status and SimpleNamespace(status=status))), \
+                self.assertLogs(turns.logger, "ERROR"):
+            frames = [f async for f in turns.stream(run_id)]
+        self.store.fails = False
+        return started, frames
+
+    async def test_a_reply_that_cannot_be_saved_ends_with_an_error_of_its_own_after_its_text(self):
+        started, frames = await self._lost(self.END)
+        self.assertIn('{"t":"c","v":"Hi","s":1}\n', frames)
+        self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+        self.assertNotIn('"t":"err"', "".join(frames))
+        self.assertEqual([c.args[0] for c in self.count.call_args_list], ["turn_reply_lost_total", "turn_done_unsaved_total"])
+        self.assertIsNone(self._message(started.response_message_id))
+        self.assertIsNone(self._conversation(started.conversation_id).get("lastReplyAt"))
+
+    async def test_a_reload_after_it_shows_no_reply_still_being_written(self):
+        started, _ = await self._lost(self.END)
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [])
+
+    async def test_its_usage_counts(self):
+        await self._lost([{"content": "Hi"}, {"usage": {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}},
+                          {"status": "completed", "run_id": "r1"}])
+        usage = [r for (_, table, _), r in self.storage.rows.items() if table == "CustomerAIUsage"]
+        self.assertEqual([(r["requestCount"], r["inputTokens"]) for r in usage], [(1, 1_000_000)])
+
+    async def test_whoever_comes_back_to_it_hears_the_same(self):
+        await self._lost(self.END)
+        await asyncio.sleep(0)
+        self.assertEqual(turns._finalizers, {})
+        for from_seq in (0, 1):
+            frames = [f async for f in turns.stream("r1", from_seq)]
+            self.assertEqual(frames[-1], (self.NOT_SAVED % 2), from_seq)
+
+    async def test_only_the_newest_lost_replies_are_remembered(self):
+        with patch.object(turns, "MAX_UNSAVED", 1):
+            await self._lost(self.END)
+            await self._lost(self.END, "r2")
+        self.assertEqual(list(turns._unsaved), ["r2"])
+
+    async def test_a_reply_asked_for_again_is_saved_in_its_place(self):
+        first, _ = await self._lost(self.END)
+        again = await turns.start(self.store, turns.Identity("cust-1"),
+                                  body("hi", first.conversation_id, regenerateMessageId=first.message_id), body("hi")["aiConfig"], run_id="r2")
+        self.run.add("r2", self.END)
+        frames, saved = await self._frames(again, "r2")
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.assertEqual((again.message_id, again.response_message_id), (first.message_id, first.response_message_id))
+        self.assertEqual(sorted(m["role"] for m in self.storage.conversation_messages("cust-1", first.conversation_id)), ["assistant", "user"])
+
+    async def test_a_stopped_or_interrupted_reply_that_cannot_be_saved_says_so_too(self):
+        for run_id, status in (("r1", "CANCELLED"), ("r2", "ERROR")):
+            with self.subTest(status):
+                _, frames = await self._lost(self.END[:1], run_id, status)
+                self.assertEqual(frames[-1], self.NOT_SAVED % 1)
+
+    async def test_a_run_that_failed_says_its_own_error_saved_or_not(self):
+        _, frames = await self._lost([{"status": "error", "run_id": "r1", "error": "Slow down", "error_type": "rate_limit", "code": "TURN_RATE_LIMIT"}])
+        self.assertIn('"c":"TURN_RATE_LIMIT"', frames[-1])
+
+    async def test_a_reply_dropped_with_its_deleted_conversation_ends_ok(self):
+        started = await self._running()
+        conversations.delete(self.storage, "cust-1", started.conversation_id)
+        self.run.add("r1", self.END)
+        frames = [f async for f in turns.stream("r1")]
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.count.assert_not_called()
+
+    async def test_nothing_after_the_save_makes_a_saved_reply_look_lost(self):
+        self.store.touch_fails, self.store.drops_that_fail = True, 1
+        started = await self._running()
+        self.run.add("r1", self.END)
+        with patch.object(turns, "PENDING_RETRY_SEC", (60,)), self.assertLogs(turns.logger, "WARNING"):
             frames = [f async for f in turns.stream("r1")]
         self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
-        self.count.assert_called_once_with("turn_done_unsaved_total", reason="failed")
-        self.assertIsNone(self._message(started.response_message_id))
+        self.count.assert_not_called()
+        self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+
+    async def test_a_pending_run_the_store_keeps_is_dropped_later(self):
+        self.store.drops_that_fail = 2
+        with patch.object(turns, "PENDING_RETRY_SEC", (0.01, 0.01, 60)):
+            started, frames = await self._lost(self.END)
+            self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+            self.assertEqual(len(self._conversation(started.conversation_id)["pendingRuns"]), 1)
+            await asyncio.wait_for(asyncio.gather(*turns._dropping), 5)
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [])
+        await asyncio.sleep(0)
+        self.assertEqual(turns._dropping, set())
+
+    async def _reads_that_fail(self, times, pauses):
+        """Lets the finalizer's next `times` reads of the run's events fail, with `pauses` between its tries."""
+        failing = patch("run_events.read_since", AsyncMock(side_effect=RuntimeError("the database is away")))
+        for p in (patch.object(turns, "READ_RETRY_SEC", pauses), patch.object(turns, "POLL_SEC", 0.01)):
+            p.start()
+            self.addCleanup(p.stop)
+        with self.assertLogs(turns.logger, "WARNING"):
+            read = failing.start()
+            try:
+                async with asyncio.timeout(5):
+                    while read.await_count < times:
+                        await asyncio.sleep(0.005)
+            finally:
+                failing.stop()
+
+    async def test_a_read_of_the_runs_events_that_fails_is_repeated(self):
+        started = await self._running()
+        await self._reads_that_fail(2, (0.01, 0.01, 0.01))
+        self.run.add("r1", self.END)
+        frames, saved = await self._frames(started)
+        self.assertTrue(saved)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+
+    async def test_the_listener_wakes_a_read_that_waits_to_be_repeated(self):
+        started = await self._running()
+        await self._reads_that_fail(1, (60,))
+        self.run.add("r1", self.END)
+        _, saved = await self._frames(started)
+        self.assertTrue(saved)
+
+    async def test_a_run_whose_events_stay_unreadable_ends_with_a_reply_that_is_not_saved(self):
+        started = await self._running()
+        saving = turns._finalizers["r1"]
+        await self._reads_that_fail(2, (0.01,))
+        with self.assertRaises(turns.ReplyNotSaved):
+            await asyncio.wait_for(saving, 5)
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [])
+        self.run.add("r1", self.END)
+        frames = [f async for f in turns.stream("r1")]
+        self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+
+    async def test_a_save_the_process_ends_is_neither_lost_nor_let_go(self):
+        started = await self._running()
+        saving = turns._finalizers["r1"]
+        saving.cancel()
+        await asyncio.gather(saving, return_exceptions=True)
+        self.assertEqual(turns._unsaved, {})
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [started.pending_entry])
+
+    async def test_a_lost_reply_says_so_while_its_usage_is_still_being_recorded(self):
+        await self._running()
+        recorded = threading.Event()
+        self.addCleanup(recorded.set)
+        self.store.fails = True
+        self.run.add("r1", self.END)
+        with patch.object(self.store, "add_usage", lambda *_: recorded.wait(10)), patch.object(turns, "SAVE_WAIT_SEC", 0.2), \
+                self.assertLogs(turns.logger, "ERROR"):
+            frames = [f async for f in turns.stream("r1")]
+            self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+            self.count.assert_any_call("turn_done_unsaved_total", reason="failed")
+            recorded.set()
+            await asyncio.gather(turns._finalizers["r1"], return_exceptions=True)
+
+    async def test_prices_that_do_not_come_hold_nothing_up_and_the_bundled_ones_count(self):
+        came = threading.Event()
+        self.addCleanup(came.set)
+
+        def slow(vendor, model):
+            came.wait(10)
+            return {"input": 1000.0, "output": 1000.0}
+
+        request = body("hi")
+        with patch.object(turns, "RATES_WAIT_SEC", 0.05), patch.object(turns.cost, "bundled_rates", rates), \
+                self.assertLogs(turns.logger, "WARNING"):
+            started = await turns.start(self.store, turns.Identity("cust-1"), request, request["aiConfig"], run_id="r1", rates=slow)
+            self.run.add("r1", [{"content": "Hi"}, {"usage": {"input_tokens": 1_000_000, "output_tokens": 0, "total_tokens": 1_000_000}},
+                                {"status": "completed", "run_id": "r1"}])
+            _, saved = await asyncio.wait_for(self._frames(started), 5)
+        self.assertTrue(saved)
+        self.assertEqual(self._message(started.response_message_id)["costUsd"], 1.0)
 
     async def test_a_listener_who_leaves_during_the_wait_does_not_stop_the_save(self):
         started = await self._running()
@@ -400,6 +727,12 @@ class DoneAfterTheSaveTest(EngineTurnCase):
             frames, saved = await self._frames(started, from_seq=1)
         self.assertTrue(saved)
         self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+
+
+@unittest.skipUnless(TURN_MESSAGES.is_file(), "the proxy's sources aren't packaged with the engine")
+class SharedMessageTest(unittest.TestCase):
+    def test_the_message_of_a_lost_reply_is_the_proxys(self):
+        self.assertIn(f'{turns.REPLY_NOT_SAVED["code"]}("{turns.REPLY_NOT_SAVED["message"]}")', TURN_MESSAGES.read_text())
 
 
 if __name__ == "__main__":

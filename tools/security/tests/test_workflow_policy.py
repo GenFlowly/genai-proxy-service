@@ -78,6 +78,26 @@ class WorkflowPolicyTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("env.DEPLOY", found[0])
 
+    def test_an_aws_login_takes_the_oidc_role_never_an_access_key(self):
+        login = "aws-actions/configure-aws-credentials@" + "0" * 40 + " # v4"
+        self.write(".github/workflows/a.yml", self.job(f"""\
+            - uses: {login}
+              with:
+                aws-access-key-id: ${{{{ secrets.AWS_ACCESS_KEY_ID }}}}
+                aws-secret-access-key: ${{{{ secrets.AWS_SECRET_ACCESS_KEY }}}}
+                aws-region: us-east-1
+            - uses: {login}
+              with:
+                aws-region: us-east-1
+            - uses: {login}
+              with:
+                role-to-assume: ${{{{ vars.AWS_DEPLOY_ROLE_ARN_DEVELOPMENT }}}}
+                aws-region: us-east-1
+            """))
+        found = self.problems()
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(all("logs in to AWS with an access key" in p for p in found), found)
+
     def test_yaml_files_and_composite_actions_are_covered(self):
         self.write(".github/workflows/b.yaml", self.job("""\
             - run: echo "${{ secrets.X }}"

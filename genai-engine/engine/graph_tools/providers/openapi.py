@@ -382,6 +382,10 @@ def _operation_record(
     # inserted {{args.x}} placeholders contain braces of their own.
     templated = set(re.findall(r"\{([^{}]+)\}", path))
     leftover = sorted(templated - set(in_path))
+    # Appended to the server's address, anything else before the first slash
+    # would be part of its host.
+    if not path.startswith("/"):
+        raise _Unimportable("the path does not start with '/'")
     if leftover:
         raise _Unimportable(
             f"the path needs {', '.join(leftover)}, which the spec does not declare "

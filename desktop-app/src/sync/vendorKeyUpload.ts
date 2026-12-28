@@ -1,7 +1,7 @@
 import { isSealingKey, seal, sealText, type Sealed, type SealingKey, vectorDbAad, vendorKeyAad } from '../connectors/sealing';
 import type { ApiReply } from '../runner/api';
 import type { LogFields } from '../runner/log';
-import type { VendorKeyNamespace, VendorKeys } from '../runner/secrets';
+import type { VendorKeyName, VendorKeyNamespace, VendorKeys } from '../runner/secrets';
 import type { SyncClient } from './syncClient';
 import { SYNC_CODES, SyncError } from './syncError';
 
@@ -33,6 +33,8 @@ export interface VendorKeyUploadOutcome {
 export interface VendorKeyUploaderDeps {
   client: Pick<SyncClient, 'sealingKey' | 'post'>;
   keys: Pick<VendorKeys, 'get'>;
+  /** Whether the key waits for a "Sync this Mac" to end (LocalAttach.holds). */
+  held?(partition: string, key: VendorKeyName): Promise<boolean>;
   /** Our API refused the token. */
   tokenRejected(): Promise<void>;
   log(event: string, fields?: LogFields): void;
@@ -88,6 +90,11 @@ export class VendorKeyUploader {
         continue;
       }
       const value = await this.deps.keys.get(item.namespace, partition, item.name);
+      // Asked once the value is read: a Sync that began since wrote none of it.
+      if (await this.deps.held?.(partition, { namespace: item.namespace, vendor: item.name })) {
+        fail('ATTACH_RUNNING', false);
+        continue;
+      }
       if (!value) {
         fail('KEY_NOT_HELD', true);
         continue;

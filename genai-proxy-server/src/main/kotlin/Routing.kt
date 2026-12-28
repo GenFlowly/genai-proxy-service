@@ -435,7 +435,7 @@ fun Application.configureRouting(
             conversationTitles = conversationManagementService,
         )
         registerCancelGenerationRoute(generationOrchestrator, customerProfileService, engineRelay)
-        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay)
+        registerRunRoutes(runsClient, customerProfileService, conversationService, engineRelay, generationOrchestrator.replySaves)
         registerDesktopRunnerRoutes(codingJobsClient, customerProfileService, codingAudit, codingPreferenceService, desktopReleases)
         desktopReleases?.let { registerDesktopReleaseRoutes(it) }
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }

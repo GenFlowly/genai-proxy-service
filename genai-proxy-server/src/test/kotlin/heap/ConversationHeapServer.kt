@@ -85,7 +85,7 @@ fun main(args: Array<String>) {
     )
     val agents = AgentSpecFixture()
     val sync = BuildSyncService(
-        conversations, projects, mockk(), management, agents.graphRepo, agents.graphService, agents.specService, BuildSyncSequenceRepository(ddb, logger), CodingAuditRepository(ddb, logger),
+        conversations, projects, mockk(), management, agents.graphRepo, agents.graphService, agents.specService, BuildSyncSequenceRepository(ddb, logger), CodingAuditRepository(ddb, logger, { null }),
     )
     val heap = Sampler().apply { isDaemon = true; start() }
     val server = embeddedServer(Netty, port = 0) {

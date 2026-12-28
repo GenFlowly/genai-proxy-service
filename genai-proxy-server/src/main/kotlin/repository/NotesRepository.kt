@@ -2,6 +2,7 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import com.genflowly.messages.refusal
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,6 +12,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 
 /**
@@ -137,11 +139,16 @@ class NotesRepository(
         }
     }
 
+    /**
+     * Stores a generated [title] on a note that still has the default one: a title typed
+     * while this was being generated stands. Returns the title the note has then; null when
+     * it was deleted.
+     */
     suspend fun updateNoteTitle(
         customerId: String,
         noteKey: String,
         title: String
-    ) = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         try {
             val updateReq = UpdateItemRequest.builder()
                 .tableName(DynamoDBConstants.CUSTOMER_NOTES_TABLE)
@@ -150,19 +157,23 @@ class NotesRepository(
                     DynamoDBConstants.NOTE_KEY to AttributeValue.builder().s(noteKey).build()
                 ))
                 .updateExpression("SET #title = :title, #updatedAt = :now")
-                .conditionExpression("attribute_exists(${DynamoDBConstants.NOTE_KEY})")
+                .conditionExpression("attribute_exists(${DynamoDBConstants.NOTE_KEY}) AND (attribute_not_exists(#title) OR #title IN (:none, :default))")
                 .expressionAttributeNames(mapOf("#title" to "title", "#updatedAt" to "updatedAt"))
                 .expressionAttributeValues(mapOf(
                     ":title" to AttributeValue.builder().s(title).build(),
+                    ":none" to AttributeValue.builder().s("").build(),
+                    ":default" to AttributeValue.builder().s("Untitled").build(),
                     ":now" to AttributeValue.builder().s(Instant.now().toString()).build()
                 ))
+                .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
                 .build()
 
             dynamoDbClient.updateItem(updateReq)
             logger.info("Updated title for note $noteKey of $customerId")
+            title
         } catch (e: ConditionalCheckFailedException) {
-            // Note was deleted between the save and the title generation
-            logger.warn("Skipped title update for missing note $noteKey of $customerId")
+            logger.info("Not titling note $noteKey of $customerId: it was titled meanwhile or no longer exists")
+            e.item().orEmpty()["title"]?.s()
         } catch (e: Exception) {
             logger.error("Failed to update note title in DynamoDB", e)
             throw e
@@ -192,6 +203,7 @@ class NotesRepository(
             if (item["is_delete"]?.bool() == true) return@withContext null
             item
         } catch (e: Exception) {
+            e.refusal()?.let { throw it }
             logger.error("Failed to fetch note $noteKey for $customerId", e)
             null
         }

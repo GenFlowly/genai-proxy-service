@@ -99,7 +99,7 @@ class LongChatTest {
             mockk(relaxed = true), ContentFilter(emptyList()), reads = reads,
         )
         val sync = BuildSyncService(
-            conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, sequence, CodingAuditRepository(ddb, logger),
+            conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, sequence, CodingAuditRepository(ddb, logger, { null }),
         )
         val threads = CopyOnWriteArrayList<List<ThreadMessage>>()
         val orchestrator = orchestratorOver(service, conversations, reads, runMs = 0, snapshots = false, instructions = instructions) { threads += it }

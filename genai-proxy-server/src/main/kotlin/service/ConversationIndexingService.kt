@@ -93,9 +93,11 @@ class ConversationIndexingService(
             // never assumed.
             val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }
                 .getOrNull()?.takeIf { it.indexChats == true } ?: return
+            val reply = conversationRepository.getMessage(conversationId, responseMessageId)
+            // A deleted conversation takes no reply, and its prompt must not be indexed alone.
+            if (reply == null && conversationRepository.getConversationById(conversationId)?.deleted != false) return
             val userText = promptText()
-            val assistantText = conversationRepository
-                .getMessage(conversationId, responseMessageId)?.text ?: ""
+            val assistantText = reply?.text ?: ""
             if (userText.trim().length + assistantText.trim().length < MIN_EXCHANGE_CHARS) {
                 return
             }

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.DynamoDBConstants.ARCHIVED_AT_KEY
 import com.genflowly.config.ClientRateLimiter
 import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ConversationRefusedException
@@ -151,6 +152,7 @@ class ConversationManagementService(
         }
         // Title lives on the OWNER's row (the caller may be a shared editor)
         conversationRepository.getConversationById(conversationId)?.let { owner ->
+            if (owner.deleted) throw ConversationRefusedException.deleted()
             conversationRepository.getConversationTitle(conversationId, owner.customerId)
                 ?.takeIf { it.isNotBlank() }
                 ?.let { return it }
@@ -164,8 +166,9 @@ class ConversationManagementService(
      * Uses AI (via the retrieval-server) to generate and store a short title
      * for the conversation based on the first prompt and instruction name.
      * The prompt template and model come from the CONVERSATION_TITLE agent
-     * (the published RequestAgentMap graph). Returns the title, or null
-     * when generation failed or produced nothing usable.
+     * (the published RequestAgentMap graph). Returns the title the
+     * conversation has then (one it was given meanwhile stands), or null when
+     * generation failed or produced nothing usable, or it was deleted.
      */
     private suspend fun generateAndStoreTitle(
         conversationId: String,
@@ -193,8 +196,7 @@ class ConversationManagementService(
             val title = result.text.trim().removePrefix("\"").removeSuffix("\"").trim().take(200)
             if (title.isNotBlank()) {
                 updateConversationTitle(conversationId, customerId, title)
-                logger.info("Conversation title set for $conversationId (${title.length} chars)")
-                title
+                    ?.also { logger.info("Conversation $conversationId is titled (${it.length} chars)") }
             } else {
                 null
             }
@@ -204,16 +206,17 @@ class ConversationManagementService(
         }
     }
 
+    /** Stores a generated [title] for a conversation without one; returns the title it has then ([ConversationRepository.updateConversationTitle]). */
     suspend fun updateConversationTitle(
         conversationId: String,
         customerId: String,
         title: String
-    ) {
+    ): String? {
         // Title update must be authorized by role, then persisted against the true owner
         // (the underlying row is keyed by owner customerId).
         requireEditOrOwner(conversationId, customerId, ConversationMessage.CONVERSATION_RENAME_FORBIDDEN)
-        val owner = conversationRepository.getConversationById(conversationId) ?: return
-        conversationRepository.updateConversationTitle(conversationId, owner.customerId, title)
+        val owner = conversationRepository.getConversationById(conversationId) ?: return null
+        return conversationRepository.updateConversationTitle(conversationId, owner.customerId, title)
     }
 
     enum class DeleteResult {
@@ -327,6 +330,7 @@ class ConversationManagementService(
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val source = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
+        if (source.deleted) throw ConversationRefusedException.deleted()
         val attributes = conversationRepository.getConversationAttributes(conversationId, source.customerId)
 
         val content = contentToFork(source, forkAtMessageId, callerCustomerId)
@@ -388,6 +392,11 @@ class ConversationManagementService(
                     "user" -> lastPromptId = newIdByOldId[message.messageId]
                     "assistant" -> lastPromptId?.let { exchanges += it to newIdByOldId.getValue(message.messageId) }
                 }
+            }
+            // The copies are stored without a look at the fork's row. A deletion that comes after this one finds them all.
+            if (conversationRepository.getConversationRow(callerCustomerId, fork.conversationId)?.containsKey(ARCHIVED_AT_KEY) != false) {
+                conversationRepository.deleteCopies(fork.conversationId, newIdByOldId.values.toList())
+                throw ConversationRefusedException.deleted()
             }
             conversationRepository.recordBuildMessages(callerCustomerId, fork.conversationId, newIdByOldId.values.toList())
             createdAt

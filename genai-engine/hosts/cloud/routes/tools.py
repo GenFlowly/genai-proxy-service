@@ -31,10 +31,11 @@ import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
+from graph_tools.providers.keys import KeyRefusedError, KeyValues, key_address, render_headers, secret_values
 from graph_tools.providers import safe_client
-from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict
+from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict, key_name
 from graph_tools.providers.mcp_tool import mcp_tools_from_record
-from graph_tools.providers.template import TemplateError, render_mapping
+from graph_tools.providers.template import TemplateError
 
 logger = logging.getLogger(__name__)
 
@@ -87,19 +88,6 @@ def _coded(e: CodedMessage) -> dict:
     return {"error": str(e), "code": e.code, "params": e.params or None}
 
 
-def _masked_credentials(credentials: dict) -> dict:
-    """Same keys, masked values — so rendering with these produces a request
-    identical to the real one except where a secret would appear. Masking by
-    re-rendering avoids searching the outbound request for secret substrings,
-    which misses any value the template transformed."""
-    return {key: _MASK for key in (credentials or {})}
-
-
-def _secret_values(credentials: dict) -> list[str]:
-    """The stored secret values, for redacting them out of an upstream's words."""
-    return [value for value in (credentials or {}).values() if isinstance(value, str)]
-
-
 @router.post("/tools/dry-run")
 async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
     req.customer_id = service_auth.require_customer(request, req.customer_id)
@@ -120,13 +108,17 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
         # so the UI can show it inline on the form.
         return DryRunResponse(ok=False, **_coded(e))
 
-    credentials = {}
+    credentials = KeyValues({})
     if tool.credential_ref:
         try:
             resolved = await asyncio.to_thread(
                 resolve_tool_credentials, req.customer_id, {tool.credential_ref}
             )
-            credentials = resolved.get(tool.credential_ref) or {}
+            key = resolved.get(tool.credential_ref)
+            credentials = key.values_for(tool.origin, tool.templates) if key else KeyValues({})
+        except KeyRefusedError as e:
+            logger.warning("Dry run: customer=%s refused a key — %s", req.customer_id, e.code)
+            return DryRunResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception(
                 "Dry run: could not resolve credentials for customer=%s ref=%s",
@@ -140,10 +132,11 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
             )
 
     # Render twice: once for the wire, once for display. The masked render is
-    # what the caller sees, so a secret cannot reach the UI or its logs.
+    # what the caller sees, so a secret cannot reach the UI or its logs; masking
+    # what was rendered would miss any value the template transformed.
     try:
         prepared = tool.build_request(req.args or {}, credentials)
-        display = tool.build_request(req.args or {}, _masked_credentials(credentials))
+        display = tool.build_request(req.args or {}, credentials.masked(_MASK))
     except (TemplateError, ToolDefinitionError) as e:
         return DryRunResponse(ok=False, **_coded(e))
 
@@ -167,19 +160,19 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
     except safe_client.UnsafeRequestError as e:
         return DryRunResponse(ok=False, request=echoed, **_coded(e))
     except Exception as e:
-        logger.warning("Dry run: request to %s failed — %s", tool.origin, e)
+        reason = safe_client.redact(e, secret_values(credentials))
+        logger.warning("Dry run: request to %s failed — %s", tool.origin, reason)
         return DryRunResponse(
             ok=False,
             request=echoed,
-            **messages.payload("DRY_RUN_UNREACHABLE", {"origin": tool.origin},
-                               detail=messages.vendor_reason(e, *_secret_values(credentials))),
+            **messages.payload("DRY_RUN_UNREACHABLE", {"origin": tool.origin}, detail=messages.vendor_reason(reason)),
         )
 
-    body = response.text[:_MAX_ECHOED_BODY_CHARS]
+    body = safe_client.redact(response.text, secret_values(credentials), cut_off=response.truncated)
     upstream = DryRunUpstreamResponse(
         status_code=response.status_code,
-        body=body,
-        truncated=response.truncated or len(response.text) > len(body),
+        body=body[:_MAX_ECHOED_BODY_CHARS],
+        truncated=response.truncated or len(body) > _MAX_ECHOED_BODY_CHARS,
     )
 
     failure = {} if response.ok else messages.payload("DRY_RUN_HTTP_STATUS", {"status": response.status_code})
@@ -187,7 +180,7 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
         ok=response.ok,
         request=echoed,
         response=upstream,
-        model_sees=tool.transform_response(response),
+        model_sees=tool.transform_response(response, credentials),
         **failure,
     )
 
@@ -216,15 +209,19 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     server_request = as_dict(record.get("request"), "request")
     url = (server_request.get("url") or "").strip()
     header_templates = server_request.get("headers") or {}
-    credential_ref = (record.get("credentialRef") or "").strip()
+    credential_ref = key_name(record.get("credentialRef"))
 
-    credentials: dict = {}
+    credentials = KeyValues({})
     if credential_ref:
         try:
             resolved = await asyncio.to_thread(
                 resolve_tool_credentials, req.customer_id, {credential_ref}
             )
-            credentials = resolved.get(credential_ref) or {}
+            key = resolved.get(credential_ref)
+            credentials = key.values_for(url, {"url": url, "headers": header_templates}) if key else KeyValues({})
+        except KeyRefusedError as e:
+            logger.warning("MCP dry run: customer=%s refused a key — %s", req.customer_id, e.code)
+            return DryRunResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception("MCP dry run: credential lookup failed for %s", req.customer_id)
             return DryRunResponse(ok=False, **messages.payload("DRY_RUN_MCP_CREDENTIALS_UNREADABLE"))
@@ -234,8 +231,8 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
             )
 
     try:
-        headers = render_mapping(header_templates, {}, credentials)
-        masked = render_mapping(header_templates, {}, _masked_credentials(credentials))
+        headers = render_headers(header_templates, {}, credentials)
+        masked = render_headers(header_templates, {}, credentials.masked(_MASK))
     except TemplateError as e:
         return DryRunResponse(ok=False, **_coded(e))
 
@@ -251,11 +248,11 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     from routes.connectors import _list_mcp_tools
 
     try:
-        server_name, live = await _list_mcp_tools(url, headers)
+        server_name, live = await _list_mcp_tools(url, headers, secret_values(credentials))
     except Exception as e:
         logger.warning(
             "MCP dry run: %s unreachable — %s",
-            url, safe_client.redact(e, (credentials or {}).values()),
+            key_address(url), safe_client.redact(e, secret_values(credentials)),
         )
         return DryRunResponse(ok=False, request=echoed, **messages.payload("DRY_RUN_MCP_UNREACHABLE"))
 

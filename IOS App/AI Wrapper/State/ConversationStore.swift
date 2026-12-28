@@ -1088,9 +1088,11 @@ final class ConversationStore: ObservableObject {
 
     /// A `StreamGenerationError` is the server's final word, so nothing more is coming: it saves
     /// a response only when text streamed, and one look is enough to pick up that copy's usage
-    /// and sources. A cut stream may still be generating.
+    /// and sources. A reply that couldn't be saved has no such copy: what its id holds is the
+    /// reply it was to replace. A cut stream may still be generating.
     nonisolated static func recoveryAttempts(after error: Error, streamedText: Bool) -> Int {
-        guard error is StreamGenerationError else { return 36 }
+        guard let final = error as? StreamGenerationError else { return 36 }
+        if final.serverMessage?.code == StreamGenerationError.replyNotSaved { return 0 }
         return streamedText ? 1 : 0
     }
 

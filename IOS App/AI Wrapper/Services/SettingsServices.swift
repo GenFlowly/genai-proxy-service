@@ -126,11 +126,15 @@ enum ToolsService {
     @discardableResult
     static func storeCredentials(token: String, customerId: String?, request: StoreToolCredentialsRequest) async throws -> ToolCredentialStatus {
         do {
-            var body = StoreToolCredentialsBody(toolType: request.toolType, authType: request.authType, settings: request.settings)
+            var sealed: SealedCredential?
+            var takesAddresses = false
             if let credentials = request.credentials {
                 guard let customerId, !customerId.isEmpty else { throw UserFacingError(message: L("settingsPage.connectorsSettings.loginFirstToast")) }
-                body.sealed = try CredentialSealing.seal(credentials, customerId: customerId, toolType: request.toolType, with: try await getSealingKey(token: token))
+                let key = try await getSealingKey(token: token)
+                sealed = try CredentialSealing.seal(credentials, customerId: customerId, toolType: request.toolType, with: key)
+                takesAddresses = key.takesAddresses == true
             }
+            let body = StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: takesAddresses)
             return try await APIClient.requestJSON(Endpoints.toolCredentials, method: .post, token: token, body: body, as: StoreToolCredentialsResponse.self).toolCredentialStatus
         } catch let error as UserFacingError {
             throw error

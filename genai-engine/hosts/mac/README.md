@@ -16,6 +16,7 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 * `wokeFromSleep` is true on the launch that follows a sleep which parked the sidecar mid-run (see Sleep). Absent counts as false.
 * Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
+* A push to main that changes `hosts/mac/VERSION` publishes that version, and a published version is never replaced. So `VERSION` goes up only when main has both halves of the rule that a deleted conversation keeps no message on the Mac: `PortTurnStore.put_message` (`engine/turn_semantics/turn.py`) looks for the conversation again after it stored a message, and `apply_page` (`hosts/mac/sync/rows.py`) writes a pulled deletion, the conversation and its messages, in one `storage.db.write`. With one of them alone, a reply that ends while the deletion is pulled can stay without its conversation.
 * Other exit codes:
   * 64: a bad launch line.
   * 66: `engine.sqlite` was migrated by a newer engine. The app must not start an older engine on it.
@@ -78,12 +79,14 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | -- | -- |
 | `GET /engine/health` | `{"version", "ready", "modelLoaded", "pendingRuns"}` (+ `"error"` when startup failed) |
 | `GET /engine/version` | `{"version"}` |
-| `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction; the counts per table |
+| `POST /engine/partitions/attach` | `{"from", "to"}`: This Mac's rows become the account's, in one transaction, but for those of its vendor keys, which go one by one with `key-set`; the counts per table. Nothing goes up before the app asks for a run |
+| `GET /engine/partitions/{accountId}/keys-in-cloud` | the partition's vendor keys the cloud has a copy of as they are here: `{"keys": [{"namespace", "vendor"}], "answered"}`. The cloud may have others too, unless it `answered` since the sign-in; null while it is being asked for the first time |
+| `POST /engine/partitions/{accountId}/key-set` | `{"namespace", "vendor"}`: the app deleted the account's key in the vault, and puts This Mac's there once this is done; the account's row takes over what This Mac's says of it and is set here now. This Mac's row stays. 503, and nothing written, when a keys pull holds it up too long |
 | `DELETE /engine/partitions/{accountId}` | every row and file of the account: our tables, its runs' DBOS rows (children included), checkpoints, `blobs/<accountId>/` and `blobs/customers/<accountId>/`; the counts |
 | `POST /engine/sync/account` | `{"mode", "partition", "user", "appVersion", "runnerId", "deviceName", "apiOrigin"}` on every identity change (UA-630): `signedIn` starts the account's sync loop against `apiOrigin`, `cached` waits offline and probes, `local`/`none` stops it; the runner id and device name are this Mac's in `macKeys`; the SyncStatus |
 | `POST /engine/sync/now` | a forced sync run (a halted one tries too); the SyncStatus after it |
-| `POST /engine/sync/changed` | something of this Mac's the sidecar doesn't see changed (a Mac-run server's secret kept or removed): a run follows as after a local write |
-| `GET /engine/sync/status` | the SyncStatus: `{"account", "phase": signedOut\|idle\|syncing\|offline\|backoff\|halted, "online", "lastSyncAt", "pendingCount", "lastError", "nextRetryAt", "local": {counts}, "offer": null, "detached": false}` |
+| `POST /engine/sync/changed` | something of this Mac's the sidecar doesn't see changed (a Mac-run server's secret kept or removed, its registration): a run follows as after a local write, and asks for the account's keys again |
+| `GET /engine/sync/status` | the SyncStatus: `{"seq": higher for a later one, "account", "phase": signedOut\|idle\|syncing\|offline\|backoff\|halted, "online", "lastSyncAt", "pendingCount", "lastError", "nextRetryAt", "local": {counts}, "offer": null, "detached": false, "keysAsked": asking for the account's keys has ended once since it signed in, answered or not, "unregistered": the account has no row of this Mac}` |
 | `POST /api/v1/generate-text-stream` | the web app's `GenerateTextStreamRequest`; NDJSON frames, see below |
 | `POST /api/v1/generate-text` | the web app's `GenerateTextRequest`; `{"results": [{"text", "aiVendor", "messageId", "conversationId", "inputTokens", "outputTokens"}]}` |
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
@@ -135,7 +138,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 * `run` opens the run: `v` is the run id, `s` the from-seq, `ms` the turn clock.
 * `c` content, `cr` content reset, `sr` stop reason, `ac` activity, `tc` tool calls, `ws` web sources, `ga` generated files, `ai` awaiting input.
 * `err` an error: `v` text, `c` code, `p` params, `d` detail.
-* `done` is terminal: `status` is `ok | error | cancelled`, with `m` and `c` for an error.
+* `done` is terminal: `status` is `ok | error | cancelled`, with `m` and `c` for an error. With the code `TURN_REPLY_NOT_SAVED` the reply came whole and isn't stored, or not yet: the page keeps its text.
 * Every frame carries `s`, the run event's seq. A bare space is a keepalive while the run waits on the person.
 
 Headers on a turn stream: `X-Conversation-Id`, `X-Message-Id`, `X-Response-Message-Id`, `X-Ai-Vendor`, and `X-Instruction-Id` / `X-Instruction-Version` when the prompt names an instruction.

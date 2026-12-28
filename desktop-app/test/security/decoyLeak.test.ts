@@ -8,7 +8,8 @@ import { EngineHost } from '../../src/engine/hostServer';
 import { vaultKeysPort } from '../../src/engine/ports';
 import { EngineSupervisor } from '../../src/engine/supervisor';
 import { RunnerLog } from '../../src/runner/log';
-import { connectorKeys, mcpSecrets, MemoryVault, vendorKeys } from '../../src/runner/secrets';
+import { mcpSecrets, MemoryVault, vendorKeys } from '../../src/runner/secrets';
+import { connectorKeys } from '../helpers/connectorKeys';
 import { Decoys, plant, scan } from '../helpers/secretScan';
 import { FakeSyncServer } from '../sync/fakeSyncServer';
 
@@ -126,7 +127,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
     await vault.set('embedding', `${P}/voyage`, vaultSet.token);
     await vault.set('vectordb', `${P}/zilliz`, vaultSet.password);
     await vault.set('search', `${P}/tavily`, connectorSet.password);
-    await connectorKeys(vault).set('notion_key', { api_key: connectorSet.key });
+    await connectorKeys(vault).set(P, 'notion_key', { api_key: connectorSet.key });
     await mcpSecrets(vault).set('files', 'FILES_TOKEN', connectorSet.token);
 
     const keys = vendorKeys(vault);

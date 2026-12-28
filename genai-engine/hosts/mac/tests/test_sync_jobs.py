@@ -110,7 +110,7 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         h.sign_in()
         await h.synced()
         self.assertEqual(h.storage.attach_partition("local", P)["sync_marks"], 2)
-        h.client.attached(P)
+        h.client.run("attach")
         await h.synced()
         self.assertEqual(len(h.server.jobs[job]["events"]), 1)
         self.assertEqual(h.status()["local"]["jobs"], 0)

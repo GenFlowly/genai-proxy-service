@@ -1,4 +1,5 @@
 import type { LogFields } from '../runner/log';
+import { saysAccountGone } from './accountGone';
 import { carriesMarker, FetchLike, forward } from './forward';
 import { EngineLink, relay } from './relay';
 import type { VaultHalf } from './vaultHalf';
@@ -64,7 +65,7 @@ export function engineNotReady(gate: EngineGate): Response {
   return response;
 }
 
-/** Routes whose 404 or 410 means the account itself is gone from the server. */
+/** The routes about the account itself: one of them says when it is gone from the server (saysAccountGone). */
 const ACCOUNT_ROUTES = ['/v1/onboard', '/v1/profile'];
 
 /** The request as a handler sees it: the path below /api, the parsed query, the body read once. */
@@ -190,7 +191,8 @@ export function createFacade(options: FacadeOptions): (raw: Request) => Promise<
     } catch {
       return { response: offline(feature), routeClass };
     }
-    if (routeClass === 'forward' && (response.status === 404 || response.status === 410) && ACCOUNT_ROUTES.includes(request.path)) options.accountGone?.();
+    if (routeClass === 'forward' && (response.status === 404 || response.status === 410) && ACCOUNT_ROUTES.includes(request.path)
+      && saysAccountGone(response.status, await response.clone().json().catch(() => null))) options.accountGone?.();
     return { response, routeClass };
   };
   return async (raw: Request): Promise<Response> => {

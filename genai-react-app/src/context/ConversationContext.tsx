@@ -6,7 +6,7 @@ import { useAuth } from './AuthContext'
 import { AIConfig, useAI } from './AIContext'
 import { useToast } from './ToastContext'
 import { generateText } from '../services/generateTextService'
-import { generateTextStream, StreamMetadata, AwaitingInput, StreamCallbacks, StreamGenerationError, STOP_REASON_CANCELLED } from '../services/generateTextStreamService'
+import { generateTextStream, StreamMetadata, AwaitingInput, StreamCallbacks, StreamGenerationError, REPLY_NOT_SAVED, STOP_REASON_CANCELLED } from '../services/generateTextStreamService'
 import { followRun, newRunCursor, turnClockEvent } from '../services/followRunService'
 import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
@@ -1380,8 +1380,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         // A StreamGenerationError is the server's final word, so nothing
                         // more is coming: it saves a response only when text streamed,
                         // and one look is enough to pick up that copy's usage and sources.
+                        // A reply that couldn't be saved has no such copy: what its id holds
+                        // is the reply it was to replace.
                         const isFinal = err instanceof StreamGenerationError
-                        if (currentMsgId !== msgId && (!isFinal || accumulatedText)) {
+                        const isLost = isFinal && err.code === REPLY_NOT_SAVED
+                        if (currentMsgId !== msgId && !isLost && (!isFinal || accumulatedText)) {
                             const recovered = await recoverPersistedResponse(
                                 token,
                                 explicitConversationId || conversationIdRef.current,

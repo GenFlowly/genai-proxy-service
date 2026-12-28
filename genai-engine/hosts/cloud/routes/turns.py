@@ -150,6 +150,7 @@ async def generate_text(request: Request):
             "aiVendor": started.ai_vendor, "conversationId": started.conversation_id,
             "messageId": started.response_message_id, "inputTokens": usage.get("input_tokens"),
             "outputTokens": usage.get("output_tokens"), "totalTokens": usage.get("total_tokens"),
+            **({} if result["saved"] else {"code": turns.REPLY_NOT_SAVED["code"]}),
         })
     return {"results": results}
 

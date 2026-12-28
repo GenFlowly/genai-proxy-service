@@ -3,7 +3,8 @@ import { conversationHandlers } from '../../../src/facade/handlers/conversations
 import { cappedPreference, jobIdFor, mainPath, timeLimitMinutes } from '../../../src/facade/orchestrator/orchestrator';
 import type { Job } from '../../../src/runner/job';
 import { STOPPED_CODE } from '../../../src/runner/localJobApi';
-import { connectorKeys, MemoryVault } from '../../../src/runner/secrets';
+import { MemoryVault } from '../../../src/runner/secrets';
+import { connectorKeys } from '../../helpers/connectorKeys';
 import type { Message } from '../../../src/store/buildStore';
 import { LOCAL_IDENTITY } from '../handlers/fakeRequest';
 import { agentSpec, CACHED_IDENTITY, harness, readFrames, SIGNED_IN_IDENTITY, until, wait, type Frame, type Harness } from './harness';
@@ -547,7 +548,9 @@ describe('the local orchestrator (UA-453)', () => {
       t.cleanup();
       const vault = new MemoryVault();
       t = harness({}, connectorKeys(vault));
-      await connectorKeys(vault).set('WIKI', { token: 'x' });
+      for (const partition of ['local', 'cust_1']) await connectorKeys(vault).set(partition, 'WIKI', { token: 'x' });
+      // Another account's key of that name makes no connector of these this Mac's.
+      await connectorKeys(vault).set('cust_2', 'NOTES', { token: 'x' });
       for (const [identity, partition] of [[LOCAL_IDENTITY, 'local'], [SIGNED_IN_IDENTITY, 'cust_1']] as const) {
         const agentId = agentIn(partition, codingOnly);
         t.store.putConnector(partition, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: 'https://wiki.example/mcp', credentialRef: 'WIKI', tools: [{ name: 'ask', description: '' }] });

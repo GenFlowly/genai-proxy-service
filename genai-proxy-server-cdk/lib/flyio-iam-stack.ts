@@ -6,7 +6,7 @@ import { ITable } from 'aws-cdk-lib/aws-dynamodb';
 import { IKey } from 'aws-cdk-lib/aws-kms';
 import { IBucket } from 'aws-cdk-lib/aws-s3';
 import { RESOURCE_NAMES } from './constants';
-import { GITHUB_ACTIONS_IAM_USER, STAGES } from '@genflowly/cdk-commons';
+import { STAGES } from '@genflowly/cdk-commons';
 
 // IAM caps a managed policy at 6,144 characters; see FlyioDynamoDbAccess below.
 const DYNAMODB_TABLES_PER_POLICY = 40;
@@ -21,12 +21,12 @@ export const ADMIN_AUDIT_LOG_TABLE = 'AdminAuditLog';
 // Each Fly user holds one access key per generation listed for its stage, and the secrets
 // below carry the newest one. A rotation takes two deploys so the apps never hold a deleted
 // key: first add a generation (the apps move to its key while the old key still works), then
-// drop the old generation. Generation 0 is the key each user was created with. Generation 1
-// replaces the keys printed in CI logs before UA-678; generation 0 is dropped by a later push.
+// drop the old generation. Generation 0 was the key each user was created with, printed in CI
+// logs before UA-678; generation 1 replaced it and generation 0 is now gone.
 export const FLY_ACCESS_KEY_GENERATIONS: Record<STAGES, number[]> = {
-    [STAGES.BETA]: [0, 1],
+    [STAGES.BETA]: [1],
     [STAGES.GAMMA]: [0],
-    [STAGES.PROD]: [0, 1],
+    [STAGES.PROD]: [1],
 };
 
 // The Fly apps' credentials live only in these Secrets Manager secrets: never in a stack
@@ -292,17 +292,6 @@ export class FlyioIamStack extends cdk.Stack {
                 excludePunctuation: true,
                 includeSpace: false,
             },
-        });
-
-        // The deploy workflows read these secrets, and only these, to set the Fly apps' keys.
-        new iam.ManagedPolicy(this, 'GitHubActionsFlyioSecretsRead', {
-            users: [iam.User.fromUserName(this, 'GitHubActionsUser', GITHUB_ACTIONS_IAM_USER)],
-            statements: [
-                new iam.PolicyStatement({
-                    actions: ['secretsmanager:GetSecretValue'],
-                    resources: [proxyKeySecret.secretArn, retrievalKeySecret.secretArn, engineServiceKeySecret.secretArn],
-                }),
-            ],
         });
 
         // Not secret: the workflows find the secrets by these ARNs, and a changed key id

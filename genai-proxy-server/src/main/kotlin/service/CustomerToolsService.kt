@@ -57,6 +57,7 @@ class CustomerToolsService(
     private val json: Json,
     private val httpClient: HttpClient,
     private val retrievalServerUrl: String,
+    private val keyAddresses: ConnectorKeyAddresses? = null,
 ) {
 
     suspend fun listTools(customerId: String): ListCustomerToolsResponse =
@@ -78,13 +79,14 @@ class CustomerToolsService(
      * definition is unchanged and is cleared when it changes.
      *
      * @throws IllegalArgumentException with a user-facing message when the
-     *   definition violates any rule in [CustomerToolValidator], or is set
-     *   `active` without such a dry run (→ HTTP 400).
+     *   definition violates any rule in [CustomerToolValidator] or [KeyPlaces],
+     *   or is set `active` without such a dry run (→ HTTP 400).
      */
     suspend fun saveTool(customerId: String, request: UpsertCustomerToolRequest): CustomerTool {
         CustomerToolValidator.validate(request)
 
         val existing = customerToolsRepository.getCustomerTool(customerId, request.name)
+        KeyPlaces.require(request, existing)
         val definition = CustomerTool(
             name = request.name,
             description = request.description.trim(),
@@ -109,6 +111,7 @@ class CustomerToolsService(
             definition
         }
         requireInput(tool.status != "active" || tool.lastDryRunAt.isNotBlank(), ToolMessage.TOOL_NOT_DRY_RUN)
+        keyAddresses?.settle(customerId, tool.credentialRef)
         customerToolsRepository.saveCustomerTool(customerId, tool)
         logger.info { "Saved tool '${tool.name}' v${tool.version} (${tool.status}) for customer $customerId" }
         return tool
@@ -171,6 +174,7 @@ class CustomerToolsService(
         }
 
         val stored = customerToolsRepository.getCustomerTool(customerId, name)
+        if (draft != null) KeyPlaces.require(draft, stored)
         val tool = when {
             draft != null -> CustomerTool(
                 name = draft.name,
@@ -308,6 +312,9 @@ private fun CustomerTool.toUpsertRequest() = UpsertCustomerToolRequest(
  *     and every `args` key is declared in `parameters.properties`.
  *  9. `responseTransform.mode` is text|json|json_path (`path` required for
  *     json_path), `maxChars` in 1..32000.
+ * 10. `credentialRef` isn't the name of a built-in tool's key.
+ *
+ * Where `{{credential.<key>}}` may stand depends on the row that is stored, too ([KeyPlaces]).
  *
  * Whether a tool may be `active` depends on the dry runs the server recorded,
  * not on the definition, so [CustomerToolsService.saveTool] checks that.
@@ -339,12 +346,21 @@ object CustomerToolValidator {
 
     /** An RFC 9110 field name. */
     private val HEADER_NAME_REGEX = Regex("""^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$""")
+
+    /** What no request carries: the connection's own headers, and those our services and Fly's edge in front of them go by. */
     private val RESERVED_HEADERS = setOf(
-        "host", "cookie", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade",
-        "content-length", "expect", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app",
-        "x-runner-id", "x-identity", "fly-client-ip",
+        "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "expect",
+        "proxy-authenticate", "proxy-authorization",
+        "x-service-timestamp", "x-service-nonce", "x-service-scope", "x-service-signature",
+        "x-engine-auth", "x-engine-partition", "x-engine-origin", "x-engine-nonce", "x-engine-time", "x-engine-run-id",
+        "x-engine-key-slot", "x-engine-calls-signed",
     )
-    private val RESERVED_HEADER_PREFIXES = listOf("proxy-", "x-forwarded-", "x-service-", "x-engine-", "x-genflowly-", "fly-")
+    private val RESERVED_HEADER_PREFIXES = listOf("x-genflowly-", "fly-")
+
+    /** What tells a proxy on the way where a request goes or who sends it. */
+    private val ROUTING_HEADERS =
+        setOf("cookie", "forwarded", "via", "x-real-ip", "x-customer-id", "x-client-app", "x-runner-id", "x-identity")
+    private val ROUTING_HEADER_PREFIXES = listOf("proxy-", "x-forwarded-", "x-service-", "x-engine-")
 
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
@@ -353,6 +369,7 @@ object CustomerToolValidator {
         validateName(request.name)
         validateDescription(request.description)
         validateEnums(request.provider, request.status, request.origin)
+        ConnectorKeyAddresses.requireOwnName(request.credentialRef)
 
         // An mcp record describes a SERVER, not a call: there is no method,
         // body or response transform to check, and each discovered tool brings
@@ -684,20 +701,35 @@ object CustomerToolValidator {
     /**
      * A header a tool may send: a valid name that neither the connection nor the platform owns
      * (Host, Cookie, hop-by-hop and proxy headers, forwarding headers, the identity headers the
-     * platform's services trust), and a value with no line breaks or other control characters.
+     * platform's services trust), and a value with no line breaks or other control characters. The
+     * engine drops the same ones, those of [hasRoutingHeader] only from a request with a key that is
+     * held to its addresses: genai-engine/tests/fixtures/tool_headers.json has the cases.
      */
-    private fun validateHeaderShape(name: String, value: String) {
+    fun validateHeaderShape(name: String, value: String) {
         requireInput(
             HEADER_NAME_REGEX.matches(name) && value.none { it.isISOControl() && it != '\t' },
             ToolMessage.TOOL_HEADER_INVALID,
             "header" to name.filterNot { it.isISOControl() }.take(100),
         )
-        val lower = name.lowercase()
-        requireInput(
-            lower !in RESERVED_HEADERS && RESERVED_HEADER_PREFIXES.none { lower.startsWith(it) },
-            ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED,
-            "header" to name,
-        )
+        requireInput(!isReserved(name) && !isRouting(name), ToolMessage.TOOL_HEADER_NAME_NOT_ALLOWED, "header" to name)
+    }
+
+    /**
+     * Whether a tool's or connector's [request], saved before these were refused, has a header that
+     * the engine leaves out from the day every key is held to its addresses.
+     */
+    fun hasRoutingHeader(request: String): Boolean {
+        val headers = runCatching { jsonParser.parseToJsonElement(request) as? JsonObject }.getOrNull()?.get("headers") as? JsonObject
+        return headers.orEmpty().keys.any { !isReserved(it) && isRouting(it) }
+    }
+
+    private fun isReserved(header: String) = named(header, RESERVED_HEADERS, RESERVED_HEADER_PREFIXES)
+
+    private fun isRouting(header: String) = named(header, ROUTING_HEADERS, ROUTING_HEADER_PREFIXES)
+
+    private fun named(header: String, names: Set<String>, prefixes: List<String>): Boolean {
+        val lower = header.trim().lowercase()
+        return lower in names || prefixes.any { lower.startsWith(it) }
     }
 
     private fun validatePlaceholders(value: String, declaredArgs: Set<String>) {

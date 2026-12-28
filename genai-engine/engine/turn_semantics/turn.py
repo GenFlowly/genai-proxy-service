@@ -10,6 +10,7 @@ written.
   finalize() writes the reply as the proxy does: text, tokens, cost and its
             split by model, activity log, sources, tool calls, files, stop
             reason, error; touches the conversation; drops the pending run.
+            A reply that isn't stored by then ends its streams with REPLY_NOT_SAVED.
 
 Not here yet, so a turn on this path still differs from the Kotlin one in
 these: personas and instructions are passed through by id only (no system
@@ -20,11 +21,14 @@ agent), no memory extraction, no PAYGO cap or developer-key usage, and only
 the account's own conversations can be continued (no shared-edit ones).
 """
 import asyncio
+import contextvars
 import datetime
 import json
 import logging
 import os
 import uuid
+from collections import OrderedDict
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Callable, Optional, Protocol
 
@@ -37,7 +41,16 @@ logger = logging.getLogger(__name__)
 
 POLL_SEC = 0.25
 KEEPALIVE_SEC = 15.0
-SAVE_WAIT_SEC = 5.0
+SAVE_WAIT_SEC = 5.0  # how long an ended reply waits to be saved; the store may go on trying after that
+RATES_WAIT_SEC = 1.0
+# The pauses before each new try to read a run's events: in all less than the time an ended run's events are kept.
+READ_RETRY_SEC = (0.5, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 60.0, 60.0)
+PENDING_RETRY_SEC = (10.0, 60.0, 300.0)  # the pauses before each new try to drop a finished run's pending entry
+MAX_UNSAVED = 1000
+# The proxy's TurnMessage.TURN_REPLY_NOT_SAVED: the reply is whole on the screen, and is stored nowhere or not yet.
+REPLY_NOT_SAVED = {"code": "TURN_REPLY_NOT_SAVED",
+                   "message": "This response may not be saved. Copy it if you want to keep it: "
+                              "it might not be here the next time you open this chat."}
 TITLE_CHARS = 80
 _TERMINAL_STATES = {"SUCCESS", "ERROR", "CANCELLED", "RETRIES_EXCEEDED", "MAX_RECOVERY_ATTEMPTS_EXCEEDED"}
 STOP_REASON_CANCELLED = "cancelled"
@@ -47,6 +60,10 @@ _PROVIDERS = {"OPENAI": "openai", "CLAUDE": "anthropic", "GEMINI": "gemini"}
 _DEFAULT_MAX_TOKENS = 4096
 _finalizers: dict[str, asyncio.Task] = {}
 _ended: dict[str, asyncio.Event] = {}  # beside _finalizers: a listener saw the run's end
+_saving: set[str] = set()  # beside _finalizers: the runs whose reply may still be stored
+# The runs of this process whose reply could not be stored, for whoever reattaches after the finalizer; the oldest go first.
+_unsaved: "OrderedDict[str, None]" = OrderedDict()
+_dropping: set[asyncio.Task] = set()  # the pending entries still to drop, held so no task is collected
 
 # Memory on the engine path, for a host that keeps it (the Mac, hosts/mac/memory.py):
 # memory_gate(account_id, body) says whether memories go into the turn, and
@@ -71,8 +88,19 @@ class TurnRefused(Exception):
         return {"code": self.code, **({"params": self.params} if self.params else {})}
 
 
+class ReplyNotSaved(Exception):
+    """The store didn't take a finished reply, so nobody can read it again."""
+
+
+def conversation_deleted() -> TurnRefused:
+    """The proxy's refusal (ConversationRefusedException.deleted) of a conversation that takes nothing more."""
+    return TurnRefused(403, "CONVERSATION_DELETED")
+
+
 class TurnStore(Protocol):
     """The rows a turn reads and writes, in the proxy's shapes."""
+
+    save_threads: Optional[Executor]  # for the replies, where a turn's other writes can hold the loop's own for long; None: those
 
     def conversation(self, account_id: str, conversation_id: str) -> Optional[dict]: ...
 
@@ -83,7 +111,8 @@ class TurnStore(Protocol):
     def has_room_for(self, item: dict) -> bool:
         """Whether the store takes [item], a message's row, as one row."""
 
-    def put_message(self, account_id: str, item: dict) -> None: ...
+    def put_message(self, account_id: str, item: dict) -> None:
+        """Stores a message; raises conversation_deleted(), with nothing stored, once its conversation was deleted."""
 
     def touch_conversation(self, account_id: str, conversation_id: str, vendors: set[str], replied: bool) -> None: ...
 
@@ -109,6 +138,8 @@ def pending_run_entry(response_message_id: str, run_id: str, vendor: str, model:
 class PortTurnStore:
     """TurnStore over the generic storage port (the Mac host): sets are lists."""
 
+    save_threads = None
+
     def __init__(self, storage):
         self.storage = storage
 
@@ -127,6 +158,10 @@ class PortTurnStore:
     def put_message(self, account_id, item):
         stamp = now_iso()
         self.storage.put_item(account_id, "Message", {**item, "createdAt": stamp, "updatedAt": stamp})
+        # Looked at after the write: a deletion takes the row, then the messages written before that.
+        if self.conversation(account_id, item["conversationId"]) is None:
+            self.storage.delete_item(account_id, "Message", {"messageId": item["messageId"]})
+            raise conversation_deleted()
 
     def _edit(self, account_id, conversation_id, edit: Callable[[dict], dict]):
         row = self.conversation(account_id, conversation_id)
@@ -192,6 +227,9 @@ class Turn:
     pending_entry: Optional[str] = None
     ai_config: dict = field(default_factory=dict)
     project_id: Optional[str] = None
+    # What the run came to, once it is followed to its end; None after that when it can't be.
+    outcome: Optional[dict] = field(default=None, repr=False)
+    followed: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
 
     def headers(self) -> dict:
         from turn_semantics.headers import turn_headers
@@ -378,6 +416,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         row = await asyncio.to_thread(store.conversation, account, conversation_id)
         if row is None:
             raise TurnRefused(403, "CONVERSATION_WRITE_FORBIDDEN")
+        if row.get("archivedAt"):
+            raise conversation_deleted()
         project_id = row.get("projectId") or None
     else:
         conversation_id = str(uuid.uuid4())
@@ -552,21 +592,31 @@ class Collected:
         return out
 
 
-async def _saved(run_id: str) -> None:
-    """Holds `done` until the reply can be read, since the page asks for its usage next. A save
-    that hangs or fails never keeps a reply from ending: `done` waits SAVE_WAIT_SEC at most."""
+async def _saved(run_id: str) -> bool:
+    """Holds `done` until the reply can be read, since the page asks for its usage next; False when it
+    isn't stored by then. A save that hangs never keeps a reply from ending: `done` waits SAVE_WAIT_SEC
+    at most, and the save goes on without it."""
     task = _finalizers.get(run_id)
     if task is None:
-        return
+        return run_id not in _unsaved
     _ended[run_id].set()
     # Neither the limit nor a listener who leaves cancels the task: the reply is saved without them.
     await asyncio.wait({task}, timeout=SAVE_WAIT_SEC)
-    if not task.done():
+    if run_id in _unsaved:
+        count("turn_done_unsaved_total", reason="failed")
+        return False
+    if run_id in _saving:
         count("turn_done_unsaved_total", reason="late")
         logger.warning("The reply of run %s is not saved after %s s", run_id, SAVE_WAIT_SEC)
-    elif not task.cancelled() and task.exception() is not None:
-        count("turn_done_unsaved_total", reason="failed")
-        logger.error("The reply of run %s was not saved", run_id, exc_info=task.exception())
+        return False
+    return True
+
+
+def _done(framer: frames.Framer, status: str, error: Optional[dict], saved: bool) -> str:
+    """The `done` frame; a reply that ended in an error of its own says that one."""
+    if not saved and error is None:
+        return framer.done("error", REPLY_NOT_SAVED)
+    return framer.done(status, error)
 
 
 async def stream(run_id: str, from_seq: int = 0,
@@ -603,8 +653,8 @@ async def stream(run_id: str, from_seq: int = 0,
                         yield out
                 parked = "awaiting_input" in event
                 if row["terminal"]:
-                    await _saved(run_id)
-                    yield framer.done("error" if collected.error else "ok", collected.error)
+                    saved = await _saved(run_id)
+                    yield _done(framer, "error" if collected.error else "ok", collected.error, saved)
                     return
             continue
         st = await _status(run_id)
@@ -616,14 +666,14 @@ async def stream(run_id: str, from_seq: int = 0,
                     out = framer.frame(chunk)
                     if out:
                         yield out
-            await _saved(run_id)
+            saved = await _saved(run_id)
             if st.status == "CANCELLED":
-                yield framer.done("cancelled")
+                yield _done(framer, "cancelled", None, saved)
             elif collected.terminal is not None:
-                yield framer.done("error" if collected.error else "ok", collected.error)
+                yield _done(framer, "error" if collected.error else "ok", collected.error, saved)
             else:
                 yield framer.frame({"kind": "stop_reason", "reason": STOP_REASON_INTERRUPTED})
-                yield framer.done("error")
+                yield _done(framer, "error", None, saved)
             return
         await asyncio.sleep(POLL_SEC)
         quiet += POLL_SEC
@@ -693,13 +743,34 @@ def reply_item(turn: Turn, collected: Collected, status: str, rates: cost.RateLo
     return rows.message_item(message)
 
 
-async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Collected, str]:
-    """Reads a run to its end, whoever else watches it: what it added up to and how it ended."""
+async def _priced_reply(turn: Turn, collected: Collected, status: str, rates: cost.RateLookup) -> dict:
+    """The reply's row with the prices `rates` finds within RATES_WAIT_SEC, else with the bundled ones."""
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(reply_item, turn, collected, status, rates), RATES_WAIT_SEC)
+    except asyncio.TimeoutError:
+        logger.warning("Reply %s is priced without the catalog", turn.response_message_id)
+        return reply_item(turn, collected, status, cost.bundled_rates)
+
+
+async def _events_since(run_id: str, last: int, ended: Optional[asyncio.Event]) -> list[dict]:
+    """The run's events after `last`, read again after every pause of READ_RETRY_SEC while the read
+    fails: a run outlives a database that is away for a while. `ended` cuts a pause short."""
     import run_events
 
+    for pause in READ_RETRY_SEC:
+        try:
+            return await run_events.read_since(run_id, last)
+        except Exception:
+            logger.warning("The events of run %s can't be read: again in %s s", run_id, pause, exc_info=True)
+        await _until(ended, pause)
+    return await run_events.read_since(run_id, last)
+
+
+async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Collected, str]:
+    """Reads a run to its end, whoever else watches it: what it added up to and how it ended."""
     collected, last = Collected(), 0
     while True:
-        rows_ = await run_events.read_since(run_id, last)
+        rows_ = await _events_since(run_id, last, ended)
         for row in rows_:
             last = row["seq"]
             collected.feed(row["event"] or {})
@@ -708,7 +779,7 @@ async def follow(run_id: str, ended: Optional[asyncio.Event] = None) -> tuple[Co
         if not rows_:
             st = await _status(run_id)
             if st is not None and st.status in _TERMINAL_STATES:
-                for row in await run_events.read_since(run_id, last):
+                for row in await _events_since(run_id, last, ended):
                     collected.feed(row["event"] or {})
                 if st.status == "CANCELLED":
                     return collected, "cancelled"
@@ -730,27 +801,76 @@ async def _until(ended: Optional[asyncio.Event], seconds: float) -> None:
 def finalize_in_background(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None) -> asyncio.Task:
     """The finalize of a turn on its own task, which _finalizers holds until it ends."""
     run_id = turn.run_id
+    _saving.add(run_id)
     _ended[run_id] = asyncio.Event()
     task = _finalizers[run_id] = asyncio.create_task(finalize(store, turn, rates, _ended[run_id]), name=f"finalize-{run_id}")
 
-    def over(_task: asyncio.Task) -> None:
+    def over(ended: asyncio.Task) -> None:
         _finalizers.pop(run_id, None)
         _ended.pop(run_id, None)
+        _saving.discard(run_id)
+        error = None if ended.cancelled() else ended.exception()
+        if error is not None and not isinstance(error, ReplyNotSaved):  # which _not_saved has logged
+            logger.error("The finalizer of run %s failed", run_id, exc_info=error)
 
     task.add_done_callback(over)
     return task
 
 
+async def _followed(turn: Turn, ended: Optional[asyncio.Event]) -> tuple[Collected, str]:
+    """follow(), with the outcome on the turn for whoever waits for no more than that (finalized)."""
+    try:
+        collected, status = await follow(turn.run_id, ended)
+        turn.outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
+        return collected, status
+    except Exception:
+        _not_saved(turn)
+        raise
+    finally:
+        turn.followed.set()
+
+
+async def _save(store: TurnStore, turn: Turn, item: dict) -> None:
+    await asyncio.get_running_loop().run_in_executor(
+        store.save_threads, contextvars.copy_context().run, store.put_message, turn.account_id, item)
+
+
+def _not_saved(turn: Turn) -> None:
+    """The reply is stored nowhere, and nothing more will be tried. Called while its failure is handled."""
+    _remember_unsaved(turn.run_id)
+    count("turn_reply_lost_total")
+    logger.error("The reply of run %s was not saved", turn.run_id, exc_info=True)
+
+
 async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup] = None,
                    ended: Optional[asyncio.Event] = None) -> dict:
     """Writes the reply once the run ends, and the conversation's bookkeeping. `ended` makes it
-    look at once instead of at its next turn."""
-    collected, status = await follow(turn.run_id, ended)
-    answered = bool(collected.text or collected.tool_calls or status == "interrupted")
+    look at once instead of at its next turn. In a conversation deleted meanwhile only the usage
+    is recorded: the model was paid. So is that of a reply the store doesn't take, which raises
+    ReplyNotSaved once the rest is done, as does a run that can't be followed to its end. Whatever
+    this raises, the run is in _unsaved first."""
     try:
-        if status == "cancelled" or answered or collected.error is not None:
-            item = reply_item(turn, collected, status, rates or cost.bundled_rates)
-            await asyncio.to_thread(store.put_message, turn.account_id, item)
+        collected, status = await _followed(turn, ended)
+    except Exception as e:
+        await _let_go(store, turn)
+        raise ReplyNotSaved(turn.response_message_id) from e
+    item, deleted, failure = None, False, None
+    answered = bool(collected.text or collected.tool_calls or status == "interrupted")
+    kept = status == "cancelled" or answered or collected.error is not None
+    if not kept:
+        _saving.discard(turn.run_id)
+    try:
+        if kept:
+            try:
+                item = await _priced_reply(turn, collected, status, rates or cost.bundled_rates)
+                await _save(store, turn, item)
+            except TurnRefused:
+                deleted = True
+                logger.info("Reply %s is not kept: its conversation was deleted", turn.response_message_id)
+            except Exception as e:
+                failure = e
+                _not_saved(turn)
+            _saving.discard(turn.run_id)
             try:
                 from turn_semantics.usage import llm_rollup
 
@@ -758,19 +878,55 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
                 await asyncio.to_thread(store.add_usage, turn.account_id, llm_rollup(item, shares, now_iso()[:10]))
             except Exception:
                 logger.warning("Usage of reply %s not recorded", turn.response_message_id, exc_info=True)
-            await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
-                                    {turn.ai_vendor}, status != "cancelled")
+            if not deleted and failure is None:
+                try:
+                    await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
+                                            {turn.ai_vendor}, status != "cancelled")
+                except Exception:
+                    logger.warning("Conversation %s not marked replied", turn.conversation_id, exc_info=True)
     finally:
-        if turn.pending_entry:
-            await asyncio.to_thread(store.remove_pending_run, turn.account_id, turn.conversation_id, turn.pending_entry)
-    outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
-    if not turn.test_run and collected.text and collected.error is None and status not in ("cancelled", "error"):
+        await _let_go(store, turn)
+    if failure is not None:
+        raise ReplyNotSaved(turn.response_message_id) from failure
+    if not turn.test_run and not deleted and collected.text and collected.error is None and status not in ("cancelled", "error"):
         for listener in list(turn_finished):
             try:
-                listener(turn, outcome)
+                listener(turn, turn.outcome)
             except Exception:
                 logger.warning("A turn listener failed for reply %s", turn.response_message_id, exc_info=True)
-    return outcome
+    return turn.outcome
+
+
+def _remember_unsaved(run_id: str) -> None:
+    _unsaved[run_id] = None
+    while len(_unsaved) > MAX_UNSAVED:
+        _unsaved.popitem(last=False)
+
+
+async def _let_go(store: TurnStore, turn: Turn) -> None:
+    """Takes the run out of its conversation's pending set, in the background when the store refuses."""
+    if turn.pending_entry and not await _pending_dropped(store, turn):
+        task = asyncio.create_task(_drop_pending(store, turn), name=f"drop-pending-{turn.run_id}")
+        _dropping.add(task)
+        task.add_done_callback(_dropping.discard)
+
+
+async def _pending_dropped(store: TurnStore, turn: Turn) -> bool:
+    try:
+        await asyncio.to_thread(store.remove_pending_run, turn.account_id, turn.conversation_id, turn.pending_entry)
+        return True
+    except Exception:
+        logger.warning("Run %s is still pending in its conversation", turn.run_id, exc_info=True)
+        return False
+
+
+async def _drop_pending(store: TurnStore, turn: Turn) -> None:
+    """Tries again to take the run out of its conversation's pending set: one left there shows on
+    every reload as a reply still being written."""
+    for pause in PENDING_RETRY_SEC:
+        await asyncio.sleep(pause)
+        if await _pending_dropped(store, turn):
+            return
 
 
 def _shares_of(item: dict) -> list[dict]:
@@ -785,6 +941,13 @@ def _shares_of(item: dict) -> list[dict]:
 
 
 async def finalized(store: TurnStore, turn: Turn) -> dict:
-    """The finalize already following this turn's run, or a new one."""
-    task = _finalizers.get(turn.run_id)
-    return await task if task is not None else await finalize(store, turn)
+    """What the turn's run came to, and whether its reply is `saved`: that is waited for as long as a
+    stream's `done` waits (_saved). A run that was started never raises here: it was paid for, and
+    whoever hears of an error starts another."""
+    if turn.run_id not in _finalizers and not turn.followed.is_set():
+        finalize_in_background(store, turn)
+    await turn.followed.wait()
+    saved = await _saved(turn.run_id)
+    if turn.outcome is None:
+        return {"text": "", "usage": {}, "status": STOP_REASON_INTERRUPTED, "error": None, "saved": False}
+    return {**turn.outcome, "saved": saved}

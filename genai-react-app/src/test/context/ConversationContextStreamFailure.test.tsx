@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import {
     generateTextStream,
+    REPLY_NOT_SAVED,
     StreamGenerationError,
     StreamTruncatedError,
 } from '../../services/generateTextStreamService';
@@ -79,6 +80,7 @@ const Tester = () => {
             <div data-testid="loading">{String(!!message?.isLoading)}</div>
             <div data-testid="activity">{(message?.activity ?? []).map(e => e.type).join(',')}</div>
             <button data-testid="stream" onClick={() => conversation.generateResponsesStream('conv-default')}>stream</button>
+            <button data-testid="again" onClick={() => conversation.generateResponsesStream('conv-default', undefined, undefined, 'OPENAI')}>again</button>
             <button data-testid="load" onClick={() => conversation.loadConversation('c1')}>load</button>
         </div>
     );
@@ -256,6 +258,92 @@ describe('ConversationContext after a failed stream', () => {
             expect(getByTestId('error').textContent)
                 .toBe('No AI provider is available for this request right now. Try again later.');
             expect(getPaygo().refusal?.code).toBe('NO_PLATFORM_KEY');
+        });
+    });
+
+    describe("a reply that couldn't be saved", () => {
+        const notSaved = () => new StreamGenerationError("It couldn't be saved.", REPLY_NOT_SAVED);
+        const pendingChat = {
+            conversationId: 'c1',
+            blocks: [{ conversationBlockId: 'b1', prompt: { prompt: 'hi' }, responseMessages: [{ messageId: 'rm1', text: '', isLoading: false }] }],
+            role: 'OWNER',
+            pendingRuns: [{ messageId: 'rm1', runId: 'run-1' }],
+        };
+
+        test('keeps its text under the message, and never takes the reply it was to replace for its own copy', async () => {
+            streamThatFails(notSaved(), 'the new answer');
+            mockGetConversation.mockResolvedValue(saved('the answer before'));
+
+            const { getByTestId } = renderTester();
+            await act(async () => { getByTestId('stream').click(); });
+            await pollIntervals(2);
+
+            expect(getByTestId('text').textContent).toBe('the new answer');
+            expect(getByTestId('error').textContent).toBe("It couldn't be saved.");
+            expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(mockGetConversation).not.toHaveBeenCalled();
+        });
+
+        test('says so on a stream picked up again after a dropped connection', async () => {
+            mockGenerate.mockImplementation((...args: any[]) => {
+                args[3]?.({ conversationId: 'c1', responseMessageId: 'rm1' });
+                args[args.length - 1].onRun('run-1');
+                args[2]?.('the new ');
+                return Promise.reject(new StreamTruncatedError('Connection lost'));
+            });
+            mockReattach.mockImplementation((...args: any[]) => {
+                args.find(a => a?.onDelta).onDelta('answer');
+                return Promise.reject(notSaved());
+            });
+
+            const { getByTestId } = renderTester();
+            await act(async () => { getByTestId('stream').click(); });
+            await pollIntervals(2);
+
+            expect(getByTestId('text').textContent).toBe('the new answer');
+            expect(getByTestId('error').textContent).toBe("It couldn't be saved.");
+            expect(getByTestId('loading')).toHaveTextContent('false');
+        });
+
+        test('says so when the chat was opened again while it was written', async () => {
+            mockGetConversation.mockResolvedValue(pendingChat);
+            mockReattach.mockImplementation((...args: any[]) => {
+                args.find(a => a?.onDelta).onDelta('the new answer');
+                return Promise.reject(notSaved());
+            });
+
+            const { getByTestId } = renderTester();
+            await act(async () => { getByTestId('load').click(); });
+            await pollIntervals(2);
+
+            expect(getByTestId('text').textContent).toBe('the new answer');
+            expect(getByTestId('error').textContent).toBe("It couldn't be saved.");
+            expect(getByTestId('loading')).toHaveTextContent('false');
+            expect(mockGetConversation).toHaveBeenCalledTimes(1);
+        });
+
+        test('is asked for again from its own prompt, and the new one takes its place without the message', async () => {
+            mockGenerate.mockImplementationOnce((...args: any[]) => {
+                args[3]?.({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'rm1' });
+                args[2]?.('the new answer');
+                return Promise.reject(notSaved());
+            });
+            const { getByTestId } = renderTester();
+            await act(async () => { getByTestId('stream').click(); });
+            await pollIntervals(1);
+
+            mockGenerate.mockImplementationOnce((...args: any[]) => {
+                args[3]?.({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'rm1' });
+                args[2]?.('one more try');
+                return Promise.resolve();
+            });
+            await act(async () => { getByTestId('again').click(); });
+            await pollIntervals(1);
+
+            expect(mockGenerate.mock.calls[1][1].regenerateMessageId).toBe('u1');
+            expect(getByTestId('text').textContent).toBe('one more try');
+            expect(getByTestId('error').textContent).toBe('');
+            expect(getByTestId('loading')).toHaveTextContent('false');
         });
     });
 

@@ -11,9 +11,11 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
-import { HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
+import { FACADE_CODES, HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
 import { thisDevice } from '../connectors/device';
-import { BUILT_IN_TOOL_TYPES, HeldConnectors } from '../connectors/held';
+import { HeldConnectors } from '../connectors/held';
+import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
+import { OLD_CONNECTOR_KEYS_FILE, OldConnectorKeys, oldKeyNames, OldKeysList, UnusedKeys } from '../connectors/oldKeys';
 import type { RemoteOptions } from '../connectors/mcpRemote';
 import type { FetchDeps } from '../connectors/safeClient';
 import { AgentDataPaths, vendorHomes } from '../agent-data/paths';
@@ -30,7 +32,8 @@ import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
-import { afterPull, afterSidecarSync, type KeptHere } from './forgetting';
+import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachableAddresses, forgetPartition, type KeptHere } from './forgetting';
+import { AskedSignOut, keysLeaving } from './signOut';
 import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import { LOCAL_LEVELS_FILE, LocalLevels } from '../runner/localLevels';
@@ -44,7 +47,7 @@ import { buildRoutes } from '../facade/routes';
 import { vaultHalf } from '../facade/vaultHalf';
 import { knownIdsFrom, wireBuildHandlers } from '../facade/wiring';
 import { BuildStore } from '../store/buildStore';
-import { storeItems, SwitchedItems } from '../engine/items';
+import { type AfterLoad, type ItemSource, storeItems, SwitchedItems } from '../engine/items';
 import { BuildStoreTooNewError } from '../store/migrations';
 import { createCodexAdapter } from '../adapters/codex';
 import { createOpenCodeAdapter } from '../adapters/opencode';
@@ -58,7 +61,7 @@ import { McpHost, sweepRunFolders } from '../runner/mcp-bridge/host';
 import { engineSearcher, memoryRecall } from '../runner/mcp-bridge/recallSearcher';
 import { testLocalServer } from '../runner/mcp-bridge/localServer';
 import { localServers, serverOptions } from '../runner/mcpServers';
-import { after, attachableVendorKeys, ConnectorKeys, connectorKeys, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault } from '../runner/secrets';
+import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault, vendorKeysOf } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
 import { LogFields, RunnerLog } from '../runner/log';
@@ -69,12 +72,14 @@ import { ModelDownloader } from '../models/modelDownloader';
 import { installedModels } from '../models/registry';
 import { ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from '../engine/search';
 import { AgentDataFeed } from '../agent-data/searchFeed';
+import type { Attachable, LocalAttach } from '../sync/attach';
+import { attachableConnectorKeys, attachableVendorKeys, type ConnectorsNow } from '../sync/attachKeys';
 import { SyncClient } from '../sync/syncClient';
-import { KeyUploader } from '../sync/keyUpload';
+import { afterEachRun, KeyUploader } from '../sync/keyUpload';
 import { AttachOffer, SyncEngine, ThisMac } from '../sync/syncEngine';
 import { AppearanceSetting } from './appearance';
 import { APP_SECRET_NAMES, AppSecrets, AppSecretStore, MemoryAppSecrets } from './appSecrets';
-import { accountDeleted, countAccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar, removeAccountKeys } from './devices';
+import { accountDeleted, type AccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar } from './devices';
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
@@ -167,6 +172,8 @@ let quitRequested = false;
 let updater: Updater | null = null;
 // Who the app is; the window's sign-in goes through it (UA-446). Left null on the live site, where the page signs in itself and the menus show the runner alone.
 let identity: IdentityService | null = null;
+// The person's own sign-out, the menus' and the page's: it asks before keys go.
+let askedSignOut: AskedSignOut | null = null;
 // The window's browser sign-in, when a window is open: the identity service collects the code through it.
 let browserSignIn: BrowserSignIn | null = null;
 // The Build store's mirror to the account (UA-458); its status shows in the menu bar.
@@ -252,7 +259,7 @@ function identityMenu(): IdentityMenu | undefined {
       showWindow();
       void service.signIn().catch(() => undefined);
     },
-    signOut: () => void service.signOut(),
+    signOut: () => void askedSignOut?.run().catch(() => undefined),
   };
 }
 
@@ -321,23 +328,6 @@ function localSecrets(log: RunnerLog, vault: Secrets): { secrets: SecretStore; n
     if (moved || remaining) log.write('mcp secrets moved out of the shared Keychain items', { moved, remaining });
   });
   return { secrets: after(moving, store), names };
-}
-
-/** The connector keys with every keep and removal heard, once done. */
-function noticedKeys(keys: ConnectorKeys, changed: () => void): ConnectorKeys {
-  return {
-    get: (ref) => keys.get(ref),
-    has: (ref) => keys.has(ref),
-    refs: () => keys.refs(),
-    set: async (ref, credentials) => {
-      await keys.set(ref, credentials);
-      changed();
-    },
-    delete: async (ref) => {
-      await keys.delete(ref);
-      changed();
-    },
-  };
 }
 
 /** The MCP secrets with every keep and removal heard, once done. */
@@ -501,7 +491,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secr
  * the identity's token. Its status goes to the menu bar and the page; an attach offer after a
  * sign-in opens the Account page when the window shows anything else.
  */
-/** The page hears a sign-in found Build data of this Mac's own to attach; the Account page shows the question when the page isn't on it. */
+/** The page hears that there is Build data of this Mac's own to attach; the Account page shows the question when the page isn't on it. */
 function offerRaised(config: AppConfig, offer: AttachOffer): void {
   const sent = sendAttachOffer(mainWindow?.webContents ?? null, offer, config.appOrigins);
   const onSettings = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.getURL().includes('/settings/');
@@ -538,6 +528,8 @@ interface Started {
   facadeLog: (event: string, fields: LogFields) => void;
   /** What the facade's connector routes need: this Mac, the vault's keys and our API. */
   connectors: ConnectorHandlerDeps;
+  /** The partitions' connectors and Mac-run servers, wherever they are kept now. */
+  items: ItemSource;
   buildStore: BuildStore;
   catalog: AgentCatalog;
   orchestrator: LocalOrchestrator;
@@ -561,11 +553,13 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const appSecrets: AppSecretStore = config.testMode ? new MemoryAppSecrets() : new AppSecrets(vault);
   // This Mac on the account (UA-633): registered at every interactive sign-in; its keys for the account leave at sign-out (UA-636).
   let devices: DeviceRegistrar | null = null;
+  // "Sync this Mac" of the sync that runs, the sidecar's or the app's own.
+  let localAttach = (): LocalAttach | null => null;
   const identityService = startIdentity(config, log, runnerId, appSecrets, {
     signedIn: (user) => void devices?.register(user).catch((error: Error) => log.write('device registration failed', { message: error.message.slice(0, 200) })),
-    signedOut: async (user) => ({ keysRemoved: await removeAccountKeys(vault, user.id) }),
+    signedOut: (user) => accountSignedOut(user.id, accountKeys(), localAttach()),
     // The account was deleted on the server: its keys go the same way, its data stays, and the page hears one sentence.
-    accountGone: (user) => accountDeleted({ vault, notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user),
+    accountGone: (user) => accountGone(localAttach(), () => accountDeleted({ ...accountKeys(), notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user)),
   });
   if (!config.liveSite) identity = identityService;
   // The Build store: the page's conversations, projects, preferences, local MCP servers, Code agents and coding jobs on this Mac.
@@ -574,20 +568,39 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     identityService.stop();
     return null;
   }
-  // Remote connectors this Mac holds (P-UA-41): the store's, their keys in the vault's `connector` namespace; runs call them from the app.
-  // A key kept or removed here is heard by the engine's key upload (set once the sidecar's sync exists).
-  let keysChanged = (): void => undefined;
-  const keys = noticedKeys(connectorKeys(vault), () => keysChanged());
+  // The private addresses the person always allows a connector to reach here (UA-801).
+  const addressApprovals = new ConnectorAddressApprovals(path.join(app.getPath('userData'), CONNECTOR_ADDRESS_APPROVALS_FILE));
+  // Remote connectors this Mac holds (P-UA-41): the store's, their keys in the vault, each partition's its own (UA-663); runs call them from the app.
+  // The keys an earlier version kept for every account at once are listed for the partitions there are now, before anyone can sign in.
+  const partitions = [LOCAL_PARTITION, ...store.accounts().map((account) => account.id).filter((id) => id !== LOCAL_PARTITION)];
+  const oldKeysList = new OldKeysList(path.join(app.getPath('userData'), OLD_CONNECTOR_KEYS_FILE), oldKeyNames(vault), partitions);
+  const keys = new ConnectorKeys({ vault, addresses: path.join(app.getPath('userData'), CONNECTOR_KEY_ADDRESSES_FILE), old: oldKeysList });
+  const accountKeys = (): AccountKeys => ({ vault, connectorKeys: keys });
+  const oldKeys = new OldConnectorKeys({
+    vault, keys, list: oldKeysList, local: LOCAL_PARTITION,
+    allowed: (partition, ref) => addressApprovals.originsFor(partition, ref),
+    log: (event, fields) => log.write(event, fields ?? {}),
+  });
+  void oldKeys.start().catch((error: Error) => log.write('old connector keys wait', { message: error.message.slice(0, 200) }));
+  const connectorsLoaded: AfterLoad = (partition, connectors) => oldKeys.take(partition, connectors);
   // The Mac-run servers, connectors and saved levels the runs read (UA-613, UA-614): the Build store's, the engine's once it runs.
-  const items = new SwitchedItems(storeItems(store));
+  const items = new SwitchedItems(storeItems(store, connectorsLoaded));
+  /** Until the partition's connectors were read once, a key it has from an earlier version may not be its own yet. */
+  const keysReady = async (partition: string): Promise<void> => {
+    if (oldKeysList.waitingFor(partition).length) await items.load(partition);
+  };
+  const readOldKeys = (): void => void Promise.all(oldKeysList.partitions().map(keysReady)).catch(() => undefined);
   const heldConnectors = new HeldConnectors(items, keys);
+  // The connector keys' way to the cloud, of the sync that runs, the sidecar's or the app's own.
+  let keyUploader = (): KeyUploader | null => null;
+  const uploadKeys = async (partition: string) => keyUploader()?.upload(partition).catch((error: Error) => log.write('connector keys not uploaded', { message: error.message.slice(0, 200) }));
   const device = thisDevice(runnerId, os.hostname());
   devices = new DeviceRegistrar({
     apiOrigin: config.apiOrigin,
     token: () => identityService.accessToken(),
     userAgent: desktopMarker(app.getVersion(), runnerId),
     secrets: appSecrets,
-    vault,
+    keys: accountKeys(),
     device,
     appVersion: app.getVersion(),
     fetch: (url, init) => net.fetch(url, init),
@@ -637,14 +650,20 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     attended,
     ...(dialogMs && { askMs: dialogMs }),
   });
-  // A connector's address may come from the account too; one that leads to a private address is reached only once the person allowed it here (UA-801).
-  const addressApprovals = new ConnectorAddressApprovals(path.join(app.getPath('userData'), CONNECTOR_ADDRESS_APPROVALS_FILE));
+  // A connector's address may come from the account too; one that leads to a private address is reached only once the person allowed it here (UA-801),
+  // and a key goes to an address only once they allowed that (UA-663).
   const addressGate = new ConnectorAddressGate({
     approvals: addressApprovals,
+    keys,
     ask: (request, signal, shown) => dialogs.approveConnectorAddress(request, signal, shown),
+    goesUp: (partition, credentialRef, origin) => keyUploader()?.followsLeave(partition, credentialRef, origin) ?? false,
     log: (event, fields) => log.write(event, fields ?? {}),
     attended,
     ...(dialogMs && { askMs: dialogMs }),
+  });
+  // What was answered about a key was for the key as it was.
+  keys.onChange(({ partition, credentialRef, what }) => {
+    if (what === 'changed') addressGate.forgetKey(partition, credentialRef);
   });
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
@@ -661,12 +680,34 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     fetch: (url, init) => net.fetch(url, init),
   });
   const kept: KeptHere = { keys, secrets, servers: localServerGate, addresses: addressGate };
+  /** Whose connectors use which keys now: the engine's lists while it runs, else the Build store's. */
+  const connectorsNow: ConnectorsNow = async (partition) => {
+    if (engine) return engine.connectorsNow(partition);
+    await items.load(partition);
+    return store.connectors(partition);
+  };
+  const connectorKind = attachableConnectorKeys(keys, connectorsNow, (account, ref) => keyUploader()?.cloudHasOne(account, ref) ?? false);
+  const unusedKeys = new UnusedKeys({
+    old: oldKeys, keys, local: LOCAL_PARTITION,
+    // Halfway through a "Sync this Mac" the keys are here still and the connectors are not.
+    inUse: async () => {
+      await localAttach()?.idle();
+      return connectorKind.inUse(LOCAL_PARTITION);
+    },
+  });
+  const attachable: Attachable = {
+    keys: [connectorKind, attachableVendorKeys(vault, {
+      inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition) : { keys: [], answered: true }),
+      setHere: async (partition, key) => engine?.partitions.keySet(partition, key),
+    })],
+    addresses: attachableAddresses(addressApprovals, addressGate, connectorsNow, items),
+  };
   const sync = startSync(config, identityService, syncClient, log, store, {
     device: () => device,
     holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
     ...afterPull(kept, store),
     keys,
-    vendorKeys: attachableVendorKeys(vault),
+    attachable,
   });
   secretsChanged = () => (engineSync ? engineSync.localChanged() : sync.secretsChanged());
   const { service: agentData, store: agentDataStore, job: importJob, search, feed: searchFeed, useEngine: searchUsesEngine } = startAgentData(log, () => existingServersFrom(lists), secrets, (pagePath) => openPage(config, pagePath));
@@ -788,7 +829,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins),
     syncKeys: (body) => engineSync?.keysPosted(body),
     // Keys set on this Mac go up sealed, as the sidecar names them; the sidecar never sees a value.
-    vendorKeyUpload: { client: syncClient, tokenRejected: () => identityService.tokenRejected(identityService.token()) },
+    vendorKeyUpload: {
+      client: syncClient,
+      held: async (partition, vendorKey) => (await localAttach()?.holds(partition, { vendorKey })) ?? false,
+      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+    },
+    syncing: () => localAttach()?.syncing ?? false,
     // Which Mac-run servers this Mac holds every secret of (the sync's macKeys); the sidecar never sees a value.
     macKeys: async (_partition, servers) => {
       const held: string[] = [];
@@ -799,6 +845,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     mcpSecrets: secrets,
     connectors: heldConnectors,
+    connectorsLoaded,
     serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
     localServerGate,
     addressGate,
@@ -817,6 +864,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const sidecarSync = engine && new EngineSync({
     request: (request) => engine.supervisor.request(request),
     identity: () => identityService.state,
+    detached: () => identityService.detached,
     appVersion: app.getVersion(),
     runnerId,
     deviceName: device.name,
@@ -825,20 +873,18 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     partitions: engine.partitions,
     store,
     signOut: () => identityService.signOut(),
-    // The keys this Mac holds for This Mac's connectors, named in the offer: the sidecar's rows, the vault's names.
-    attachKeys: async () => {
-      await engine.items.load(LOCAL_PARTITION);
-      const named = new Map<string, string>();
-      for (const connector of engine.items.connectors(LOCAL_PARTITION)) {
-        const ref = connector.credentialRef;
-        if (ref && !BUILT_IN_TOOL_TYPES.has(ref) && !named.has(ref) && keys.has(ref)) named.set(ref, connector.label || ref);
-      }
-      return [...named.values()].map((name) => ({ name, replaces: false }));
+    attachable,
+    attachEnded: (account) => void uploadKeys(account),
+    vendorKeysHere: () => vendorKeysOf(vault, LOCAL_PARTITION).length,
+    registerAgain: async () => {
+      const identity = identityService.state;
+      return identity.mode === 'signedIn' && (await devices?.again(identity.user)) === true;
     },
-    vendorKeys: attachableVendorKeys(vault),
   });
   engineSync = sidecarSync;
   const syncBridge: SyncBridge = sidecarSync ?? sync;
+  localAttach = () => (sidecarSync ?? sync).attach;
+  keyUploader = () => sync.keyUploader;
   if (engine && sidecarSync) {
     items.use(engine.items);
     sync.useEngine(engine.partitions);
@@ -847,25 +893,50 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     const uploader = new KeyUploader({
       client: syncClient,
       keys,
-      connectors: async (partition) => {
-        await engine.items.load(partition);
-        return engine.items.connectors(partition).map((c) => ({ credentialRef: c.credentialRef, inCloud: c.inCloud }));
+      account: () => {
+        const who = identityService.state;
+        return !identityService.detached && (who.mode === 'signedIn' || who.mode === 'cached') ? who.user.id : null;
       },
+      load: (partition) => engine.items.load(partition),
+      connectors: (partition) => engine.items.connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: c.inCloud })),
+      held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,
       tokenRejected: () => identityService.tokenRejected(identityService.token()),
       log: (event, fields) => log.write(event, fields),
     });
-    const uploadKeys = (partition: string) => uploader.upload(partition).catch((error: Error) => log.write('connector keys not uploaded', { message: error.message.slice(0, 200) }));
+    keyUploader = () => uploader;
     sidecarSync.onKeys((posted) => {
       void afterSidecarSync(posted, kept, engine.items, (account) => {
         uploader.forget(account);
         return uploadKeys(account);
       }).catch((error: Error) => log.write('sync cleanup failed', { message: error.message.slice(0, 200) }));
     });
-    keysChanged = () => {
+    sidecarSync.onStatus(afterEachRun((account) => void uploadKeys(account)));
+    keys.onChange(({ partition }) => {
       const identity = identityService.state;
-      if (identity.mode === 'signedIn') void uploadKeys(identity.user.id);
-    };
+      if (identity.mode === 'signedIn' && identity.user.id === partition) void uploadKeys(partition);
+    });
   }
+  const accountKeysLeaving = (account: string) => keysLeaving({
+    keys: accountKeys(),
+    oldKeys: oldKeysList,
+    connectorKeysInCloud: async (partition) => {
+      await items.load(partition);
+      const uploader = keyUploader();
+      return !uploader || (engine && !engine.items.loaded(partition)) ? null : (credentialRef) => uploader.cloudHasThis(partition, credentialRef);
+    },
+    vendorKeysInCloud: async (partition) => engine?.vendorKeysInCloud(partition) ?? null,
+  }, account);
+  const apart = <T>(step: () => Promise<T>): Promise<T> => localAttach()?.apart(step) ?? step();
+  const signOut = new AskedSignOut({
+    identity: () => identityService.state,
+    apart,
+    waits: () => { if (localAttach()?.syncing) void sendNotice(mainWindow?.webContents ?? null, { code: FACADE_CODES.SIGN_OUT_AFTER_SYNC, params: {} }, config.appOrigins); },
+    keysLeaving: accountKeysLeaving,
+    confirm: (request) => dialogs.confirm(request),
+    signOut: () => identityService.signOut(),
+    log: (event, fields) => log.write(event, fields),
+  });
+  askedSignOut = signOut;
   // Whether this Mac reaches the internet and our cloud (UA-625): the release feed, asked with a HEAD.
   const connectivity = new Connectivity({
     probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,
@@ -972,12 +1043,14 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     addresses: {
       list: () => addressApprovals.list(partitionOf(identityService.state) ?? LOCAL_PARTITION),
       forget: (connectorId) => addressGate.forget(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId),
-      forgetPartition: (partition) => addressGate.forgetPartition(partition),
+      forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),
     },
+    oldKeys: { list: () => unusedKeys.list(), unclear: (name) => oldKeysList.unclear(name), remove: (name) => apart(() => unusedKeys.remove(name)) },
     denials: {
       list: () => [
         ...localServerGate.denials().map(({ serverId, until }) => ({ kind: 'local' as const, id: serverId, until })),
-        ...addressGate.denials(partitionOf(identityService.state) ?? LOCAL_PARTITION).map(({ connectorId, until }) => ({ kind: 'mcp' as const, id: connectorId, until })),
+        ...addressGate.denials(partitionOf(identityService.state) ?? LOCAL_PARTITION)
+          .map(({ connectorId, until }) => ({ kind: items.connector(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId)?.kind ?? 'mcp', id: connectorId, until })),
       ],
       askAgain: (kind, id) => (kind === 'local' ? localServerGate.askAgain(id) : addressGate.askAgain(partitionOf(identityService.state) ?? LOCAL_PARTITION, id)),
     },
@@ -990,12 +1063,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     identity: {
       current: () => announcedIdentity(config.liveSite, identityService.state),
       signIn: () => identityService.signIn(),
-      signOut: () => identityService.signOut(),
-      keysOnSignOut: () => {
-        const state = identityService.state;
-        return state.mode === 'signedIn' || state.mode === 'cached' ? countAccountKeys(vault, state.user.id) : 0;
-      },
+      signOut,
     },
+    keysLeaving: accountKeysLeaving,
+    apart,
     sync: syncBridge,
     search: {
       status: () => search.status(),
@@ -1073,7 +1144,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     });
     // The sidecar keeps nothing across a restart: it hears who the app is each time it comes up.
     engine.supervisor.onState((state) => {
-      if (state.kind === 'ready') void sidecarSync.engineReady();
+      if (state.kind === 'ready') void sidecarSync.engineReady().finally(readOldKeys);
     });
   } else {
     sync.onStatus(() => showRunnerState(runner.state, updates.state, trayActions));
@@ -1083,6 +1154,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   if (powerMonitor.isOnBatteryPower()) search.pause('battery');
   powerMonitor.on('on-battery', () => search.pause('battery'));
   powerMonitor.on('on-ac', () => search.resume('battery'));
+  if (!engine) readOldKeys();
   if (engine) {
     searchUsesEngine(() => (engine.supervisor.state.kind === 'ready' ? engine.supervisor : null));
     search.start();
@@ -1246,6 +1318,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const connectors: ConnectorHandlerDeps = {
     device,
     keys,
+    keysReady,
     localSecrets: secrets,
     forgetApproval: (serverId) => void localServerGate.forget(serverId),
     addressGate,
@@ -1254,7 +1327,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, buildStore: store, catalog, orchestrator, engine };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, items, buildStore: store, catalog, orchestrator, engine };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -1393,7 +1466,7 @@ async function start(): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, buildStore: store, catalog, orchestrator, engine } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, items, buildStore: store, catalog, orchestrator, engine } = started;
   pageLog = facadeLog;
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
@@ -1414,7 +1487,7 @@ async function start(): Promise<void> {
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: () => who.accountGone(),
       log: facadeLog,
-      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
+      ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, items, keysReady: connectors.keysReady, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
     }),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.

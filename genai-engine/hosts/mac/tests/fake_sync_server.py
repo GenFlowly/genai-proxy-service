@@ -92,6 +92,8 @@ class FakeSyncServer:
         self.memories: dict[str, dict] = {}
         self.memory_ops: dict[str, dict] = {}
         self.memory_changed: set[str] = set()
+        # The ids of parts, instructions and agents that other changes keep overtaking.
+        self.overtaken: set[str] = set()
         # The usage rollup by `usageDate` and the last number added per Mac (the runner id).
         self.usage: dict[str, dict] = {}
         self.usage_seq: dict[str, int] = {}
@@ -580,8 +582,16 @@ class FakeSyncServer:
         def known(table: dict, item_id: str) -> Optional[dict]:
             return next((i for i in table.values() if i["id"] == item_id or i.get("clientId") == item_id), None)
 
+        def overtaken(table: str, row: dict, existing: Optional[dict]) -> bool:
+            if not existing or existing["id"] not in self.overtaken:
+                return False
+            rejected.append({"table": table, "id": row["id"], "code": "SYNC_UNKNOWN_PARENT", "params": {"id": row["id"]}})
+            return True
+
         for row in rows("parts"):
             existing = known(self.parts, str(row["id"]))
+            if overtaken("parts", row, existing):
+                continue
             snapshot = row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {}
             if (not existing and not UUID_V4.match(str(row["id"]))) or (existing and (existing["role"] == "VIEW" or existing.get("deletedAt"))):
                 rejected.append({"table": "parts", "id": row["id"], "code": "SYNC_FORBIDDEN", "params": {"id": row["id"], "table": "parts"}})
@@ -603,6 +613,8 @@ class FakeSyncServer:
                 part_ids[str(row["id"])] = server_id
         for row in rows("instructions"):
             existing = known(self.instructions, str(row["id"]))
+            if overtaken("instructions", row, existing):
+                continue
             if (not existing and not UUID_V4.match(str(row["id"]))) or (existing and (existing["role"] == "VIEW" or existing.get("deletedAt"))):
                 rejected.append({"table": "instructions", "id": row["id"], "code": "SYNC_FORBIDDEN", "params": {"id": row["id"], "table": "instructions"}})
                 continue
