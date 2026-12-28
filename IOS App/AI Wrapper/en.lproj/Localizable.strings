@@ -2780,7 +2780,7 @@
 "serverMessages.VECTORS_TOO_MANY_ROWS" = "A vectors push or delete can carry at most {{max}} rows.";
 "serverMessages.VECTOR_DB_NOT_CONFIGURED" = "Connect a vector database in Settings first.";
 "serverMessages.EMBEDDING_KEY_MISSING" = "Add an embedding key in Settings first.";
-"serverMessages.VECTORS_COLLECTION_STALE" = "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.";
+"serverMessages.VECTORS_COLLECTION_STALE" = "Your search index was made with another version of the embedding model, so new items can't be added to it.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
