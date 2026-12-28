@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from typing import Callable, Optional
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -116,7 +117,8 @@ class FakeApp:
 
 class Harness:
     def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = "",
-                 server: type = FakeSyncServer, runner_id: str = RUNNER):
+                 server: type = FakeSyncServer, runner_id: str = RUNNER, before: Optional[Callable[[str], None]] = None):
+        """`before` writes the file an earlier version left."""
         import ports
         from hosts.mac import db, use_mac_bindings
         from hosts.mac.storage import SqliteStorage
@@ -125,6 +127,8 @@ class Harness:
         self.dir = tempfile.mkdtemp(prefix="engs")
         test.addCleanup(shutil.rmtree, self.dir, True)
         path = os.path.join(self.dir, "engine.sqlite")
+        if before is not None:
+            before(path)
         db.migrate(path)
         self.database = db.Database(path)
         test.addCleanup(self.database.close)

@@ -22,8 +22,8 @@ from typing import Awaitable, Callable, Optional, Protocol
 from hosts.mac.config import env_int
 from hosts.mac import memory
 from hosts.mac.sync import items, memory_ops, rows, settings, usage, wire
-from hosts.mac.sync.state import (HELPERS_TABLE, JOB_TABLES, PUSHED_TABLES, VERSIONED_TABLES, WITH_ITS_AGENT, SyncState, is_applying, iso,
-                                  key_of, mark_pk, tombstone_table)
+from hosts.mac.sync.state import (HELPERS_TABLE, JOB_TABLES, NAMED_TABLES, PUSHED_TABLES, TOMBSTONES_TABLE, VERSIONED_TABLES,
+                                  WITH_ITS_AGENT, SyncState, is_applying, iso, key_of, mark_pk, tombstone_table)
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +302,9 @@ class SyncClient:
         its item. Only the signed-in account's write makes a sync due, 10 s later. A memory
         operation or a usage row carries no mark (memory_ops.py and usage.py read what is due off
         the rows) and makes a sync due the same way. A helper's mark never waits to go up: the
-        agent that lists it takes it along."""
+        agent that lists it takes it along. A connector or preference deleted before the account's
+        first pull only ever was here, and the account may have its own by that name: that deletion
+        isn't one of the account's."""
         if account_id in UNSYNCED_PARTITIONS or is_applying():
             return
         if table == memory_ops.TABLE or table == usage.TABLE:
@@ -311,8 +313,10 @@ class SyncClient:
             return
         if table not in PUSHED_TABLES and table not in JOB_TABLES and table != HELPERS_TABLE:
             return
-        if table == "ItemTombstones" and tombstone_table(pk) is None:
-            return
+        if table == TOMBSTONES_TABLE:
+            deleted = tombstone_table(pk)
+            if deleted is None or (deleted in NAMED_TABLES and not self._state.was_pulled(account_id)):
+                return
         pk = mark_pk(table, pk)
         if table in VERSIONED_TABLES:
             gone = not self._storage.query(account_id, table, prefix=f"{pk}#", limit=1)

@@ -166,9 +166,15 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     );
     """),
     # A row the cloud refused keeps its mark, with the code: it isn't tried again until it changes, and it
-    # exists only on this Mac (hosts/mac/sync/only_here.py).
+    # exists only on this Mac (hosts/mac/sync/only_here.py). And an account that was never pulled has deletions
+    # of what only ever was here: under a name it may have something else of its own by, as a connector's
+    # (hosts/mac/sync/state.py NAMED_TABLES), such a one doesn't go up.
     (8, """
     ALTER TABLE sync_marks ADD COLUMN refused TEXT;
+    DELETE FROM items WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
+        AND account_id != 'local' AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
+    DELETE FROM sync_marks WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
+        AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
     """),
 )
 

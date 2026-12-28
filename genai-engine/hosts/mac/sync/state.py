@@ -32,6 +32,8 @@ SETTINGS_TABLES = ("CustomerTools", "CustomerLocalMcpServers", "CodingPreference
 TOMBSTONE_WIRE = {"Conversation": "conversations", "CustomerProjects": "projects", "Parts": "parts", "Instructions": "instructions",
                   "CustomerTools": "connectors", "CustomerLocalMcpServers": "localMcpServers", "CodingPreferences": "codingPreferences"}
 WIRE_TOMBSTONE = {wire: table for table, wire in TOMBSTONE_WIRE.items()}
+# Known by a name, a connector's own or what a preference is for, so an account may have one under the name of another that only ever was here.
+NAMED_TABLES = ("CustomerTools", "CodingPreferences")
 
 # Codes of ours on a refused mark: a row no push has a place for, and a helper until an agent takes it along.
 NO_PLACE, WITH_ITS_AGENT = "SYNC_NO_PLACE", "SYNC_WITH_ITS_AGENT"
@@ -174,6 +176,10 @@ class SyncState:
         return {"cursor": row["cursor"], "last_push_at": row["last_push_at"], "last_pull_at": row["last_pull_at"],
                 "last_error": row["last_error"], "settings_hash": row["settings_hash"], "halted": bool(row["halted"]),
                 "memory_history_pulled": bool(row["memory_history_pulled"]), "usage_seq": int(row["usage_seq"] or 0)}
+
+    def was_pulled(self, account_id: str) -> bool:
+        """Whether what the account has in the cloud has been here at all."""
+        return self.get(account_id)["last_pull_at"] is not None
 
     def next_usage_seq(self, account_id: str) -> int:
         """The next number for a usage delta of this account, taken durably before the delta goes."""

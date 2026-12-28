@@ -8,7 +8,9 @@ leave for Electron's vault; `macKeys` sent only when they change. Key values
 never pass here: the sidecar holds none."""
 import json
 import unittest
+from unittest import mock
 
+from hosts.mac import db
 from hosts.mac.sync.engine import BACKOFF_MS, DEBOUNCE_MS
 from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import NOW, P, RUNNER, Harness, new_id
@@ -361,6 +363,81 @@ class Pull(SettingsTest):
         await h.client.sync_now()
         self.assertIsNone(h.connector("deepwiki"))
         self.assertNotIn("deepwiki", h.server.tools)
+
+
+class FirstSync(unittest.IsolatedAsyncioTestCase):
+    """A connector and a coding preference are known by a name, so the account may have its own under that of one
+    that was only ever here: a deletion from before the account's first pull says nothing about it."""
+    CONNECTOR, PREFERENCE = "CustomerTools#github", "CodingPreferences#agent#bundled:build"
+
+    def start(self, **kw) -> SettingsHarness:
+        h = SettingsHarness(self, **kw)
+        self.addAsyncCleanup(h.client.stop)
+        h.server.put_mcp_connector(name="github", url="https://api.githubcopilot.com/mcp/", label="GitHub", tools=[{"name": "search"}])
+        return h
+
+    async def first_sync(self, h: SettingsHarness) -> list[str]:
+        """The account's connectors in the cloud after it, which are this Mac's too."""
+        h.sign_in()
+        await h.settle()
+        self.assertEqual((h.status()["phase"], h.status()["lastError"], h.state.pending_count(P)), ("idle", None, 0))
+        self.assertEqual([c["id"] for c in h.connectors()], list(h.server.tools))
+        return list(h.server.tools)
+
+    def of_0_1_1(self, pulled_at=None):
+        """The file the 0.1.1 engine left: "github" and a preference added and removed on This Mac, a chat, and all of it attached."""
+        def write(path: str) -> None:
+            with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS[:7]):
+                db.migrate(path)
+            conn = db.connect(path)
+            chat = {"conversationId": self.chat, "title": "Mac chat", "client": "MAC_APP", "createdAt": iso(NOW), "updatedAt": iso(NOW)}
+            for account in (P, "local"):
+                rows = [("Conversation", self.chat, chat)] if account == P else []
+                for pk in (self.CONNECTOR, self.PREFERENCE, f"Conversation#{self.gone}"):
+                    table, item_id = pk.split("#", 1)
+                    rows.append(("ItemTombstones", pk, {"tombstoneKey": pk, "table": table, "itemId": item_id, "deletedAt": iso(NOW), "updatedAt": iso(NOW)}))
+                for table, pk, body in rows:
+                    conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES (?, ?, ?, ?)", (account, table, pk, json.dumps({**body, "customerId": account})))
+                    if account == P:
+                        conn.execute("INSERT INTO sync_marks (account_id, tbl, pk) VALUES (?, ?, ?)", (account, table, pk))
+            conn.execute("INSERT INTO sync_state (account_id, last_error, last_pull_at) VALUES (?, 'NETWORK', ?)", (P, pulled_at))
+            conn.close()
+
+        self.chat, self.gone = new_id(), new_id()
+        return write
+
+    def deletions(self, h: SettingsHarness, account: str) -> list[str]:
+        return sorted(r["tombstoneKey"] for r in h.storage.query(account, "ItemTombstones"))
+
+    async def test_a_mac_attached_by_an_earlier_version_removes_no_connector_of_the_account(self):
+        h = self.start(before=self.of_0_1_1())
+        self.assertEqual(self.deletions(h, P), [f"Conversation#{self.gone}"])
+        self.assertEqual(self.deletions(h, "local"), [self.PREFERENCE, f"Conversation#{self.gone}", self.CONNECTOR])
+        self.assertEqual(sorted(h.state.marked(P)), [("Conversation", self.chat), ("ItemTombstones", f"Conversation#{self.gone}")])
+        self.assertEqual(await self.first_sync(h), ["github"])
+        self.assertIn(self.chat, h.server.conversations)
+
+    async def test_a_removal_of_an_account_that_was_pulled_before_the_update_still_goes_up(self):
+        h = self.start(before=self.of_0_1_1(pulled_at=iso(NOW)))
+        self.assertEqual(self.deletions(h, P), [self.PREFERENCE, f"Conversation#{self.gone}", self.CONNECTOR])
+        self.assertEqual(await self.first_sync(h), [])
+
+    async def test_a_connector_added_and_removed_before_the_first_pull_leaves_the_accounts_own(self):
+        from items import coding_preferences, connectors
+
+        h = self.start()
+        h.sign_in(mode="cached")
+        h.mcp("github", "https://elsewhere.example.com/mcp")
+        connectors.delete(h.storage, P, "github")
+        chat = h.conversation("Mine")
+        h.preference("chat", chat)
+        coding_preferences.clear(h.storage, P, "chat", chat)
+        self.assertEqual(list(h.state.marked(P)), [("Conversation", chat)])
+        self.assertEqual(await self.first_sync(h), ["github"])
+        # From then on a removal is one of what the account has.
+        connectors.delete(h.storage, P, "github")
+        await h.client.sync_now()
+        self.assertEqual((list(h.server.tools), h.connectors()), ([], []))
 
 
 class ThisMacsKeys(SettingsTest):
