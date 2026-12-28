@@ -59,8 +59,12 @@ final class ShareSheetModel: ObservableObject {
         case .specific: given = selectedUsers
         }
         let session = auth.session
+        let background = BackgroundTime("sharing")
         isSaving = true
-        defer { isSaving = false }
+        defer {
+            isSaving = false
+            background.end()
+        }
         let token: String
         do {
             token = try await auth.getAccessTokenSilently()
@@ -151,11 +155,11 @@ final class ShareSheetModel: ObservableObject {
         isBlocking = true
         defer { isBlocking = false }
         guard let answer = await auth.ask({ try await ModerationService.block(token: $0, customerId: user.customerId) }) else { return }
+        onPeopleChange()
         do {
             try answer.get()
             selectedUsers.removeAll { $0.customerId == user.customerId }
             initialUsers.removeAll { $0.customerId == user.customerId }
-            onPeopleChange()
             toasts.showToast(L("common.shareModal.blocked", ["name": "@\(user.username)"]))
         } catch where error.isReplaced {
         } catch {

@@ -12,7 +12,8 @@ enum PartPageLabels {
         }
         if part.role != "OWNER" { return L("instructionsPage.part.sharedWithYou") }
         let people = (shares ?? []).filter { $0.customerId != PublicShare.customerId }
-        if people.isEmpty { return part.visibility == .shared && shares == nil ? L("instructionsPage.part.shared") : L("instructionsPage.part.onlyYou") }
+        // The part is there before the list of its people.
+        if people.isEmpty { return L(part.visibility == .shared ? "instructionsPage.part.shared" : "instructionsPage.part.onlyYou") }
         return L("instructionsPage.part.sharedWith", ["count": people.count])
     }
 
@@ -236,6 +237,8 @@ struct PartDetailView: View {
     @State private var followers: PartFollowersResponse?
     @State private var shares: [SearchUserResponse]?
     @State private var isSharingKnown = true
+    /// How often the part was asked for: the page shows only the last answer.
+    @State private var reads = 0
     @State private var opened = false
     @State private var showShare = false
     @State private var confirmDelete = false
@@ -491,25 +494,33 @@ struct PartDetailView: View {
     @discardableResult
     private func reload() async -> PartResponse? {
         guard let currentId else { return nil }
+        reads += 1
+        let read = reads
         guard let token = try? await auth.getAccessTokenSilently() else {
-            isSharingKnown = false
+            if read == reads { isSharingKnown = false }
             return nil
         }
         let fresh: PartResponse
         do {
             fresh = try await PartService.get(token: token, partId: currentId)
-            part = fresh
-            draft.setPublished(Self.published(fresh), version: fresh.version)
-            loadFailed = false
-            isSharingKnown = true
         } catch {
+            guard read == reads else { return nil }
             if part == nil { loadFailed = true }
             isSharingKnown = false
             return nil
         }
+        guard read == reads else { return fresh }
+        part = fresh
+        draft.setPublished(Self.published(fresh), version: fresh.version)
+        loadFailed = false
+        isSharingKnown = true
         guard committed else { return fresh }
-        followers = try? await PartService.followers(token: token, partId: currentId)
-        if canEdit { shares = try? await PartService.sharedUsers(token: token, partId: currentId) }
+        let followers = try? await PartService.followers(token: token, partId: currentId)
+        guard read == reads else { return fresh }
+        self.followers = followers
+        guard canEdit else { return fresh }
+        let shares = try? await PartService.sharedUsers(token: token, partId: currentId)
+        if read == reads { self.shares = shares }
         return fresh
     }
 

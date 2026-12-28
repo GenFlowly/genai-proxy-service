@@ -249,6 +249,38 @@ extension RepeatedChangesTests {
             #expect(server.access == (isDone ? ["PUBLIC": "VIEW"] : [:]))
         }
 
+        /// It takes their access away, also when only the answer is missing.
+        @Test(arguments: [nil, AccessServer.Failure.done, .notDone(.status(403))]) fileprivate func thePageHearsOfABlockThatEnded(failure: AccessServer.Failure?) async {
+            await onServer(AccessServer(access: ["mara": "VIEW"], failures: failure.map { ["block mara": [$0]] } ?? [:]).answer) {
+                let sheet = await opened()
+                await sheet.model.block(person("mara"), auth: chat.auth, toasts: chat.toasts) { sheet.changed += 1 }
+                #expect(sheet.changed == 1)
+            }
+        }
+
+        /// iOS lets the app go on for a moment after it was closed, when it is asked to.
+        @Test(arguments: [true, false]) func aChangeOfAccessGoesOnWhenTheAppIsClosed(bySheet: Bool) async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["PUBLIC": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened(.part("p"))
+                sheet.model.mode = .privateMode
+                #expect(!BackgroundTime.names.contains("sharing"))
+                StubServer.isHolding = true
+                let change = Task {
+                    if bySheet { return await save(sheet) }
+                    await PartLibrary.set(Self.part(.public), isIn: false, auth: chat.auth, toasts: chat.toasts) { nil }
+                }
+                await settle { StubServer.asked("/share") == 1 }
+                chat.auth.logout()
+                #expect(BackgroundTime.names.contains("sharing"))
+                StubServer.release()
+                await change.value
+                #expect(!BackgroundTime.names.contains("sharing"))
+            }
+            #expect(server.access.isEmpty)
+        }
+
         @Test func thePagesThatSayWhoHasAccessReadItAgain() throws {
             let pages = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("AI Wrapper/Views/Instructions")
             var sheets = 0

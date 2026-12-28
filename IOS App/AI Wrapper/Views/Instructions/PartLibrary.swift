@@ -7,6 +7,8 @@ enum PartLibrary {
     /// made: until then the page and the lists show who could use it before.
     static func set(_ part: PartResponse, isIn: Bool, auth: AuthStore, toasts: ToastCenter, read: () async -> PartResponse?) async {
         let session = auth.session
+        let background = BackgroundTime("sharing")
+        defer { background.end() }
         let access = Access(item: .part(part.id), customerId: PublicShare.customerId, role: isIn ? "VIEW" : nil)
         guard let answer = await auth.ask({ try await SharingService.setAccess(access, of: PublicShare.user, token: $0) }) else { return }
         do {

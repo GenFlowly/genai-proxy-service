@@ -153,6 +153,8 @@ struct InstructionDetailView: View {
     @State private var opened = false
     @State private var usage: InstructionUsageResponse?
     @State private var people: Result<[SearchUserResponse], Error>?
+    /// How often they were asked for: only the last answer counts.
+    @State private var peopleReads = 0
     @State private var past: InstructionResponse?
     @State private var pastFailed = false
     @State private var showShare = false
@@ -510,9 +512,11 @@ struct InstructionDetailView: View {
     }
 
     private func loadPeople() async {
-        guard canEdit, committed, let currentId,
-              let answer = await auth.ask({ try await InstructionService.getInstructionSharedUsers(token: $0, instructionId: currentId) }),
-              !Task.isCancelled else { return }
+        guard canEdit, committed, let currentId else { return }
+        peopleReads += 1
+        let read = peopleReads
+        let answer = await auth.ask { try await InstructionService.getInstructionSharedUsers(token: $0, instructionId: currentId) }
+        guard let answer, read == peopleReads, !Task.isCancelled else { return }
         people = answer
     }
 

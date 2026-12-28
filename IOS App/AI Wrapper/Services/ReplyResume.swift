@@ -65,19 +65,26 @@ final class ReconnectGate {
 }
 
 /// Asks iOS to keep the app running briefly after it leaves the foreground, so a short reply
-/// can finish on its open stream. Ends at [end] or when iOS calls time, whichever is first.
+/// can finish on its open stream, and a change of who has access can still be sent. Ends at [end]
+/// or when iOS calls time, whichever is first.
 @MainActor
 final class BackgroundTime {
+    /// What the app is kept running for now.
+    private(set) static var names: [String] = []
+    private let name: String
     private var id: UIBackgroundTaskIdentifier = .invalid
 
     init(_ name: String) {
+        self.name = name
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
             MainActor.assumeIsolated { self?.end() }
         }
+        if id != .invalid { Self.names.append(name) }
     }
 
     func end() {
         guard id != .invalid else { return }
+        if let index = Self.names.firstIndex(of: name) { Self.names.remove(at: index) }
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
     }
