@@ -19,6 +19,13 @@ struct ChatView: View {
     @State private var viewedBlockId: String?
     /// Where each block starts in the scroll content; read while scrolling, so not @State.
     @State private var blockTops = BlockTops()
+    /// Keeps the text being read in place when older turns come in above it.
+    @State private var readingPlace = ReadingPlace()
+    /// The next page of older turns is due: the start of the loaded ones is near.
+    @State private var isNearStart = false
+    /// The load (`openLoad`) that has gone to its place. Until then the page is at the top, which
+    /// must not count as asking for older turns.
+    @State private var settledLoad: UUID?
     /// Where the finger's drag of the conversation started; read while scrolling, so not @State.
     @State private var drag = ConversationDrag()
     /// The page's scrolling for the turns inside it; read while scrolling, so not @State.
@@ -46,16 +53,12 @@ struct ChatView: View {
     /// The overlay header, and the pill under it, cover this much of the page's top.
     private var headerInset: CGFloat { mobileHeaderInset + sharedByInset }
 
-    private var outlineItems: [OutlineItem] {
-        ChatOutline.items(blocks: conversation.blocks, vendorName: catalog.displayName(for:))
-    }
+    /// The turns before the loaded ones.
+    private var olderTurns: Int { conversation.older?.turns ?? 0 }
 
     /// The turn in view, for the header's second line.
     private var headerTurn: HeaderTurn? {
-        let items = outlineItems
-        guard let currentId = ChatOutline.currentId(items: items, viewedId: viewedBlockId),
-              let index = items.firstIndex(where: { $0.id == currentId }) else { return nil }
-        return HeaderTurn(number: items[index].number, prompt: items[index].prompt, position: index + 1, count: items.count)
+        ChatOutline.headerTurn(blocks: conversation.blocks, olderTurns: olderTurns, viewedId: viewedBlockId)
     }
 
     /// Changes whenever the last block finishes or a conversation loads.
@@ -76,7 +79,9 @@ struct ChatView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if conversation.opensInMacApp {
+            if let failure = conversation.openFailure {
+                ChatOpenFailureView(failure: failure)
+            } else if conversation.opensInMacApp {
                 opensInMacAppNote
             } else if isFreshChat {
                 VStack(spacing: 0) {
@@ -96,14 +101,19 @@ struct ChatView: View {
                 showShare: $showShare,
                 turn: headerTurn,
                 isOutlineOpen: showOutline,
-                onOpenOutline: outlineItems.isEmpty ? nil : { showOutline = true },
+                onOpenOutline: headerTurn == nil ? nil : { showOutline = true },
                 onSharedByInset: { sharedByInset = $0 }
             )
 
+            if conversation.isSeeking, !showOutline {
+                OlderTurnsPill().padding(.top, headerInset + 2)
+            }
+
             if showOutline {
-                let items = outlineItems
+                let items = ChatOutline.items(blocks: conversation.blocks, olderTurns: olderTurns, vendorName: catalog.displayName(for:))
                 OutlineSheet(
                     items: items,
+                    olderTurns: olderTurns,
                     currentId: ChatOutline.currentId(items: items, viewedId: viewedBlockId),
                     onSelect: { outlineTarget = $0 },
                     onClose: { showOutline = false }
@@ -184,6 +194,7 @@ struct ChatView: View {
                 // on any update. Scrolling to a row could land past the page's end with nothing to
                 // draw, and the first drag could swap the screen for a different response.
                 VStack(spacing: 0) {
+                    if conversation.older != nil { OlderTurnsLoader() }
                     ForEach(conversation.blocks) { block in
                         let blockId = block.conversationBlockId
                         ConversationBlockView(block: block, onSelectionChange: { selection in
@@ -198,12 +209,15 @@ struct ChatView: View {
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.contentSpace)).minY } action: { top in
                             blockTops.values[blockId] = top
+                            readingPlace.moved(blockId, to: top)
                         }
                     }
                     Color.clear.frame(height: 0).id("conversation-end")
                 }
                 .coordinateSpace(.named(Self.contentSpace))
+                .background(ScrollViewReporter { readingPlace.scrollView = $0 })
                 .environment(\.conversationScroll, turnScroll)
+                .environment(\.readingPlace, readingPlace)
                 .environment(\.trailingEditorHeight, trailingEditorHeight)
                 .environment(\.conversationTopInset, headerInset)
             }
@@ -213,6 +227,37 @@ struct ChatView: View {
             .onScrollPhaseChange { _, phase, context in
                 drag.startOffset = phase == .interacting ? context.geometry.contentOffset.y : nil
                 turnScroll.isUserScrolling = phase == .interacting || phase == .decelerating
+                if phase == .interacting {
+                    readingPlace.cancelJump()
+                    conversation.stopSeeking()
+                }
+                readingPlace.isAnimating = phase == .animating
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, top in
+                readingPlace.scrolled(to: top)
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top < geometry.containerSize.height * Self.olderTurnsLead
+            } action: { _, near in
+                isNearStart = near
+            }
+            .onChange(of: olderTurnsRequest, initial: true) { _, cursor in
+                guard cursor != nil else { return }
+                // Unstructured: scrolling away must not cancel a request that's already out. By the
+                // time it runs, another chat can be on screen, or the page that brought this cursor
+                // has been laid out and the start is far away again.
+                Task {
+                    guard settledLoad == conversation.openLoad, readingPlace.isNearStart(within: viewportHeight * Self.olderTurnsLead) else { return }
+                    await conversation.loadOlderTurns()
+                }
+            }
+            .onChange(of: conversation.openLoad, initial: true) { _, _ in
+                readingPlace.isHeld = conversation.older != nil
+            }
+            .onChange(of: conversation.blocks.map(\.conversationBlockId)) { _, ids in
+                let turns = Set(ids)
+                blockTops.values = blockTops.values.filter { turns.contains($0.key) }
+                readingPlace.keep(turns.union(ids.map(ConversationBlockView.responseAnchor)))
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, offset in
                 guard let start = drag.startOffset, start - offset >= Self.scrollBackUpDistance else { return }
@@ -243,7 +288,8 @@ struct ChatView: View {
             .onChange(of: outlineTarget) { _, target in
                 guard let target else { return }
                 outlineTarget = nil
-                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.turnAnchor(target), anchor: .top) }
+                let isLaidOut = blockTops.values[target] != nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + (isLaidOut ? 0 : 0.2)) { go(to: Self.turnAnchor(target), proxy) }
             }
             .onAppear {
                 // Out of the geometry callbacks that ask for it, and after the turn has laid out
@@ -270,22 +316,38 @@ struct ChatView: View {
             // (conversation opened) lands straight on the response, a generating one (just sent)
             // puts its prompt at the top of the view. From there the view follows the agent's
             // thinking (ResponseCardView), not the answer: that grows down from the response's top.
-            .onChange(of: conversation.blocks.filter { !$0.responseMessages.isEmpty }.map(\.conversationBlockId), initial: true) { _, ids in
+            .onChange(of: landing, initial: true) { old, now in
                 defer { reveal(proxy) }
-                let fresh = ids.filter { !scrolledBlocks.contains($0) }
-                guard let target = fresh.last else { return }
-                scrolledBlocks.formUnion(fresh)
-                guard latestTurn?.isLoading == true else {
-                    let anchor = ConversationBlockView.responseAnchor(target)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { proxy.scrollTo(anchor, anchor: .top) }
+                if old.chat != now.chat { scrolledBlocks = [] }
+                let fresh = now.fresh(seen: scrolledBlocks)
+                scrolledBlocks.formUnion(now.ids)
+                guard let target = fresh.last else {
+                    settledLoad = now.load
                     return
                 }
-                heldTurnId = target
+                let isGenerating = latestTurn?.isLoading == true
+                if isGenerating { heldTurnId = target }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.turnAnchor(target), anchor: .top) }
+                    if isGenerating {
+                        go(to: Self.turnAnchor(target), proxy)
+                    } else {
+                        proxy.scrollTo(ConversationBlockView.responseAnchor(target), anchor: .top)
+                    }
+                    // After the scrolling, a cited reply's too: counted from here and not from the
+                    // opening, because a long chat can take that long to lay out.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settledLoad = now.load }
                 }
             }
         }
+    }
+
+    private var landing: ChatLanding {
+        ChatLanding(chat: conversation.openedChat, load: conversation.openLoad, ids: conversation.blocks.filter { !$0.responseMessages.isEmpty }.map(\.conversationBlockId))
+    }
+
+    /// The cursor of the older page that is due now.
+    private var olderTurnsRequest: String? {
+        isNearStart && settledLoad == conversation.openLoad ? conversation.older?.cursor : nil
     }
 
     /// A cited reply opened from a source: once its turn is on screen the view goes to it, after
@@ -293,9 +355,15 @@ struct ChatView: View {
     private func reveal(_ proxy: ScrollViewProxy) {
         guard let messageId = conversation.revealMessageId, let blockId = conversation.blockId(holding: messageId) else { return }
         conversation.revealMessageId = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(Self.turnAnchor(blockId), anchor: .top) }
-        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { go(to: Self.turnAnchor(blockId), proxy) }
+    }
+
+    /// Takes the page to a turn.
+    private func go(to anchor: String, _ proxy: ScrollViewProxy) {
+        let jump = readingPlace.startJump { proxy.scrollTo(anchor, anchor: .top) }
+        withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(anchor, anchor: .top) }
+        // A page that is there already doesn't animate.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { readingPlace.endJump(jump) }
     }
 
     /// The held turn keeps a view of height from its top edge (the turn anchor's 80pt margin) to
@@ -305,6 +373,8 @@ struct ChatView: View {
     }
 
     static let contentSpace = "chat-content"
+    /// How many screens of loaded turns are left above the page when the ones before them are asked for.
+    static let olderTurnsLead: CGFloat = 2
     /// How far a finger drags the conversation down before it counts as scrolling back up.
     static let scrollBackUpDistance: CGFloat = 24
     static func turnAnchor(_ blockId: String) -> String { "turn-\(blockId)" }
@@ -437,7 +507,11 @@ struct ChatHeader: View {
     }
 
     private var displayTitle: String {
-        conversation.conversationId.isEmpty
+        if let failure = conversation.openFailure {
+            let known = (history.items + history.pinned).first { $0.conversationId == failure.conversationId }?.title
+            return known ?? L("conversation.conversationHeader.untitledConversation")
+        }
+        return conversation.conversationId.isEmpty
             ? L("conversation.conversationHeader.newChat")
             : (conversation.conversationTitle ?? L("conversation.conversationHeader.untitledConversation"))
     }
@@ -513,11 +587,10 @@ struct ChatHeader: View {
     }
 }
 
-/// Where the header's turn line is: the turn in view and its place among the turns.
+/// Where the header's turn line is: the turn in view and its place in the whole chat.
 struct HeaderTurn: Equatable {
     let number: Int
     let prompt: String
-    let position: Int
     let count: Int
 }
 
@@ -549,7 +622,7 @@ struct TurnCrumb: View {
                     .layoutPriority(-1)
                     .accessibilityDecoration()
             }
-            Text("\(turn.position) / \(turn.count)")
+            Text("\(turn.number) / \(turn.count)")
                 .webText(12)
                 .foregroundStyle(AppTheme.textMuted)
                 .webTextAccessibilityFrame()
@@ -565,6 +638,7 @@ struct TurnCrumb: View {
 struct ConversationBlockView: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var conversation: ConversationStore
+    @Environment(\.readingPlace) private var readingPlace
     let block: ConversationBlock
     let onSelectionChange: (AskSelection?) -> Void
     var onTrailingEditorHeight: (CGFloat) -> Void = { _ in }
@@ -605,7 +679,11 @@ struct ConversationBlockView: View {
                     // Scrolling to an id stops at the content margin, so this lands the
                     // response's top edge, vendor buttons and all, just below the overlay header.
                     .overlay(alignment: .top) {
-                        Color.clear.frame(height: 1).id(Self.responseAnchor(block.conversationBlockId)).allowsHitTesting(false)
+                        let anchor = Self.responseAnchor(block.conversationBlockId)
+                        Color.clear.frame(height: 1).id(anchor).allowsHitTesting(false)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatView.contentSpace)).minY } action: { top in
+                                readingPlace?.moved(anchor, to: top)
+                            }
                     }
             }
 
@@ -709,6 +787,7 @@ extension EnvironmentValues {
     /// How much of the page's top the overlay header (and a "Shared by" pill under it) covers.
     @Entry var conversationTopInset: CGFloat = mobileHeaderHeight
     @Entry var conversationScroll: ConversationScroll?
+    @Entry var readingPlace: ReadingPlace?
 }
 
 /// NewChatProjectHint.tsx: what happens to the first message of a chat opened from a project's
