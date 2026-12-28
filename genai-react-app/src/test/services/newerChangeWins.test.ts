@@ -1,0 +1,210 @@
+import { clearCodingPreference, saveCodingPreference } from '../../services/codingPreferencesService'
+import {
+    assignConversationToProject,
+    pinConversation,
+    renameProject,
+    unassignConversationFromProject,
+    unpinConversation,
+} from '../../services/conversationHistoryService'
+import { shareConversation, unshareConversation } from '../../services/conversationService'
+import { deleteToolCredentials, storeToolCredentials } from '../../services/customerToolsService'
+import { EmbeddingVendor, deleteEmbeddingKey, storeEmbeddingKey } from '../../services/embeddingKeysService'
+import { shareInstruction, unshareInstruction } from '../../services/instructionService'
+import { sealForAccount } from '../../services/keySealing'
+import { blockSharedItemOwner, blockUser, unblockSharedItemOwner, unblockUser } from '../../services/moderationService'
+import { sharePart, unsharePart } from '../../services/partService'
+import { deleteRequestAgentMapping, putRequestAgentMapping } from '../../services/requestAgentsService'
+import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
+import { saveSharing } from '../../services/sharingService'
+import { storeCustomerVectorDBConfig } from '../../services/storeCustomerVectorDBConfigService'
+import { storeCustomerVendorApiKey, storeCustomerVendorConfig } from '../../services/storeCustomerVendorApiKeysService'
+import { updateDiscoverability } from '../../services/userService'
+import { getAiPreferences, replaceAiPreferences } from '../../stores/aiPreferencesStore'
+import { isReplaced } from '../../utils/changeOrder'
+
+jest.mock('../../services/keySealing', () => ({
+    forgetSealingKey: () => {},
+    sealForAccount: jest.fn(),
+    sealingKey: async () => ({ local: true }),
+}))
+
+type Call = () => Promise<unknown>
+
+const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
+const pass = async (ms: number) => {
+    await flush()
+    jest.advanceTimersByTime(ms)
+    await flush()
+}
+/** Longer than every wait of a call together. */
+const EVERY_WAIT_MS = 5000
+
+const requests = () => (global.fetch as jest.Mock).mock.calls.map(([url, init]) => [init.method, String(url), init.body ?? ''].join(' '))
+/** What the calls get, in turn; after that, each one is done. */
+const serve = (...statuses: (number | 'lost')[]) => {
+    global.fetch = jest.fn(async () => {
+        const status = statuses.shift() ?? 200
+        if (status === 'lost') throw new TypeError('Failed to fetch')
+        return new Response('{}', { status })
+    }) as unknown as typeof fetch
+}
+
+const prefer = (aiConfigPreferences: Parameters<typeof saveAIConfigPreferences>[1]['aiConfigPreferences']): Call => () => saveAIConfigPreferences('tok', { aiConfigPreferences })
+const models = (...vendors: string[]) => prefer({ preferredModels: vendors.map(aiVendor => ({ aiVendor, model: 'm' })) })
+const vendorModel = (aiVendor: string, model = 'm'): Call => () => storeCustomerVendorConfig('tok', { aiVendor, model, priority: 1 })
+const toolKey = (toolType: string, parts: object): Call => () => storeToolCredentials('tok', { toolType, authType: 'API_KEY', ...parts }, 'CU-1')
+const vectorDb = (vendor: string, token: string): Call => () => storeCustomerVectorDBConfig('tok', { vendor, endpoint: 'https://db.example.com', token } as Parameters<typeof storeCustomerVectorDBConfig>[1])
+
+beforeEach(() => {
+    jest.useFakeTimers()
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    replaceAiPreferences('CU-1', {})
+})
+
+afterEach(() => {
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+})
+
+/** The older change, the newer one of the same thing, and one of something else, which it goes on beside. */
+const PAIRS: [string, Call, Call, Call][] = [
+    ['a context setting', prefer({ contextSummarizeAtPercent: 60 }), prefer({ contextSummarizeAtPercent: 80 }), prefer({ contextTurnsPerSnapshot: 8 })],
+    ['the snapshot model', prefer({ contextSnapshotModel: { aiVendor: 'OPENAI', model: 'a' } }), prefer({ contextSnapshotModel: { aiVendor: '', model: '' } }), prefer({ contextSnapshotSize: 'large' })],
+    ['the models', models('OPENAI'), models('CLAUDE'), prefer({ indexChats: true })],
+    ['the models, then one on its own page', models('OPENAI', 'CLAUDE'), vendorModel('CLAUDE'), vendorModel('xai')],
+    ['one model, then all of them', vendorModel('CLAUDE'), models('OPENAI', 'CLAUDE'), models('OPENAI')],
+    ['one model', vendorModel('CLAUDE', 'a'), vendorModel('CLAUDE', 'b'), vendorModel('OPENAI')],
+    ['the agent of a request type', () => putRequestAgentMapping('tok', 'TITLE', 'a'), () => putRequestAgentMapping('tok', 'TITLE', 'b'), () => putRequestAgentMapping('tok', 'MEMORY', 'b')],
+    ['the agent of a request type, then none', () => putRequestAgentMapping('tok', 'TITLE', 'a'), () => deleteRequestAgentMapping('tok', 'TITLE'), () => deleteRequestAgentMapping('tok', 'MEMORY')],
+    ['no agent of its own, then one', () => deleteRequestAgentMapping('tok', 'TITLE'), () => putRequestAgentMapping('tok', 'TITLE', 'a'), () => putRequestAgentMapping('tok', 'MEMORY', 'a')],
+    ['what a coding agent may do', () => saveCodingPreference('tok', 'chat', 'C1', { level: 'edit_and_run' }), () => saveCodingPreference('tok', 'chat', 'C1', { level: 'read' }), () => saveCodingPreference('tok', 'project', 'C1', { level: 'read' })],
+    ['what a coding agent may do, then cleared', () => saveCodingPreference('tok', 'chat', 'C1', { level: 'edit_and_run' }), () => clearCodingPreference('tok', 'chat', 'C1'), () => clearCodingPreference('tok', 'chat', 'C2')],
+    ['an embedding key, then removed', () => storeEmbeddingKey('tok', EmbeddingVendor.VOYAGE, 'k'), () => deleteEmbeddingKey('tok', EmbeddingVendor.VOYAGE), () => deleteEmbeddingKey('tok', EmbeddingVendor.HUGGINGFACE)],
+    ['no embedding key, then one', () => deleteEmbeddingKey('tok', EmbeddingVendor.VOYAGE), () => storeEmbeddingKey('tok', EmbeddingVendor.VOYAGE, 'k'), () => storeEmbeddingKey('tok', EmbeddingVendor.HUGGINGFACE, 'k')],
+    ['a provider key', () => storeCustomerVendorApiKey('tok', { aiVendor: 'OPENAI', apiKey: 'a' }), () => storeCustomerVendorApiKey('tok', { aiVendor: 'OPENAI', apiKey: 'b' }), vendorModel('OPENAI')],
+    ['the vector database', vectorDb('ZILLIZ', 'a'), vectorDb('ZILLIZ', 'b'), vectorDb('OTHER', 'b')],
+    ['the key of a tool, then removed', toolKey('WEB_SEARCH', { credentials: { api_key: 'k' } }), () => deleteToolCredentials('tok', 'WEB_SEARCH'), () => deleteToolCredentials('tok', 'CRM')],
+    ['the settings of a tool, then removed', toolKey('WEB_SEARCH', { settings: { max: '3' } }), () => deleteToolCredentials('tok', 'WEB_SEARCH'), toolKey('WEB_SEARCH', { credentials: { api_key: 'k' } })],
+    ['the key of a tool', toolKey('WEB_SEARCH', { credentials: { api_key: 'a' } }), toolKey('WEB_SEARCH', { credentials: { api_key: 'b' } }), toolKey('WEB_SEARCH', { settings: { max: '3' } })],
+    ['no key of a tool, then one', () => deleteToolCredentials('tok', 'WEB_SEARCH'), toolKey('WEB_SEARCH', { credentials: { api_key: 'b' } }), toolKey('CRM', { credentials: { api_key: 'b' } })],
+    ['a pin, then unpinned', () => pinConversation('tok', 'C1'), () => unpinConversation('tok', 'C1'), () => unpinConversation('tok', 'C2')],
+    ['an unpin, then pinned', () => unpinConversation('tok', 'C1'), () => pinConversation('tok', 'C1'), () => assignConversationToProject('tok', 'C1', 'P1')],
+    ['the project of a chat', () => assignConversationToProject('tok', 'C1', 'P1'), () => assignConversationToProject('tok', 'C1', 'P2'), () => assignConversationToProject('tok', 'C2', 'P1')],
+    ['the project of a chat, then none', () => assignConversationToProject('tok', 'C1', 'P1'), () => unassignConversationFromProject('tok', 'C1'), () => unassignConversationFromProject('tok', 'C2')],
+    ['no project of a chat, then one', () => unassignConversationFromProject('tok', 'C1'), () => assignConversationToProject('tok', 'C1', 'P1'), () => pinConversation('tok', 'C1')],
+    ['the name of a project', () => renameProject('tok', 'P1', 'a'), () => renameProject('tok', 'P1', 'b'), () => renameProject('tok', 'P2', 'b')],
+    ['a block, then lifted', () => blockUser('tok', 'CU-2'), () => unblockUser('tok', 'CU-2'), () => unblockUser('tok', 'CU-3')],
+    ['a lifted block, then blocked', () => unblockUser('tok', 'CU-2'), () => blockUser('tok', 'CU-2'), () => blockUser('tok', 'CU-3')],
+    ["a lifted block of an item's owner, then blocked", () => unblockSharedItemOwner('tok', 'PART', 'P1'), () => blockSharedItemOwner('tok', 'PART', 'P1'), () => blockSharedItemOwner('tok', 'PART', 'P2')],
+    ['access to a chat, then removed', () => shareConversation('tok', 'C1', 'CU-2', 'EDIT'), () => unshareConversation('tok', 'C1', 'CU-2'), () => unshareConversation('tok', 'C1', 'CU-3')],
+    ['access to an instruction, then removed', () => shareInstruction('tok', 'I1', 'CU-2', 'EDIT'), () => unshareInstruction('tok', 'I1', 'CU-2'), () => unshareInstruction('tok', 'I2', 'CU-2')],
+    ['access to a part, then removed', () => sharePart('tok', 'P1', 'CU-2', 'EDIT'), () => unsharePart('tok', 'P1', 'CU-2'), () => unsharePart('tok', 'P1', 'PUBLIC')],
+    ['a role', () => shareConversation('tok', 'X1', 'CU-2', 'EDIT'), () => shareConversation('tok', 'X1', 'CU-2', 'VIEW'), () => shareInstruction('tok', 'X1', 'CU-2', 'VIEW')],
+]
+
+describe('an older change that waits to be sent again gives up once a newer one of the same thing has begun (UA-851)', () => {
+    test.each(PAIRS)('%s', async (_what, older, newer) => {
+        serve(500)
+        const settled = older().catch(error => error)
+        await pass(10)
+        const [first] = requests()
+        await newer()
+        await pass(EVERY_WAIT_MS)
+        expect(requests()).toHaveLength(2)
+        expect(requests()[1]).not.toBe(first)
+        expect(isReplaced(await settled)).toBe(true)
+    })
+
+    test.each(PAIRS)('%s: a change of something else leaves it be', async (_what, older, _newer, other) => {
+        serve(500)
+        const settled = older()
+        await pass(10)
+        const [first] = requests()
+        await other()
+        await pass(EVERY_WAIT_MS)
+        await settled
+        expect(requests()).toHaveLength(3)
+        expect(requests()[2]).toBe(first)
+    })
+})
+
+test.each<[string, Call, Call]>([
+    ['the models without one that its own page sets meanwhile', models('OPENAI'), vendorModel('CLAUDE')],
+    ['one model that the list then leaves out', vendorModel('CLAUDE'), models('OPENAI')],
+])('%s: also a model that only the page had is one of them', async (_what, older, newer) => {
+    replaceAiPreferences('CU-1', { preferredModels: [{ aiVendor: 'CLAUDE', model: 'm' }] })
+    serve(500)
+    const settled = older().catch(error => error)
+    await pass(10)
+    await newer()
+    await pass(EVERY_WAIT_MS)
+    expect(isReplaced(await settled)).toBe(true)
+    expect(requests()).toHaveLength(2)
+})
+
+test('the newer setting is also what the page keeps', async () => {
+    serve(500)
+    const settled = prefer({ contextSummarizeAtPercent: 60 })().catch(error => error)
+    await pass(10)
+    await prefer({ contextSummarizeAtPercent: 80 })()
+    await pass(EVERY_WAIT_MS)
+    await settled
+    expect(getAiPreferences()?.contextSummarizeAtPercent).toBe(80)
+})
+
+test('being found by others: the older one is no failure, and the page keeps what the newer one set', async () => {
+    serve('lost')
+    const settled = updateDiscoverability('tok', true)
+    await pass(10)
+    await updateDiscoverability('tok', false)
+    await pass(EVERY_WAIT_MS)
+    expect(requests()).toHaveLength(2)
+    expect(await settled).toBe(true)
+})
+
+test('a key still being sealed when it is removed again is not sent at all', async () => {
+    serve()
+    let sealed = (_value: null) => {}
+    ;(sealForAccount as jest.Mock).mockReturnValueOnce(new Promise(resolve => { sealed = resolve }))
+    const settled = storeEmbeddingKey('tok', EmbeddingVendor.VOYAGE, 'k').catch(error => error)
+    await pass(10)
+    await deleteEmbeddingKey('tok', EmbeddingVendor.VOYAGE)
+    sealed(null)
+    expect(isReplaced(await settled)).toBe(true)
+    expect(requests()).toHaveLength(1)
+})
+
+describe('saving who can use an item (UA-851)', () => {
+    const user = (customerId: string, role?: 'VIEW' | 'EDIT') => ({ customerId, username: customerId, role })
+    const KINDS = ['conversation', 'instruction', 'part'] as const
+
+    test.each(KINDS)('%s: gives each person their role, then takes away the rest', async kind => {
+        serve()
+        await saveSharing('tok', kind, 'X1', [user('CU-2', 'EDIT'), user('CU-3')], [user('CU-4')])
+        const sent = requests()
+        expect(sent.map(request => request.split(' ')[0])).toEqual(['POST', 'POST', 'DELETE'])
+        expect(sent[0]).toContain('"targetCustomerId":"CU-2","role":"EDIT"')
+        expect(sent[1]).toContain('"targetCustomerId":"CU-3","role":"VIEW"')
+        expect(sent[2]).toContain('targetCustomerId=CU-4')
+    })
+
+    test.each(KINDS)('%s: a person removed while an earlier save waits gets no access from it, before or at their turn; the others do', async kind => {
+        serve(500)
+        const older = saveSharing('tok', kind, 'X1', [user('CU-2'), user('CU-3', 'EDIT'), user('CU-4')], [])
+        await pass(10)
+        await saveSharing('tok', kind, 'X1', [], [user('CU-2'), user('CU-3')])
+        await pass(EVERY_WAIT_MS)
+        await older
+        const sent = requests()
+        expect(sent.filter(request => request.startsWith('POST'))).toHaveLength(2)
+        expect(sent.filter(request => request.startsWith('DELETE'))).toHaveLength(2)
+        expect(sent[sent.length - 1]).toMatch(/^POST .*"targetCustomerId":"CU-4"/)
+    })
+
+    test('a refusal ends the save as before', async () => {
+        serve(403)
+        await expect(saveSharing('tok', 'part', 'X1', [user('CU-2'), user('CU-3')], [])).rejects.toMatchObject({ status: 403 })
+        expect(requests()).toHaveLength(1)
+    })
+})

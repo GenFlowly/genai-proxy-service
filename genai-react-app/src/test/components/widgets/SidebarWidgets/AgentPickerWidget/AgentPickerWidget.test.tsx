@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import AgentPickerWidget from '../../../../../components/widgets/SidebarWidgets/AgentPickerWidget/AgentPickerWidget';
 import { useSidebarWidget } from '../../../../../hooks/useSidebarWidget';
@@ -9,6 +9,7 @@ import { withQueryClient } from '../../../../utils/queryWrapper';
 import * as agentsService from '../../../../../services/agentsService';
 import * as configService from '../../../../../services/saveAIConfigService';
 import '@testing-library/jest-dom';
+import { ChangeReplacedError } from '../../../../../utils/changeOrder';
 
 jest.mock('../../../../../hooks/useSidebarWidget');
 jest.mock('../../../../../context/AuthContext');
@@ -216,6 +217,21 @@ describe('AgentPickerWidget', () => {
 
         fireEvent.change(await screen.findByTestId('agent-picker-select'), { target: { value: 'GRP-OWN' } });
         await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Could not save agent preference'));
+    });
+
+    it('says nothing of a pick that a newer one took the place of (UA-851)', async () => {
+        mockSavePreferences.mockRejectedValue(new ChangeReplacedError());
+        mockGetCustomerAgents.mockResolvedValue({
+            agents: [
+                agent({ graphId: 'GRP-SYS', name: 'Default Smart Agent', isSystem: true, isDefault: true }),
+                agent({ graphId: 'GRP-OWN', name: 'My Agent' }),
+            ],
+        });
+        renderPicker();
+        fireEvent.change(await screen.findByTestId('agent-picker-select'), { target: { value: 'GRP-OWN' } });
+        await waitFor(() => expect(mockSavePreferences).toHaveBeenCalled());
+        await act(async () => {});
+        expect(mockShowToast).not.toHaveBeenCalled();
     });
 
     it('labels options with System and Default badges', async () => {

@@ -11,6 +11,7 @@ import { Space } from '../models/conversationHistory.models';
 import { parseServerDate } from '../utils/timeUtils';
 import { ServerMessage, serverMessageText, translatedActivity, serverMessageErrorFrom } from '../utils/serverMessage';
 import i18n from '../i18n';
+import { accessOf, startChange } from '../utils/changeOrder';
 
 export type ConversationRole = 'OWNER' | 'EDIT' | 'VIEW';
 
@@ -233,6 +234,7 @@ export async function shareConversation(
     const response = await fetchWithRetry(endpoints.conversationShare, {
         method: HttpMethod.POST,
         safeToRepeat: 'share',
+        changes: startChange(accessOf('conversation', conversationId, targetCustomerId)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -253,6 +255,7 @@ export async function unshareConversation(
     const url = `${endpoints.conversationShare}?conversationId=${encodeURIComponent(conversationId)}&targetCustomerId=${encodeURIComponent(targetCustomerId)}`;
     const response = await fetchWithRetry(url, {
         method: HttpMethod.DELETE,
+        changes: startChange(accessOf('conversation', conversationId, targetCustomerId)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

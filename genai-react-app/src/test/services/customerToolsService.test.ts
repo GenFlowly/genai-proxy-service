@@ -435,6 +435,7 @@ describe('customerToolsService API calls', () => {
         expect(fetchMock).toHaveBeenCalledWith(endpoints.toolCredential('WEB_SEARCH'), {
             method: 'DELETE',
             safeToRepeat: 'provider-key',
+            changes: expect.anything(),
             headers: { Authorization: `Bearer ${token}` },
         });
     });

@@ -2,6 +2,7 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { errorFrom } from './customerToolsService'
+import { startChange } from '../utils/changeOrder'
 
 // Mirrors the coding-preferences contract (genai-proxy-server CodingPreferenceModels.kt).
 
@@ -67,6 +68,7 @@ export async function saveCodingPreference(
     const response = await fetchWithRetry(endpoints.codingPreference(scope, id), {
         method: HttpMethod.PUT,
         safeToRepeat: 'setting',
+        changes: startChange(`coding:${scope}:${id}`),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -85,6 +87,7 @@ export async function saveCodingPreference(
 export async function clearCodingPreference(token: string, scope: CodingScope, id: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.codingPreference(scope, id), {
         method: HttpMethod.DELETE,
+        changes: startChange(`coding:${scope}:${id}`),
         headers: {
             Authorization: `Bearer ${token}`,
         },

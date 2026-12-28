@@ -1,0 +1,65 @@
+import i18n from '../i18n'
+
+/**
+ * Which change of a thing (one setting, one person's access to an item) is the newest that this page has begun. A
+ * failed one that waits to be sent again must not undo a newer one (UA-851).
+ */
+export interface Change {
+    /** False from the moment a newer change of any of its things begins. */
+    isNewest(): boolean
+}
+
+const newest = new Map<string, Change>()
+
+/** Begins a change of [things]. Every change that sets, gives or takes away the same thing names it the same way. */
+export function startChange(...things: string[]): Change {
+    const change: Change = { isNewest: () => things.every(thing => newest.get(thing) === change) }
+    things.forEach(thing => newest.set(thing, change))
+    return change
+}
+
+/** A change that wasn't sent (again) because a newer one of the same thing has begun: that one decides, and says how it went. */
+export class ChangeReplacedError extends Error {
+    readonly code = 'CHANGE_REPLACED'
+
+    constructor() {
+        super(i18n.t('common.changeReplaced'))
+        this.name = 'ChangeReplacedError'
+    }
+}
+
+export function isReplaced(error: unknown): boolean {
+    return (error as { code?: string } | null)?.code === 'CHANGE_REPLACED'
+}
+
+/** One person's access to an item. The Library is a person here too: its id is PUBLIC. */
+export const accessOf = (kind: 'conversation' | 'instruction' | 'part', itemId: string, customerId: string) => `access:${kind}:${itemId}:${customerId}`
+
+export const preferenceOf = (field: string) => `preference:${field}`
+
+/** The agent chosen for a type of request. */
+export const agentFor = (requestType: string) => `agent-for:${requestType}`
+
+/** The model settings of a provider: its own page sets one, the sidebar all of them at once. */
+export const modelOf = (vendor: string) => `model:${vendor}`
+
+export interface ChangeStep {
+    thing: string
+    make: () => Promise<void>
+}
+
+/**
+ * Makes several changes one after another. All of them begin now: one whose thing is changed again meanwhile, also
+ * before its turn, is left to that newer change.
+ */
+export async function changeEach(steps: readonly ChangeStep[]): Promise<void> {
+    const begun = steps.map(({ thing, make }) => ({ change: startChange(thing), make }))
+    for (const { change, make } of begun) {
+        if (!change.isNewest()) continue
+        try {
+            await make()
+        } catch (error) {
+            if (!isReplaced(error)) throw error
+        }
+    }
+}

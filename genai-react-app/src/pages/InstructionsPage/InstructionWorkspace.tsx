@@ -36,10 +36,9 @@ import {
     getCustomerInstructions,
     getInstructionSharedUsers,
     getInstructionVersion,
-    shareInstruction,
-    unshareInstruction,
 } from '../../services/instructionService'
 import { ModerationError } from '../../services/moderationService'
+import { saveSharing } from '../../services/sharingService'
 import { VersionSummary, getVersionHistory } from '../../services/versioningService'
 import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
 import { formatServerDateOnly } from '../../utils/timeUtils'
@@ -242,8 +241,7 @@ export default function InstructionWorkspace({
         if (!instructionId) return
         try {
             const token = await getAccessTokenSilently()
-            for (const shared of users) await shareInstruction(token, instructionId, shared.customerId, shared.role || 'VIEW')
-            for (const gone of removed) await unshareInstruction(token, instructionId, gone.customerId)
+            await saveSharing(token, 'instruction', instructionId, users, removed)
             showToast(t('instructionsPage.sharing.updated'))
             sharesQuery.refetch()
         } catch (error) {

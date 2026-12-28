@@ -1,4 +1,5 @@
 import React from 'react'
+import { ChangeReplacedError } from '../../utils/changeOrder'
 import { ServerMessageError } from '../../utils/serverMessage'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -166,9 +167,12 @@ describe('useSharedItemModeration', () => {
         expect(onGone).not.toHaveBeenCalled()
     })
 
-    test('a Remove whose answer was lost leaves the words to the notice (UA-851)', async () => {
+    test.each([
+        ['whose answer was lost leaves the words to the notice', new ServerMessageError('x', 502, 'ANSWER_LOST')],
+        ['that a newer change took the place of says nothing', new ChangeReplacedError()],
+    ])('a Remove %s (UA-851)', async (_what, failure) => {
         const failed = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-        ;(deleteConversation as jest.Mock).mockRejectedValue(new ServerMessageError('x', 502, 'ANSWER_LOST'))
+        ;(deleteConversation as jest.Mock).mockRejectedValue(failure)
         renderHarness()
         await sendReport('conversation-report')
         mockToast.mockClear()

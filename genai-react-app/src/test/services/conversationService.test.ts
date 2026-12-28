@@ -449,6 +449,7 @@ describe('conversationService', () => {
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.conversationShare, {
             method: 'POST',
             safeToRepeat: 'share',
+            changes: expect.anything(),
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${mockToken}`,

@@ -327,6 +327,7 @@
         }
     },
     "common": {
+        "changeReplaced": "A newer change took the place of this one.",
         "breadcrumbs": {
             "ariaLabel": "Breadcrumbs"
         },

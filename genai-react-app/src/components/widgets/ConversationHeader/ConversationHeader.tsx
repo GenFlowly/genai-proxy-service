@@ -11,11 +11,8 @@ import { NAV_ITEMS } from '../NavbarMenuWidget/NavbarMenu'
 import ChatMenuContent from './ChatMenuContent'
 import styles from './ConversationHeader.module.scss'
 import { useToast } from '../../../context/ToastContext'
-import {
-    shareConversation,
-    unshareConversation,
-    getConversationSharedUsers,
-} from '../../../services/conversationService'
+import { getConversationSharedUsers } from '../../../services/conversationService'
+import { saveSharing } from '../../../services/sharingService'
 import { SearchUserResponse } from '../../../models/user.models'
 import { ICONS } from '../../../constants/icons'
 import { MoreMenu } from '../../DetailPage/DetailParts'
@@ -66,12 +63,7 @@ export default function ConversationHeader(): React.ReactElement | null {
         if (isNewChat) return
         try {
             const token = await getAccessTokenSilently()
-            for (const user of users) {
-                await shareConversation(token, conversationId, user.customerId, (user.role as 'VIEW' | 'EDIT') || 'VIEW')
-            }
-            for (const user of removedUsers) {
-                await unshareConversation(token, conversationId, user.customerId)
-            }
+            await saveSharing(token, 'conversation', conversationId, users, removedUsers)
             showToast(t('conversation.conversationHeader.shareSettingsUpdated'))
             if (mode !== 'PRIVATE') {
                 // The link is what the user shares next — put it on the

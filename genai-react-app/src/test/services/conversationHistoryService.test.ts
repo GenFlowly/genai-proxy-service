@@ -96,6 +96,7 @@ describe('conversationHistoryService', () => {
                 {
                     method: HttpMethod.POST,
                     safeToRepeat: 'pin',
+                    changes: expect.anything(),
                     headers: {
                         Authorization: `Bearer ${mockToken}`,
                     },
@@ -126,6 +127,7 @@ describe('conversationHistoryService', () => {
                 {
                     method: HttpMethod.POST,
                     safeToRepeat: 'pin',
+                    changes: expect.anything(),
                     headers: {
                         Authorization: `Bearer ${mockToken}`,
                     },
@@ -313,6 +315,7 @@ describe('conversationHistoryService', () => {
             expect(fetchWithRetry).toHaveBeenCalledWith(endpoints.renameProject('p1'), {
                 method: HttpMethod.POST,
                 safeToRepeat: 'project-name',
+                changes: expect.anything(),
                 headers: {
                     Authorization: `Bearer ${mockToken}`,
                     'Content-Type': 'application/json',

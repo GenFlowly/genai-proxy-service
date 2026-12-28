@@ -15,6 +15,7 @@ import { getAiPreferences, mergeAiPreferences } from '../stores/aiPreferencesSto
 import { queryClient } from '../queryClient'
 import { TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { modelOf, startChange } from '../utils/changeOrder'
 import { vendorKeyAad } from '../utils/credentialSealing'
 import { forgetSealingKey, sealForAccount } from './keySealing'
 
@@ -26,10 +27,12 @@ export async function storeCustomerVendorApiKey(
     token: string,
     payload: StoreCustomerVendorApiKeyRequest
 ): Promise<StoreCustomerVendorApiKeyResponse> {
+    const changes = startChange(`provider-key:${payload.aiVendor}`)
     const sealed = await sealForAccount(token, payload.apiKey, customerId => vendorKeyAad(customerId, payload.aiVendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeCustomerVendorApiKey, {
         method: HttpMethod.POST,
         safeToRepeat: 'provider-key',
+        changes,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -63,6 +66,7 @@ export async function storeCustomerVendorConfig(
     const response = await fetchWithRetry(endpoints.storeCustomerVendorConfig, {
         method: HttpMethod.POST,
         safeToRepeat: 'provider-key',
+        changes: startChange(modelOf(payload.aiVendor)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

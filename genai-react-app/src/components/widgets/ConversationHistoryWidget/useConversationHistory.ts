@@ -28,6 +28,7 @@ import {
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
 import { engineReadyCount, useEngineReadyCount } from '../../../stores/engineStore'
 import { noticeSaid } from '../../../stores/hostRefusalStore'
+import { isReplaced } from '../../../utils/changeOrder'
 import { spacePath } from '../../../hooks/useSpace'
 import { forgetConversation } from '../../../hooks/lastConversationPath'
 import {
@@ -160,7 +161,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     // What became of a refused change is said by its own notice (HostRefusalNotice)
     const showFailure = (err: unknown, text: string) => {
-        if (!noticeSaid(err)) showToast(text)
+        if (!noticeSaid(err) && !isReplaced(err)) showToast(text)
     }
 
     const fetchPage = useCallback(async (startKey?: string | null) => {
@@ -745,6 +746,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             // membership loads on the next expand.
             showToast(t('conversation.conversationHistory.movedToProject', { name: project.name }))
         } catch (err) {
+            if (isReplaced(err)) return
             console.error('Failed to move conversation to project:', err)
             applyProjectLocally(conv, previous.projectId, previous.projectName)
             showFailure(err, t('conversation.conversationHistory.moveToProjectFailed'))
@@ -760,6 +762,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             await unassignConversationFromProject(token, conv.conversationId)
             showToast(t('conversation.conversationHistory.removedFromProject'))
         } catch (err) {
+            if (isReplaced(err)) return
             console.error('Failed to remove conversation from project:', err)
             applyProjectLocally(conv, previous.projectId, previous.projectName)
             showFailure(err, t('conversation.conversationHistory.removeFromProjectFailed'))

@@ -37,7 +37,9 @@ import { PartFollowersResponse, PartResponse, PartSnapshot } from '../../../mode
 import { SearchUserResponse } from '../../../models/user.models'
 import { ModerationError } from '../../../services/moderationService'
 import { createPartDraft, findCreatedPart, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
+import { saveSharing } from '../../../services/sharingService'
 import { getVersionHistory } from '../../../services/versioningService'
+import { isReplaced } from '../../../utils/changeOrder'
 import { ServerMessageError } from '../../../utils/serverMessage'
 import { formatServerDateOnly } from '../../../utils/timeUtils'
 import { KeyValue, VersionsCard } from '../dockCards'
@@ -284,6 +286,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     }
 
     const shareFailure = (error: unknown) => {
+        if (isReplaced(error)) return
         console.error('Failed to change who can use the part', error)
         showToast(error instanceof ModerationError
             ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
@@ -294,8 +297,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
         if (!partId) return
         try {
             const token = await getAccessTokenSilently()
-            for (const shared of users) await sharePart(token, partId, shared.customerId, shared.role || 'VIEW')
-            for (const gone of removed) await unsharePart(token, partId, gone.customerId)
+            await saveSharing(token, 'part', partId, users, removed)
             showToast(t('instructionsPage.sharing.updated'))
             if (part && part.visibility !== 'public') showPartInLists(queryClient, { ...part, visibility: users.length > 0 ? 'shared' : 'private' })
             refresh()

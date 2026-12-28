@@ -4,6 +4,7 @@ import { isHostRefusal, recordHostRefusal, saysOutcome } from '../stores/hostRef
 import { noteNetworkFailure, whenReachable } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
 import { refreshShown } from '../queryClient'
+import { Change, ChangeReplacedError } from './changeOrder'
 import { cannotLeave, isRead, outcomeOf, SafeChange } from './repeatRule'
 import { ServerMessage, serverMessageOf, serverMessageText } from './serverMessage'
 
@@ -25,6 +26,8 @@ export interface FetchRetryOptions extends RequestInit {
      * when it wasn't or nothing tells. Only with null does the person hear that it may have been done.
      */
     readBack?: () => Promise<unknown>;
+    /** The change that this call makes. It isn't sent, or sent again, once a newer one of the same thing has begun: a ChangeReplacedError. */
+    changes?: Change;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -80,7 +83,8 @@ export function retryAfterMs(response: Response, message: ServerMessage | null):
  * fetch, sent again after a failure that a moment may mend, with exponential backoff: a read, a change named in
  * [FetchRetryOptions.safeToRepeat], and any change the server did nothing of (repeatRule). Another change with no
  * answer, or one that says nothing of what was done, is ANSWER_LOST: the person hears that it may have been done, and
- * what the page shows is asked for again.
+ * what the page shows is asked for again. Nothing is sent again over a newer change of the same thing
+ * ([FetchRetryOptions.changes]).
  */
 export async function fetchWithRetry(url: string, options: FetchRetryOptions = {}): Promise<Response> {
     const {
@@ -91,6 +95,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
         notice = true,
         background = false,
         readBack,
+        changes,
         ...fetchOptions
     } = options;
     const repeatable = isRead(fetchOptions.method) || !!safeToRepeat;
@@ -115,6 +120,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
     let waitedForEngine = false;
 
     while (attempt <= retries) {
+        if (changes && !changes.isNewest()) throw new ChangeReplacedError();
         const unsent = cannotLeave(url);
         try {
             const response = await fetch(url, fetchOptions);

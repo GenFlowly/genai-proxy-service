@@ -26,6 +26,7 @@ import {
     contextSettingsOf,
     rangeOf,
 } from '../../../utils/contextSettings'
+import { isReplaced } from '../../../utils/changeOrder'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
 import styles from './ContextSettings.module.scss'
@@ -79,6 +80,7 @@ export function ContextSettings(): React.ReactElement {
             const token = await getAccessTokenSilently()
             await saveAIConfigPreferences(token, { aiConfigPreferences: update })
         } catch (error: any) {
+            if (isReplaced(error)) return
             console.error('Failed to save a context setting:', error)
             showToast(error?.message || t('settingsPage.contextDefaults.saveErrorToast'))
         } finally {

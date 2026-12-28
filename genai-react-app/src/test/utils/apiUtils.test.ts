@@ -1,5 +1,6 @@
 import { takeLostChange } from '../../stores/engineStore';
 import { fetchWithRetry, retryAfterMs } from '../../utils/apiUtils';
+import { startChange } from '../../utils/changeOrder';
 import { clearHostRefusal, getHostRefusal } from '../../stores/hostRefusalStore';
 import { setConnectivity } from '../../stores/connectivityStore';
 import { queryClient } from '../../queryClient';
@@ -200,6 +201,48 @@ describe('the account a call is made for stays the same at every try (UA-846)', 
         expect(global.fetch).toHaveBeenCalledTimes(1);
         expect(getHostRefusal()?.code ?? null).toBe(told ? 'ACCOUNT_CHANGED' : null);
         expect((global.fetch as jest.Mock).mock.calls[0][1]).not.toHaveProperty('background');
+    });
+});
+
+describe('a change is not sent again over a newer one of the same thing (UA-851)', () => {
+    const answer = (status: number, body: object = {}, headers: Record<string, string> = {}) => async () => new Response(JSON.stringify(body), { status, headers });
+    const lost = async () => { throw new TypeError('Failed to fetch'); };
+    const REPLACED = { code: 'CHANGE_REPLACED', message: 'A newer change took the place of this one.' };
+
+    beforeEach(() => { jest.spyOn(console, 'warn').mockImplementation(() => { }); });
+    afterEach(() => { jest.restoreAllMocks(); clearHostRefusal(); });
+
+    it.each<[string, () => Promise<Response>, object]>([
+        ['an unexpected failure', answer(500), { safeToRepeat: 'setting' }],
+        ['a lost connection', lost, { safeToRepeat: 'setting' }],
+        ['a server too busy to begin', answer(503, { code: 'SERVER_BUSY' }), {}],
+        ["the Mac app's engine, still starting", answer(503, { code: 'ENGINE_STARTING' }, { 'Retry-After': '0' }), {}],
+    ])('%s: it gives up, without a notice', async (_what, first, options) => {
+        global.fetch = jest.fn().mockImplementationOnce(first).mockImplementation(answer(200)) as unknown as typeof fetch;
+        const older = fetchWithRetry('/v1/x', { method: 'POST', body: '60', backoff: 20, changes: startChange('x'), ...options });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        startChange('y');
+        startChange('x');
+        await expect(older).rejects.toMatchObject(REPLACED);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(getHostRefusal()).toBeNull();
+    });
+
+    it('one of several things is enough', async () => {
+        global.fetch = jest.fn().mockImplementation(answer(200)) as unknown as typeof fetch;
+        const changes = startChange('x', 'y');
+        startChange('y');
+        await expect(fetchWithRetry('/v1/x', { method: 'POST', changes })).rejects.toMatchObject(REPLACED);
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('its own answer still counts when a newer one begins meanwhile', async () => {
+        global.fetch = jest.fn().mockImplementation(answer(400, { code: 'X' })) as unknown as typeof fetch;
+        const older = fetchWithRetry('/v1/x', { method: 'POST', changes: startChange('x') });
+        startChange('x');
+        expect((await older).status).toBe(400);
+        const [, init] = (global.fetch as jest.Mock).mock.calls[0];
+        expect(init).toEqual({ method: 'POST' });
     });
 });
 

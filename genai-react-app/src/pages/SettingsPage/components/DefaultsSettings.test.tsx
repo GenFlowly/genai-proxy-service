@@ -15,6 +15,7 @@ import { getCustomerAgents } from '../../../services/agentsService';
 import { customerAgentsCache, requestAgentsCache } from '../../../services/defaultsCacheService';
 import { withQueryClient } from '../../../test/utils/queryWrapper';
 import { renderSettingsPage } from '../settingsTestUtils';
+import { agentFor, startChange } from '../../../utils/changeOrder';
 
 jest.mock('../../../context/AuthContext');
 jest.mock('../../../context/AIContext');
@@ -325,6 +326,24 @@ describe('DefaultsSettings', () => {
         await waitFor(() =>
             expect(mockShowToast).toHaveBeenCalledWith('Invalid mapping: nope')
         );
+    });
+
+    test('an earlier save that is still waiting leaves out what was chosen again since (UA-851)', async () => {
+        let done = () => {};
+        mockPutRequestAgentMapping.mockReturnValueOnce(new Promise<void>(resolve => { done = resolve; }));
+        await renderLoaded();
+        await userEvent.selectOptions(screen.getByTestId('default-agent-TITLE'), 'GRP1');
+        await userEvent.selectOptions(screen.getByTestId('default-agent-INSTRUCTION_PERSONA'), 'GRP1');
+        await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+        await waitFor(() => expect(mockPutRequestAgentMapping).toHaveBeenCalledTimes(1));
+        const [, waiting] = mockPutRequestAgentMapping.mock.calls[0];
+
+        startChange(agentFor('INSTRUCTION_PERSONA'));
+        done();
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Default agents saved'));
+        const saved = mockPutRequestAgentMapping.mock.calls.map(([, requestType]) => requestType);
+        expect(waiting).not.toBe('INSTRUCTION_PERSONA');
+        expect(saved.sort()).toEqual(['CONVERSATION_TITLE', 'NOTE_TITLE']);
     });
 
     test('shows a hint when the user has no agents', async () => {

@@ -2,6 +2,7 @@ import { endpoints } from '../config/endpoints'
 import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, serverMessageText, serverMessageErrorFrom, serverMessageErrorWith } from '../utils/serverMessage'
+import { startChange } from '../utils/changeOrder'
 
 export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION' | 'PART'
 
@@ -105,6 +106,7 @@ export async function blockUser(token: string, customerId: string): Promise<void
     const response = await fetchWithRetry(endpoints.blocks, {
         method: HttpMethod.POST,
         safeToRepeat: 'block',
+        changes: startChange(`block:${customerId}`),
         headers: authHeaders(token),
         body: JSON.stringify({ targetCustomerId: customerId }),
     })
@@ -115,6 +117,7 @@ export async function blockUser(token: string, customerId: string): Promise<void
 export async function blockSharedItemOwner(token: string, entityType: ReportedEntityType, entityId: string): Promise<void> {
     const response = await fetchWithRetry(endpoints.blocks, {
         method: HttpMethod.POST,
+        changes: startChange(`block:${entityType}:${entityId}`),
         headers: authHeaders(token),
         body: JSON.stringify({ entityType, entityId }),
     })
@@ -127,6 +130,7 @@ export async function unblockSharedItemOwner(token: string, entityType: Reported
     const response = await fetchWithRetry(`${endpoints.blocks}?${query}`, {
         method: HttpMethod.DELETE,
         safeToRepeat: 'block',
+        changes: startChange(`block:${entityType}:${entityId}`),
         headers: authHeaders(token),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')
@@ -143,6 +147,7 @@ export async function unblockUser(token: string, customerId: string): Promise<vo
     const response = await fetchWithRetry(`${endpoints.blocks}/${encodeURIComponent(customerId)}`, {
         method: HttpMethod.DELETE,
         safeToRepeat: 'block',
+        changes: startChange(`block:${customerId}`),
         headers: authHeaders(token),
     })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unblock failed')

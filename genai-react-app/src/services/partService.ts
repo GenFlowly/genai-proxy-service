@@ -14,6 +14,7 @@ import { SearchUserResponse } from '../models/user.models'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
 import { moderationErrorFrom } from './moderationService'
+import { accessOf, startChange } from '../utils/changeOrder'
 
 const authHeaders = (token: string, body = false): HeadersInit => ({
     ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -113,6 +114,7 @@ export async function sharePart(token: string, partId: string, targetCustomerId:
     const response = await fetchWithRetry(endpoints.partsShare, {
         method: HttpMethod.POST,
         safeToRepeat: 'share',
+        changes: startChange(accessOf('part', partId, targetCustomerId)),
         headers: authHeaders(token, true),
         body: JSON.stringify({ partId, targetCustomerId, role }),
     })
@@ -121,7 +123,11 @@ export async function sharePart(token: string, partId: string, targetCustomerId:
 
 export async function unsharePart(token: string, partId: string, targetCustomerId: string): Promise<void> {
     const query = new URLSearchParams({ partId, targetCustomerId })
-    const response = await fetchWithRetry(`${endpoints.partsShare}?${query}`, { method: HttpMethod.DELETE, headers: authHeaders(token) })
+    const response = await fetchWithRetry(`${endpoints.partsShare}?${query}`, {
+        method: HttpMethod.DELETE,
+        changes: startChange(accessOf('part', partId, targetCustomerId)),
+        headers: authHeaders(token),
+    })
     if (!response.ok) throw await serverMessageErrorFrom(response, 'Unshare part failed')
 }
 

@@ -410,3 +410,8 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
 - Something the page makes by itself (a new instruction or part, at a pause in
   typing) isn't made again by itself after a lost answer: `useVersionedDraft`
   looks for it once in the person's list, and otherwise shows Try again.
+- A change that is sent again must not undo a newer one. A call that sets,
+  gives or takes away something names it in `changes: startChange('<thing>')`
+  (`src/utils/changeOrder.ts`), also the call that undoes it. Several changes
+  made one after another go through `changeEach`. A call that gave way ends in
+  a `ChangeReplacedError`: say nothing of it, the newer change does.

@@ -1,5 +1,5 @@
 import React from 'react'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom'
 import * as instructionService from '../../../services/instructionService'
@@ -7,6 +7,7 @@ import * as moderationService from '../../../services/moderationService'
 import * as partService from '../../../services/partService'
 import * as versioningService from '../../../services/versioningService'
 import { useCustomerAgents } from '../../../hooks/queries/useCustomerAgents'
+import { ChangeReplacedError } from '../../../utils/changeOrder'
 import { ServerMessageError, serverMessageText } from '../../../utils/serverMessage'
 import { ModerationError } from '../../../services/moderationService'
 import { PartFollowersResponse } from '../../../models/part.models'
@@ -144,6 +145,16 @@ describe('the part page', () => {
         await userEvent.click(within(details).getByTestId('part-unpublish'))
         await waitFor(() => expect(partService.unsharePart).toHaveBeenCalledWith('tok', 'PRT-CIT', 'PUBLIC'))
         expect(await within(details).findByTestId('part-publish')).toBeInTheDocument()
+    })
+
+    test('a publish that a newer change took the place of says nothing (UA-851)', async () => {
+        ;(partService.sharePart as jest.Mock).mockRejectedValue(new ChangeReplacedError())
+        renderAt('/instructions/parts/PRT-CIT')
+        await userEvent.click(await screen.findByTestId('part-publish'))
+        await waitFor(() => expect(partService.sharePart).toHaveBeenCalled())
+        await act(async () => {})
+        expect(mockShowToast).not.toHaveBeenCalled()
+        expect(screen.getByTestId('part-publish')).toBeInTheDocument()
     })
 
     test('a publish the content rules refuse says so', async () => {

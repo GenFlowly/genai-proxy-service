@@ -21,6 +21,7 @@ import {
 import { clearHistoryCache, loadHistoryCache, saveHistoryCache, setExpandedProject } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../../../constants/events'
 import { noteEngineReady } from '../../../../stores/engineStore'
+import { ChangeReplacedError } from '../../../../utils/changeOrder'
 import { ServerMessageError } from '../../../../utils/serverMessage'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -833,6 +834,22 @@ describe('ConversationHistoryComponent', () => {
             expect(screen.getByTestId('conv-pin-btn-conv-1')).toBeInTheDocument()
         })
 
+        test('a pin that an unpin took the place of ends unpinned, without a word of the pin (UA-851)', async () => {
+            let giveUp = () => {}
+            ;(pinConversation as jest.Mock).mockReturnValue(new Promise((_resolve, reject) => { giveUp = () => reject(new ChangeReplacedError()) }))
+            ;(unpinConversation as jest.Mock).mockResolvedValue(undefined)
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument())
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-pin-btn-conv-1'))
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-unpin-btn-conv-1'))
+            await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Conversation unpinned'))
+            await act(async () => { giveUp() })
+            expect(mockShowToast).toHaveBeenCalledTimes(1)
+            expect(screen.queryByText('Pinned')).not.toBeInTheDocument()
+        })
+
         test('unpinning returns the item to the date groups and shows a toast', async () => {
             mockGetPinnedConversations.mockResolvedValue({
                 conversations: [
@@ -1415,6 +1432,40 @@ describe('ConversationHistoryComponent', () => {
                 expect(screen.getByTestId('conv-history-project-PRJNEW')).toBeInTheDocument()
             })
             expect(mockShowToast).toHaveBeenCalledWith('Project created')
+        })
+
+        test('a move that a newer one took the place of leaves the newer one as it is, without a word (UA-851)', async () => {
+            const project = (projectId: string, name: string) => ({ projectId, name, createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' })
+            mockGetProjects.mockResolvedValue({ projects: [project('proj-1', 'Research'), project('proj-2', 'Travel')] })
+            let giveUp = () => {}
+            mockAssignToProject
+                .mockReturnValueOnce(new Promise((_resolve, reject) => { giveUp = () => reject(new ChangeReplacedError()) }))
+                .mockResolvedValue(undefined)
+            ;(unassignConversationFromProject as jest.Mock).mockRejectedValue(new ChangeReplacedError())
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(screen.getByTestId('conv-history-item-conv-1')).toBeInTheDocument())
+            const move = async (projectId: string) => {
+                openRowMenu('conv-1')
+                fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+                await act(async () => { fireEvent.click(screen.getByTestId(`move-to-project-${projectId}`)) })
+            }
+            await move('proj-1')
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-1'))
+            await move('proj-2')
+            expect(mockShowToast).toHaveBeenCalledWith('Moved to Travel')
+            await act(async () => { giveUp() })
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-2'))
+            expect(screen.getAllByTestId('conv-history-item-conv-1')).toHaveLength(1)
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-2'))
+            expect(screen.queryByTestId('conv-history-item-conv-1')).not.toBeInTheDocument()
+            fireEvent.click(screen.getByTestId('conv-history-project-proj-2'))
+
+            mockShowToast.mockClear()
+            openRowMenu('conv-1')
+            fireEvent.click(screen.getByTestId('conv-move-btn-conv-1'))
+            await act(async () => { fireEvent.click(screen.getByTestId('remove-from-project-btn')) })
+            expect(unassignConversationFromProject).toHaveBeenCalled()
+            expect(mockShowToast).not.toHaveBeenCalled()
         })
 
         test('moves a conversation into a project via the picker', async () => {

@@ -2,8 +2,9 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { AIConfig } from '../context/AIContext'
 import { fetchWithRetry } from "../utils/apiUtils";
-import { mergeAiPreferences } from '../stores/aiPreferencesStore'
+import { getAiPreferences, mergeAiPreferences } from '../stores/aiPreferencesStore'
 import { serverMessageErrorWith, serverMessageOf } from '../utils/serverMessage'
+import { modelOf, preferenceOf, startChange } from '../utils/changeOrder'
 
 export interface SaveAIConfigPreferencesRequest {
     aiConfigPreferences: {
@@ -42,6 +43,12 @@ export class EmbeddingModelLockedError extends Error {
     }
 }
 
+/** The preferences a save sets. The models are all set at once, so also those that a provider's own page sets. */
+function thingsOf(update: SaveAIConfigPreferencesRequest['aiConfigPreferences']): string[] {
+    const models = update.preferredModels ? [...update.preferredModels, ...(getAiPreferences()?.preferredModels ?? [])] : []
+    return [...Object.keys(update).map(preferenceOf), ...models.map(({ aiVendor }) => modelOf(aiVendor))]
+}
+
 export async function saveAIConfigPreferences(
     token: string,
     payload: SaveAIConfigPreferencesRequest
@@ -49,6 +56,7 @@ export async function saveAIConfigPreferences(
     const response = await fetchWithRetry(endpoints.saveAIConfig, {
         method: HttpMethod.POST,
         safeToRepeat: 'setting',
+        changes: startChange(...thingsOf(payload.aiConfigPreferences)),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
