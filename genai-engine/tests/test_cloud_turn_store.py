@@ -3,8 +3,9 @@ updates (hosts/cloud/turn_store.py, UA-582). Run with
 `python -m unittest tests.test_cloud_turn_store`."""
 import unittest
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import turn_store
 from turn_store import DynamoTurnStore
 
 
@@ -23,6 +24,36 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.assertEqual((item["conversationId"], item["messageId"]), ("c", "m"))
         self.assertEqual(item["costUsd"], Decimal("0.5"))
         self.assertIn("createdAt", item)
+
+    def test_a_saved_message_is_named_on_its_owners_conversation_row_in_the_proxys_format(self):
+        with patch.object(turn_store.time, "time", return_value=1766800000.5):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+        call = self.tables["Conversation"].update_item.call_args.kwargs
+        self.assertEqual(call["Key"], {"customerId": "cust-1", "conversationId": "c"})
+        self.assertEqual(call["UpdateExpression"], "ADD #rm :e")
+        self.assertEqual(call["ExpressionAttributeNames"]["#rm"], "recentMessages")
+        self.assertEqual(call["ExpressionAttributeValues"], {":e": {"1766800000500\x1fm"}})
+        self.assertEqual(call["ConditionExpression"], "attribute_exists(#cid)")
+
+    def test_the_row_keeps_only_the_newest_messages_once_it_names_many(self):
+        named = {f"{at}\x1fm{at}" for at in range(100, 133)}
+        update = self.store._conversations().update_item
+        update.return_value = {"Attributes": {"recentMessages": named}}
+        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+        dropped = update.call_args.kwargs
+        self.assertEqual(dropped["UpdateExpression"], "DELETE #rm :e")
+        self.assertEqual(named - dropped["ExpressionAttributeValues"][":e"], {f"{at}\x1fm{at}" for at in range(117, 133)})
+
+        update.reset_mock()
+        update.return_value = {"Attributes": {"recentMessages": set(list(named)[:32])}}
+        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+        update.assert_called_once()
+
+    def test_a_message_that_cant_be_named_on_the_row_is_still_saved(self):
+        self.store._conversations().update_item.side_effect = RuntimeError("throttled")
+        with self.assertLogs("turn_store", "WARNING"):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m"})
+        self.tables["Message"].put_item.assert_called_once()
 
     def test_pending_runs_and_vendors_change_atomically(self):
         self.store.add_pending_run("cust-1", "c", "entry")

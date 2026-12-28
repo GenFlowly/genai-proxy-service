@@ -22,6 +22,7 @@ import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.repository.chatOrder
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.redactedForLog
 import kotlinx.coroutines.CoroutineStart
@@ -321,9 +322,8 @@ class ConversationManagementService(
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         val attributes = conversationRepository.getConversationAttributes(conversationId, source.customerId)
 
-        // Same ordering the history endpoint renders (sequence, with createdAt
-        // breaking the ties racing parallel vendor streams can produce), so
-        // "everything above the fork point" matches what the user saw.
+        // The order the history endpoint renders, so "everything above the fork
+        // point" matches what the user saw.
         spendForkQuota(callerCustomerId, FORK_ATTEMPT_BYTES)
         val index = try {
             conversationRepository.getMessageIndex(conversationId, sizedFor = callerCustomerId)
@@ -332,7 +332,7 @@ class ConversationManagementService(
             throw e
         }
         val messages = index.refs
-            .sortedWith(compareBy({ it.sequence }, { it.createdAt ?: "" }))
+            .sortedWith(chatOrder({ it.sequence }, { it.createdAt }, { it.messageId }))
         val forkIndex = messages.indexOfFirst { it.messageId == forkAtMessageId }
         requireInput(
             forkIndex >= 0,
@@ -370,6 +370,7 @@ class ConversationManagementService(
         // re-indexed under the fork's ids. Fire-and-forget, like the
         // generation-time indexing.
         var lastUserText: String? = null
+        var copied = 0
         val now = copying(callerCustomerId, copyBytes, fork.conversationId) {
             val createdAt = conversationRepository.createForkedConversation(
                 conversation = fork,
@@ -394,6 +395,7 @@ class ConversationManagementService(
                         ),
                         preserveCreatedAt = true
                     )
+                    copied++
                     when (message.role) {
                         "user" -> lastUserText = message.text
                         "assistant" -> lastUserText?.let { userText ->
@@ -419,6 +421,8 @@ class ConversationManagementService(
                 .onSuccess { copied -> if (copied > 0) logger.info("Copied $copied context snapshot(s) into fork ${fork.conversationId}") }
                 .onFailure { logger.warn("Could not copy the context snapshots of $conversationId into fork ${fork.conversationId}: ${it.message}") }
         }
+        // The app opens the fork as soon as it is answered.
+        conversationRepository.awaitListed(fork.conversationId, copied)
         logger.info(
             "Forked conversation $conversationId at $forkAtMessageId into ${fork.conversationId} " +
                 "(${toCopy.size} of ${messages.size} messages) for $callerCustomerId"

@@ -64,6 +64,9 @@ object DynamoDBConstants {
 
     const val MESSAGE_TABLE = "Message"
     const val MESSAGE_ID_SORT_KEY = "messageId"
+    // Lists a conversation's messages by number, without their content. Built
+    // after the deploy that adds it, so only MessageSequenceIndex queries it.
+    const val MESSAGE_SEQUENCE_GSI_KEY = "conversationSequenceIndex"
 
     const val CUSTOMER_PREFERENCES_TABLE = "CustomerPreferences"
     
@@ -237,6 +240,10 @@ object DynamoDBConstants {
     // (the single PENDING_RUN_ID_KEY above only kept the last writer). Each element
     // encodes responseMessageId, runId, vendor, model. Cleared per-run as each ends.
     const val PENDING_RUNS_KEY = "pendingRuns"
+    // The conversation's newest messages (String Set of RecentMessage.encode()),
+    // added by whoever saves one: the message index lists a message a moment
+    // after it is saved, and the next opening must have it already.
+    const val RECENT_MESSAGES_KEY = "recentMessages"
 
     // Tool credentials — per-customer, per-toolType
     const val CUSTOMER_TOOL_CREDENTIALS_TABLE = "CustomerToolCredentials"
