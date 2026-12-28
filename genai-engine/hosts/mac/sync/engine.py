@@ -119,6 +119,7 @@ class SyncClient:
         self._again = False
         self._debounce = self._periodic = self._probe_timer = self._retry = None
         self._posted: Optional[dict] = None
+        self._statuses = 0
         self._tasks: set = set()
         self._device: Optional[dict] = None
         # Per account, the macKeys row the server last took from this Mac in this session.
@@ -174,6 +175,10 @@ class SyncClient:
         return self.status()
 
     def attached(self, account_id: str) -> None:
+        """The app put the keys that came along in the vault itself: a list read before that lacks them."""
+        from hosts.mac import keys
+
+        keys._forget(account_id)
         if account_id == self.partition():
             self.run("attach")
 
@@ -195,7 +200,10 @@ class SyncClient:
         state = self._state.get(account) if account else None
         from hosts.mac.sync import keys
 
+        self._statuses += 1
         return {
+            # Posts and answers reach the app on connections of their own: this says which one is the later.
+            "seq": self._statuses,
             "account": account,
             "phase": self._phase if account else "signedOut",
             "online": self._mode == "signedIn" and self._phase != "offline",
@@ -532,9 +540,10 @@ class SyncClient:
     def _emit(self) -> None:
         """Electron hears the status whenever it changed."""
         status = self.status()
-        if status == self._posted:
+        said = {**status, "seq": None}
+        if said == self._posted:
             return
-        self._posted = status
+        self._posted = said
         self._spawn(self._post(status))
 
     async def _post(self, status: dict) -> None:

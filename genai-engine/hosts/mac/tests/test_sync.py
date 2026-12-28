@@ -699,6 +699,17 @@ class StatusToTheHost(SyncTest):
         self.assertEqual(h.sink.phases()[-1], "signedOut")
         self.assertIsNone(h.sink.statuses[-1]["account"])
 
+    async def test_a_later_status_has_a_higher_number_posted_or_answered_and_one_that_says_the_same_is_not_posted(self):
+        h = self.h
+        h.sign_in()
+        await h.synced()
+        posted = [status["seq"] for status in h.sink.statuses]
+        self.assertEqual(posted, sorted(set(posted)))
+        self.assertGreater(h.client.status()["seq"], posted[-1])
+        h.client._emit()
+        await h.settle()
+        self.assertEqual(len(h.sink.statuses), len(posted))
+
 
 class Routes(unittest.TestCase):
     """Electron's handle on the client: /engine/sync/account, /now and /status."""

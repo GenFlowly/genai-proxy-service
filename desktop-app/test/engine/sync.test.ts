@@ -74,6 +74,20 @@ describe('the sync client in the sidecar, as the app drives it (UA-630)', () => 
     expect(log).toHaveBeenCalledWith('engine sync status unreadable');
   });
 
+  it('a status that was overtaken on its way, posted or as an answer, is dropped; those of a sidecar that restarted count anew', async () => {
+    let answers: SyncStatus = { ...STATUS, seq: 2, phase: 'syncing' };
+    const client = sync(fakeEngine(() => ({ status: 200, body: answers })), { mode: 'signedIn', user: USER });
+    client.statusPosted({ ...STATUS, seq: 3, phase: 'idle' });
+    client.statusPosted({ ...STATUS, seq: 1, phase: 'syncing' });
+    expect(client.status().phase).toBe('idle');
+    expect((await client.fetchStatus()).phase).toBe('idle');
+    client.statusPosted({ ...STATUS, seq: 4, phase: 'offline' });
+    expect(client.status().phase).toBe('offline');
+    answers = { ...STATUS, seq: 1, phase: 'syncing' };
+    await client.engineReady();
+    expect(client.status().phase).toBe('syncing');
+  });
+
   it('while the engine is down the calls fail quietly and the last status stands', async () => {
     const engine = fakeEngine();
     const log = jest.fn();

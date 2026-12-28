@@ -397,9 +397,9 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     test.setTimeout(120_000);
     // Nobody re-enters the key (UA-666): the attach moved it to the account, and the sidecar's keys-up finds it there.
     expect(vaultNames(profile, 'llm')).toEqual([`${USER.id}/openai`]);
-    expect(server.requestsTo('/api/v1/store-api-key')).toHaveLength(0);
     await syncNow(app(), page());
     await expect.poll(() => sync.openVendorKey(USER.id, 'OPENAI'), { timeout: 60_000 }).toBe(KEY);
+    expect(server.requestsTo('/api/v1/store-api-key')).toHaveLength(1);
     expect(sync.plainKeys).toEqual([]);
     const row = engineRows(profile, `select json_extract(body, '$.setOn') as set_on, json_extract(body, '$.cloudUpdatedAt') as cloud_at from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%openai%'`);
     expect(row).toHaveLength(1);
@@ -453,8 +453,8 @@ test.describe('The hidden live script (UA-646): a fresh Mac, an account, the upd
     cloudKeys.push({ kind: 'llm', vendor: 'CLAUDE', updatedAt: new Date().toISOString(), setOn: 'website', blob: wrapForDevice(CLOUD_KEY, device!.publicKey, USER.id, device!.id, 'llm', 'CLAUDE') });
     await syncNow(app(), page());
     await expect.poll(() => vaultNames(profile, 'llm').sort(), { timeout: 60_000 }).toEqual([`${USER.id}/anthropic`, `${USER.id}/openai`]);
-    const row = engineRows(profile, `select json_extract(body, '$.setOn') as set_on from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%anthropic%'`);
-    expect(row).toEqual([{ set_on: 'website' }]);
+    // The app has kept the key before the sidecar writes where it came from.
+    await expect.poll(() => engineRows(profile, `select json_extract(body, '$.setOn') as set_on from items where tbl = 'VendorKeys' and account_id = '${USER.id}' and pk like '%anthropic%'`), { timeout: 10_000 }).toEqual([{ set_on: 'website' }]);
     const logs = ['runner.log', 'engine.log'].map((name) => fs.readFileSync(path.join(profile, 'logs', name), 'utf8')).join('\n');
     expect(logs).toContain('"event":"pulled key stored"');
     expect(logs).not.toContain(CLOUD_KEY);

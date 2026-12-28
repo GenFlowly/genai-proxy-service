@@ -91,6 +91,8 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
  */
 export class EngineSync {
   private current: SyncStatus = SIGNED_OUT;
+  /** The `seq` of `current`. */
+  private latest = 0;
   private offer: AttachOffer | null = null;
   private previousMode: HostIdentity['mode'];
   /** Who signed in from This Mac and wasn't asked yet, since it couldn't be told what to ask. */
@@ -169,8 +171,9 @@ export class EngineSync {
   }
 
   async engineReady(): Promise<void> {
-    // The sidecar restarted: no transition to read an offer from.
+    // The sidecar restarted: no transition to read an offer from, and its statuses count anew.
     this.previousMode = this.deps.identity().mode;
+    this.latest = 0;
     return this.identityChanged();
   }
 
@@ -305,7 +308,10 @@ export class EngineSync {
     this.emit();
   }
 
+  /** Posts and answers come on connections of their own: one that was overtaken on its way says what no longer is. */
   private take(status: SyncStatus): void {
+    if (status.seq !== undefined && status.seq < this.latest) return;
+    this.latest = status.seq ?? this.latest;
     this.current = status;
     this.emit();
   }

@@ -69,6 +69,8 @@ export interface SyncStatus {
   detached: boolean;
   /** Whether the cloud was asked for the account's vendor keys since it signed in; only the sidecar's sync says so. */
   keysAsked?: boolean;
+  /** Which of the sidecar's statuses is the later one; from 1 again once it restarted. */
+  seq?: number;
 }
 
 export interface PartitionInfo {

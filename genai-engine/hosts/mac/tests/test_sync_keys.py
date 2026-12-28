@@ -229,6 +229,16 @@ class KeysGoUpTest(_KeysTest):
         await self.settled()
         self.assertEqual(len(self.script.uploaded_keys), 1, "the cloud has them now: nothing goes")
 
+    async def test_a_key_that_came_with_an_attach_goes_up_with_the_run_after_it_though_the_vault_was_listed_just_before(self):
+        self.sign_in()
+        await self.settled()
+        with patch.object(vault_keys, "_CACHE_SEC", 3600):
+            self.assertEqual(await vault_keys.stored_async(P), frozenset())
+            self.set_here("llm", "openai", aiVendor="OPENAI")
+            self.h.client.attached(P)
+            await self.settled()
+        self.assertEqual([[key["vendor"] for key in call["keys"]] for call in self.script.uploaded_keys], [["OPENAI"]])
+
     async def test_a_key_the_cloud_has_a_newer_copy_of_comes_down_instead_and_an_older_cloud_copy_is_replaced(self):
         self.set_here("llm", "openai", "2026-12-23T00:00:00Z", aiVendor="OPENAI")
         self.set_here("llm", "xai", "2026-12-23T00:00:00Z", aiVendor="xai")

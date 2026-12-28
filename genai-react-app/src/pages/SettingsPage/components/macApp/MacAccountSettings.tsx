@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Modal, PillButton, SettingsCard, SettingsRow, StatusPill } from '@genflowly/component-library'
 import i18n from '../../../../i18n'
@@ -65,6 +65,8 @@ export function MacAccountSettings(): React.ReactElement {
     const [failed, setFailed] = useState(false)
     const [busy, setBusy] = useState<string | null>(null)
     const [removing, setRemoving] = useState<MacPartition | null>(null)
+    /** How many statuses the Mac app sent; one that came while the page was read is later than the one read. */
+    const statusesSent = useRef(0)
 
     const load = useCallback(async () => {
         if (!identityBridge) {
@@ -73,13 +75,14 @@ export function MacAccountSettings(): React.ReactElement {
         }
         try {
             setFailed(false)
+            const sentBefore = statusesSent.current
             const [who, sync, accounts] = await Promise.all([
                 identityBridge.identity(),
                 bridge ? bridge.syncStatus() : Promise.resolve(null),
                 bridge ? bridge.partitions() : Promise.resolve([]),
             ])
             setIdentity(who)
-            setStatus(sync)
+            if (statusesSent.current === sentBefore) setStatus(sync)
             setPartitions(accounts)
         } catch (error) {
             console.error(error)
@@ -99,7 +102,10 @@ export function MacAccountSettings(): React.ReactElement {
             setIdentity(next)
             void load()
         })
-        const stopStatus = bridge?.onSyncStatus(next => setStatus(next))
+        const stopStatus = bridge?.onSyncStatus(next => {
+            statusesSent.current += 1
+            setStatus(next)
+        })
         return () => {
             stopIdentity()
             stopStatus?.()
