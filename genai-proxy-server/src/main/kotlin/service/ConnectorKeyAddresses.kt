@@ -98,8 +98,13 @@ class ConnectorKeyAddresses(
             runCatching { ((Json.parseToJsonElement(tool.request) as? JsonObject)?.get("url") as? JsonPrimitive)?.content }.getOrNull()
                 ?.let { KeyAddress.of(it.trim()) }
 
-        /** A connector's key has a name of its own: a built-in tool's key goes to that tool's provider and nowhere else. */
+        /**
+         * A connector's key has a name of its own: a built-in tool's key goes to that tool's provider and nowhere else.
+         * The engine takes U+0085 off the ends of a name and [trim] doesn't, so a name with one would be another there;
+         * it refuses it too (http_tool.py key_name).
+         */
         fun requireOwnName(credentialRef: String) {
+            requireInput('\u0085' !in credentialRef, KeyMessage.KEY_NAME_INVALID)
             requireInput(credentialRef.trim() !in BUILT_IN_TOOL_TYPES, KeyMessage.KEY_NAME_RESERVED, "name" to credentialRef.trim())
         }
     }

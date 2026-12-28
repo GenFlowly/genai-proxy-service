@@ -28,6 +28,7 @@ from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
 from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers import safe_client
+from graph_tools.providers.http_tool import ToolDefinitionError, key_name
 from graph_tools.providers.mcp_tool import DEFAULT_TIMEOUT_SECONDS as MCP_TIMEOUT_SECONDS
 from graph_tools.providers.openapi import SpecError, operations_from_spec
 from graph_tools.providers.template import TemplateError
@@ -204,13 +205,17 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
     if not req.server_url:
         return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_URL_MISSING"))
 
+    try:
+        credential_ref = key_name(req.credential_ref)
+    except ToolDefinitionError as e:
+        return McpDiscoverResponse(ok=False, **_coded(e))
     credentials = {}
-    if req.credential_ref:
+    if credential_ref:
         try:
             resolved = await asyncio.to_thread(
-                resolve_tool_credentials, req.customer_id, {req.credential_ref}
+                resolve_tool_credentials, req.customer_id, {credential_ref}
             )
-            key = resolved.get(req.credential_ref)
+            key = resolved.get(credential_ref)
             credentials = key.values_for(req.server_url, {"url": req.server_url, "headers": req.headers}) if key else {}
         except KeyRefusedError as e:
             logger.warning("MCP discover: customer=%s refused a key — %s", req.customer_id, e.code)

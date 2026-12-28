@@ -618,6 +618,7 @@ class CustomerCredentialsService(
                 requireInput(KeyAddress.isListable(address, hostResolver), KeyMessage.KEY_ADDRESS_INVALID, "address" to address.take(200))
             }
         } else if (hasKey && toolType !in BUILT_IN_TOOL_TYPES) {
+            ConnectorKeyAddresses.requireOwnName(toolType)
             // Once every key has its list the engine sends one without it nowhere, whatever the switch says now.
             val refused = requireKeyAddresses || customerCredentialsRepository.isKeyAddressMigrationDone()
             Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (refused) "refused" else "accepted")

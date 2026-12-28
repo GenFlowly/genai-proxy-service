@@ -24,6 +24,7 @@ enum class KeyMessage(override val english: String) : ServerMessage {
     /** A connector key names where it may be sent (UA-810). */
     KEY_ADDRESS_INVALID("A connector's key can only be saved for public https addresses, such as https://crm.example.com ({address})."),
     KEY_NAME_RESERVED("The key name '{name}' belongs to a built-in tool. Give the connector's key another name."),
+    KEY_NAME_INVALID("The key's name has an invisible character in it that can't be used. Type the name again."),
     KEY_VECTOR_DB_ENDPOINT_REFUSED("The vector database endpoint must be https on a public host name, port 443 or 19530 ({reason})."),
     KEY_DEVELOPER_NAME_LENGTH_INVALID("Key name must be between 1 and 100 characters"),
     KEY_DEVELOPER_NOT_FOUND("API key not found"),

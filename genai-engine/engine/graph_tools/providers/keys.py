@@ -28,10 +28,11 @@ _KEY_PARAMETER = re.compile(
 _KEY_HEADER = re.compile(rf"{_KEY_PARAMETER.pattern}|[a-z0-9_.-]*[_.-](auth|authorization)|cookie", re.IGNORECASE | re.ASCII)
 
 # What a value is stored as when it only says whose key it is, or where: account_id, tenant, region, ...
-# Not client_id or a user's name, which are the whole key of some APIs.
+# Not client_id, project_id or a user's name, which are the whole key of some APIs.
 _PLAIN_VALUE = re.compile(
-    r"(account|tenant|customer|org|organi[sz]ation|project|workspace|team|site|shop|company)([_-]?(id|name|slug|number))?"
-    r"|account[_-]?sid|email|(aws[_-]?)?region|zone|(sub[_-]?)?domain|host|environment|locale|language|currency|(api[_-]?)?version",
+    r"(account|tenant|customer|org|organi[sz]ation|workspace|team|site|shop|company)([_-]?(id|name|slug|number))?"
+    r"|project[_-]?(name|slug|number)|account[_-]?sid|email"
+    r"|(aws[_-]?)?region|zone|(sub[_-]?)?domain|host|environment|locale|language|currency|(api[_-]?)?version",
     re.IGNORECASE | re.ASCII,
 )
 

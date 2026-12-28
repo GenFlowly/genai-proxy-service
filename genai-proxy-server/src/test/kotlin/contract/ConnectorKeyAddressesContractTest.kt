@@ -30,6 +30,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.mockk.coEvery
 import io.mockk.mockk
+import java.io.File
 import java.net.InetAddress
 import java.time.Instant
 import kotlin.test.AfterTest
@@ -42,6 +43,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -411,18 +416,43 @@ class ConnectorKeyAddressesContractTest {
         assertNull(list(customerId = OTHER))
     }
 
+    /** The ways to name a key beside [saves]. */
+    private val naming = mapOf<String, suspend (String, String) -> Any>(
+        "discover" to { address, ref -> connectors.discoverMcp(ME, DiscoverMcpConnectorRequest(serverUrl = "$address/mcp", credentialRef = ref)) },
+        "test" to { address, ref -> customerTools.dryRunTool(ME, "planted_tool", DryRunCustomerToolRequest(tool = httpTool("planted_tool", address, ref))) },
+        "key save" to { address, ref -> storeTyped(address, name = ref) },
+    )
+
     @Test
     fun `a built-in tool's key name is refused wherever a connector names its key`() = runTest {
         storeTyped(name = "WEB_SEARCH")
-        val names = saves + mapOf<String, suspend (String, String) -> Any>(
-            "discover" to { address, ref -> connectors.discoverMcp(ME, DiscoverMcpConnectorRequest(serverUrl = "$address/mcp", credentialRef = ref)) },
-            "test" to { address, ref -> customerTools.dryRunTool(ME, "planted_tool", DryRunCustomerToolRequest(tool = httpTool("planted_tool", address, ref))) },
-            "key save" to { address, ref -> storeTyped(address, name = ref) },
-        )
-        for ((way, act) in names) {
+        for ((way, act) in saves + naming) {
             for (ref in listOf("WEB_SEARCH", " WEB_SEARCH ").take(if (way == "key save") 1 else 2)) {
                 assertEquals(KeyMessage.KEY_NAME_RESERVED, assertFailsWith<InvalidInputException>(way) { act(EVIL, ref) }.serverMessage, way)
             }
+        }
+        assertEquals(0, asked)
+        assertEquals(emptyList(), tools.listCustomerTools(ME))
+    }
+
+    /** The names the engine refuses too, and those it reads as the proxy does. */
+    @Test
+    fun `a key name the engine would read otherwise is refused wherever one is given`() = runTest {
+        val cases = Json.parseToJsonElement(File("../genai-engine/tests/fixtures/key_names.json").readText())
+            .jsonObject.getValue("names").jsonArray.map { it.jsonObject }
+            .map { it.getValue("credentialRef").jsonPrimitive.content to it.getValue("name").jsonPrimitive.contentOrNull }
+        assertTrue(cases.size >= 15)
+        val ways = saves + naming + mapOf<String, suspend (String, String) -> Any>("key save without an address" to { _, ref -> storeTyped(name = ref) })
+        for ((ref, name) in cases) {
+            if (name != null) {
+                ConnectorKeyAddresses.requireOwnName(ref)
+                assertEquals(name, ref.trim())
+                continue
+            }
+            for ((way, act) in ways) {
+                assertEquals(KeyMessage.KEY_NAME_INVALID, assertFailsWith<InvalidInputException>("$way: $ref") { act(EVIL, ref) }.serverMessage, way)
+            }
+            assertNull(keys.getCustomerToolCredentials(ME, ref))
         }
         assertEquals(0, asked)
         assertEquals(emptyList(), tools.listCustomerTools(ME))

@@ -10,6 +10,7 @@ rejected before it can ever run; the second is where a hostile argument gets
 contained.
 """
 import json
+import sys
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -248,6 +249,13 @@ class ResponseTransformTests(unittest.TestCase):
         out = self._transform({"responseTransform": {"mode": "json"}}, "not json at all")
         self.assertIn("not valid JSON", out)
         self.assertIn("not json at all", out)
+
+    def test_a_number_too_long_to_read_falls_back_to_the_raw_body_without_the_key(self):
+        number = "7" * (sys.get_int_max_str_digits() + 1)
+        tool = HttpTool(_record(responseTransform={"mode": "json"}))
+        out = tool.transform_response(HttpResponse(200, {}, f'{{"key": "sk-made-up", "n": {number}}}'), {"api_key": "sk-made-up"})
+        self.assertIn("not valid JSON", out)
+        self.assertIn('{"key": "[redacted]", "n": 777', out)
 
     def test_long_output_is_truncated_and_says_so(self):
         out = self._transform(

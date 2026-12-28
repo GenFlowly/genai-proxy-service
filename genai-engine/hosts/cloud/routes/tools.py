@@ -33,7 +33,7 @@ from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
 from graph_tools.providers.keys import KeyRefusedError, KeyValues, key_address, render_headers, secret_values
 from graph_tools.providers import safe_client
-from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict
+from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict, key_name
 from graph_tools.providers.mcp_tool import mcp_tools_from_record
 from graph_tools.providers.template import TemplateError
 
@@ -209,7 +209,7 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     server_request = as_dict(record.get("request"), "request")
     url = (server_request.get("url") or "").strip()
     header_templates = server_request.get("headers") or {}
-    credential_ref = (record.get("credentialRef") or "").strip()
+    credential_ref = key_name(record.get("credentialRef"))
 
     credentials = KeyValues({})
     if credential_ref:

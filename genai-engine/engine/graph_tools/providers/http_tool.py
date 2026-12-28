@@ -49,6 +49,16 @@ class ToolDefinitionError(CodedMessage, ValueError):
     (graph_tools/messages.py)."""
 
 
+def key_name(credential_ref) -> str | None:
+    """The name a definition gives its key, None without one. One with U+0085 in it is refused, as the
+    proxy does on save (ConnectorKeyAddresses.requireOwnName): strip() takes that off an end and the
+    proxy's trim doesn't, so the two would read different names. tests/fixtures/key_names.json has the cases."""
+    name = credential_ref or ""
+    if "\x85" in name:
+        raise ToolDefinitionError("KEY_NAME_INVALID")
+    return name.strip() or None
+
+
 def pin_origin(url_template: str) -> tuple[str, str]:
     """Split a URL template into its literal origin and its templated remainder.
 
@@ -133,7 +143,7 @@ class HttpTool(GraphTool):
         self.name = name
         self.description = description
         self.parameters = _validate_parameters(as_dict(record.get("parameters"), "parameters"))
-        self.credential_ref = (record.get("credentialRef") or "").strip() or None
+        self.credential_ref = key_name(record.get("credentialRef"))
 
         request = as_dict(record.get("request"), "request")
         self.method = (request.get("method") or "GET").upper()

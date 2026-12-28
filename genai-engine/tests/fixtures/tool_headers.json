@@ -3,6 +3,7 @@
   "reserved": [
     "Host", "HOST", " host", "Connection", "Keep-Alive", "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Content-Length",
     "Expect", "Proxy-Authenticate", "Proxy-Authorization", "X-Service-Signature", "X-Service-Nonce", "X-Service-Scope", "X-Service-Timestamp", "X-Engine-Auth", "X-Engine-Partition", "X-Engine-Key-Slot",
+    "X-Engine-Origin", "X-Engine-Nonce", "X-Engine-Time", "X-Engine-Run-Id", "X-Engine-Calls-Signed",
     "X-Genflowly-User", "Fly-Replay", "fly-replay", "Fly-Client-IP", "Fly-Prefer-Region"
   ],
   "routing": [

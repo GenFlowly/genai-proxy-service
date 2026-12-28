@@ -31,7 +31,7 @@ from graph_tools.providers.keys import (
     KeyAddressError, KeyPlaceError, KeyRefusedError, StoredKey, _KEY_HEADER, key_address, misplaced_key, render_headers, secret_values,
 )
 from graph_tools.providers import mcp_tool, safe_client
-from graph_tools.providers.http_tool import HttpTool
+from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, key_name
 from graph_tools.providers.mcp_tool import mcp_tools_from_record
 from graph_tools.providers.safe_client import HttpResponse
 from routes.connectors import McpDiscoverRequest, discover_mcp
@@ -42,6 +42,7 @@ FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 FIXTURE = json.loads((FIXTURES / "key_addresses.json").read_text())["addresses"]
 PLACE_CASES = json.loads((FIXTURES / "key_places.json").read_text())
 PLACES = PLACE_CASES["requests"]
+NAMES = json.loads((FIXTURES / "key_names.json").read_text())["names"]
 ROUTING = json.loads((FIXTURES / "tool_headers.json").read_text())["routing"]
 
 ME = "cus_1"
@@ -51,6 +52,7 @@ VALUE = "crm/key+value<77>"
 STORED = base64.b64encode(json.dumps({"token": VALUE}).encode()).decode()
 REFUSED = "TOOL_KEY_NOT_FOR_ADDRESS"
 MISPLACED = "TOOL_KEY_PLACE_NOT_ALLOWED"
+MISNAMED = "KEY_NAME_INVALID"
 NOWHERE = {}
 
 
@@ -157,6 +159,21 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual("{{credential.token}}", misplaced_key({"query": ["{{credential.token}}"]}))
 
 
+class NameTests(unittest.TestCase):
+    def test_reads_the_shared_cases(self):
+        for case in NAMES:
+            with self.subTest(case=case):
+                if case["name"] is None:
+                    with self.assertRaises(ToolDefinitionError) as refused:
+                        key_name(case["credentialRef"])
+                    self.assertEqual(MISNAMED, refused.exception.code)
+                else:
+                    self.assertEqual(case["name"], key_name(case["credentialRef"]))
+
+    def test_none_is_no_name(self):
+        self.assertEqual([None] * 3, [key_name(name) for name in (None, "", "  ")])
+
+
 class KeyTests(KeyTestCase):
     """What the row says, at the one place that opens keys."""
 
@@ -248,12 +265,13 @@ class SecretTests(unittest.TestCase):
     """Which of a key's values no answer shows: those that open something, not the account they are for."""
 
     PLAIN = (
-        "account", "account_id", "accountId", "ACCOUNT_ID", "account_sid", "tenant", "tenant_id", "org_id", "organisation", "project_id", "workspace", "team-id",
-        "region", "aws_region", "subdomain", "site", "shop_name", "email", "api_version", "environment",
+        "account", "account_id", "accountId", "ACCOUNT_ID", "account_sid", "tenant", "tenant_id", "org_id", "organisation", "workspace", "team-id",
+        "project_name", "projectSlug", "project-number", "region", "aws_region", "subdomain", "site", "shop_name", "email", "api_version", "environment",
     )
     SECRET = (
         "token", "api_key", "password", "secret", "username", "user", "client_id", "id", "app_id", "value", "account_key", "tenant_secret", "region_token",
         "email_password", "my_account_id", "account_id_2", "accountid ", "\u017fite", "signature", "pin",
+        "project", "project_id", "projectId", "PROJECT-ID",
     )
 
     def hidden(self, name, request=None, beside=("private",)):
@@ -267,6 +285,15 @@ class SecretTests(unittest.TestCase):
 
     def test_with_no_other_value_beside_it_a_value_is_the_key(self):
         self.assertEqual([True, True, False], [self.hidden("account", beside=beside) for beside in ((), ("region", "tenant"), ("region", "token"))])
+
+    def test_a_project_id_that_is_the_key_is_hidden_beside_another_value(self):
+        id_used = "{{credential.project_id}}"
+        for service, request, beside in (
+            ("Blockfrost", {"url": "https://cardano-mainnet.blockfrost.io/api/v0/blocks/latest", "headers": {"project_id": id_used}}, "ipfs_project_id"),
+            ("Infura", {"url": f"https://mainnet.infura.io/v3/{id_used}"}, "project_secret"),
+        ):
+            with self.subTest(service=service):
+                self.assertTrue(self.hidden("project_id", request, (beside,)))
 
     def test_a_value_used_as_a_key_is_hidden_whatever_its_name(self):
         used = "{{ credential.account_id }}"
@@ -422,6 +449,18 @@ class CallerTests(KeyTestCase):
     async def test_sends_the_web_search_key_to_no_connector(self):
         self.aws.put("WEB_SEARCH")
         await self.every_caller(EVIL, "WEB_SEARCH", REFUSED)
+
+    async def test_sends_no_key_under_a_name_the_proxy_reads_otherwise(self):
+        self.aws.put("CRM")
+        self.aws.put("CRM\u0085")
+        for caller in self.CALLERS:
+            with self.subTest(caller=caller):
+                try:
+                    code, _ = await getattr(self, caller)(CRM, "CRM\u0085")
+                except ToolDefinitionError as refused:
+                    code = refused.code
+                self.assertEqual("CODING_MCP_CONNECTOR_NOT_ACTIVE" if caller == "relay" else MISNAMED, code)
+                self.assertEqual([], self.sent)
 
     async def test_a_key_without_a_list_works_as_before_until_every_key_has_one(self):
         self.aws.put("CRM")

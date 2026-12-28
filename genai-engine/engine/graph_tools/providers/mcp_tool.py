@@ -38,7 +38,7 @@ from typing import Any
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
-from graph_tools.providers.http_tool import ToolDefinitionError, as_dict
+from graph_tools.providers.http_tool import ToolDefinitionError, as_dict, key_name
 from graph_tools.providers.safe_client import (
     UnsafeRequestError,
     pinned_transport,
@@ -282,7 +282,7 @@ def mcp_tools_from_record(record: dict) -> dict[str, GraphTool]:
         raise ToolDefinitionError("TOOL_DEFINITION_MCP_URL_TEMPLATED", name=record_name)
 
     headers = request.get("headers") or {}
-    credential_ref = (record.get("credentialRef") or "").strip() or None
+    credential_ref = key_name(record.get("credentialRef"))
     try:
         timeout = float(request.get("timeoutSeconds") or DEFAULT_TIMEOUT_SECONDS)
     except (TypeError, ValueError):

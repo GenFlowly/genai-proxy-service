@@ -28,6 +28,7 @@ ENGLISH: dict[str, str] = {
     # A stored tool record isn't a usable tool definition.
     "TOOL_DEFINITION_NAME_REQUIRED": "name is required",
     "TOOL_DEFINITION_NO_DESCRIPTION": "Tool '{name}' has no description",
+    "KEY_NAME_INVALID": "The key's name has an invisible character in it that can't be used. Type the name again.",
     "TOOL_DEFINITION_URL_REQUIRED": "request.url is required",
     "TOOL_DEFINITION_URL_NOT_HTTPS": "request.url must be an https URL",
     "TOOL_DEFINITION_URL_NO_HOST": "request.url must include a host",
