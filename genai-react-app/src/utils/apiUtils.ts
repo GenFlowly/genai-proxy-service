@@ -5,7 +5,7 @@ import { noteNetworkFailure, whenReachable } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
 import { refreshShown } from '../queryClient'
 import { Change, ChangeReplacedError } from './changeOrder'
-import { cannotLeave, isRead, outcomeOf, SafeChange } from './repeatRule'
+import { cannotLeave, isRead, noteUnknownEnd, outcomeOf, SafeChange } from './repeatRule'
 import { ServerMessage, serverMessageOf, serverMessageText } from './serverMessage'
 
 export interface FetchRetryOptions extends RequestInit {
@@ -83,8 +83,8 @@ export function retryAfterMs(response: Response, message: ServerMessage | null):
  * fetch, sent again after a failure that a moment may mend, with exponential backoff: a read, a change named in
  * [FetchRetryOptions.safeToRepeat], and any change the server did nothing of (repeatRule). Another change with no
  * answer, or one that says nothing of what was done, is ANSWER_LOST: the person hears that it may have been done, and
- * what the page shows is asked for again. Nothing is sent again over a newer change of the same thing
- * ([FetchRetryOptions.changes]).
+ * what the page shows is asked for again. A failed answer that such a try came before is marked so (endsUnknown).
+ * Nothing is sent again over a newer change of the same thing ([FetchRetryOptions.changes]).
  */
 export async function fetchWithRetry(url: string, options: FetchRetryOptions = {}): Promise<Response> {
     const {
@@ -118,6 +118,9 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
 
     let attempt = 0;
     let waitedForEngine = false;
+    // A try ended without a word of what was done of it.
+    let unknownEnd = false;
+    const last = (response: Response): Response => unknownEnd ? noteUnknownEnd(response) : response;
 
     while (attempt <= retries) {
         if (changes && !changes.isNewest()) throw new ChangeReplacedError();
@@ -135,6 +138,8 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             const message = await serverMessageOf(response);
             // The Mac app got no answer from the cloud: as a lost connection here.
             const cutOff = message?.code === 'ANSWER_LOST';
+            const outcome = outcomeOf(response.status, message?.code);
+            if (cutOff || outcome === 'unknown') unknownEnd = true;
             if (cutOff && (!repeatable || attempt === retries)) return lost(response.status, message, true);
             if (!cutOff && isHostRefusal(message)) {
                 if (message?.code === 'ENGINE_STARTING' && retries > 0 && !waitedForEngine && !fetchOptions.signal?.aborted) {
@@ -148,14 +153,13 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                     if (done) return done;
                 }
                 if (tellsPerson(message?.code, fetchOptions.method, notice, background)) recordHostRefusal(message);
-                return response;
+                return last(response);
             }
 
-            const outcome = repeatable ? null : outcomeOf(response.status, message?.code);
-            if (outcome === 'unknown') return lost(response.status, message, false);
+            if (!repeatable && outcome === 'unknown') return lost(response.status, message, false);
 
             // check if status is in retryOn list
-            if (outcome !== 'said' && retryOn.includes(response.status)) {
+            if ((repeatable || outcome !== 'said') && retryOn.includes(response.status)) {
                 if (attempt < retries && !isPaygoRefusalResponse(response, message)) {
                     const delay = backoff * Math.pow(2, attempt);
                     console.warn(`Request failed with status ${response.status}. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`);
@@ -166,7 +170,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             }
 
             // If not retryable or retries exhausted, return response (caller handles error)
-            return response;
+            return last(response);
 
         } catch (error) {
             // A deliberate abort (user hit Stop) must surface immediately —
@@ -179,7 +183,9 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             }
             // Network errors (fetch throws) are also candidates for retry; the connection is checked
             if (attempt === 0) noteNetworkFailure();
-            if (!repeatable && !(unsent && cannotLeave(url))) return lost(NO_ANSWER_STATUS, null, true);
+            const sent = !(unsent && cannotLeave(url));
+            if (sent) unknownEnd = true;
+            if (!repeatable && sent) return lost(NO_ANSWER_STATUS, null, true);
             if (attempt < retries) {
                 const delay = backoff * Math.pow(2, attempt);
                 console.warn(`Request failed with network error. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`, error);

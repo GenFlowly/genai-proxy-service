@@ -1,6 +1,7 @@
 import { PUBLIC, SearchUserResponse } from '../models/user.models'
 import { noticeSaid } from '../stores/hostRefusalStore'
 import { accessOf, changeEach } from '../utils/changeOrder'
+import { endsUnknown } from '../utils/repeatRule'
 import { ServerMessageError } from '../utils/serverMessage'
 import { shareConversation, unshareConversation } from './conversationService'
 import { shareInstruction, unshareInstruction } from './instructionService'
@@ -28,16 +29,21 @@ export class SharingError extends Error {
 const EVERYONE: SearchUserResponse = { customerId: PUBLIC, username: 'Public' }
 const isEveryone = ({ customerId }: SearchUserResponse) => customerId === PUBLIC
 
-/** Whether the server refused a change and says why: nothing was done of it. */
-export function isRefusal(error: unknown): error is ModerationError | ServerMessageError {
+/** Whether the server says itself, for the person to read, why it didn't make a change the last time it was sent. */
+export function saysWhy(error: unknown): error is ModerationError | ServerMessageError {
     if (noticeSaid(error)) return false
     return error instanceof ModerationError
         || (error instanceof ServerMessageError && !!error.code && error.status >= 400 && error.status < 500)
 }
 
+/** Whether nothing was done of a change, however often it was sent. A 429 is no word about the change itself. */
+function isRefusal(error: unknown): boolean {
+    return saysWhy(error) && !endsUnknown(error) && !(error instanceof ServerMessageError && error.status === 429)
+}
+
 /**
  * Whether the server may have made a change that failed with [error]. A removal says so itself (ANSWER_LOST). A grant is
- * sent again after any failure, and only a refusal at the end of that says that it gave nothing.
+ * sent again after any failure, and only a refusal that no unanswered try came before says that it gave nothing.
  */
 function mayBeMade(error: unknown, removes: boolean): boolean {
     return noticeSaid(error) || (!removes && !isRefusal(error))

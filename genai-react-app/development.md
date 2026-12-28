@@ -400,7 +400,8 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
 - A change that leaves the same when it is made twice (a pin, a setting) may
   name its entry of `SAFE_CHANGES` as `safeToRepeat`. Read what the server does
   with the second call first, and add the call to the list in
-  `repeatRule.test.ts`.
+  `repeatRule.test.ts`. The answer that ends its tries may refuse what an earlier
+  one did without an answer: `endsUnknown(failure)` says so.
 - A page with a failure text of its own leaves it out when `noticeSaid(error)`.
 - A change whose end can be read passes `readBack`: asked once when the answer is
   lost, it gives the answer that didn't come, or null. Commit, Discard and Restore
@@ -419,7 +420,8 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   ends in a `ChangeReplacedError`: say nothing of it, the newer change does.
 - Several changes made one after another go through `changeEach`. With `onFailure`
   it goes on after one that fails, and the page names what didn't work: `saveSharing`
-  takes access away first, and says who can still open the item.
+  takes access away first, and says who can still open the item. A save by the owner
+  that isn't for everyone always takes everyone's access away, listed or not.
 
 ---
 

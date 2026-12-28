@@ -80,6 +80,25 @@ describe('what a save of sharing did, and what it says', () => {
     })
 
     const LIMITED = { status: 429, code: 'RATE_LIMITED' }
+    const NOT_OWNER = { status: 403, code: 'PART_SHARE_FORBIDDEN' }
+    test.each<[string, Answer, Answer, string]>([
+        ['no answer, then too many requests', 'lost', LIMITED, 'Access may not be saved: everyone. Too many requests. Try again shortly.'],
+        ['no answer, then a refusal', 'lost', NOT_OWNER, "Access may not be saved: everyone. Only the part's creator and people it's shared with to edit can share it."],
+        ["a gateway's answer, then a refusal", 504, NOT_OWNER, "Access may not be saved: everyone. Only the part's creator and people it's shared with to edit can share it."],
+        ['an unexpected failure, then a refusal by the content rules', { status: 500, code: 'INTERNAL_ERROR', done: true }, BLOCKED_WORDS,
+            "Access may not be saved: everyone. This can't be shared because it contains language that breaks our content rules."],
+    ])('everyone was given access, and the tries ended with %s: it may not be saved', async (_what, first, later, text) => {
+        const answers = [first]
+        const has = serve([], () => answers.shift() ?? later)
+        expect(await save('part', ['Public'], [], true)).toBe(text)
+        expect(has).toContain('PUBLIC')
+    })
+
+    test('too many requests each time: no word about the access itself, so it may not be saved', async () => {
+        serve([], () => LIMITED)
+        expect(await save('part', ['ann'], [])).toBe('Access may not be saved: @ann. Too many requests. Try again shortly.')
+    })
+
     test("everyone's access that the list didn't show and that can't be taken away: they may have it", async () => {
         const has = serve(['CU-ann'], (_method, customerId) => customerId === 'PUBLIC' ? LIMITED : 200)
         expect(await save('part', [], ['ann'], true)).toBe('May still be able to open it: everyone. Too many requests. Try again shortly.')

@@ -58,6 +58,19 @@ export function outcomeOf(status: number | null, code?: string | null): 'nothing
     return status === 500 || (status > 500 && !code) ? 'unknown' : 'said'
 }
 
+const unknownEnds = new WeakSet<object>()
+
+/** Notes that an earlier try of the change that [failure] ends may have been done. [failure] is an answer, or the error made of it. */
+export function noteUnknownEnd<T extends object>(failure: T): T {
+    unknownEnds.add(failure)
+    return failure
+}
+
+/** Whether a change that failed with [failure] may have been done by an earlier try: that one's end is unknown. */
+export function endsUnknown(failure: unknown): boolean {
+    return typeof failure === 'object' && failure !== null && unknownEnds.has(failure)
+}
+
 /** Whether a call to [url] needs the network. The Mac app answers its page's calls itself, on a scheme of its own. */
 export function needsNetwork(url: string): boolean {
     return /^https?:/i.test(url)

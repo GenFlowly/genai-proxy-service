@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next'
 import { PUBLIC } from '../models/user.models'
-import { SharingError, SharingFailure, isRefusal } from '../services/sharingService'
+import { SharingError, SharingFailure, saysWhy } from '../services/sharingService'
 import { ServerMessageError } from './serverMessage'
 
 /** Who can still open the item comes first. */
@@ -11,7 +11,7 @@ const SENTENCES = [
     { key: 'mayNotBeSaved', removed: false, unsure: true },
 ] as const
 
-const reasonOf = ({ error }: SharingFailure): string => isRefusal(error) ? error.message : ''
+const reasonOf = ({ error }: SharingFailure): string => saysWhy(error) ? error.message : ''
 
 /** Whether a share was refused because the part is gone, or the person can't see it any more. The server names it by its id. */
 export const isPartGone = (error: unknown): boolean => error instanceof ServerMessageError && error.code === 'PART_NOT_FOUND'

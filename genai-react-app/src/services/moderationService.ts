@@ -3,6 +3,7 @@ import { HttpMethod } from '../constants/http'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, serverMessageText, serverMessageErrorFrom, serverMessageErrorWith } from '../utils/serverMessage'
 import { startChange } from '../utils/changeOrder'
+import { endsUnknown, noteUnknownEnd } from '../utils/repeatRule'
 
 export type ReportedEntityType = 'CONVERSATION' | 'INSTRUCTION' | 'PART'
 
@@ -63,10 +64,10 @@ export async function moderationErrorFrom(response: Response, action: string): P
     } catch {
         // No JSON body: an ordinary failure.
     }
-    if (body?.code === 'CONTENT_BLOCKED' || body?.code === 'BLOCKED') {
-        return new ModerationError(serverMessageText(body, action), body.code)
-    }
-    return serverMessageErrorWith(body, response, action)
+    const error = body?.code === 'CONTENT_BLOCKED' || body?.code === 'BLOCKED'
+        ? new ModerationError(serverMessageText(body, action), body.code)
+        : serverMessageErrorWith(body, response, action)
+    return endsUnknown(response) ? noteUnknownEnd(error) : error
 }
 
 function authHeaders(token: string): Record<string, string> {
