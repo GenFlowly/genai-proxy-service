@@ -119,6 +119,14 @@ export interface ToolCredentialStatus {
     addresses?: string[] | null
 }
 
+/** Whether a key is saved under `ref` that goes to the address of `url`: any other has to be typed again. */
+export function hasKeyFor(statuses: ToolCredentialStatus[], ref: string, url: string): boolean {
+    const address = keyAddress(url.trim())
+    return !!ref && statuses.some(status => (
+        status.toolType === ref && status.connected && (!status.addresses || (!!address && status.addresses.includes(address)))
+    ))
+}
+
 export interface GetToolCredentialStatusListResponse {
     toolCredentialStatuses: ToolCredentialStatus[]
 }

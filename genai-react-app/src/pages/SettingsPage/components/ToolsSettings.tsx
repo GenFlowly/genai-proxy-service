@@ -34,6 +34,7 @@ import {
     dryRunCustomerTool,
     getCustomerTool,
     getToolCredentialStatuses,
+    hasKeyFor,
     listCustomerTools,
     maskOutboundRequest,
     parseJsonField,
@@ -280,8 +281,8 @@ export function ToolsSettings(): React.ReactElement {
         loadTools()
     }, [loadTools])
 
-    const credentialConnected = useCallback((credentialRef: string) => (
-        !!credentialRef && credentialStatuses.some(s => s.toolType === credentialRef && s.connected)
+    const credentialConnected = useCallback((tool: CustomerTool) => (
+        hasKeyFor(credentialStatuses, tool.credentialRef, parseJsonField<Partial<ToolRequestTemplate>>(tool.request, {})?.url ?? '')
     ), [credentialStatuses])
 
     const statusLabel = (status: CustomerToolStatus) => t(`settingsPage.toolsSettings.status_${status}`)
@@ -729,7 +730,7 @@ export function ToolsSettings(): React.ReactElement {
                                         {statusLabel(tool.status)}
                                     </span>
                                     <span className={styles.pill}>
-                                        {credentialConnected(tool.credentialRef)
+                                        {credentialConnected(tool)
                                             ? t('settingsPage.toolsSettings.credentialConnected')
                                             : t('settingsPage.toolsSettings.credentialMissing')}
                                     </span>

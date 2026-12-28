@@ -8,6 +8,7 @@ import { ICONS } from '../../../constants/icons'
 import {
     ToolRequestTemplate,
     getToolCredentialStatuses,
+    hasKeyFor,
     listCustomerTools,
     parseJsonField,
     storeToolCredentials,
@@ -37,7 +38,7 @@ import styles from './ConnectorsSettings.module.scss'
 import { bridgeErrorText, serverMessageText } from '../../../utils/serverMessage'
 import { MacAgentDenial, MacConnectorAddressApproval, MacDevice, MacLocalServerApproval, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
 import { commandLine } from '../../../utils/commandLine'
-import { keyAddress, shownAddress } from '../../../utils/keyAddress'
+import { shownAddress } from '../../../utils/keyAddress'
 import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
@@ -441,11 +442,8 @@ export function ConnectorsSettings(): React.ReactElement {
     /** Whether a key that goes to this address is already stored under this name, from an earlier connection. */
     const hasStoredKey = async (token: string, ref: string): Promise<boolean> => {
         if (!ref) return false
-        const address = keyAddress(url.trim())
         const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
-        return toolCredentialStatuses.some(status => (
-            status.toolType === ref && status.connected && (!status.addresses || (!!address && status.addresses.includes(address)))
-        ))
+        return hasKeyFor(toolCredentialStatuses, ref, url)
     }
 
     const handleDiscover = async () => {

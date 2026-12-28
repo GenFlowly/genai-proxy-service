@@ -196,6 +196,23 @@ describe('ToolsSettings', () => {
         expect(draftRow.getByText('No secret')).toBeInTheDocument()
     })
 
+    test('a secret that goes to other addresses, or to none, is no secret of this tool', async () => {
+        mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+        for (const [addresses, shown] of [
+            [['https://api.example.com'], 'Secret saved'],
+            [['https://other.example.com'], 'No secret'],
+            [[], 'No secret'],
+        ] as const) {
+            mockCredentialStatuses.mockResolvedValue({
+                toolCredentialStatuses: [{ toolType: 'create_issue', authType: 'api_key', connected: true, addresses }],
+            })
+            const { unmount } = render(<ToolsSettings />)
+            const row = within(await screen.findByTestId('tool-row-create_issue'))
+            expect(row.getByText(shown)).toBeInTheDocument()
+            unmount()
+        }
+    })
+
     test('does not load anything when unauthenticated', () => {
         mockUseAuth.mockReturnValue({
             customerId: null,
