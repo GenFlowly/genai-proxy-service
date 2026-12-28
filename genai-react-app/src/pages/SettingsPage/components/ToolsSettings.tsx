@@ -626,6 +626,7 @@ export function ToolsSettings(): React.ReactElement {
                 toolType: credentialRef,
                 authType: AUTH_TYPE,
                 credentials: values,
+                addresses: [draft.url.trim()],
             }, customerId)
             updateDraft({ credentialRef })
             setCredentialValues({})

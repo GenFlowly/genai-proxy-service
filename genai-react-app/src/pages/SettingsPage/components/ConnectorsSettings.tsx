@@ -28,15 +28,16 @@ import {
     credentialKeysForOperations,
     disconnectConnector,
     discoverMcpConnector,
+    freeCredentialRef,
     importSpecConnector,
     listConnectors,
     previewSpecConnector,
-    suggestedCredentialRef,
 } from '../../../services/connectorsService'
 import styles from './ConnectorsSettings.module.scss'
 import { bridgeErrorText, serverMessageText } from '../../../utils/serverMessage'
 import { MacAgentDenial, MacConnectorAddressApproval, MacDevice, MacLocalServerApproval, MacSecretStatus, MacTestOutcome, lacksAccount, macBridge } from '../../../utils/macBridge'
 import { commandLine } from '../../../utils/commandLine'
+import { keyAddress, shownAddress } from '../../../utils/keyAddress'
 import { useSettingsShell } from '../SettingsShellContext'
 
 /** Credentials stored from this page are plain secret values, not OAuth. */
@@ -125,6 +126,8 @@ export function ConnectorsSettings(): React.ReactElement {
 
     // Change key and Add key: one field, typed here and sent at once
     const [keyFor, setKeyFor] = useState<{ connector: Connector; adding: boolean } | null>(null)
+    // The other connectors, by id, that the key being typed is for too
+    const [keyAlsoFor, setKeyAlsoFor] = useState<string[]>([])
     const [keyInput, setKeyInput] = useState('')
     const [savingKey, setSavingKey] = useState(false)
 
@@ -356,9 +359,9 @@ export function ConnectorsSettings(): React.ReactElement {
         return true
     }
 
-    /** What the key is filed under: what was typed, else one from the address. */
-    const effectiveCredentialRef = (): string => (
-        credentialRef.trim() || suggestedCredentialRef(url.trim())
+    /** What the key for `address` is filed under: what was typed, else one from the URL. */
+    const effectiveCredentialRef = (address = url.trim()): string => (
+        credentialRef.trim() || freeCredentialRef(url.trim(), address, connectors)
     )
 
     const handlePreview = async () => {
@@ -401,7 +404,7 @@ export function ConnectorsSettings(): React.ReactElement {
         if (!requireAuth() || !preview) return
         const operations = preview.operations.filter(operation => selected.includes(operation.name))
         if (operations.length === 0 || operations.length > MAX_IMPORTED_OPERATIONS) return
-        const ref = effectiveCredentialRef()
+        const ref = effectiveCredentialRef(preview.server_url)
         try {
             setImporting(true)
             const token = await getAccessTokenSilently()
@@ -435,11 +438,14 @@ export function ConnectorsSettings(): React.ReactElement {
         }
     }
 
-    /** Whether a key is already stored under this name, from an earlier connection. */
+    /** Whether a key that goes to this address is already stored under this name, from an earlier connection. */
     const hasStoredKey = async (token: string, ref: string): Promise<boolean> => {
         if (!ref) return false
+        const address = keyAddress(url.trim())
         const { toolCredentialStatuses } = await getToolCredentialStatuses(token)
-        return toolCredentialStatuses.some(status => status.toolType === ref && status.connected)
+        return toolCredentialStatuses.some(status => (
+            status.toolType === ref && status.connected && (!status.addresses || (!!address && status.addresses.includes(address)))
+        ))
     }
 
     const handleDiscover = async () => {
@@ -602,8 +608,14 @@ export function ConnectorsSettings(): React.ReactElement {
 
     const openKey = (connector: Connector, adding: boolean) => {
         setKeyInput('')
+        setKeyAlsoFor([])
         setKeyFor({ connector, adding })
     }
+
+    /** The connectors at other addresses that use the same key: a new one is sent there only if the person says so. */
+    const keySharers = (connector: Connector): Connector[] => connectors.filter(other => (
+        other.credentialRef === connector.credentialRef && (other.addresses ?? []).some(address => !connector.addresses?.includes(address))
+    ))
 
     const closeKey = () => {
         if (savingKey) return
@@ -625,6 +637,12 @@ export function ConnectorsSettings(): React.ReactElement {
                 authType: AUTH_TYPE,
                 credentials: Object.fromEntries(names.map(name => [name, key])),
                 connectorId: connector.id,
+                ...(connector.addresses?.length && {
+                    addresses: [
+                        ...connector.addresses,
+                        ...keySharers(connector).filter(({ id }) => keyAlsoFor.includes(id)).flatMap(other => other.addresses ?? []),
+                    ],
+                }),
             }, customerId)
             setKeyInput('')
             setKeyFor(null)
@@ -969,7 +987,7 @@ export function ConnectorsSettings(): React.ReactElement {
                 hint={t('settingsPage.connectorsSettings.credentialNameHint')}
                 value={credentialRef}
                 onChange={e => setCredentialRef(e.target.value)}
-                placeholder={suggestedCredentialRef(url.trim())
+                placeholder={effectiveCredentialRef(preview?.server_url)
                     || t('settingsPage.connectorsSettings.credentialNamePlaceholder')}
             />
             <p className={styles.fieldHelp}>{t('settingsPage.connectorsSettings.credentialNameHelp')}</p>
@@ -1439,6 +1457,25 @@ export function ConnectorsSettings(): React.ReactElement {
                         disabled={savingKey}
                         data-testid="connector-key-dialog-input"
                     />
+                    {!!keyFor?.connector.addresses?.length && (
+                        <p className={styles.fieldHelp} data-testid="connector-key-addresses">
+                            {t('settingsPage.connectorsSettings.keySentOnlyTo', {
+                                addresses: keyFor.connector.addresses.map(shownAddress).join(', '),
+                            })}
+                        </p>
+                    )}
+                    {!!keyFor?.connector.addresses?.length && keySharers(keyFor.connector).map(other => (
+                        <ToggleRow
+                            key={other.id}
+                            label={t('settingsPage.connectorsSettings.keyAlsoFor', {
+                                name: other.label, addresses: (other.addresses ?? []).map(shownAddress).join(', '),
+                            })}
+                            checked={keyAlsoFor.includes(other.id)}
+                            onChange={checked => setKeyAlsoFor(ids => (checked ? [...ids, other.id] : ids.filter(id => id !== other.id)))}
+                            disabled={savingKey}
+                            data-testid={`key-also-for-${other.id}`}
+                        />
+                    ))}
                     <div className={styles.dialogActions}>
                         <PillButton
                             type="button"

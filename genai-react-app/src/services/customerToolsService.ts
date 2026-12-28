@@ -3,6 +3,7 @@ import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageText } from '../utils/serverMessage'
 import { SealedCredential, sealCredentials } from '../utils/credentialSealing'
+import { keyAddress } from '../utils/keyAddress'
 import { forgetSealingKey, sealingKey, SealingKeyResponse } from './keySealing'
 
 export { forgetSealingKey }
@@ -114,6 +115,8 @@ export interface ToolCredentialStatus {
     connectedAt?: string | null
     /** Plain non-secret per-tool config, e.g. WEB_SEARCH's max_searches_per_turn. */
     settings?: Record<string, string> | null
+    /** Where a connector's key may be sent; none for a key without a list, or a built-in tool's. */
+    addresses?: string[] | null
 }
 
 export interface GetToolCredentialStatusListResponse {
@@ -127,9 +130,9 @@ export interface StoreToolCredentialsRequest {
     credentials?: Record<string, string>
     /** Omit to update credentials only — stored settings are left untouched. */
     settings?: Record<string, string>
-    /** The addresses the key was typed for. For the Mac app alone, which sends the key to no other address without asking. */
+    /** Where the key was typed for: it is sent to no other address, in the Mac app not without asking. */
     addresses?: string[]
-    /** The connector whose key this replaces, for the Mac app alone. */
+    /** The connector whose key this replaces, for the Mac app alone, which settles its addresses itself. */
     connectorId?: string
 }
 
@@ -458,9 +461,14 @@ async function storedBody(
     const { credentials, addresses, connectorId, ...rest } = payload
     if (!credentials) return rest
     const key = await sealingKey(token)
-    if ('local' in key) return payload
+    if ('local' in key) return connectorId ? { ...rest, credentials, connectorId } : payload
     if (!customerId) throw new ServerMessageError(serverMessageText({ code: 'LOGIN_REQUIRED', params: { feature: 'connectors' } }), 401, 'LOGIN_REQUIRED', { feature: 'connectors' })
-    return { ...rest, sealed: await sealCredentials(credentials, customerId, payload.toolType, key) }
+    return {
+        ...rest,
+        // One that isn't an address goes as it is, so that the refusal names it
+        ...(addresses && key.takesAddresses && { addresses: Array.from(new Set(addresses.map(address => keyAddress(address) ?? address))) }),
+        sealed: await sealCredentials(credentials, customerId, payload.toolType, key),
+    }
 }
 
 /**

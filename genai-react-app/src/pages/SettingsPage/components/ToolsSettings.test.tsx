@@ -11,6 +11,7 @@ import {
     getToolCredentialStatuses,
     listCustomerTools,
     saveCustomerTool,
+    storeToolCredentials,
 } from '../../../services/customerToolsService'
 
 jest.mock('../../../context/AuthContext')
@@ -81,6 +82,7 @@ const mockSave = saveCustomerTool as jest.Mock
 const mockDelete = deleteCustomerTool as jest.Mock
 const mockDryRun = dryRunCustomerTool as jest.Mock
 const mockCredentialStatuses = getToolCredentialStatuses as jest.Mock
+const mockStoreCredentials = storeToolCredentials as jest.Mock
 
 const SECRET = 'sk-live-super-secret'
 
@@ -245,6 +247,19 @@ describe('ToolsSettings', () => {
             expect(screen.getByTestId('tool-name-error')).toHaveTextContent('built-in tool')
         })
         expect(mockSave).not.toHaveBeenCalled()
+    })
+
+    test("a tool's key is saved for the address of its call (UA-810)", async () => {
+        mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+        mockStoreCredentials.mockResolvedValue({})
+        render(<ToolsSettings />)
+        await userEvent.click(await screen.findByTestId('edit-tool-create_issue'))
+        await userEvent.type(screen.getByTestId('credential-value-api_key'), SECRET)
+        await userEvent.click(screen.getByTestId('save-credential'))
+
+        await waitFor(() => expect(mockStoreCredentials).toHaveBeenCalledWith('test-token', {
+            toolType: 'create_issue', authType: 'api_key', credentials: { api_key: SECRET }, addresses: ['https://api.example.com/v1/issues'],
+        }, 'cust-123'))
     })
 
     test('masks the secret value in the dry-run panel', async () => {
