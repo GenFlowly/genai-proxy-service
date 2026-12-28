@@ -12,9 +12,12 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -22,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -33,8 +37,12 @@ import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsResponse
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -122,10 +130,82 @@ class BuildSyncSequenceRepositoryTest {
     fun `what is stored is numbered even when its request is gone`() = runTest {
         val begun = CompletableDeferred<Unit>()
         var numbered = false
-        val request = launch { BuildSyncSequenceRepository(mockk(), logger).numberStored("message") { begun.complete(Unit); delay(50); numbered = true } }
+        val sequence = BuildSyncSequenceRepository(mockk(), logger, background = this)
+        val request = launch { sequence.numberStored("message") { begun.complete(Unit); delay(50); numbered = true } }
         begun.await()
         request.cancelAndJoin()
+        advanceUntilIdle()
         assertTrue(numbered)
+    }
+
+    @Test
+    fun `what a request stores while the server stops is still numbered`() = runTest {
+        val stopped = CoroutineScope(coroutineContext + SupervisorJob()).also { it.cancel() }
+        var numbered = false
+        BuildSyncSequenceRepository(mockk(), logger, background = stopped).numberStored("message") { delay(50); numbered = true }
+        assertTrue(numbered)
+    }
+
+    @Test
+    fun `a request waits a few seconds for a number, and what takes longer goes on without it`() = runTest {
+        val registry = SimpleMeterRegistry().also { Metrics.init(it, service = "test") }
+        fun counted() = registry.find("build_sync_numbering_total").counters().associate { it.id.getTag("result") to it.count() }
+        val sequence = BuildSyncSequenceRepository(mockk(), logger, background = this)
+        var tries = 0
+
+        sequence.numberStored("message") { tries++; delay(20_000) }
+        assertEquals(3_000, currentTime)
+        advanceUntilIdle()
+
+        assertEquals(20_000, currentTime)
+        assertEquals(1, tries)
+        assertEquals(mapOf<String?, Double>("failed" to 1.0, "late" to 1.0), counted())
+    }
+
+    /** A table that answers each transaction as [answer] says, by whose counter it moves and what else it writes. */
+    private fun table(answer: (customerId: String, writes: Int) -> Unit): DynamoDbClient = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
+        when (method.name) {
+            "getItem" -> GetItemResponse.builder().build()
+            "transactWriteItems" -> {
+                val items = (args.first() as TransactWriteItemsRequest).transactItems()
+                answer(items.first().update().key().getValue("customerId").s(), items.size - 1)
+                TransactWriteItemsResponse.builder().build()
+            }
+            else -> error(method.name)
+        }
+    } as DynamoDbClient
+
+    @Test
+    fun `an account whose write hangs holds up no other account`() = runBlocking<Unit>(Dispatchers.IO) {
+        val hangs = CompletableDeferred<Unit>()
+        val answered = CountDownLatch(1)
+        val sequence = BuildSyncSequenceRepository(table { customerId, _ -> if (customerId == "CU-Aa") { hangs.complete(Unit); answered.await() } }, logger)
+        // Even one whose id has the same hash.
+        assertEquals("CU-Aa".hashCode(), "CU-BB".hashCode())
+
+        val hanging = async { sequence.allocate("CU-Aa") { emptyList() } }
+        hangs.await()
+        val other = withTimeoutOrNull(5_000) { sequence.allocate("CU-BB") { emptyList() } }
+        answered.countDown()
+
+        assertEquals(1, other)
+        assertEquals(1, hanging.await())
+    }
+
+    @Test
+    fun `a writer the table refuses for now lets the account's others go ahead`() = runBlocking<Unit>(Dispatchers.IO) {
+        val refused = CompletableDeferred<Unit>()
+        val refusing = AtomicBoolean(true)
+        val sequence = BuildSyncSequenceRepository(table { _, writes -> if (writes > 0 && refusing.get()) { refused.complete(Unit); throw canceled("None", "ThrottlingError") } }, logger)
+        val row = TransactWriteItem.builder().update { it.tableName(MESSAGE_TABLE).key(emptyMap()) }.build()
+
+        val waiting = async { sequence.allocate("CU1") { listOf(row) } }
+        refused.await()
+        repeat(5) { sequence.allocate("CU1") { emptyList() } }
+
+        assertFalse(waiting.isCompleted, "the others waited until it gave up")
+        refusing.set(false)
+        assertEquals(1, waiting.await())
     }
 
     @Test

@@ -12,13 +12,16 @@ import com.genflowly.observability.Metrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.slf4j.MDCContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -41,10 +44,10 @@ class SyncPosition(val seq: Long, val conversations: Map<String, Long> = emptyMa
  * row takes its number in the same transaction that advances the counter
  * ([allocate]), so once [current] answers K every row numbered up to K is
  * written. An account's writers on one server take their numbers one after
- * another; on two servers, two taking the same number cancel each other (a failed
- * condition, or DynamoDB's TransactionConflict when both transactions are in
- * flight at once) and each one that lost tries the next after a jittered
- * wait, so writers that collided don't collide again in step. The pull reads [current] before
+ * another, each holding the account's turn for one try and no other account's; on two servers, two
+ * taking the same number cancel each other (a failed condition, or DynamoDB's TransactionConflict
+ * when both transactions are in flight at once) and each one that lost tries the next after a
+ * jittered wait, so writers that collided don't collide again in step. The pull reads [current] before
  * anything else and never moves past it, so what is written after that read comes with the next
  * pull at the latest. Projects, parts, instructions, memory operations and messages are read
  * consistently. Conversations and agents are found through an index, which DynamoDB updates a
@@ -58,23 +61,27 @@ class BuildSyncSequenceRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
     private val random: Random = Random.Default,
-    private val background: CoroutineScope? = null,
+    private val background: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
-    /** One writer of an account at a time; accounts that share one of them wait for each other too. */
-    private val turns = List(256) { Mutex() }
+    /** The accounts with a writer under way: one of an account at a time. */
+    private val turns = ConcurrentHashMap<String, Turn>()
+    private class Turn(val mutex: Mutex = Mutex(), var writers: Int = 0)
+
+    /** Where a first try runs: not cancelled when [background] is, since requests still end while the server stops. */
+    private val firstTries = CoroutineScope(background.coroutineContext + SupervisorJob())
 
     /** The highest number taken so far; 0 before the first build-space write. */
     suspend fun current(customerId: String): Long = position(customerId).seq
 
     /** [current], with what the indexes may not show at its number yet. */
     suspend fun position(customerId: String): SyncPosition {
-        val (seq, recent) = read(customerId)
+        val (seq, recent) = withContext(Dispatchers.IO) { read(customerId) }
         fun of(table: String) = recent.filterKeys { it.startsWith("$table#") }.mapKeys { it.key.substringAfter('#') }
         return SyncPosition(seq, of(CONVERSATION_TABLE), of(CUSTOMER_GRAPHS_TABLE))
     }
 
     /** The counter, and the [BUILD_SYNC_RECENT_KEY] beside it. */
-    private suspend fun read(customerId: String): Pair<Long, Map<String, Long>> = withContext(Dispatchers.IO) {
+    private fun read(customerId: String): Pair<Long, Map<String, Long>> {
         val item = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(CUSTOMER_PREFERENCES_TABLE)
@@ -84,22 +91,26 @@ class BuildSyncSequenceRepository(
                 .consistentRead(true)
                 .build()
         ).item().orEmpty()
-        (item[BUILD_SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: 0L) to item[BUILD_SYNC_RECENT_KEY]?.m().orEmpty().mapValues { it.value.n().toLong() }
+        return (item[BUILD_SYNC_SEQ_KEY]?.n()?.toLongOrNull() ?: 0L) to item[BUILD_SYNC_RECENT_KEY]?.m().orEmpty().mapValues { it.value.n().toLong() }
     }
 
     /**
-     * Runs [write], which numbers what is stored already ([allocate]): without a number that reaches
-     * no Mac. So it isn't cancelled with the request that stored it, and when it fails it runs again
-     * in the background until it goes through ([LATER_MS]). `build_sync_numbering_total` counts, by
-     * [kind], what failed at first and what of it was numbered late, or lost.
+     * Runs [write], which numbers what is stored already ([allocate]): no pull finds that by itself
+     * without a number. So [write] isn't cancelled with the request that stored it. The request
+     * waits for it, up to [PATIENCE_MS]; what takes longer goes on without the request, and what
+     * fails runs again in the [background] until it goes through ([LATER_MS]).
+     * `build_sync_numbering_total` counts, by [kind], what its request didn't see numbered and what
+     * of it was numbered late, or lost.
      */
     suspend fun numberStored(kind: String, write: suspend () -> Unit) {
-        if (withContext(NonCancellable) { numbered(kind, write) }) return
-        count(kind, "failed")
-        background?.launch(MDCContext()) {
-            val late = LATER_MS.any { wait -> delay(wait); numbered(kind, write) }
+        val first = firstTries.async(MDCContext()) { numbered(kind, write) }
+        background.launch(MDCContext()) {
+            if (withTimeoutOrNull(PATIENCE_MS) { first.await() } == true) return@launch
+            count(kind, "failed")
+            val late = first.await() || LATER_MS.any { wait -> delay(wait); numbered(kind, write) }
             count(kind, if (late) "late" else "lost")
         }
+        withTimeoutOrNull(PATIENCE_MS) { first.join() }
     }
 
     private suspend fun numbered(kind: String, write: suspend () -> Unit): Boolean = try {
@@ -120,44 +131,59 @@ class BuildSyncSequenceRepository(
      * [items]' own conditions failed, as when a last-writer-wins check lost;
      * nothing is written then, and no number is taken.
      */
-    suspend fun allocate(customerId: String, items: (seq: Long) -> List<TransactWriteItem>): Long? =
-        turns[Math.floorMod(customerId.hashCode(), turns.size)].withLock { take(customerId, items) }
-
-    private suspend fun take(customerId: String, items: (seq: Long) -> List<TransactWriteItem>): Long? = withContext(Dispatchers.IO) {
+    suspend fun allocate(customerId: String, items: (seq: Long) -> List<TransactWriteItem>): Long? = withContext(Dispatchers.IO) {
         repeat(ATTEMPTS) { attempt ->
-            val (taken, recent) = read(customerId)
-            val next = taken + 1
-            val writes = items(next)
-            require(writes.size <= MAX_ITEMS) { "A sync write holds at most $MAX_ITEMS items; got ${writes.size}" }
-            val named = recent.filterValues { it > next - RECENT_NUMBERS } + writes.mapNotNull(::indexed).associateWith { next }
-            val counter = Update.builder()
-                .tableName(CUSTOMER_PREFERENCES_TABLE)
-                .key(key(customerId))
-                .updateExpression("SET #c = :next, #r = :recent")
-                .conditionExpression("attribute_not_exists(#c) OR #c = :taken")
-                .expressionAttributeNames(NAMES)
-                .expressionAttributeValues(mapOf(":next" to n(next), ":taken" to n(taken), ":recent" to AttributeValue.fromM(named.mapValues { n(it.value) })))
-                .build()
-            try {
-                dynamoDbClient.transactWriteItems(
-                    TransactWriteItemsRequest.builder()
-                        .transactItems(listOf(TransactWriteItem.builder().update(counter).build()) + writes)
-                        .build()
-                )
-                return@withContext next
-            } catch (e: TransactionCanceledException) {
-                val reasons = e.cancellationReasons().map { it.code() }
-                val counterLost = reasons.firstOrNull() == CONDITIONAL_CHECK_FAILED
-                val rowLost = reasons.drop(1).any { it == CONDITIONAL_CHECK_FAILED }
-                when {
-                    rowLost -> return@withContext null
-                    counterLost || reasons.any { it in PASSING } -> delay(backoff(attempt))
-                    else -> throw e
-                }
-            }
+            inTurn(customerId) { take(customerId, items) }?.let { return@withContext it.seq }
+            delay(backoff(attempt))
         }
         logger.warn { "Build sync: the sequence of $customerId was contended $ATTEMPTS times" }
         error("The build sync sequence of $customerId is contended")
+    }
+
+    private suspend fun <T> inTurn(customerId: String, write: suspend () -> T): T {
+        val turn = turns.compute(customerId) { _, held -> (held ?: Turn()).also { it.writers++ } }!!
+        try {
+            return turn.mutex.withLock { write() }
+        } finally {
+            turns.compute(customerId) { _, _ -> turn.takeIf { --it.writers > 0 } }
+        }
+    }
+
+    /** What became of a try that settled it: the number taken, or null when the rows' own conditions refused. */
+    private class Settled(val seq: Long?)
+
+    /** One try to take the next number; null when it lost to another writer, or the table wouldn't take it now. */
+    private fun take(customerId: String, items: (seq: Long) -> List<TransactWriteItem>): Settled? {
+        val (taken, recent) = read(customerId)
+        val next = taken + 1
+        val writes = items(next)
+        require(writes.size <= MAX_ITEMS) { "A sync write holds at most $MAX_ITEMS items; got ${writes.size}" }
+        val named = recent.filterValues { it > next - RECENT_NUMBERS } + writes.mapNotNull(::indexed).associateWith { next }
+        val counter = Update.builder()
+            .tableName(CUSTOMER_PREFERENCES_TABLE)
+            .key(key(customerId))
+            .updateExpression("SET #c = :next, #r = :recent")
+            .conditionExpression("attribute_not_exists(#c) OR #c = :taken")
+            .expressionAttributeNames(NAMES)
+            .expressionAttributeValues(mapOf(":next" to n(next), ":taken" to n(taken), ":recent" to AttributeValue.fromM(named.mapValues { n(it.value) })))
+            .build()
+        try {
+            dynamoDbClient.transactWriteItems(
+                TransactWriteItemsRequest.builder()
+                    .transactItems(listOf(TransactWriteItem.builder().update(counter).build()) + writes)
+                    .build()
+            )
+            return Settled(next)
+        } catch (e: TransactionCanceledException) {
+            val reasons = e.cancellationReasons().map { it.code() }
+            val counterLost = reasons.firstOrNull() == CONDITIONAL_CHECK_FAILED
+            val rowLost = reasons.drop(1).any { it == CONDITIONAL_CHECK_FAILED }
+            return when {
+                rowLost -> Settled(null)
+                counterLost || reasons.any { it in PASSING } -> null
+                else -> throw e
+            }
+        }
     }
 
     /** Half of a wait that grows with [attempt], up to [MAX_BACKOFF_MS], plus up to as much again at random. */
@@ -190,6 +216,8 @@ class BuildSyncSequenceRepository(
         private const val ATTEMPTS = 40
         private const val BACKOFF_MS = 20L
         private const val MAX_BACKOFF_MS = 200L
+        /** How long a request waits for the number of what it stored. */
+        private const val PATIENCE_MS = 3_000L
         /** The waits between the background's tries: from a second to a minute, ten minutes in all, so the last sweep of an account's deletion comes after them. */
         private val LATER_MS = generateSequence(1_000L) { minOf(it * 2, 60_000L) }.take(15).toList()
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
