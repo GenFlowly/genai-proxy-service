@@ -1046,6 +1046,8 @@ final class ConversationStore: ObservableObject {
         }
 
         var repliedId: String?
+        // How many models the message went to, and whether one of them said that the server has it.
+        var asked = 0, isTaken = false
         do {
             let token = try await auth.getAccessTokenSilently()
             let instruction = latestInstruction()
@@ -1053,14 +1055,18 @@ final class ConversationStore: ObservableObject {
             let instructionVersion = instruction.map { String($0.version) } ?? ""
 
             func run(_ index: Int, explicitId: String?, onIdResolved: ((String) -> Void)?) async throws -> Bool {
-                try await runStream(
+                asked += 1
+                return try await runStream(
                     session: session, token: token, config: prep.aiConfigs[index], blockId: id,
                     placeholderMessageId: initialMessages[index].messageId,
                     prompt: prep.prompt, selectedResponseId: prep.selectedResponseId,
                     instructionId: instructionId, instructionVersion: instructionVersion,
                     attachments: attachmentsToUse, regenerateMessageId: regenerateMessageId,
                     explicitConversationId: explicitId, turnResponseCount: prep.aiConfigs.count,
-                    onIdResolved: onIdResolved
+                    onIdResolved: {
+                        isTaken = true
+                        onIdResolved?($0)
+                    }
                 )
             }
 
@@ -1167,11 +1173,15 @@ final class ConversationStore: ObservableObject {
                 block.isLoading = false
                 block.status = .draft
             }
-            // The end of a session wipes the device, what the person wrote included. A question that is asked again is in the
-            // chat, and somebody who signed out knows it.
+            // The end of a session wipes the device, what the person wrote included. Somebody who signed out knows it.
             auth.endSession(signIn)
             if auth.hasExpired(signIn) {
-                toasts?.showToast(L(regenerateMessageId == nil ? "toasts.auth.sessionExpiredMessageLost" : "toasts.auth.sessionExpiredNotRegenerated"), duration: 8)
+                // Another model may take the message still, and one made again without its id may have been sent before.
+                let became = regenerateMessageId != nil ? "sessionExpiredNotRegenerated"
+                    : isTaken ? "sessionExpiredMessageSent"
+                    : asked > 1 || vendorToRegenerate != nil ? "sessionExpiredMessageUnsure"
+                    : "sessionExpiredMessageLost"
+                toasts?.showToast(L("toasts.auth.\(became)"), duration: 8)
             }
         } catch {
             // Per-vendor failures are handled inside runStream; this only fires for errors

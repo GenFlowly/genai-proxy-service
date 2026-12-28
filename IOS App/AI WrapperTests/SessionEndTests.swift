@@ -8,6 +8,8 @@ import Testing
 struct SessionEndTests {
     private static let revoked = APIError(status: 403, message: "revoked")
     private static let endedText = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again."
+    private static let sentText = "Session expired before every model answered. Your message is in the chat. Log in to see it."
+    private static let unsureText = "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there."
 
     private final class Counter { var count = 0 }
 
@@ -92,8 +94,51 @@ struct SessionEndTests {
         #expect(!chat.auth.isAuth0Authenticated)
     }
 
-    /// The first message of a chat that never got there is only on this device.
-    @Test func aQuestionTheServerNeverGotIsLostAlsoWhenItIsSentAgain() async throws {
+    /// What the models do that a message goes to.
+    enum Model { case answers, givesNoAnswer, refuses }
+
+    /// The server has the message as soon as one model answered. When another one was asked too, it may have it.
+    @Test(arguments: [
+        (true, [Model.answers, .refuses], sentText),
+        (true, [.refuses, .answers], sentText),
+        (true, [.refuses, .refuses], unsureText),
+        (true, [.refuses], endedText),
+        (false, [.answers, .refuses], sentText),
+        (false, [.givesNoAnswer, .refuses], unsureText),
+        (false, [.refuses], endedText),
+    ]) func whatBecameOfAMessageToSeveralModelsIsSaidOfAllOfThem(isNewChat: Bool, models: [Model], says: String) async {
+        let (chat, _) = signedIn()
+        if isNewChat { chat.store.resetConversation() } else { await chat.store.loadConversation("a") }
+        let vendors = [AIVendor.openai, .claude]
+        chat.ai.config = zip(vendors, models).map { vendor, _ in AIConfig(aiVendor: vendor, model: "m") }
+        var hasAnswered = false
+        chat.store.streamTurn = { _, request, onMetadata, _ in
+            switch models[vendors.firstIndex(of: request.aiConfig.aiVendor)!] {
+            case .answers:
+                onMetadata(StreamMetadata(conversationId: "a", messageId: "m", responseMessageId: "r", aiVendor: nil, instructionId: nil))
+                hasAnswered = true
+            case .givesNoAnswer: throw URLError(.networkConnectionLost)
+            case .refuses:
+                if models == [.answers, .refuses] { await settle { hasAnswered } }
+                throw Auth0Service.AuthError.loginRequired
+            }
+        }
+        await onEmptyServer { await send(in: chat).value }
+        #expect(chat.toasts.toasts.map(\.message) == [says])
+        #expect(!chat.auth.isAuth0Authenticated)
+    }
+
+    @Test func aMessageToSeveralModelsThatNoneWasAskedForIsLost() async {
+        let (chat, _) = signedIn()
+        await chat.store.loadConversation("a")
+        chat.ai.config = [AIConfig(aiVendor: .openai, model: "m"), AIConfig(aiVendor: .claude, model: "m")]
+        chat.session.failures = [Self.revoked]
+        await send(in: chat).value
+        #expect(chat.toasts.toasts.map(\.message) == [Self.endedText])
+    }
+
+    /// The server never said that it has the first message of a chat. It may have been sent before.
+    @Test func nobodyKnowsOfAMessageThatIsMadeAgainWithoutItsName() async throws {
         let (chat, _) = signedIn()
         chat.store.resetConversation()
         chat.store.streamTurn = { _, _, _, _ in throw TestSession.offline }
@@ -101,7 +146,7 @@ struct SessionEndTests {
         let block = try #require(chat.store.lastResponseBlockId)
         chat.store.streamTurn = { _, _, _, _ in throw Auth0Service.AuthError.loginRequired }
         await chat.store.generateResponsesStream(blockId: block, vendorToRegenerate: .openai)
-        #expect(chat.toasts.toasts.map(\.message) == [Self.endedText])
+        #expect(chat.toasts.toasts.map(\.message) == [Self.unsureText])
     }
 
     /// Asking for its token still, or sent already.

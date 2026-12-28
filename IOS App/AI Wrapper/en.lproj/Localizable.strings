@@ -1515,6 +1515,8 @@
 "toasts.ai.selectVendorAndModel" = "Select at least one vendor and model.";
 "toasts.auth.loginFirst" = "Please log in first.";
 "toasts.auth.sessionExpiredMessageLost" = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.";
+"toasts.auth.sessionExpiredMessageSent" = "Session expired before every model answered. Your message is in the chat. Log in to see it.";
+"toasts.auth.sessionExpiredMessageUnsure" = "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there.";
 "toasts.auth.sessionExpiredNotRegenerated" = "Session expired. The response wasn't regenerated. Log in to try again.";
 "toasts.conversation.noAccess" = "You do not have access to this conversation";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyHint" = "API Key";

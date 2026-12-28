@@ -76,6 +76,28 @@ func onServer<T>(
     return try await APIClient.$transport.withValue(transport) { try await body() }
 }
 
+/// A server that knows nothing. Unlike `StubServer`, any number of tests can use it at a time.
+private final class EmptyServer: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+func onEmptyServer<T>(_ body: () async throws -> T) async rethrows -> T {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [EmptyServer.self]
+    let transport = APIClient.Transport(
+        session: URLSession(configuration: configuration), wait: { _ in }, isOnline: { true }, changes: ChangeOrder(author: APIClient.transport.changes.author)
+    )
+    return try await APIClient.$transport.withValue(transport) { try await body() }
+}
+
 @MainActor
 func failure(_ call: () async throws -> Void) async -> Error? {
     do { try await call(); return nil } catch { return error }
