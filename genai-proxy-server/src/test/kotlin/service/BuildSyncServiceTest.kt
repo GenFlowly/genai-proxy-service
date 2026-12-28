@@ -104,7 +104,7 @@ class BuildSyncServiceTest {
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
-    private val audit = CodingAuditRepository(ddb, logger)
+    private val audit = CodingAuditRepository(ddb, logger, { null })
     private val purge = PurgeRepository(ddb, logger)
     private val projectService = ProjectService(projects, conversations, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
     private val management = mockk<ConversationManagementService>().also { service ->
@@ -897,6 +897,19 @@ class BuildSyncServiceTest {
         assertEquals("Updated the expectation.", ended.fields["finalAnswer"]?.s())
         assertEquals("diff", audit.diff(ended))
         assertEquals(2, audit.events(ended).events.size)
+    }
+
+    @Test
+    fun `a job of a deleted conversation is refused and stored nowhere, also in the push that deletes it`() = runBlocking {
+        val refused = listOf(BuildSyncService.Rejected("jobs", job, SyncMessage.SYNC_UNKNOWN_CONVERSATION))
+        val pushed = """{"record":${jobRecord()},"events":[${event(1)}],"diffChunks":["diff"]}"""
+        service.push(cid, body("conversations" to listOf(conversation(c1, "A", at(1)))))
+
+        assertEquals(refused, service.push(cid, body("tombstones" to listOf(tombstone("conversations", c1)), "jobs" to listOf(pushed))).rejected)
+        assertEquals(refused, service.push(cid, body("jobs" to listOf(pushed))).rejected)
+        assertNull(audit.getJob(cid, job))
+        assertEquals(refused, service.push("CU-grace", body("jobs" to listOf(pushed))).rejected, "nor from another account")
+        assertEquals(0, ddb.scan { it.tableName(CODING_JOB_EVENTS_TABLE) }.count())
     }
 
     // ─── The Chat space ───────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ import com.genflowly.models.api.PromptAndResponse
 import com.genflowly.models.api.MessageUsageResponse
 import com.genflowly.models.api.VendorUsageTotals
 import com.genflowly.observability.Metrics
+import com.genflowly.providers.S3Provider
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.PendingRun
@@ -71,7 +72,9 @@ class ConversationService(
     private val customerProfileRepository: CustomerProfileRepository,
     private val projectRepository: ProjectRepository,
     private val customerBlockRepository: com.genflowly.repository.CustomerBlockRepository,
-    private val contentFilter: ContentFilter
+    private val contentFilter: ContentFilter,
+    /** Where the files a reply generated are; they go with a reply that is refused. */
+    private val files: S3Provider? = null
 ) {
     private val logger = LoggerFactory.getLogger("ConversationService")
 
@@ -174,6 +177,10 @@ class ConversationService(
         return roleOn(conversationId, conversation, callerCustomerId)
     }
 
+    /** [conversationId]'s row for a read of its content; a deleted conversation has nothing to read, whatever is left of its row. */
+    private suspend fun undeletedConversation(conversationId: String): Conversation? =
+        conversationRepository.getConversationById(conversationId)?.takeUnless { it.deleted }
+
     /** [getConversationRole] for [conversationId]'s row, already read as [conversation]. */
     private suspend fun roleOn(conversationId: String, conversation: Conversation, callerCustomerId: String): ShareRole? =
         accessOn(conversationId, conversation, callerCustomerId)?.role
@@ -213,7 +220,7 @@ class ConversationService(
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
     ): Message? {
-        val conversation = conversationRepository.getConversationById(conversationId) ?: return null
+        val conversation = undeletedConversation(conversationId) ?: return null
         roleOn(conversationId, conversation, callerCustomerId) ?: return null
         conversation.requireContentReadable(withholdBuildContent)
         return conversationRepository.getMessage(conversationId, messageId)?.takeIf { it.customerId == callerCustomerId }
@@ -229,7 +236,7 @@ class ConversationService(
         getConversationRole(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
 
-        val owner = conversationRepository.getConversationById(conversationId)
+        val owner = undeletedConversation(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         return conversationRepository.getConversationTitle(conversationId, owner.customerId)
@@ -255,7 +262,7 @@ class ConversationService(
         customerId: String,
         withholdBuildContent: Boolean = false
     ): GetConversationResponse {
-        val owner = conversationRepository.getConversationById(conversationId)
+        val owner = undeletedConversation(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val access = accessOn(conversationId, owner, customerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
@@ -464,7 +471,7 @@ class ConversationService(
      * too (PROJECT_NOT_IN_CONVERSATION_SPACE).
      * [prompt] from someone the conversation is shared with goes through the
      * content filter, since the owner and other recipients will see it. A
-     * conversation that takes no more ([requireRoom]) is refused.
+     * conversation that was deleted or takes no more ([requireRoom]) is refused.
      */
     suspend fun resolveWritableConversationId(
         customerId: String,
@@ -499,6 +506,7 @@ class ConversationService(
         if (conversation == null || role == null || !role.canEdit) {
             throw writeForbidden(customerId, conversationId)
         }
+        if (conversation.deleted) throw ConversationRefusedException.deleted()
         requireInput(conversation.space == space, ConversationMessage.AGENT_NOT_IN_CONVERSATION_SPACE)
         if (role == ShareRole.EDIT && prompt != null) {
             if (!contentFilter.isAllowed(prompt)) {
@@ -551,12 +559,17 @@ class ConversationService(
     }
 
     /**
-     * [requireRoom] for a turn the engine runs and stores itself, refused (CONVERSATION_WRITE_FORBIDDEN) in
-     * another account's conversation that [customerId] may not write to. Any other is left to the engine,
-     * which takes it only from the account that has its row.
+     * Refuses a turn the engine runs and stores itself in a conversation that was deleted or takes no
+     * more ([requireRoom]), and (CONVERSATION_WRITE_FORBIDDEN) in another account's that [customerId]
+     * may not write to. Any other is left to the engine, which takes it only from the account that has
+     * its row.
      */
     suspend fun requireRoomForTurn(conversationId: String, customerId: String) {
-        if (getConversationRole(conversationId, customerId)?.canEdit == true) return requireRoom(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId)
+        if (conversation != null && roleOn(conversationId, conversation, customerId)?.canEdit == true) {
+            if (conversation.deleted) throw ConversationRefusedException.deleted()
+            return requireRoom(conversationId)
+        }
         if (conversationRepository.isAnotherAccounts(customerId, conversationId)) throw writeForbidden(customerId, conversationId)
     }
 
@@ -688,22 +701,52 @@ class ConversationService(
         return ThreadTail(size, newestFirst.reversed())
     }
 
+    /**
+     * Stores [message] and returns its id. Throws [ConversationRefusedException.deleted], with nothing
+     * stored, when the conversation was deleted before or while the message was made (typically a
+     * reply still generating): a prompt then reaches no model, and a reply leaves nothing behind. Any
+     * other exception means that [message] is not stored; its usage is counted all the same.
+     */
     suspend fun addMessageInConversation(
         message: Message
     ): String {
-        val updateSequenceMessage =
+        val updateSequenceMessage = try {
             updateSequenceOfMessageInConversation(message)
-        conversationRepository.createMessage(updateSequenceMessage)
-        if (!touchConversationForMessage(message)) {
-            // The conversation was deleted while this message was being made
-            // (typically a reply still generating): nothing may store it now.
-            conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId)
+        } catch (e: Exception) {
+            conversationRepository.countUsage(message)
+            throw e
+        }
+        try {
+            conversationRepository.createMessage(updateSequenceMessage)
+            if (!touchConversationForMessage(message)) {
+                // Deleted between the two writes.
+                runCatching { conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId) }
+                    .onFailure { logger.warn("Message {} of a deleted conversation could not be removed: {}", updateSequenceMessage.messageId, it.javaClass.simpleName) }
+                throw ConversationRefusedException.deleted()
+            }
+        } catch (e: ConversationRefusedException) {
+            if (!e.isDeleted) throw e
             Metrics.count("conversation_late_message_dropped_total")
             logger.info("Dropped message ${updateSequenceMessage.messageId}: conversation ${message.conversationId} was deleted")
-            return updateSequenceMessage.messageId
+            deleteGeneratedFiles(message)
+            throw e
         }
         conversationRepository.recordBuildMessages(message.customerId, message.conversationId, listOf(updateSequenceMessage.messageId))
         return updateSequenceMessage.messageId
+    }
+
+    /**
+     * Deletes the files a refused [reply] generated: a conversation's deletion finds its files through its
+     * messages, and no message names these. A prompt's own files stay: they are the caller's to send again.
+     */
+    private suspend fun deleteGeneratedFiles(reply: Message) {
+        val keys = reply.attachments.map { it.s3Key }.filter { it.startsWith("customers/${reply.customerId}/") }
+        val store = files?.takeIf { it.isConfigured } ?: return
+        if (reply.role != "assistant" || keys.isEmpty()) return
+        runCatching {
+            store.deleteObjects(keys)
+            keys.forEach { key -> store.deleteAllVersions(key) { it == key } }
+        }.onFailure { logger.warn("The files of dropped reply {} could not all be deleted: {}", reply.messageId, it.javaClass.simpleName) }
     }
 
     /**
@@ -724,8 +767,13 @@ class ConversationService(
             message.customerId, message.conversationId, vendors, if (replied) ReadStamp.REPLIED else ReadStamp.READ
         )
         if (own != TouchResult.NO_ROW) return true
-        val ownerCustomerId = conversationRepository.getConversationById(message.conversationId)?.customerId
-            ?: return false
+        val conversation = try {
+            conversationRepository.getConversationById(message.conversationId)
+        } catch (e: Exception) {
+            logger.warn("The owner of conversation {} could not be read: {}", message.conversationId, e.javaClass.simpleName)
+            return true
+        }
+        val ownerCustomerId = conversation?.customerId ?: return false
         if (ownerCustomerId == message.customerId) return false
         return conversationRepository.touchConversation(
             ownerCustomerId, message.conversationId, vendors, if (replied) ReadStamp.REPLIED else null

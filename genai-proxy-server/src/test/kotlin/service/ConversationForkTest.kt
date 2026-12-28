@@ -90,7 +90,7 @@ class ConversationForkTest {
 
     private suspend fun captureCopies(): MutableList<Message> {
         val copies = mutableListOf<Message>()
-        coEvery { conversationRepo.createMessage(capture(copies), any()) } just Runs
+        coEvery { conversationRepo.createMessage(capture(copies), any(), any()) } just Runs
         return copies
     }
 
@@ -130,7 +130,7 @@ class ConversationForkTest {
         assertEquals(copies[2].messageId, copies[3].previousMessageId)
         // Original sequence and timestamps are preserved on write
         assertEquals(listOf(0, 1, 2, 3), copies.map { it.sequence })
-        coVerify(exactly = 4) { conversationRepo.createMessage(any(), preserveCreatedAt = true) }
+        coVerify(exactly = 4) { conversationRepo.createMessage(any(), preserveCreatedAt = true, owner = owner) }
     }
 
     @Test
@@ -227,7 +227,7 @@ class ConversationForkTest {
         assertFailsWith<ConversationAccessDeniedException> { service.forkConversation(conv, "a1", other) }
 
         coVerify(exactly = 0) { conversationRepo.createForkedConversation(any(), any(), any(), any()) }
-        coVerify(exactly = 0) { conversationRepo.createMessage(any(), any()) }
+        coVerify(exactly = 0) { conversationRepo.createMessage(any(), any(), any()) }
     }
 
     @Test

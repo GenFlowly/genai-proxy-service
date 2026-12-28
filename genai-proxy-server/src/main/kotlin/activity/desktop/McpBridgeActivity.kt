@@ -140,6 +140,7 @@ fun Route.registerMcpBridgeRoutes(
                 logger.error("MCP bridge: couldn't count job {}'s call", jobId, e)
                 return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
             } ?: run {
+                if (audit.getJob(customerId, jobId) == null) return@post call.respondMessage(HttpStatusCode.NotFound, DesktopMessage.DESKTOP_JOB_NOT_FOUND, "jobId" to jobId)
                 logger.warn("MCP bridge: job {} reached its {} calls", jobId, MAX_MCP_CALLS_PER_JOB)
                 return@post call.respondMessage(HttpStatusCode.TooManyRequests, CodingMessage.CODING_MCP_CALL_LIMIT, "max" to MAX_MCP_CALLS_PER_JOB)
             }
@@ -156,13 +157,14 @@ fun Route.registerMcpBridgeRoutes(
                 put("arguments", argumentsText.take(RECORD_ARGUMENT_CHARS))
                 if (argumentsText.length > RECORD_ARGUMENT_CHARS) put("argumentsChars", argumentsText.length)
             }
-            // The call is kept before it's made: one the record can't hold isn't made.
-            try {
+            // The call is kept before it's made: one the record can't hold, or whose job was deleted, isn't made.
+            val recorded = try {
                 audit.putMcpCall(customerId, jobId, number, JsonObject(record + ("status" to JsonPrimitive(if (refused != null) "refused" else "calling"))))
             } catch (e: Exception) {
                 logger.error("MCP bridge: couldn't keep job {}'s call {}", jobId, number, e)
                 return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
             }
+            if (!recorded) return@post call.respondMessage(HttpStatusCode.NotFound, DesktopMessage.DESKTOP_JOB_NOT_FOUND, "jobId" to jobId)
 
             val reply = codingJobs.mcpCall(customerId, runnerId, jobId, buildJsonObject {
                 put("connector", connectorId)

@@ -1,10 +1,13 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
+import com.genflowly.models.AttachmentRef
 import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.ShareRole
+import com.genflowly.providers.S3Provider
 import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ReadStamp
@@ -12,11 +15,14 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.TouchResult
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 /**
  * Deleting a conversation: only the owner's delete is permanent; anyone it
@@ -103,18 +109,45 @@ class LateMessageTest {
 
         val id = conversations.addMessageInConversation(message(owner))
 
-        coVerify { conversationRepo.createMessage(match { it.messageId == id }, any()) }
+        coVerify { conversationRepo.createMessage(match { it.messageId == id }, any(), any()) }
         coVerify(exactly = 0) { conversationRepo.deleteMessage(any(), any()) }
     }
 
     @Test
-    fun `a message saved after the owner deleted the conversation is removed again`() = runTest {
+    fun `a message the owner's deletion overtook is removed again and refused`() = runTest {
         touch(owner, TouchResult.NO_ROW)
         coEvery { conversationRepo.getConversationById(conv) } returns null
 
-        val id = conversations.addMessageInConversation(message(owner))
+        assertTrue(assertFailsWith<ConversationRefusedException> { conversations.addMessageInConversation(message(owner)) }.isDeleted)
 
-        coVerify { conversationRepo.deleteMessage(conv, id) }
+        val stored = slot<Message>()
+        coVerify { conversationRepo.createMessage(capture(stored), any(), any()) }
+        coVerify { conversationRepo.deleteMessage(conv, stored.captured.messageId) }
+    }
+
+    @Test
+    fun `a reply refused in a deleted conversation takes the files it made along, and no others`() = runTest {
+        coEvery { conversationRepo.createMessage(any(), any(), any()) } throws ConversationRefusedException.deleted()
+        val files = mockk<S3Provider> {
+            every { isConfigured } returns true
+            coEvery { deleteObjects(any()) } returns emptyList()
+            coEvery { deleteAllVersions(any(), any()) } returns 1
+        }
+        val withFiles = ConversationService(
+            conversationRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()), files
+        )
+        val mine = "customers/$owner/attachments/made"
+        val attachments = listOf(AttachmentRef("made", mine, "application/pdf"), AttachmentRef("b", "customers/$recipient/attachments/b", "image/png"))
+
+        assertFailsWith<ConversationRefusedException> { withFiles.addMessageInConversation(message(owner).copy(attachments = attachments)) }
+        coVerify(exactly = 1) { files.deleteObjects(listOf(mine)) }
+        coVerify(exactly = 1) { files.deleteAllVersions(mine, any()) }
+
+        // A prompt's files are the sender's, to send again in another conversation.
+        assertFailsWith<ConversationRefusedException> { withFiles.addMessageInConversation(message(owner).copy(role = "user", attachments = attachments)) }
+        coVerify(exactly = 1) { files.deleteObjects(any()) }
+        coVerify(exactly = 0) { conversationRepo.touchConversation(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { conversationRepo.recordBuildMessages(any(), any(), any()) }
     }
 
     @Test
@@ -127,6 +160,31 @@ class LateMessageTest {
     }
 
     @Test
+    fun `nothing after the write makes a stored message look lost`() = runTest {
+        touch(recipient, TouchResult.NO_ROW)
+        coEvery { conversationRepo.getConversationById(conv) } throws IllegalStateException("the table is gone")
+
+        conversations.addMessageInConversation(message(recipient))
+        coVerify(exactly = 0) { conversationRepo.deleteMessage(any(), any()) }
+
+        touch(owner, TouchResult.NO_ROW)
+        coEvery { conversationRepo.getConversationById(conv) } returns null
+        coEvery { conversationRepo.deleteMessage(any(), any()) } throws IllegalStateException("the table is gone")
+        assertTrue(assertFailsWith<ConversationRefusedException> { conversations.addMessageInConversation(message(owner)) }.isDeleted)
+    }
+
+    @Test
+    fun `the usage of a reply counts even when it can't be placed in its conversation`() = runTest {
+        val reply = message(owner).copy(previousMessageId = "u-1")
+        coEvery { conversationRepo.getMessage(conv, "u-1") } throws IllegalStateException("the table is gone")
+
+        assertFailsWith<IllegalStateException> { conversations.addMessageInConversation(reply) }
+
+        coVerify(exactly = 1) { conversationRepo.countUsage(reply) }
+        coVerify(exactly = 0) { conversationRepo.createMessage(any(), any(), any()) }
+    }
+
+    @Test
     fun `a recipient's message touches the owner's row, and is removed only if that row is gone`() = runTest {
         touch(recipient, TouchResult.NO_ROW)
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
@@ -136,8 +194,8 @@ class LateMessageTest {
         coVerify(exactly = 0) { conversationRepo.deleteMessage(any(), any()) }
 
         touch(owner, TouchResult.NO_ROW)
-        val id = conversations.addMessageInConversation(message(recipient))
-        coVerify { conversationRepo.deleteMessage(conv, id) }
+        assertFailsWith<ConversationRefusedException> { conversations.addMessageInConversation(message(recipient)) }
+        coVerify(exactly = 1) { conversationRepo.deleteMessage(conv, any()) }
     }
 }
 

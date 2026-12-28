@@ -7,6 +7,9 @@ import Foundation
 /// Vendor failure relayed mid-stream (`{"t":"err"}` or `{"t":"done","status":"error"}`).
 /// `serverMessage` is the frame's code and params, when it carried them.
 struct StreamGenerationError: Error {
+    /// The code of a reply that streamed whole and could not be stored: its text exists on this screen only.
+    static let replyNotSaved = "TURN_REPLY_NOT_SAVED"
+
     let message: String
     var serverMessage: ServerMessage? = nil
 }

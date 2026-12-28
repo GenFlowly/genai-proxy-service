@@ -43,9 +43,10 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  * [PurgeEscalation] tells support once it has taken too long; an admin can
  * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
  *
- * A reply still generating, or an encoding run still in flight, can write
- * after a stage ran, so [FINAL_SWEEP_DELAY] after the request every stage
- * runs once more. Facts learned from the item stay: they are managed in
+ * A deleted conversation takes no message, but an encoding run still in
+ * flight, or a note's late save, can write after a stage ran, so
+ * [FINAL_SWEEP_DELAY] after the request every stage runs once more. Deleting
+ * the same thing after that starts the job again. Facts learned from the item stay: they are managed in
  * Settings, and other conversations may have taught them too.
  *
  * Files are shared along the owner's own forks (a fork copies the file
@@ -98,10 +99,14 @@ class ContentDeletionService(
     suspend fun requestTestRunDeletion(customerId: String, runId: String) =
         request(PurgeJob(PurgeJobType.TEST_RUN, customerId, runId, clock()))
 
+    /**
+     * Starts [requested], again if an earlier deletion of the same thing has finished. One still to
+     * finish goes on as it is, and what it was asked to delete is hidden once more.
+     */
     private suspend fun request(requested: PurgeJob) {
         require(AccountDeletionService.isDeletableCustomerId(requested.customerId)) { "Not a deletable customer id" }
         require(!requested.itemId.isNullOrBlank()) { "Nothing to delete" }
-        val created = purgeJobs.createIfAbsent(requested, dueAt = requested.requestedAt.plus(PurgeJobRunner.LEASE))
+        val created = purgeJobs.createOrRestart(requested, dueAt = requested.requestedAt.plus(PurgeJobRunner.LEASE))
         val job = purgeJobs.get(requested.type, requested.customerId, requested.itemId) ?: requested
         try {
             hide(job)

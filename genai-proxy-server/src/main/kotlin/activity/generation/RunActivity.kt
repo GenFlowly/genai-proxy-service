@@ -17,6 +17,7 @@ import com.genflowly.utils.redactedForLog
 import com.genflowly.service.ConversationAccessDeniedException
 import com.genflowly.service.ConversationOpensInMacAppException
 import com.genflowly.service.ConversationService
+import com.genflowly.service.ReplySaves
 import com.genflowly.service.RunAnswerForbiddenException
 import com.genflowly.service.TestRuns
 import com.genflowly.service.CustomerProfileService
@@ -31,11 +32,14 @@ import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.Route
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("RunActivity")
+
+private fun replyNotSaved() = StreamChunk.Error.of(TurnMessage.TURN_REPLY_NOT_SAVED, "not_saved")
 
 /**
  * Durable-run client routes: reattach to an in-flight run's stream (reload
@@ -55,6 +59,7 @@ fun Route.registerRunRoutes(
     customerProfileService: CustomerProfileService,
     conversationService: ConversationService,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
+    replySaves: ReplySaves = ReplySaves(),
 ) {
     authenticate("auth0", "apiKey") {
         get(Routes.REATTACH_RUN, {
@@ -122,6 +127,11 @@ fun Route.registerRunRoutes(
                     return@get
                 }
                 if (runId !in pending.runIds) {
+                    // To a client the 404 says that the reply is saved. One that isn't ends as its own stream did.
+                    if (replySaves.isLost(runId, conversationId)) {
+                        call.respondText(NdjsonFramer().done("error", replyNotSaved()), ContentType.Text.Plain)
+                        return@get
+                    }
                     call.respondMessage(HttpStatusCode.NotFound, GenerationMessage.GENERATION_RUN_NOT_ACTIVE)
                     return@get
                 }
@@ -149,7 +159,8 @@ fun Route.registerRunRoutes(
                     // Terminal frame so a client reconnecting via reattach can
                     // tell the relay actually reached the run's end, not just
                     // that this connection happened to close.
-                    write(framer.done("ok"))
+                    val lost = conversationId != null && replySaves.isLost(runId, conversationId)
+                    write(if (lost) framer.done("error", replyNotSaved()) else framer.done("ok"))
                     flush()
                 } catch (e: java.io.IOException) {
                     logger.warn("Reattach stream closed by client: {}", e.message)

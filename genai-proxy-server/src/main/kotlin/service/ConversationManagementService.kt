@@ -146,6 +146,7 @@ class ConversationManagementService(
         }
         // Title lives on the OWNER's row (the caller may be a shared editor)
         conversationRepository.getConversationById(conversationId)?.let { owner ->
+            if (owner.deleted) throw ConversationRefusedException.deleted()
             conversationRepository.getConversationTitle(conversationId, owner.customerId)
                 ?.takeIf { it.isNotBlank() }
                 ?.let { return it }
@@ -320,6 +321,7 @@ class ConversationManagementService(
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val source = conversationRepository.getConversationById(conversationId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
+        if (source.deleted) throw ConversationRefusedException.deleted()
         val attributes = conversationRepository.getConversationAttributes(conversationId, source.customerId)
 
         // Same ordering the history endpoint renders (sequence, with createdAt
@@ -393,7 +395,8 @@ class ConversationManagementService(
                                 ?: "",
                             forkedFromMessageId = message.messageId
                         ),
-                        preserveCreatedAt = true
+                        preserveCreatedAt = true,
+                        owner = callerCustomerId
                     )
                     when (message.role) {
                         "user" -> lastUserText = message.text

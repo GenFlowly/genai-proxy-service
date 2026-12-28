@@ -10,9 +10,12 @@ import { ServerMessage, ServerMessageError, serverMessageOf, serverMessageText, 
 import { isHostRefusal } from '../stores/hostRefusalStore';
 import { clearPaygoRefusal, recordPaygoRefusal } from '../stores/paygoStore';
 
-/** Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame). */
+/**
+ * Vendor failure relayed mid-stream by the proxy ({"t":"err"} chunk, or a {"t":"done","status":"error"} terminal frame).
+ * `code` is the frame's server message code, when it carried one.
+ */
 export class StreamGenerationError extends Error {
-    constructor(message?: string) {
+    constructor(message?: string, readonly code?: string | null) {
         super(message);
         // A name that survives minification: crash reports drop its text (observability/sentry.ts).
         this.name = "StreamGenerationError";
@@ -28,6 +31,9 @@ export class StreamGenerationError extends Error {
  * mobile tab where the server-side generation keeps running to completion.
  */
 export class StreamTruncatedError extends Error {}
+
+/** The code of a reply that streamed whole and could not be stored: its text exists on this screen only. */
+export const REPLY_NOT_SAVED = "TURN_REPLY_NOT_SAVED";
 
 /** Stop reason of a reply the user stopped; the response card shows a "you stopped" note. */
 export const STOP_REASON_CANCELLED = "cancelled";
@@ -90,7 +96,7 @@ export interface StreamCallbacks {
 /** The stream's error frame as the error the response card shows; a PAYGO refusal is also remembered. */
 function streamError(message: ServerMessage): StreamGenerationError {
     recordPaygoRefusal(message);
-    return new StreamGenerationError(serverMessageText(message, "Generation failed"));
+    return new StreamGenerationError(serverMessageText(message, "Generation failed"), message.code);
 }
 
 /**

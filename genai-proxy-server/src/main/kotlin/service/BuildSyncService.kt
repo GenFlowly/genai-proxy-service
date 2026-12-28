@@ -1106,8 +1106,7 @@ class BuildSyncService(
      */
     private suspend fun mirrorJob(context: PushContext, audit: CodingAuditRepository, jobId: String, record: JsonObject, events: List<JsonObject>, chunks: List<String>) {
         val created = audit.putLocalJob(context.customerId, withServerInstruction(context, record))
-        val existing = if (created) null else audit.getLocalJob(context.customerId, jobId)
-            ?: return context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
+        val existing = if (created) null else audit.getLocalJob(context.customerId, jobId) ?: return notTaken(context, jobId, record)
         var stored = emptyList<Int>()
         try {
             if (events.isNotEmpty()) {
@@ -1129,6 +1128,13 @@ class BuildSyncService(
             if (e.isTooLargeForDynamoDb()) audit.takeBackLocal(context.customerId, jobId, stored, existing)
             throw e
         }
+    }
+
+    /** Refuses a job the server didn't store: its conversation was deleted, or the account's job by that id isn't one the Mac may change. */
+    private suspend fun notTaken(context: PushContext, jobId: String, record: JsonObject) {
+        val conversation = record.string("conversationId")?.let { conversations.getConversationRow(context.customerId, it) }
+        if (conversation?.containsKey(ARCHIVED_AT_KEY) == true) context.reject(JOBS, jobId, SyncMessage.SYNC_UNKNOWN_CONVERSATION)
+        else context.reject(JOBS, jobId, SyncMessage.SYNC_BAD_ROW, "table" to JOBS, "field" to "jobId")
     }
 
     /** [record] naming its instruction as the server knows it, or none when the server has no such instruction. */

@@ -4,6 +4,7 @@ import com.genflowly.DynamoDBConstants.CODING_JOBS_CONVERSATION_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_RUN_INDEX
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.contract.DynamoDbLocal
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,11 +13,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -38,8 +41,12 @@ class CodingAuditRepositoryTest {
 
     @BeforeEach
     fun setUp() {
-        DynamoDbLocal.recreate(CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE)
-        audit = CodingAuditRepository(client, KotlinLogging.logger {}) { clock }
+        DynamoDbLocal.recreate(CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE, CONVERSATION_TABLE)
+        val owners = mapOf("C1" to "CU1", "C2" to "CU1", "C3" to "CU3")
+        owners.forEach { (conversation, owner) ->
+            client.putItem { it.tableName(CONVERSATION_TABLE).item(mapOf("customerId" to AttributeValue.fromS(owner), "conversationId" to AttributeValue.fromS(conversation))) }
+        }
+        audit = CodingAuditRepository(client, KotlinLogging.logger {}, { owners[it] }) { clock }
     }
 
     private fun job(jobId: String, runId: String = "run_1", conversationId: String? = "C1") = Json.parseToJsonElement(
@@ -133,6 +140,26 @@ class CodingAuditRepositoryTest {
     }
 
     @Test
+    fun `another account can't delete a job by its id`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        audit.putEvents("CU1", "r1", "job_1", listOf(event(1)))
+        assertFalse(audit.deleteJob("CU2", "job_1"))
+        assertEquals(1, audit.events(record("job_1")).events.size)
+        assertTrue(audit.deleteJob("CU1", "job_1"))
+        assertEquals(0, items())
+    }
+
+    @Test
+    fun `a batch that is partly there already stores the rest, and a number it holds twice once`() = runTest {
+        audit.recordClaim("CU1", "r1", job("job_1"))
+        assertEquals(3, audit.putEvents("CU1", "r1", "job_1", listOf(event(2), event(120), event(300))))
+        assertEquals(297, audit.putEvents("CU1", "r1", "job_1", (1..300).map { event(it, "resent $it") } + event(7, "twice")))
+        val kept = audit.events(record("job_1")).events.map { Json.parseToJsonElement(it).jsonObject.getValue("text").jsonPrimitive.content }
+        assertEquals((1..300).map { if (it in setOf(2, 120, 300)) "event $it" else "resent $it" }, kept)
+        assertEquals(0, audit.putEvents("CU1", "r1", "job_1", emptyList()))
+    }
+
+    @Test
     fun `a diff is cut into chunks under the item limit and reads back byte for byte`() = runTest {
         val kib = 1024
         suspend fun chunks(jobId: String, diff: String): String? {
@@ -195,9 +222,11 @@ class CodingAuditRepositoryTest {
         val numbers = (1..4).map { audit.reserveMcpCall("CU1", "job_1", max = 3) }
         assertEquals(listOf(1, 2, 3, null), numbers)
         assertEquals("3", field(audit.getJob("CU1", "job_1"), "mcpCalls"))
-        audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") })
-        audit.putMcpCall("CU1", "job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") })
-        audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") })
+        assertTrue(audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "calling") }))
+        assertTrue(audit.putMcpCall("CU1", "job_1", 2, buildJsonObject { put("call", 2); put("status", "refused") }))
+        assertTrue(audit.putMcpCall("CU1", "job_1", 1, buildJsonObject { put("call", 1); put("status", "used"); put("excerpt", "found it") }))
+        assertFalse(audit.putMcpCall("CU2", "job_1", 1, buildJsonObject { put("call", 1); put("status", "forged") }))
+        assertNull(audit.reserveMcpCall("CU2", "job_1", max = 3))
         assertEquals(
             listOf("""{"call":1,"status":"used","excerpt":"found it"}""", """{"call":2,"status":"refused"}"""),
             audit.mcpCalls(record("job_1")),
@@ -234,6 +263,10 @@ class CodingAuditRepositoryTest {
         audit.takeBackLocal("CU1", "job_1", listOf(2, 3), before)
         assertEquals("1", field(audit.getJob("CU1", "job_1"), "lastSeq"))
         assertEquals(1, audit.events(record("job_1")).events.size)
+
+        audit.deleteJob("CU1", "job_1")
+        audit.takeBackLocal("CU1", "job_1", listOf(1), before)
+        assertNull(audit.getJob("CU1", "job_1"), "a job deleted meanwhile stays gone")
     }
 
     @Test
