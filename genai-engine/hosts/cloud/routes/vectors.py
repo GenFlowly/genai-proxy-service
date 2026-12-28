@@ -4,10 +4,11 @@ app's sync (`/api/v1/sync/vectors*`) here with the account in X-Customer-Id.
 
   POST /vectors/upsert   {model, modelRevision, chunkParams, rows: [{id, itemId, chunk, dataType, text, metadata, vector}]}
       → {upserted}. The rows go to the model's collection of each dataType
-      (created with its metadata when missing); every chunk of the items they
-      carry is replaced. 409 VECTOR_DB_NOT_CONFIGURED without a vector DB,
-      409 VECTORS_COLLECTION_STALE when the collection holds vectors of
-      another revision or size. A push never starts a re-embed.
+      (created with its metadata when missing). An item's chunks may come in
+      several calls, in any order and more than once; its first chunk
+      replaces its earlier text. 409 VECTOR_DB_NOT_CONFIGURED without a
+      vector DB, 409 VECTORS_COLLECTION_STALE when the collection holds
+      vectors of another revision or size. A push never starts a re-embed.
   POST /vectors/delete   {model, itemIds, dataType?} → {deleted}
   POST /vectors/reembed  {model} → 202 with the run's status: the account's
       content in other models' collections re-chunked and re-embedded into

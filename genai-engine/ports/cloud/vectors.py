@@ -15,9 +15,11 @@ Vectors of one model at one revision compare with each other however their
 texts were cut, so a collection takes them whoever made it, the encoding
 pipeline too: no text is paid for again because of its chunks. Rows of another
 revision or of another size are refused (CollectionStale). Rows come from the
-Mac's push (hosts/cloud/routes/vectors.py) and from the re-embed
-(ports.cloud.reembed); an upsert replaces every chunk of the items it carries,
-so an item embedded on both sides is stored once.
+re-embed (ports.cloud.reembed), which brings whole items, and from the Mac's
+push (hosts/cloud/routes/vectors.py), which is cut by the row: an item's
+chunks can come in several calls, the last one before the first, and any call
+twice. An item's first chunk replaces the item's earlier text, whoever wrote
+it, so an item embedded on both sides is stored once.
 
 pymilvus and boto3 are imported on first use, and the shared collections'
 naming and customer filter are spelled here exactly as
@@ -51,8 +53,11 @@ MAX_TITLE_CHARS = 512
 MAX_KEY_CHARS = 256
 MAX_CLIENT_CHARS = 100
 DEFAULT_CLIENT = "MAC_APP"
-# A Milvus `in [...]` list a delete carries at most, so the expression stays well under the limit.
-DELETE_KEYS_PER_CALL = 500
+# A Milvus `in [...]` list a delete carries at most: that many of the longest keys stay under the
+# tenant guard's limit for an expression.
+DELETE_KEYS_PER_CALL = 200
+# When a row was written, in microseconds: a dynamic field that only the engine's rows have.
+WRITTEN_AT = "written_at"
 
 
 class CollectionStale(Exception):
@@ -284,8 +289,9 @@ class ZillizVectors:
         return name
 
     def upsert(self, model, rows, *, model_revision=None, chunk_params=None, account_id: Optional[str] = None):
-        """Rows grouped by their data_type into the model's collections; every
-        chunk of the items they belong to is replaced, a part's also in the
+        """Rows grouped by their data_type into the model's collections. A row
+        replaces the one of its own id; an item's earlier text goes when the
+        item's first chunk comes (_left_over), a part's also from the
         `parts_…` collections."""
         if not rows:
             return 0
@@ -301,25 +307,63 @@ class ZillizVectors:
         for type_token, typed in by_type.items():
             dim = len(typed[0]["vector"])
             name = self.ensure_collection(client, type_token, model, dim, model_revision, chunk_params)
-            items = {str(r["item_id"]) for r in typed}
-            self._delete_items(client, name, account_id, type_token, items)
-            result = client.insert(collection_name=name, data=[record_for(type_token, r, account_id) for r in typed])
+            records = [record_for(type_token, r, account_id) for r in typed]
+            now = time.time_ns() // 1000
+            for record in records:
+                record[WRITTEN_AT] = now
+            firsts = {record[item_field(type_token)]: record for r, record in zip(typed, records) if r["chunk"] == 0}
+            # The rows' own ids too: an insert never replaces, Milvus would hold two rows of one id.
+            self._delete_keys(client, name, account_id, "id", {record["id"] for record in records}
+                              | self._left_over(client, name, account_id, type_token, firsts))
+            result = client.insert(collection_name=name, data=records)
             written += int((result or {}).get("insert_count", len(typed)))
-            if type_token == PARTS:
+            if type_token == PARTS and firsts:
                 for earlier in client.list_collections():
                     if collection_data_type(earlier) == PARTS:
-                        self._delete_items(client, earlier, account_id, PARTS, items)
+                        self._delete_items(client, earlier, account_id, PARTS, firsts)
         return written
 
     @staticmethod
-    def _delete_items(client, collection: str, account_id: str, data_type: str, items) -> int:
+    def _left_over(client, collection: str, account_id: str, data_type: str, firsts: dict[str, dict]) -> set[str]:
+        """The ids of the stored rows that the items' first chunks (`firsts`, by
+        item) replace: all but the chunks of the same text that came in an
+        earlier call, which have the first chunk's form of id and its version.
+
+        A version says that two texts differ, never which one is newer: the Mac
+        numbers its offline edits itself and keeps that number when the server
+        gives another, so its next text can come with a lower one, or with the
+        same. Under the same one, what came no later than a first chunk with
+        another text belongs to that text."""
+        if not firsts:
+            return set()
+        field = item_field(data_type)
+        stored = client.query(collection_name=collection, filter=keyed_filter(account_id, field, sorted(firsts)),
+                              output_fields=["id", field, "note_value", "version", WRITTEN_AT], consistency_level="Strong")
+        by_id = {row["id"]: row for row in stored}
+        gone = set()
+        for row in stored:
+            first = firsts[row[field]]
+            before = by_id.get(first["id"])
+            same_version = (row["id"].rpartition("#")[0] == first["id"].rpartition("#")[0]
+                            and row.get("version") == first.get("version"))
+            of_another_text = (before is not None and before["note_value"] != first["note_value"]
+                               and (row.get(WRITTEN_AT) or 0) <= (before.get(WRITTEN_AT) or 0))
+            if not same_version or of_another_text:
+                gone.add(row["id"])
+        return gone
+
+    @classmethod
+    def _delete_items(cls, client, collection: str, account_id: str, data_type: str, items) -> int:
         """The rows of a data type's items in one collection; how many went."""
-        keys = sorted({str(i) for i in items})
+        return cls._delete_keys(client, collection, account_id, item_field(data_type), items)
+
+    @staticmethod
+    def _delete_keys(client, collection: str, account_id: str, field: str, values) -> int:
+        keys = sorted({str(v) for v in values})
         removed = 0
         for start in range(0, len(keys), DELETE_KEYS_PER_CALL):
             removed += deleted_count(client.delete(
-                collection_name=collection,
-                filter=keyed_filter(account_id, item_field(data_type), keys[start:start + DELETE_KEYS_PER_CALL])))
+                collection_name=collection, filter=keyed_filter(account_id, field, keys[start:start + DELETE_KEYS_PER_CALL])))
         return removed
 
     def search(self, model, vector, *, account_id, top_k=10, data_types=None, item_ids=None,
