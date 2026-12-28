@@ -3648,7 +3648,7 @@
         "VECTORS_TOO_MANY_ROWS": "A vectors push or delete can carry at most {{max}} rows.",
         "VECTOR_DB_NOT_CONFIGURED": "Connect a vector database in Settings first.",
         "EMBEDDING_KEY_MISSING": "Add an embedding key in Settings first.",
-        "VECTORS_COLLECTION_STALE": "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.",
+        "VECTORS_COLLECTION_STALE": "Your search index was made with another version of the embedding model, so new items can't be added to it.",
         "SYNC_CURSOR_INVALID": "The sync cursor isn't one of this account's. Start the pull again.",
         "SYNC_BAD_ROW": "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.",
         "SYNC_UNKNOWN_PARENT": "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.",

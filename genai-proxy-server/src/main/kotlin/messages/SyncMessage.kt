@@ -24,7 +24,7 @@ enum class SyncMessage(
     SYNC_VECTORS_TOO_MANY("A vectors push can carry at most {maxRows} rows."),
     /** The engine's refusals of a vectors push or delete, relayed by code (VectorSyncActivity). */
     VECTORS_TOO_MANY_ROWS("A vectors push or delete can carry at most {max} rows."),
-    VECTORS_COLLECTION_STALE("Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile."),
+    VECTORS_COLLECTION_STALE("Your search index was made with another version of the embedding model, so new items can't be added to it."),
     VECTOR_DB_NOT_CONFIGURED("Connect a vector database in Settings first."),
     EMBEDDING_KEY_MISSING("Add an embedding key in Settings first."),
 }

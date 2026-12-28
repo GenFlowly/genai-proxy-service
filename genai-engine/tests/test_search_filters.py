@@ -17,37 +17,57 @@ def _req(**kwargs) -> SearchRequest:
 
 class RowFilterTests(unittest.TestCase):
     def test_defaults_to_customer_scope(self):
-        self.assertEqual(_row_filter(_req(), "instructions"), customer_filter("CU-1"))
-        self.assertEqual(_row_filter(_req(), "parts"), customer_filter("CU-1"))
+        self.assertEqual(_row_filter(_req(), "conversation", "conversation"), customer_filter("CU-1"))
+        self.assertEqual(_row_filter(_req(), "parts", "parts"), customer_filter("CU-1"))
+
+    def test_an_instructions_collection_gives_each_type_its_own_rows(self):
+        self.assertEqual(_row_filter(_req(), "instructions", "instructions"), customer_filter("CU-1", 'instruction_key != ""'))
+        self.assertEqual(_row_filter(_req(), "instructions", "parts"), customer_filter("CU-1", 'instruction_key == ""'))
+
+    def test_a_further_condition_stays_in_the_one_group_the_tenant_guard_accepts(self):
+        self.assertEqual(_row_filter(_req(), "instructions", "parts", "version > 1"),
+                         customer_filter("CU-1", 'instruction_key == "" and version > 1'))
+        self.assertEqual(_row_filter(_req(), "memory", "memory", "version > 1"), customer_filter("CU-1", "version > 1"))
+        self.assertEqual(_row_filter(_req(allowed_keys={"parts": ["PRT-1"]}), "instructions", "parts", "version > 1"),
+                         'part_key in ["PRT-1"] and (version > 1)')
 
     def test_allow_listed_type_matches_by_group_key(self):
         req = _req(allowed_keys={"instructions": ["INS-1", "INS-2"]})
-        self.assertEqual(_row_filter(req, "instructions"), 'instruction_key in ["INS-1", "INS-2"]')
+        self.assertEqual(_row_filter(req, "instructions", "instructions"), 'instruction_key in ["INS-1", "INS-2"]')
 
     def test_allow_listed_parts_match_by_part_key(self):
         req = _req(allowed_keys={"parts": ["PRT-1", "PRT-2"]})
-        self.assertEqual(_row_filter(req, "parts"), 'part_key in ["PRT-1", "PRT-2"]')
+        for collection_type in ("instructions", "parts"):
+            self.assertEqual(_row_filter(req, collection_type, "parts"), 'part_key in ["PRT-1", "PRT-2"]')
 
     def test_types_outside_the_allow_list_keep_customer_scope(self):
         req = _req(allowed_keys={"instructions": ["INS-1"]})
-        self.assertEqual(_row_filter(req, "conversation"), customer_filter("CU-1"))
-        self.assertEqual(_row_filter(_req(allowed_keys={"parts": ["PRT-1"]}), "instructions"), customer_filter("CU-1"))
+        self.assertEqual(_row_filter(req, "conversation", "conversation"), customer_filter("CU-1"))
+        self.assertEqual(_row_filter(_req(allowed_keys={"parts": ["PRT-1"]}), "instructions", "instructions"),
+                         customer_filter("CU-1", 'instruction_key != ""'))
 
     def test_empty_allow_list_skips_the_collection(self):
         # Caller can access nothing of this type: no filter at all (skip), never
         # a fall-through to customer scope.
-        self.assertIsNone(_row_filter(_req(allowed_keys={"instructions": []}), "instructions"))
-        self.assertIsNone(_row_filter(_req(allowed_keys={"parts": []}), "parts"))
+        self.assertIsNone(_row_filter(_req(allowed_keys={"instructions": []}), "instructions", "instructions"))
+        self.assertIsNone(_row_filter(_req(allowed_keys={"parts": []}), "parts", "parts"))
+        self.assertIsNone(_row_filter(_req(allowed_keys={"parts": []}), "instructions", "parts"))
+
+    def test_an_empty_key_is_never_asked_for(self):
+        # An empty instruction_key is what every customer's parts have.
+        self.assertIsNone(_row_filter(_req(allowed_keys={"instructions": [""]}), "instructions", "instructions"))
+        self.assertEqual(_row_filter(_req(allowed_keys={"instructions": ["", "INS-1"]}), "instructions", "instructions"),
+                         'instruction_key in ["INS-1"]')
 
     def test_type_without_group_field_cannot_be_key_filtered(self):
         # email rows group by row id, not a group field — an allow-list on them
         # must skip rather than silently widen to customer scope.
-        self.assertIsNone(_row_filter(_req(allowed_keys={"email": ["msg-1"]}), "email"))
+        self.assertIsNone(_row_filter(_req(allowed_keys={"email": ["msg-1"]}), "email", "email"))
 
     def test_keys_are_escaped_for_the_filter_expression(self):
         req = _req(allowed_keys={"instructions": ['a"b\\c']})
-        self.assertEqual(_row_filter(req, "instructions"), 'instruction_key in ["a\\"b\\\\c"]')
-        self.assertEqual(_row_filter(_req(allowed_keys={"parts": ['a"b']}), "parts"), 'part_key in ["a\\"b"]')
+        self.assertEqual(_row_filter(req, "instructions", "instructions"), 'instruction_key in ["a\\"b\\\\c"]')
+        self.assertEqual(_row_filter(_req(allowed_keys={"parts": ['a"b']}), "parts", "parts"), 'part_key in ["a\\"b"]')
 
 
 class _FakeMilvus:
@@ -85,13 +105,14 @@ class PartsSearchTests(unittest.TestCase):
         results = self._search(client, types=["parts"], allowed_keys={"parts": ["PRT-1", "PRT-2"]})["results"]
 
         self.assertEqual([(name, f) for name, f, _ in client.searches],
-                         [("parts_voyage_4_large", 'part_key in ["PRT-1", "PRT-2"]')])
+                         [("parts_voyage_4_large", 'part_key in ["PRT-1", "PRT-2"]'),
+                          ("instructions_voyage_4_large", 'part_key in ["PRT-1", "PRT-2"]')])
         self.assertIn("part_key", client.searches[0][2])
         self.assertEqual([(r["type"], r["key"], r["matched_chunks"]) for r in results],
                          [("parts", "PRT-2", 2), ("parts", "PRT-1", 1)])
         self.assertEqual(results[0]["snippet"], "Every claim")
 
-    def test_an_empty_allow_list_skips_the_parts_collection(self):
+    def test_an_empty_allow_list_searches_no_collection(self):
         client = _FakeMilvus({})
 
         result = self._search(client, types=["parts"], allowed_keys={"parts": []})

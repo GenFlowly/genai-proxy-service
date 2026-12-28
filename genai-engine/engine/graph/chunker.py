@@ -4,8 +4,8 @@ about 2000 characters (granite's 512-token cut), paragraph-packed, no
 overlap, whole when it fits; a markdown note is cut at its headings first.
 
 A chunk's id is (item id, chunk number): `chunk_id(item, n)`. The parameters
-are stored with every index (PARAMS) and pinned with the model revision; a
-change is a re-embed, never a mix.
+are stored with every index (PARAMS) and pinned with the model revision; on
+the Mac a change is a re-embed, never a mix.
 """
 import math
 import re

@@ -73,8 +73,8 @@ fun Route.registerVectorSyncRoutes(
             description = "Body { model, modelRevision, chunkParams, rows[{ id, itemId, chunk, dataType, text, metadata, vector }] }, " +
                 "at most $maxRows rows (413 SYNC_VECTORS_TOO_MANY). model must be the account's (409 " +
                 "SYNC_EMBEDDING_MODEL_MISMATCH). Conversation rows are left out unless the account's indexChats preference " +
-                "is on (503 when it can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE while the cloud " +
-                "re-embeds the collection for the current model."
+                "is on (503 when it can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE when " +
+                "the collection there holds vectors of another revision or size of the model, which these can't be compared with."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val text = call.receiveText()
