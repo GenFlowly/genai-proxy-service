@@ -14,7 +14,10 @@ final class DebugBackend: URLProtocol {
     static func startIfEnabled() {
         guard isEnabled else { return }
         URLProtocol.registerClass(DebugBackend.self)
-        if signsIn { CacheStore.shared.writeString(account.customerId, key: StorageSuffix.customerIdGlobal) }
+        // `--mock-unknown-account`: signed in while the cache can't say which account, as when iOS
+        // starts the app with the cache's files still shut.
+        let knowsAccount = signsIn && !CommandLine.arguments.contains("--mock-unknown-account")
+        CacheStore.shared.writeString(knowsAccount ? account.customerId : nil, key: StorageSuffix.customerIdGlobal)
     }
 
     /// Signed in as the fixture account, unless the launch starts signed out (`--logout`).
