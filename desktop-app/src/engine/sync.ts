@@ -13,16 +13,14 @@ export const SYNC_NOW_PATH = '/engine/sync/now';
 export const SYNC_CHANGED_PATH = '/engine/sync/changed';
 export const SYNC_STATUS_PATH = '/engine/sync/status';
 
-/** What `POST /engine/sync/account` carries on every identity change: who the app is, this Mac, and how the sidecar reaches our API as it. */
+/** What `POST /engine/sync/account` carries on every identity change: who the app is, and this Mac. The sidecar reaches our API through the host socket alone (cloud.ts). */
 export interface SyncAccountBody {
   mode: HostIdentity['mode'];
   partition: string | null;
   user: { id: string; name: string; email?: string | null } | null;
-  appVersion: string;
   runnerId: string;
   /** This Mac's name, for the server's `macKeys` (which Mac holds a Mac-run server's secrets). */
   deviceName: string;
-  apiOrigin: string;
 }
 
 /** What a sync run leaves for the vault (`POST /host/sync-keys`): the account, the keys and server secrets removed there, and whether a settings snapshot came. */
@@ -35,10 +33,8 @@ export interface SyncKeysPosted {
 export interface EngineSyncDeps {
   request(request: EngineRequest): Promise<EngineReply>;
   identity(): HostIdentity;
-  appVersion: string;
   runnerId: string;
   deviceName: string;
-  apiOrigin: string;
   log(event: string, fields?: LogFields): void;
   /** The sidecar's side of attach, removal and counts; with the store below, the bridge's attach, remove and partitions. */
   partitions?: EnginePartitions;
@@ -57,10 +53,10 @@ const SIGNED_OUT: SyncStatus = {
   local: { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }, offer: null, detached: false,
 };
 
-export function accountBody(identity: HostIdentity, deps: Pick<EngineSyncDeps, 'appVersion' | 'runnerId' | 'deviceName' | 'apiOrigin'>): SyncAccountBody {
+export function accountBody(identity: HostIdentity, deps: Pick<EngineSyncDeps, 'runnerId' | 'deviceName'>): SyncAccountBody {
   const partition = identity.mode === 'none' ? null : identity.mode === 'local' ? 'local' : identity.user.id;
   const user = identity.mode === 'signedIn' || identity.mode === 'cached' ? { id: identity.user.id, name: identity.user.name, email: identity.user.email ?? null } : null;
-  return { mode: identity.mode, partition, user, appVersion: deps.appVersion, runnerId: deps.runnerId, deviceName: deps.deviceName, apiOrigin: deps.apiOrigin };
+  return { mode: identity.mode, partition, user, runnerId: deps.runnerId, deviceName: deps.deviceName };
 }
 
 function parseJson(text: string): unknown {

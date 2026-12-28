@@ -10,8 +10,11 @@ import json
 import unittest
 
 from hosts.mac.sync.engine import BACKOFF_MS, DEBOUNCE_MS
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import NOW, P, RUNNER, Harness, new_id
 from hosts.mac.sync.state import iso
+
+load_tests = sandbox.whole_module(__name__)
 
 SERVER_ID = f"lms_{'a' * 32}"
 OTHER_SERVER = f"lms_{'b' * 32}"
@@ -107,7 +110,7 @@ class Push(SettingsTest):
               headers={"Authorization": "Bearer {{credential.token}}"}, tools=[{"name": "search_code", "description": "Searches code."}])
         h.spec()
         h.mac_server()
-        h.session.secrets[SERVER_ID] = {"TOKEN"}
+        h.sink.secrets[SERVER_ID] = {"TOKEN"}
         h.preference("chat", chat, "edit", [{"kind": "connector", "id": "github"}, {"kind": "local", "id": SERVER_ID}])
         h.sign_in()
         await h.synced()
@@ -115,7 +118,7 @@ class Push(SettingsTest):
         push = h.pushes_with("codingPreferences")[0]
         self.assertEqual(list(push), ["conversations", "pins", "connectors", "localMcpServers", "macKeys", "codingPreferences"])
         self.assertEqual(push["macKeys"], [{"deviceId": RUNNER, "deviceName": DEVICE_NAME, "localMcpServers": [SERVER_ID]}])
-        self.assertEqual(h.session.asked_servers, [{"id": SERVER_ID, "secretNames": ["TOKEN"]}])
+        self.assertEqual(h.sink.asked_servers, [{"id": SERVER_ID, "secretNames": ["TOKEN"]}])
         self.assertEqual((h.server.tools["deepwiki"]["provider"], h.server.tools["deepwiki"]["url"], h.server.tools["deepwiki"]["label"]),
                          ("mcp", "https://mcp.deepwiki.com/mcp", "DeepWiki"))
         self.assertEqual((h.server.tools["github"]["credentialRef"], h.server.tools["github"]["headers"], h.server.tools["github"]["tools"]),
@@ -263,7 +266,7 @@ class Pull(SettingsTest):
         h.server.preferences[f"project#{project}"] = {"scope": "project", "id": project, "level": "edit", "mcpServers": [{"kind": "connector", "id": "linear"}],
                                                       "setAt": "2026-12-20T00:00:00Z", "updatedAt": "2026-12-20T00:00:00Z"}
         h.mcp("mine", "https://mine.example/mcp", credential_ref="SHARED", partition="local")
-        h.session.secrets[SERVER_ID] = {"TOKEN"}
+        h.sink.secrets[SERVER_ID] = {"TOKEN"}
         h.sign_in()
         await h.synced()
 
@@ -353,7 +356,7 @@ class ThisMacsKeys(SettingsTest):
         await h.client.sync_now()
         self.assertEqual(len(h.pushes_with("macKeys")), 1)
 
-        h.session.secrets[SERVER_ID] = {"TOKEN"}
+        h.sink.secrets[SERVER_ID] = {"TOKEN"}
         h.client.local_changed()
         await h.timers.advance(DEBOUNCE_MS)
         self.assertEqual(h.pushes_with("macKeys")[-1]["macKeys"][0]["localMcpServers"], sorted([SERVER_ID, OTHER_SERVER]))

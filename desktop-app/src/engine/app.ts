@@ -14,10 +14,11 @@ import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
+import { CloudGateway, type CloudGatewayOptions } from './cloud';
 import { ConnectorTarget, operationOrigins, VendorGateway, vendorBases } from './gateway';
 import { VendorKeyUploader } from '../sync/vendorKeyUpload';
 import { wrappedKeysPort } from './deviceKeys';
-import { AccountSession, EngineHost } from './hostServer';
+import { EngineHost } from './hostServer';
 import { EnginePartitions, enginePartitions } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
@@ -46,10 +47,8 @@ export interface EngineAppDeps {
   store: BuildStore;
   /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
   agents?: Pick<AgentCatalog, 'get'>;
-  /** The account's session for the sidecar's own calls to our API (UA-630): a fresh token while signed in to that partition, else null. */
-  account?(partition: string): Promise<AccountSession | null>;
-  /** Our API refused the partition's bearer (the sync client's 401): the identity drops it. */
-  tokenRejected?(partition: string): Promise<void> | void;
+  /** Our API as the signed-in account, for the sidecar's sync (UA-829); it needs this Mac's runner id. */
+  cloud?: Omit<CloudGatewayOptions, 'runnerId' | 'log' | 'allowLoopbackHttp'>;
   /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
   /** This Mac's runner id, the device id the cloud binds pulled keys to (UA-634). */
@@ -286,8 +285,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       uploadKeys: (partition, items) => new VendorKeyUploader({ ...deps.vendorKeyUpload!, keys, log: deps.log }).upload(partition, items),
     }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
-    ...(deps.account && { account: deps.account }),
-    ...(deps.tokenRejected && { tokenRejected: deps.tokenRejected }),
+    ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, log: deps.log, allowLoopbackHttp: testHttp }) }),
     ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
     ...(deps.syncKeys && { syncKeys: deps.syncKeys }),
     ...(deps.macKeys && { macKeys: deps.macKeys }),
@@ -296,8 +294,8 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     knownPartition: (partition) => partition === LOCAL_PARTITION || deps.store.accounts().some((account) => account.id === partition),
     log: deps.log,
   });
-  // A source tree runs unsandboxed: its interpreter and packages live in a venv the profile doesn't open.
-  const sandboxOff = !deps.isPackaged && (!!source || deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0');
+  // A source tree is sandboxed as a package is: what the profile refuses shows before a release (UA-829).
+  const sandboxOff = !deps.isPackaged && deps.env.GENFLOWLY_TEST_ENGINE_SANDBOX === '0';
   const supervisor = new EngineSupervisor({
     version: pin.version,
     userData: deps.userData,

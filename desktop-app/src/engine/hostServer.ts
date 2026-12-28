@@ -1,13 +1,13 @@
 import type http from 'http';
 import type net from 'net';
-import { LOCAL_PARTITION } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import type { WrappedKeyItem, WrappedKeysPort } from './deviceKeys';
 import { isWrappedBlob } from './deviceKeys';
 import type { AskedBy } from '../runner/mcp-bridge/questions';
 import type { VendorKeyNamespace } from '../runner/secrets';
 import { isVendorKeyUploadItem, type VendorKeyUploadItem, type VendorKeyUploadOutcome } from '../sync/vendorKeyUpload';
-import { GATEWAY_CODES, HOST_CODES } from './contract';
+import type { CloudGateway } from './cloud';
+import { GATEWAY_CODES } from './contract';
 import type { VendorGateway } from './gateway';
 import type { HostSocket } from './supervisor';
 import { authedServer, closeServer, listenOn, requestPartition } from './unixHttp';
@@ -99,17 +99,6 @@ export interface AgentsPort {
   get(partition: string, graphId: string): { graph: Record<string, unknown>; nodes: unknown[] } | null;
 }
 
-/**
- * An account's session for the sidecar's own calls to our API (UA-630): a fresh access token, when
- * it expires (ms since the epoch) and the desktop User-Agent the cloud's update gate reads. Never
- * the refresh token.
- */
-export interface AccountSession {
-  token: string;
-  expiresAt: number;
-  userAgent: string;
-}
-
 export interface EngineHostOptions {
   gateway: VendorGateway;
   coding: CodingPort;
@@ -121,10 +110,8 @@ export interface EngineHostOptions {
   /** `POST /host/keys/upload`: the named keys of the partition, read from the vault, sealed and saved in the cloud (UA-634, keys up); without it the route answers 404. */
   uploadKeys?(partition: string, items: VendorKeyUploadItem[]): Promise<VendorKeyUploadOutcome>;
   agents?: AgentsPort;
-  /** `GET /host/account`: the partition's session while the app is signed in to that account; null otherwise. Without it the route answers 404. */
-  account?(partition: string): Promise<AccountSession | null>;
-  /** `POST /host/account/token-rejected`: our API refused the partition's bearer (the sync client's 401); the identity drops it and signs in again. */
-  tokenRejected?(partition: string): Promise<void> | void;
+  /** `/cloud/*`: the sidecar's sync calls to our API and its files to and from our bucket (UA-829); without it those routes answer 404. */
+  cloud?: Pick<CloudGateway, 'handle'>;
   /** `POST /host/sync-status`: the sync client's status, whenever it changed (UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
   /** `POST /host/sync-keys`: a sync run moved the settings; what it leaves for the vault (`{account, removedKeys, removedServers, snapshot}`), and the connector keys to upload. */
@@ -229,8 +216,8 @@ export function vendorRoute(pathname: string): { vendor: string; rest: string } 
  * Electron's side of the host socket (UA-606, UA-607): one authenticated server per launch, with the
  * launch's token. It answers the vendor gateway (`/vendor/*`, WebSocket upgrades included), the coding
  * port (`/coding/jobs…`), the MCP port (`/mcp/servers…`), the keys port (`/host/keys…`, values in only:
- * a key never leaves this process), the agents Electron holds (`/agents/<id>`), the account's session
- * (`/host/account`, the one way a bearer reaches the sidecar), `/host/run-active` and `/host/crash-report`.
+ * a key never leaves this process), our API for the sync (`/cloud/…`, the account's token added here),
+ * the agents Electron holds (`/agents/<id>`), `/host/run-active` and `/host/crash-report`.
  */
 export class EngineHost implements HostSocket {
   private server: http.Server | null = null;
@@ -261,8 +248,8 @@ export class EngineHost implements HostSocket {
     // The partition the sidecar acts for, required on every vendor, coding and MCP call: a run's own
     // account, whoever the app is by the time the call is made (contract v2).
     const partition = requestPartition(req);
-    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/') || url.pathname === '/host/account'
-      || url.pathname === '/host/account/token-rejected' || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
+    const scoped = url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/coding/') || url.pathname.startsWith('/mcp/') || url.pathname.startsWith('/host/keys') || url.pathname.startsWith('/agents/')
+      || url.pathname.startsWith('/cloud/') || url.pathname === '/host/sync-keys' || url.pathname === '/host/mac-keys';
     if (scoped && !partition) {
       req.resume();
       return refuse(res, 400, GATEWAY_CODES.PARTITION_REQUIRED);
@@ -286,12 +273,8 @@ export class EngineHost implements HostSocket {
       this.options.crashReport?.(envelope);
       return send(res, 202, {});
     }
-    if (partition && url.pathname === '/host/account' && method === 'GET') return this.account(req, res, partition);
-    if (partition && url.pathname === '/host/account/token-rejected' && method === 'POST') {
-      req.resume();
-      this.options.log('engine account token rejected', { partition });
-      await this.options.tokenRejected?.(partition);
-      return send(res, 200, { rejected: true });
+    if (partition && url.pathname.startsWith('/cloud/') && this.options.cloud) {
+      return this.options.cloud.handle(req, res, partition, url.pathname.slice('/cloud'.length), url.search);
     }
     if (url.pathname === '/host/sync-status' && method === 'POST') {
       const body = await readJson(req).catch(() => undefined);
@@ -343,20 +326,6 @@ export class EngineHost implements HostSocket {
       return;
     }
     await this.options.gateway.upgrade(req, socket, head, partition, vendor.vendor, vendor.rest, url.search);
-  }
-
-  /**
-   * `GET /host/account`: `{token, expiresAt, userAgent}` for the account the app is signed in to, the
-   * token fresh; `401 ACCOUNT_NOT_SIGNED_IN` for `local` and for an account not signed in now. The
-   * log says which partition asked and how it was answered, never what it was handed.
-   */
-  private async account(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
-    req.resume();
-    if (!this.options.account) return refuse(res, 404, 'NOT_FOUND');
-    const session = partition === LOCAL_PARTITION ? null : await this.options.account(partition);
-    this.options.log('engine account session', { partition, handed: !!session });
-    if (!session) return refuse(res, 401, HOST_CODES.ACCOUNT_NOT_SIGNED_IN);
-    return send(res, 200, { token: session.token, expiresAt: session.expiresAt, userAgent: session.userAgent });
   }
 
   /**

@@ -84,23 +84,27 @@ class LoopScheduler:
             self._loop.call_soon_threadsafe(fn)
 
 
-class StatusSink(Protocol):
+class AppLink(Protocol):
+    """What the client tells Electron and asks it (host.HostLink over the host socket; tests use a fake)."""
+
     async def post(self, status: dict) -> None: ...
 
     async def post_keys(self, body: dict) -> None:
         """What a run leaves for Electron's vault: `{account, removedKeys, removedServers}`; Electron
         then uploads the connector keys the cloud lacks, sealed, and forgets what was removed."""
 
+    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
+        """Of `servers` ([{id, secretNames}]), the ids this Mac's vault holds every secret of."""
+
 
 class SyncClient:
-    def __init__(self, *, storage, state: SyncState, session: wire.SessionProvider, status_sink: StatusSink,
+    def __init__(self, *, storage, state: SyncState, app: AppLink,
                  wire_factory: Callable[..., wire.Wire] = wire.Wire, clock: Callable[[], float] = time.time,
                  scheduler: Optional[Scheduler] = None, push_bytes: int = wire.MAX_PUSH_BYTES,
                  periodic_ms: int = PERIODIC_MS):
         self._storage = storage
         self._state = state
-        self._session = session
-        self._sink = status_sink
+        self._app = app
         self._wire_factory = wire_factory
         self._clock = clock
         self._timers: Scheduler = scheduler or LoopScheduler()
@@ -121,6 +125,7 @@ class SyncClient:
         self._posted: Optional[dict] = None
         self._tasks: set = set()
         self._device: Optional[dict] = None
+        self.runner_id: Optional[str] = None
         # Per account, the macKeys row the server last took from this Mac in this session.
         self._mac_keys_said: dict[str, str] = {}
         # What the run in flight leaves for Electron's vault; posted once the run succeeds.
@@ -129,12 +134,13 @@ class SyncClient:
         self.appliers: list[Callable[[str, dict], None]] = []
 
     # --- Electron's calls --------------------------------------------------------
-    def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], app_version: str, runner_id: str,
-                api_origin: str, device_name: str = "") -> None:
+    def account(self, *, mode: str, partition: Optional[str], user: Optional[dict], runner_id: str,
+                device_name: str = "") -> None:
         """Who the app is now. signedIn starts (or continues) the account's loop; cached waits offline,
         probing; local or none stops everything. The runner id and the device name are this Mac's
-        in `macKeys`."""
+        in `macKeys`, and the runner id names it to the account's keys route (keys.py)."""
         self._mode = mode
+        self.runner_id = runner_id or None
         self._device = {"id": runner_id, "name": device_name} if runner_id and device_name else None
         if mode in ("signedIn", "cached") and partition:
             if partition != self._account:
@@ -143,7 +149,7 @@ class SyncClient:
                 self._last_error = None
                 self._minimum_version = None
                 self._next_retry_at = None
-            self._wire = self._wire_factory(api_origin, self._session, partition, wire.user_agent_for(app_version, runner_id))
+            self._wire = self._wire_factory(partition)
             self._ensure_periodic()
         if mode == "signedIn" and partition:
             self._clear("_probe_timer")
@@ -271,8 +277,9 @@ class SyncClient:
         self._probe_timer = self._timers.later(PROBE_MS / 1000, lambda: self._spawn(self._probe()))
 
     async def _probe(self) -> None:
-        """While the account is cached or our API can't be reached: is the origin answering? A cached
-        account asks Electron for a token (a sign-in follows as a new identity); an offline one syncs."""
+        """While the account is cached or our API can't be reached: does it answer? An offline account
+        syncs then. A cached one keeps asking: Electron, which made the call, signs in again on the
+        answer, and the sign-in follows as a new identity."""
         if (self._mode != "cached" and self._phase != "offline") or self._wire is None:
             return
         if not await self._wire.probe():
@@ -280,12 +287,7 @@ class SyncClient:
             return
         logger.info("sync: api reachable again")
         if self._mode == "cached":
-            try:
-                await self._session.session(self._account)
-            except Exception:
-                pass
-            if self._mode == "cached":
-                self._schedule_probe()
+            self._schedule_probe()
             return
         self._attempt = 0
         self.run("network")
@@ -390,9 +392,8 @@ class SyncClient:
             self._schedule_probe()
 
     def _check(self, reply: wire.Reply) -> None:
-        """The answers that end the run: 401, 426 and a server error."""
+        """The answers that end the run: 401 (Electron, which added the token, drops it), 426 and a server error."""
         if reply.status == 401:
-            self._spawn(self._session.token_rejected(self._account))
             raise SyncError(CODES["UNAUTHORIZED"])
         if reply.status == 426:
             raise UpdateRequired(str(reply.params.get("minimumVersion") or "") or None)
@@ -449,7 +450,7 @@ class SyncClient:
             return None
         servers = await asyncio.to_thread(settings.servers_with_secret_names, self._storage, partition)
         try:
-            held = await self._session.held_servers(partition, servers)
+            held = await self._app.held_servers(partition, servers)
         except Exception as e:
             logger.warning("Could not ask the app which servers' secrets it holds (%s)", type(e).__name__)
             return None
@@ -457,7 +458,7 @@ class SyncClient:
 
     async def _post_keys(self, partition: str, due: dict) -> None:
         try:
-            await self._sink.post_keys({"account": partition, **due})
+            await self._app.post_keys({"account": partition, **due})
         except Exception as e:
             logger.warning("Could not tell the app about the connector keys (%s)", type(e).__name__)
 
@@ -531,7 +532,7 @@ class SyncClient:
 
     async def _post(self, status: dict) -> None:
         try:
-            await self._sink.post(status)
+            await self._app.post(status)
         except Exception as e:
             logger.warning("Could not post the sync status to the app (%s)", type(e).__name__)
 

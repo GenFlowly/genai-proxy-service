@@ -28,6 +28,10 @@ function commandOf(pid: number): string | null {
   }
 }
 
+/** Whether macOS holds the process to a Seatbelt profile. */
+const isSandboxed = (python: string, pid: number) =>
+  execFileSync(python, ['-c', `import ctypes; print(ctypes.CDLL(None).sandbox_check(${pid}, None, 0))`]).toString().trim() === '1';
+
 test.describe('the real sidecar from this checkout (source mode), CI mode', () => {
   const env = realEngineEnv();
   test.skip(LIVE || !env, 'CI mode with the Mac venv only');
@@ -48,7 +52,7 @@ test.describe('the real sidecar from this checkout (source mode), CI mode', () =
     await server.stop();
   });
 
-  test('starts the engine from genai-engine unsandboxed, a turn goes through the gateway with the key, and quit ends it', async () => {
+  test('starts the engine from genai-engine under its sandbox, a turn goes through the gateway with the key, and quit ends it', async () => {
     test.setTimeout(180_000);
     launched = await launchApp({
       startUrl: `${server.url}/`,
@@ -72,6 +76,7 @@ test.describe('the real sidecar from this checkout (source mode), CI mode', () =
     expect(vendor.calls.map((c) => [c.url, c.authorization === `Bearer ${KEY}`])).toEqual([['/v1/responses', true]]);
     const { pid } = (await engineOf(app))!;
     expect(commandOf(pid!)).toMatch(/ -m hosts\.mac$/);
+    expect(isSandboxed(env!.GENFLOWLY_ENGINE_PYTHON ?? 'python3', pid!)).toBe(true);
     await closeApp(app);
     launched = undefined;
     expect(commandOf(pid!)).toBeNull();

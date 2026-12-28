@@ -35,10 +35,10 @@ def prepare(launch, version: str):
     from hosts.mac import sync
     from hosts.mac.sync import blobs as blob_sync
     from hosts.mac.sync.engine import SyncClient
-    from hosts.mac.sync.session import HostSession, HostStatus
+    from hosts.mac.sync.host import HostLink
     from hosts.mac.sync.state import SyncState
 
-    sync.install(SyncClient(storage=store, state=SyncState(database), session=HostSession(), status_sink=HostStatus()))
+    sync.install(SyncClient(storage=store, state=SyncState(database), app=HostLink()))
     store.add_listener(sync.client().changed)
     from hosts.mac.sync import keys as cloud_keys
 

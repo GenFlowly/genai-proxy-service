@@ -1,11 +1,13 @@
 """The sync client in the sidecar (UA-630), one behaviour per test as
 desktop-app/src/sync/syncEngine.test.ts has them, against a fake of the
-proxy's sync route (fake_sync_server.py) and fakes of what Electron lends
-(the session, the status sink). The clock and the timers are driven by hand,
+proxy's sync route (fake_sync_server.py) that the fake app reaches for the
+client (harness.FakeCloud), and a fake of what the client tells and asks
+Electron. The whole module runs in the sidecar's sandbox (sandbox.py). The clock and the timers are driven by hand,
 so the whole suite runs in seconds."""
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import tempfile
 import time
@@ -15,11 +17,15 @@ import uuid
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from hosts.mac import hostclient
 from hosts.mac.sync import engine as sync_engine
 from hosts.mac.sync.engine import BACKOFF_MS, CODES, DEBOUNCE_MS, PERIODIC_MS, PROBE_MS, SyncClient
 from hosts.mac.sync.state import SyncState, iso
-from hosts.mac.sync.wire import NoSession, Session
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.fake_sync_server import FakeSyncServer
+from hosts.mac.tests.harness import FakeCloud, FakeHost, Script, cleanup, short_dir
+
+load_tests = sandbox.whole_module(__name__)
 
 NOW = 1_800_000_000.0
 P = "cust-1"
@@ -84,33 +90,15 @@ class FakeTimers:
         await self.settle()
 
 
-class FakeSession:
-    def __init__(self):
-        self.token = "token-1"
-        self.asks: list[str] = []
-        self.rejected: list[str] = []
-        # The MCP secrets Electron's vault holds, by server id (FakeSession.held_servers).
-        self.secrets: dict[str, set] = {}
-        self.asked_servers: list[dict] = []
+class FakeApp:
+    """What the client tells Electron and asks it (engine.AppLink)."""
 
-    async def session(self, partition: str) -> Session:
-        self.asks.append(partition)
-        if self.token is None:
-            raise NoSession("ACCOUNT_NOT_SIGNED_IN")
-        return Session(self.token, None, None)
-
-    async def token_rejected(self, partition: str) -> None:
-        self.rejected.append(partition)
-
-    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
-        self.asked_servers = servers
-        return [s["id"] for s in servers if all(name in self.secrets.get(s["id"], ()) for name in s["secretNames"])]
-
-
-class FakeSink:
     def __init__(self):
         self.statuses: list[dict] = []
         self.keys: list[dict] = []
+        # The MCP secrets Electron's vault holds, by server id.
+        self.secrets: dict[str, set] = {}
+        self.asked_servers: list[dict] = []
 
     async def post(self, status: dict) -> None:
         self.statuses.append(status)
@@ -118,12 +106,17 @@ class FakeSink:
     async def post_keys(self, body: dict) -> None:
         self.keys.append(body)
 
+    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
+        self.asked_servers = servers
+        return [s["id"] for s in servers if all(name in self.secrets.get(s["id"], ()) for name in s["secretNames"])]
+
     def phases(self) -> list[str]:
         return [s["phase"] for s in self.statuses]
 
 
 class Harness:
-    def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = ""):
+    def __init__(self, test: unittest.TestCase, *, app_version: str = "1.0.0", periodic_ms: int = PERIODIC_MS, device_name: str = "",
+                 server: type = FakeSyncServer, runner_id: str = RUNNER):
         import ports
         from hosts.mac import db, use_mac_bindings
         from hosts.mac.storage import SqliteStorage
@@ -139,21 +132,26 @@ class Harness:
         ports.install("storage", self.storage)
         test.addCleanup(ports.reset)
         self.clock = FakeClock(NOW)
-        self.server = FakeSyncServer(clock=self.clock).start()
-        test.addCleanup(self.server.stop)
+        self.server = server(clock=self.clock)
+        self.cloud = FakeCloud(self.server, runner_id, version=app_version)
+        self.script = Script()
+        self.script.cloud = self.cloud
+        sockets, token = short_dir("engs"), secrets.token_bytes(16)
+        test.addCleanup(cleanup, sockets)
+        self.host = FakeHost(str(sockets / "h.sock"), token, self.script).start()
+        test.addCleanup(self.host.stop)
+        hostclient.install(hostclient.HostSocket(self.host.socket_path, token))
+        test.addCleanup(hostclient.install, None)
         self.timers = FakeTimers(self.clock, self.settle)
-        self.session = FakeSession()
-        self.sink = FakeSink()
+        self.sink = FakeApp()
         self.state = SyncState(self.database)
-        self.client = SyncClient(storage=self.storage, state=self.state, session=self.session, status_sink=self.sink,
+        self.client = SyncClient(storage=self.storage, state=self.state, app=self.sink,
                                  clock=self.clock, scheduler=self.timers, periodic_ms=periodic_ms)
         self.storage.add_listener(self.client.changed)
-        self.app_version = app_version
         self.device_name = device_name
 
     def sign_in(self, mode: str = "signedIn", partition: str = P) -> None:
-        self.client.account(mode=mode, partition=partition, user=USER, app_version=self.app_version, runner_id=RUNNER,
-                            device_name=self.device_name, api_origin=self.server.url)
+        self.client.account(mode=mode, partition=partition, user=USER, runner_id=self.cloud.runner_id, device_name=self.device_name)
 
     async def settle(self, timeout: float = 15.0) -> None:
         """Waits for the run in flight and every status post."""
@@ -491,15 +489,15 @@ class Triggers(SyncTest):
         self.assertEqual((h.status()["phase"], h.status()["online"]), ("idle", True))
         self.assertEqual(h.timers.pending(), [PERIODIC_MS - 2 * PROBE_MS])
 
-    async def test_a_cached_account_waits_offline_and_asks_for_a_token_when_the_origin_answers(self):
+    async def test_a_cached_account_waits_offline_and_only_asks_whether_our_api_answers(self):
         h = self.h
-        h.session.token = None
+        h.cloud.token = None
         h.sign_in(mode="cached")
         status = h.status()
         self.assertEqual((status["account"], status["phase"], status["online"]), (P, "offline", False))
         self.assertEqual(h.timers.pending(), [PROBE_MS, PERIODIC_MS])
         await h.timers.advance(PROBE_MS)
-        self.assertEqual(h.session.asks, [P])
+        self.assertEqual(h.cloud.calls, ["GET /health"])
         self.assertEqual(len(h.server.pushes) + len(h.server.pulls), 0)
         self.assertIn(PROBE_MS, h.timers.pending())
 
@@ -572,13 +570,13 @@ class ServerAnswers(SyncTest):
         self.assertEqual(h.row(THEIRS)["title"], "History")
         self.assertEqual(h.status()["phase"], "idle")
 
-    async def test_asks_the_host_to_drop_the_token_on_401_and_backs_off(self):
+    async def test_a_refused_token_backs_off(self):
         h = self.h
         h.server.failures = {"status": 401, "body": {"code": "UNAUTHORIZED"}, "remaining": 1}
         mine = h.conversation("Refused")
         h.sign_in()
         await h.synced()
-        self.assertEqual(h.session.rejected, [P])
+        self.assertEqual(h.cloud.rejected, [P])
         status = h.status()
         self.assertEqual((status["phase"], status["lastError"], status["pendingCount"]), ("backoff", CODES["UNAUTHORIZED"], 1))
         self.assertIsNone(h.row(mine).get("syncOrigin"))
@@ -728,18 +726,13 @@ class Routes(unittest.TestCase):
         self.client = TestClient(app)
 
     def test_account_now_and_status(self):
-        body = {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"}, "appVersion": "1.2.3", "runnerId": "r-1",
-                "apiOrigin": "https://api.example"}
+        body = {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"}, "runnerId": "r-1"}
         self.assertEqual(self.client.post("/engine/sync/account", json=body).json()["phase"], "idle")
         self.assertEqual(self.calls[-1], ("account", {"mode": "signedIn", "partition": "cust-1", "user": {"id": "cust-1"},
-                                                      "app_version": "1.2.3", "runner_id": "r-1", "device_name": "",
-                                                      "api_origin": "https://api.example"}))
+                                                      "runner_id": "r-1", "device_name": ""}))
         self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "none"}).status_code, 200)
         self.assertEqual(self.calls[-1][1]["partition"], None)
-        self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!",
-                                                                        "apiOrigin": "x"}).status_code, 400)
-        self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "cust-1"}).status_code, 400,
-                         "no API origin to sync with")
+        self.assertEqual(self.client.post("/engine/sync/account", json={"mode": "signedIn", "partition": "bad id!"}).status_code, 400)
         self.assertEqual(self.client.post("/engine/sync/now").json()["forced"], True)
         self.assertEqual(self.client.get("/engine/sync/status").json(), {"phase": "idle", "account": "cust-1"})
 

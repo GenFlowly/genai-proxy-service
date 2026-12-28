@@ -31,24 +31,24 @@ function fakeEngine(answer: (request: EngineRequest) => { status: number; body?:
 }
 
 function sync(engine: ReturnType<typeof fakeEngine>, identity: HostIdentity, log = jest.fn()) {
-  return new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log });
+  return new EngineSync({ request: engine.request, identity: () => identity, runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', log });
 }
 
 describe('the sync client in the sidecar, as the app drives it (UA-630)', () => {
-  it('sends who the app is on every identity change, with the app version, the runner and our API origin', async () => {
+  it('sends who the app is on every identity change, with this Mac\'s runner and name, and no address of ours', async () => {
     const engine = fakeEngine();
     let identity: HostIdentity = { mode: 'signedIn', user: USER };
-    const client = new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log: jest.fn() });
+    const client = new EngineSync({ request: engine.request, identity: () => identity, runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', log: jest.fn() });
     await client.identityChanged();
     expect(engine.seen.map((r) => [r.method, r.path])).toEqual([['POST', SYNC_ACCOUNT_PATH]]);
     expect(JSON.parse(String(engine.seen[0].body))).toEqual({
-      mode: 'signedIn', partition: 'cus_1', user: { id: 'cus_1', name: 'Ana', email: 'ana@example.com' }, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example',
+      mode: 'signedIn', partition: 'cus_1', user: { id: 'cus_1', name: 'Ana', email: 'ana@example.com' }, runnerId: 'r-1', deviceName: 'Ana\u2019s Mac',
     });
     expect(client.status()).toEqual(STATUS);
     identity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
     await client.identityChanged();
     expect(JSON.parse(String(engine.seen[1].body))).toMatchObject({ mode: 'local', partition: 'local', user: null });
-    expect(accountBody({ mode: 'none' }, { appVersion: '1', runnerId: 'r', deviceName: 'd', apiOrigin: 'o' })).toMatchObject({ mode: 'none', partition: null, user: null });
+    expect(accountBody({ mode: 'none' }, { runnerId: 'r', deviceName: 'd' })).toMatchObject({ mode: 'none', partition: null, user: null });
   });
 
   it('a sidecar that came up hears the identity again, and Sync now and the status are its routes', async () => {
@@ -122,7 +122,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const vault = new MemoryVault();
     const vendorKeys = attachableVendorKeys(vault);
     const client = new EngineSync({
-      request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
+      request: engine.request, identity: () => who.identity, runnerId: 'r-1', deviceName: 'Mac', log,
       partitions, store, signOut, attachKeys: async () => [{ name: 'GitHub', replaces: false }],
       vendorKeys: { list: vendorKeys.list, move: async (from, to, replace) => { calls.push(`vault move ${from} ${to}`); return vendorKeys.move(from, to, replace); } },
     });
@@ -284,7 +284,6 @@ describe('the host routes the sync client calls (UA-630)', () => {
   const token = newToken();
   const statuses: Record<string, unknown>[] = [];
   const keys: Record<string, unknown>[] = [];
-  const rejected: string[] = [];
   const stub = <T>() => new Proxy({}, { get: () => () => { throw new Error('not in this test'); } }) as T;
 
   beforeEach(async () => {
@@ -294,7 +293,6 @@ describe('the host routes the sync client calls (UA-630)', () => {
       gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
       coding: stub<CodingPort>(),
       mcp: stub<McpPort>(),
-      tokenRejected: (partition) => void rejected.push(partition),
       syncStatus: (status) => void statuses.push(status),
       syncKeys: (body) => void keys.push(body),
       macKeys: async (_partition, servers) => servers.filter((s) => s.secretNames.every((name) => name === 'TOKEN')).map((s) => s.id),
@@ -310,7 +308,6 @@ describe('the host routes the sync client calls (UA-630)', () => {
     fs.rmSync(dir, { recursive: true, force: true });
     statuses.length = 0;
     keys.length = 0;
-    rejected.length = 0;
   });
 
   const call = async (method: string, urlPath: string, partition: string | null, body?: unknown) => {
@@ -334,10 +331,4 @@ describe('the host routes the sync client calls (UA-630)', () => {
     expect((await call('POST', '/host/mac-keys', 'cus_other', { servers })).status).toBe(403);
   });
 
-  it('POST /host/account/token-rejected needs the partition and tells the identity', async () => {
-    expect(await call('POST', '/host/account/token-rejected', 'cus_1', {})).toEqual({ status: 200, body: { rejected: true } });
-    expect(rejected).toEqual(['cus_1']);
-    expect((await call('POST', '/host/account/token-rejected', null, {})).status).toBe(400);
-    expect((await call('POST', '/host/account/token-rejected', 'cus_other', {})).status).toBe(403);
-  });
 });

@@ -771,16 +771,15 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     vault,
     store,
     agents: { get: (partition, graphId) => catalog.get(partition, graphId) },
-    // The one way a bearer reaches the sidecar (UA-630): the signed-in account's own, fresh, with the desktop marker; never the refresh token.
-    account: async (partition) => {
-      const identity = identityService.state;
-      if (identity.mode !== 'signedIn' || identity.user.id !== partition) return null;
-      const session = await identityService.accessSession();
-      return session && { ...session, userAgent: desktopMarker(app.getVersion(), runnerId) };
-    },
-    tokenRejected: (partition) => {
-      const identity = identityService.state;
-      if (identity.mode === 'signedIn' && identity.user.id === partition) return identityService.tokenRejected(identityService.token());
+    // The sidecar's sync reaches our API and our bucket through here (UA-829), as the signed-in account only.
+    cloud: {
+      apiOrigin: config.apiOrigin,
+      userAgent: desktopMarker(app.getVersion(), runnerId),
+      token: (partition) => identityService.accountToken(partition),
+      tokenRejected: (token) => identityService.tokenRejected(token),
+      reachable: () => { if (identityService.state.mode === 'cached') void identityService.accessToken(); },
+      fetch: (url, init) => net.fetch(url, init),
+      fileOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     },
     syncStatus: (status) => engineSync?.statusPosted(status),
     runnerId,
@@ -817,10 +816,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const sidecarSync = engine && new EngineSync({
     request: (request) => engine.supervisor.request(request),
     identity: () => identityService.state,
-    appVersion: app.getVersion(),
     runnerId,
     deviceName: device.name,
-    apiOrigin: config.apiOrigin,
     log: (event, fields) => log.write(event, fields),
     partitions: engine.partitions,
     store,

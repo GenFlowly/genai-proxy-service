@@ -19,7 +19,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Iterable, Optional
+from typing import AsyncIterator, Iterable, Optional
 
 import httpx
 
@@ -32,10 +32,13 @@ from hosts.mac.sync.state import iso
 logger = logging.getLogger(__name__)
 
 BLOBS_PATH = "/api/v1/sync/blobs"
+# A file's bytes on the host socket; the app's one-use name for it is a parameter, never the address.
+FILE_PATH = "/cloud/file"
 MAX_KEYS_PER_CALL = env_int("ENGINE_SYNC_BLOB_KEYS_PER_CALL", 100)
 PASS_BUDGET_BYTES = env_int("ENGINE_SYNC_BLOB_PASS_BYTES", 25 * 1024 * 1024)
 MAX_BLOB_BYTES = env_int("ENGINE_SYNC_BLOB_MAX_BYTES", 20 * 1024 * 1024)
 TRANSFER_TIMEOUT_S = env_float("ENGINE_SYNC_BLOB_TIMEOUT_S", 120.0)
+CHUNK_BYTES = 256 * 1024
 SKIPPED_TOO_LARGE = "too_large"
 MESSAGE_TABLE = "Message"
 
@@ -74,6 +77,16 @@ def attachment_keys(partition: str, message: dict) -> list[str]:
     """The partition's own attachment keys a message row names."""
     return [ref["s3Key"] for ref in message.get("attachments") or []
             if isinstance(ref, dict) and owned_key(partition, ref.get("s3Key"))]
+
+
+class TooLarge(Exception):
+    """A blob in the cloud over the cap."""
+
+
+async def _chunks(path: str) -> AsyncIterator[bytes]:
+    with open(path, "rb") as f:
+        while chunk := await asyncio.to_thread(f.read, CHUNK_BYTES):
+            yield chunk
 
 
 class BlobMarks:
@@ -237,6 +250,10 @@ class BlobSync:
             return None
         return self._client._wire
 
+    @staticmethod
+    def _transfers(account_id: str) -> httpx.AsyncClient:
+        return wire.Wire(account_id).client(TRANSFER_TIMEOUT_S)
+
     async def _urls(self, account_id: str, put: list[str], get: list[str]) -> Optional[dict]:
         """One `POST /api/v1/sync/blobs`; None when the account can't ask right now."""
         line = self._wire(account_id)
@@ -282,15 +299,16 @@ class BlobSync:
         urls = answer.get("put") if isinstance(answer.get("put"), dict) else {}
         done: list[str] = []
         sent = 0
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT_S, follow_redirects=False) as client:
+        async with self._transfers(account_id) as client:
             for key, size in chosen:
-                url = urls.get(key)
-                if url is None:
+                name = urls.get(key)
+                if name is None:
                     done.append(key)
                     continue
-                data = await asyncio.to_thread(blobs.read, key)
+                head = await asyncio.to_thread(blobs.read, key, 0, 15)
                 try:
-                    response = await client.put(url, content=data, headers={"content-type": sniff(data[:16])})
+                    response = await client.put(FILE_PATH, params={"name": name}, content=_chunks(blobs.path(key)),
+                                                headers={"content-type": sniff(head), "content-length": str(size)})
                 except httpx.HTTPError as e:
                     logger.info("blob sync upload failed for %s (%s)", key, type(e).__name__)
                     break
@@ -316,17 +334,16 @@ class BlobSync:
         urls = answer.get("get") if isinstance(answer.get("get"), dict) else {}
         missing = [key for key in answer.get("missing") or [] if isinstance(key, str)]
         fetched: list[str] = []
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT_S, follow_redirects=False) as client:
+        async with self._transfers(account_id) as client:
             for key in keys:
-                url = urls.get(key)
-                if url is None or budget <= 0:
+                name = urls.get(key)
+                if name is None or budget <= 0:
                     continue
-                data = await self._get(client, account_id, key, url)
-                if data is None:
+                size = await self._get(client, account_id, key, name)
+                if size is None:
                     continue
-                await asyncio.to_thread(self._write, key, data)
                 fetched.append(key)
-                budget -= len(data)
+                budget -= size
         self.marks.fetched(account_id, fetched, iso(self._clock()))
         self.marks.defer(account_id, missing)
         if fetched or missing:
@@ -336,45 +353,41 @@ class BlobSync:
         if not self.marks.is_wanted(partition, key):
             return False
         answer = await self._urls(partition, [], [key])
-        url = (answer or {}).get("get", {}).get(key) if isinstance((answer or {}).get("get"), dict) else None
-        if not isinstance(url, str):
+        name = (answer or {}).get("get", {}).get(key) if isinstance((answer or {}).get("get"), dict) else None
+        if not isinstance(name, str):
             if answer is not None:
                 self.marks.defer(partition, [key])
             return False
-        async with httpx.AsyncClient(timeout=TRANSFER_TIMEOUT_S, follow_redirects=False) as client:
-            data = await self._get(client, partition, key, url)
-        if data is None:
-            return False
-        await asyncio.to_thread(self._write, key, data)
+        async with self._transfers(partition) as client:
+            if await self._get(client, partition, key, name) is None:
+                return False
         self.marks.fetched(partition, [key], iso(self._clock()))
         return True
 
-    async def _get(self, client: httpx.AsyncClient, account_id: str, key: str, url: str) -> Optional[bytes]:
-        """The blob's bytes from its presigned GET, or None: over the cap (skipped, logged) or not had."""
-        chunks: list[bytes] = []
+    async def _get(self, client: httpx.AsyncClient, account_id: str, key: str, name: str) -> Optional[int]:
+        """The blob's bytes into the folder, and how many; None: over the cap (skipped, logged) or not had."""
         size = 0
         try:
-            async with client.stream("GET", url) as response:
+            async with client.stream("GET", FILE_PATH, params={"name": name}) as response:
+                if response.status_code == 413:
+                    raise TooLarge
                 if response.status_code >= 300:
                     logger.info("blob sync download refused for %s status=%s", key, response.status_code)
                     return None
                 declared = response.headers.get("content-length")
                 if declared and declared.isdigit() and int(declared) > self._max_blob_bytes:
-                    size = int(declared)
-                else:
+                    raise TooLarge
+                with self._blobs().writing(key) as f:
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
                         if size > self._max_blob_bytes:
-                            break
-                        chunks.append(chunk)
-        except httpx.HTTPError as e:
-            logger.info("blob sync download failed for %s (%s)", key, type(e).__name__)
-            return None
-        if size > self._max_blob_bytes:
+                            raise TooLarge
+                        await asyncio.to_thread(f.write, chunk)
+        except TooLarge:
             logger.warning("blob sync: %s is over the %s byte cap; it stays in the cloud", key, self._max_blob_bytes)
             self.marks.skip(account_id, key, SKIPPED_TOO_LARGE)
             return None
-        return b"".join(chunks)
-
-    def _write(self, key: str, data: bytes) -> None:
-        self._blobs().write(key, data, sniff(data[:16]))
+        except httpx.HTTPError as e:
+            logger.info("blob sync download failed for %s (%s)", key, type(e).__name__)
+            return None
+        return size

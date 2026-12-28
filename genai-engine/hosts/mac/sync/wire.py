@@ -1,20 +1,23 @@
-"""HTTP to the proxy's sync route, as the TypeScript SyncClient made it: the
-account's bearer and the desktop marker on every call, JSON in and out, no
-redirect ever followed (the token goes to our API origin and nowhere else), a
-server that can't be reached raised as Unreachable. `GET /health` without a
-token is the reachability probe.
-
-The bearer is Electron's: a SessionProvider lends it per call (session.py is
-the real one; tests use a fake).
+"""The proxy's routes the sync uses, reached through the app (UA-829): the
+sidecar's sandbox lets it connect to the host socket and nowhere else, so each
+call goes there as `/cloud/<path>`. The app sends on the calls it knows
+(desktop-app/src/engine/cloud.ts has the list) to our API's address, with the
+account's token and the desktop marker; the sidecar names no host and holds no
+token. A server the app can't reach is raised as Unreachable. `GET /health` is
+the reachability probe.
 """
 import json
 from dataclasses import dataclass
-from typing import Optional, Protocol
+from typing import Optional
 
 import httpx
 
+from hosts.mac import hostclient
 from hosts.mac.config import env_float, env_int
 
+CLOUD = "/cloud"
+# The app's code for our API not answering it.
+CLOUD_UNREACHABLE = "CLOUD_UNREACHABLE"
 SYNC_PATH = "/api/v1/sync/build"
 PROBE_PATH = "/health"
 SPACES = "build,chat"
@@ -28,30 +31,8 @@ TIMEOUT_S = env_float("ENGINE_SYNC_TIMEOUT_S", 60.0)
 PROBE_TIMEOUT_S = env_float("ENGINE_SYNC_PROBE_TIMEOUT_S", 10.0)
 
 
-@dataclass(frozen=True)
-class Session:
-    token: str
-    expires_at: Optional[str]
-    user_agent: Optional[str]
-
-
-class NoSession(Exception):
-    """Electron holds no bearer for the partition (not signed in)."""
-
-
-class SessionProvider(Protocol):
-    async def session(self, partition: str) -> Session:
-        """The account's bearer, refreshed by Electron when about to expire; NoSession without one."""
-
-    async def token_rejected(self, partition: str) -> None:
-        """Our API refused the token: Electron drops it and signs in again."""
-
-    async def held_servers(self, partition: str, servers: list[dict]) -> list[str]:
-        """Of `servers` ([{id, secretNames}]), the ids this Mac's vault holds every secret of."""
-
-
 class Unreachable(Exception):
-    """No answer from our API origin: no connection, or the call timed out."""
+    """No answer from our API: the app has no connection to it, or the call timed out."""
 
 
 @dataclass(frozen=True)
@@ -70,11 +51,6 @@ class Reply:
         return params if isinstance(params, dict) else {}
 
 
-def user_agent_for(app_version: str, runner_id: str) -> str:
-    """The desktop marker (desktop-app/src/main/userAgent.ts): the proxy's 426 gate reads the version from it."""
-    return f"GenflowlyDesktop/{app_version} runner/{runner_id}"
-
-
 def _parse(text: str):
     try:
         return json.loads(text) if text else None
@@ -83,12 +59,8 @@ def _parse(text: str):
 
 
 class Wire:
-    def __init__(self, base_url: str, session: SessionProvider, partition: str, user_agent: str, *,
-                 timeout_s: float = TIMEOUT_S, probe_timeout_s: float = PROBE_TIMEOUT_S):
-        self.base_url = base_url.rstrip("/")
-        self._session = session
+    def __init__(self, partition: str, *, timeout_s: float = TIMEOUT_S, probe_timeout_s: float = PROBE_TIMEOUT_S):
         self._partition = partition
-        self._user_agent = user_agent
         self._timeout = timeout_s
         self._probe_timeout = min(timeout_s, probe_timeout_s)
 
@@ -105,26 +77,27 @@ class Wire:
         return await self._call("GET", SYNC_PATH, params=params)
 
     async def probe(self) -> bool:
-        """Whether our API origin answers at all: any reply short of a server error."""
+        """Whether our API answers at all: any reply short of a server error."""
         try:
-            async with httpx.AsyncClient(timeout=self._probe_timeout, follow_redirects=False) as client:
-                response = await client.get(self.base_url + PROBE_PATH, headers={"user-agent": self._user_agent})
-            return response.status_code < 500
+            async with self.client(self._probe_timeout) as client:
+                return (await client.get(CLOUD + PROBE_PATH)).status_code < 500
         except httpx.HTTPError:
             return False
 
+    def client(self, timeout: float) -> httpx.AsyncClient:
+        """The host socket for this account, for the calls here and a file's bytes (blobs.py)."""
+        return hostclient.host().async_client(timeout=timeout, partition=self._partition)
+
     async def _call(self, method: str, path: str, content: Optional[str] = None, params: Optional[dict] = None) -> Reply:
         try:
-            session = await self._session.session(self._partition)
-        except NoSession:
-            return Reply(401, None)
-        headers = {"authorization": f"Bearer {session.token}", "content-type": "application/json",
-                   "user-agent": session.user_agent or self._user_agent}
-        try:
-            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as client:
-                response = await client.request(method, self.base_url + path, headers=headers, content=content, params=params)
+            async with self.client(self._timeout) as client:
+                response = await client.request(method, CLOUD + path, headers={"content-type": "application/json"},
+                                                content=content, params=params)
         except httpx.TimeoutException as e:
             raise Unreachable("timed out") from e
         except httpx.HTTPError as e:
             raise Unreachable("no connection") from e
-        return Reply(response.status_code, _parse(response.text))
+        reply = Reply(response.status_code, _parse(response.text))
+        if reply.code == CLOUD_UNREACHABLE:
+            raise Unreachable("no connection")
+        return reply
