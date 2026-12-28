@@ -35,6 +35,10 @@ export interface DraftBase {
     snapshot?: unknown
 }
 
+const itemOf = (type: VersionedType, id: string) => `${type}:${id}`
+/** On how many pages of this tab an item is open. */
+const openPages = new Map<string, number>()
+
 /**
  * Saves a person's draft of a versioned item a moment after they stop
  * editing, one save at a time, the newest last. A snapshot that matches the
@@ -65,6 +69,17 @@ export function useDraftAutosave<T>({
     const removal = useRef<'discard' | 'commit' | null>(null)
     const latest = useRef({ type, id, getToken, matchesPublished, same, onCommitted })
     latest.current = { type, id, getToken, matchesPublished, same, onCommitted }
+
+    useEffect(() => {
+        if (!id) return undefined
+        const item = itemOf(type, id)
+        openPages.set(item, (openPages.get(item) ?? 0) + 1)
+        return () => {
+            const others = (openPages.get(item) ?? 1) - 1
+            if (others > 0) openPages.set(item, others)
+            else openPages.delete(item)
+        }
+    }, [type, id])
 
     const answered = useCallback(() => {
         unanswered.current = []
@@ -259,8 +274,9 @@ export function useDraftAutosave<T>({
     }, [removing, schedule])
 
     /**
-     * Removes the draft of an item without a version, when it holds [empty] and is the one this page saved last; whether
-     * it did. The revision alone doesn't say so: the draft that follows a commit counts from 1 again.
+     * Removes the draft of an item without a version, once this page is left, when it holds [empty] and is the one this
+     * page saved last; whether it did. The revision alone doesn't say so: the draft that follows a commit counts from 1
+     * again. A page of this tab that has the item open again keeps it, and removes it when it is left empty itself.
      */
     const discardEmpty = useCallback(async (empty: T): Promise<boolean> => {
         const at = await flush()
@@ -269,6 +285,7 @@ export function useDraftAutosave<T>({
         const auth = await token()
         const { publishedVersion, snapshot } = await getDraft<T>(auth, kind, itemId)
         if (publishedVersion > 0 || !snapshot || !equal(snapshot, empty)) return false
+        if (openPages.has(itemOf(kind, itemId))) return false
         await removing('discard', () => discardDraft(auth, kind, itemId, at))
         return true
     }, [flush, removing])

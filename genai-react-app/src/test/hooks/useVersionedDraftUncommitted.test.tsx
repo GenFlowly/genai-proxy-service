@@ -39,6 +39,36 @@ describe('an item without a version is emptied (UA-861)', () => {
         expect(onLeftEmpty).toHaveBeenCalledWith('INS-1')
     })
 
+    test('open again before it has gone, it stays, takes what is typed, and goes once that page is left with it empty', async () => {
+        const { server, page, onLeftEmpty } = await uncommitted()
+        await page.type('')
+        page.unmount()
+        const again = await open({ published: NOTHING, publishedVersion: 0, onLeftEmpty })
+        await pass(OUTAGE)
+        expect(server.count('discard')).toBe(0)
+        expect(onLeftEmpty).not.toHaveBeenCalled()
+        await again.type('second')
+        expect(server.draft?.snapshot).toEqual(note('second'))
+        expect(again.result.current.error).toBeNull()
+
+        await again.type('')
+        again.unmount()
+        await pass(1000)
+        expect(server.draft).toBeNull()
+        expect(onLeftEmpty).toHaveBeenCalledTimes(1)
+    })
+
+    test('open on two pages, and one is left: it goes with the last one', async () => {
+        const { server, page } = await uncommitted('')
+        const other = await open({ published: NOTHING, publishedVersion: 0 })
+        page.unmount()
+        await pass(1000)
+        expect(server.count('discard')).toBe(0)
+        other.unmount()
+        await pass(1000)
+        expect(server.draft).toBeNull()
+    })
+
     test('left before the empty text was saved, it goes too', async () => {
         const { server, page, onLeftEmpty } = await uncommitted()
         await page.type('', 0)
