@@ -1164,13 +1164,15 @@ final class ConversationStore: ObservableObject {
                 block.status = .resolved
             }
         } catch Auth0Service.AuthError.loginRequired {
-            // Session expired mid-use: the draft is already persisted by the editor.
             settle { block in
                 block.isLoading = false
                 block.status = .draft
             }
-            toasts?.showToast(L("toasts.auth.sessionExpiredDraftSaved"))
+            // The end of a session wipes the device, what the person wrote included.
             auth.endSession(signIn)
+            if !auth.isAuth0Authenticated {
+                toasts?.showToast(L("toasts.auth.sessionExpiredMessageLost"), duration: 8)
+            }
         } catch {
             // Per-vendor failures are handled inside runStream; this only fires for errors
             // outside the streams (e.g. token fetch). Never wipe text that already streamed.

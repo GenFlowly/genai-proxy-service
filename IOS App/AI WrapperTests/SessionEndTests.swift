@@ -7,6 +7,7 @@ import Testing
 @MainActor
 struct SessionEndTests {
     private static let revoked = APIError(status: 403, message: "revoked")
+    private static let endedText = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again."
 
     private final class Counter { var count = 0 }
 
@@ -67,6 +68,19 @@ struct SessionEndTests {
         return Task { await chat.store.generateResponsesStream(blockId: id, overridePrompt: "Still to send") }
     }
 
+    /// Asked for a token, or refused by the server with one.
+    @Test(arguments: [true, false]) func aMessageThatFindsTheSessionEndedIsNotSaidToBeSaved(byToken: Bool) async {
+        let (chat, wipes) = signedIn()
+        await chat.store.loadConversation("a")
+        if byToken { chat.session.failures = [Self.revoked] }
+        chat.store.streamTurn = { _, _, _, _ in throw Auth0Service.AuthError.loginRequired }
+        await send(in: chat).value
+        #expect(chat.toasts.toasts.map(\.message) == [Self.endedText])
+        #expect(!chat.auth.isAuth0Authenticated)
+        #expect(wipes.count == 1)
+        #expect(chat.store.blocks.allSatisfy { $0.prompt.isEmpty })
+    }
+
     @Test func aMessageOfTheLastSessionRefusedLateLeavesTheNextOne() async {
         let (chat, wipes) = signedIn()
         await chat.store.loadConversation("a")
@@ -82,5 +96,6 @@ struct SessionEndTests {
         #expect(chat.auth.isAuth0Authenticated)
         #expect(chat.auth.customerId == "second")
         #expect(wipes.count == 1)
+        #expect(chat.toasts.toasts.isEmpty)
     }
 }

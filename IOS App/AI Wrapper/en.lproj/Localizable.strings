@@ -1513,7 +1513,7 @@
 "toasts.ai.selectValidModelForVendor" = "Please select a valid model for {{vendor}} first.";
 "toasts.ai.selectVendorAndModel" = "Select at least one vendor and model.";
 "toasts.auth.loginFirst" = "Please log in first.";
-"toasts.auth.sessionExpiredDraftSaved" = "Session expired. Your draft is saved — log in to continue.";
+"toasts.auth.sessionExpiredMessageLost" = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.";
 "toasts.conversation.noAccess" = "You do not have access to this conversation";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyHint" = "API Key";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyPlaceholder" = "sk-...";
