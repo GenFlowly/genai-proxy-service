@@ -321,6 +321,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     // into this one, and a new chat's first block reuses its block id.
     const streamSessionRef = useRef(0)
 
+    // Counts what makes an opening answer still on its way out of date: a chat that came on
+    // screen, a turn sent.
+    const chatChangesRef = useRef(0)
+
     const [conversationBlockList, setConversationBlockList] = useState<ConversationBlock[]>([
         {
             conversationBlockId: `conv-default`,
@@ -564,11 +568,16 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const loadConversation = useCallback(async (id: string) => {
         if (id !== conversationIdRef.current) streamSessionRef.current++
+        const changes = chatChangesRef.current
         try {
             const token = await readToken()
             const data = await getConversation(token, id)
 
+            // The server may have written this answer before the turn sent meanwhile
+            if (data?.conversationId === conversationIdRef.current && chatChangesRef.current !== changes) return
+
             if (data && data.blocks) {
+                chatChangesRef.current++
                 const loadedSpace = data.space ?? 'chat'
                 // In the Mac app a conversation opens on its own space's page,
                 // when it was asked for on the other's. Same tick as the state
@@ -911,6 +920,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             showToast(i18n.t('sidebar.agentPickerWidget.noCodeAgents'))
             return null
         }
+
+        chatChangesRef.current++
 
         const index = conversationBlockList.findIndex(c => c.conversationBlockId === id)
         let parentResponseId = ''

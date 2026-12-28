@@ -144,7 +144,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     const isAuthenticated = hostIdentity ? true : auth0.isAuthenticated
     // Without an Auth0 application there is no session to wait for: the page is signed out.
     const auth0Loading = hostIdentity ? false : hostIdentityState === undefined || (config.auth0.configured && auth0.isLoading)
-    const { logout: auth0Logout, revokeRefreshToken, getAccessTokenSilently: originalGetAccessTokenSilently } = auth0
+    // Its functions, not `auth0` itself: that is a new value with every change of its state, and what
+    // depends on it, such as opening a chat, would run again
+    const {
+        logout: auth0Logout, revokeRefreshToken, loginWithRedirect: auth0LoginWithRedirect,
+        getAccessTokenSilently: originalGetAccessTokenSilently,
+    } = auth0
     // Set once this tab ends its session (its own Log out, or one in another tab): from then on it asks
     // for no token, starts no sign-in and applies no account it was still fetching, until the page leaves.
     const signingOutRef = useRef(false)
@@ -334,8 +339,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             return
         }
         if (signingOutRef.current) return
-        await auth0.loginWithRedirect(options)
-    }, [hostBridge, auth0])
+        await auth0LoginWithRedirect(options)
+    }, [hostBridge, auth0LoginWithRedirect])
 
     const getAccessTokenSilently = useCallback(async (): Promise<string> => {
         if (hostBridge) return HOST_TOKEN_MARKER

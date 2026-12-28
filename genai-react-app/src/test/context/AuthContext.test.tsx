@@ -689,3 +689,24 @@ test('checkSession logs out on visibilitychange with login_required', async () =
         expect(mockLogout).toHaveBeenCalledWith({ logoutParams: { returnTo: window.location.origin }, openUrl: false });
     });
 });
+
+test('a change of Auth0\'s state leaves its functions as they are: opening a chat depends on them, and would ask twice', () => {
+    const auth0Functions = {
+        getAccessTokenSilently: jest.fn(), logout: jest.fn(), loginWithRedirect: jest.fn(), revokeRefreshToken: jest.fn(),
+    };
+    mockUseAuth0.mockImplementation(() => ({ isLoading: false, isAuthenticated: false, user: null, ...auth0Functions }));
+    const seen: ReturnType<typeof useAuth>[] = [];
+    const Reader = () => {
+        seen.push(useAuth());
+        return null;
+    };
+    const page = () => <MemoryRouter><AuthProvider><Reader /></AuthProvider></MemoryRouter>;
+    const { rerender } = render(page());
+    const before = seen[seen.length - 1];
+    rerender(page());
+
+    const after = seen[seen.length - 1];
+    expect(after).not.toBe(before);
+    expect(after.loginWithRedirect).toBe(before.loginWithRedirect);
+    expect(after.getAccessTokenSilently).toBe(before.getAccessTokenSilently);
+});

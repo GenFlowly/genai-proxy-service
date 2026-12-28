@@ -146,6 +146,8 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
                 reopenedRef.current = chat.conversationId
                 await ownerRef.current.openAnew(chat.conversationId)
                 if (!isOnScreen()) return
+                // It wasn't opened anew: Try again may do it
+                reopenedRef.current = null
             }
             setFailed(true)
         } finally {

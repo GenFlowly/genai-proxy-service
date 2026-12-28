@@ -89,6 +89,11 @@ const setUp = (path = '/') => renderHook(() => ({ chat: useConversation(), older
 })
 type Chat = ReturnType<typeof setUp>['result']
 const numbers = (result: Chat) => result.current.chat.conversationBlockList.map(b => b.prompt.replace('Question ', ''))
+const prompts = (result: Chat) => result.current.chat.conversationBlockList.map(b => b.prompt)
+const send = async (result: Chat, prompt: string) => {
+    act(() => { result.current.chat.addNewConversationBlockWithId('sent-1') })
+    await act(async () => { void result.current.chat.generateResponsesStream('sent-1', prompt) })
+}
 const open = async (result: Chat, id = 'c1') => act(async () => { await result.current.chat.loadConversation(id) })
 const loadOlder = async (result: Chat) => act(async () => { await result.current.older.loadOlderTurns() })
 
@@ -347,6 +352,76 @@ describe('a cursor the server refuses', () => {
         expect(mockGet).toHaveBeenCalledTimes(2)
         expect(result.current.older.hasFailed).toBe(true)
         expect(result.current.chat.conversationBlockList).toHaveLength(26)
+    })
+
+    test('nor when one is sent while the chat is on its way: Try again opens it anew later', async () => {
+        const anew = later<ReturnType<typeof page>>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockRejectedValueOnce(failure(400)).mockReturnValueOnce(anew.promise)
+            .mockRejectedValueOnce(failure(400)).mockResolvedValueOnce(page(52, 76))
+        mockGenerate.mockResolvedValue(undefined)
+        const { result } = setUp()
+        await open(result)
+        act(() => { void result.current.older.loadOlderTurns() })
+        await act(async () => undefined)
+        await send(result, 'Sent meanwhile')
+
+        await act(async () => anew.resolve(page(51, 75)))
+        expect(prompts(result)).toEqual([...prompts(result).slice(0, 25), 'Sent meanwhile'])
+        expect(result.current.older).toMatchObject({ hasFailed: true, isLoading: false })
+
+        await loadOlder(result)
+        expect(prompts(result)).toHaveLength(25)
+        expect(numbers(result)[24]).toBe('76')
+        expect(result.current.older.hasFailed).toBe(false)
+    })
+})
+
+describe('a chat asked for twice as the page starts', () => {
+    test('the second answer does not take away a turn sent since the first', async () => {
+        const second = later<ReturnType<typeof page>>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(second.promise)
+        mockGenerate.mockImplementation(() => new Promise(() => undefined))
+        const { result } = setUp()
+        await act(async () => {
+            void result.current.chat.loadConversation('c1')
+            void result.current.chat.loadConversation('c1')
+        })
+        const { opening } = result.current.older
+        await send(result, 'Sent at once')
+
+        await act(async () => second.resolve(page(51, 75)))
+        expect(prompts(result)).toHaveLength(26)
+        expect(prompts(result)[25]).toBe('Sent at once')
+        expect(result.current.older.opening).toBe(opening)
+    })
+
+    test('nor the older turns loaded since the first', async () => {
+        const second = later<ReturnType<typeof page>>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(second.promise).mockResolvedValueOnce(page(26, 50))
+        const { result } = setUp()
+        await act(async () => {
+            void result.current.chat.loadConversation('c1')
+            void result.current.chat.loadConversation('c1')
+        })
+        await loadOlder(result)
+
+        await act(async () => second.resolve(page(51, 75)))
+        expect(numbers(result)[0]).toBe('26')
+        expect(result.current.older.older).toEqual(before(25))
+    })
+
+    test('one of another chat still opens it', async () => {
+        const other = later<ReturnType<typeof page>>()
+        mockGet.mockResolvedValueOnce(page(51, 75)).mockReturnValueOnce(other.promise)
+        mockGenerate.mockResolvedValue(undefined)
+        const { result } = setUp()
+        await open(result)
+        act(() => { void result.current.chat.loadConversation('c2') })
+        await send(result, 'Sent before leaving')
+
+        await act(async () => other.resolve(page(1, 2, { conversationId: 'c2' })))
+        expect(result.current.chat.conversationId).toBe('c2')
+        expect(prompts(result)).toEqual(['Question 1', 'Question 2'])
     })
 })
 
