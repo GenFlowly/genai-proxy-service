@@ -359,7 +359,9 @@ object SnapshotRenderer {
                 appendLine("$label: ${oneLine(line.line)}")
             }
         }
-        appendLine("Turns $nextTurn onward follow verbatim; the turns before are only summarized here.")
+        val missing = throughTurn + 1 until nextTurn
+        if (missing.isEmpty()) appendLine("Turns $nextTurn onward follow verbatim; the turns before are only summarized here.")
+        else appendLine("Turns $nextTurn onward follow verbatim; turns ${missing.first}–${missing.last} are not here, and the turns before them are only summarized.")
         appendLine("To quote or check an earlier turn word for word (the first message is T1), call read_conversation_turn(t).")
         appendLine("Search earlier exchanges: search_knowledge_base(scope=\"this_conversation\").")
         append("</conversation_snapshot>")

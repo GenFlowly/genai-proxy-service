@@ -241,10 +241,33 @@ class ContextWindowBuilderTest {
         val last = branch(12, snapshotTurns = setOf(3, 6, 9))
         val window = builder.build(last, current(last), c3, budget = 700)
         assertEquals(9, window.pinned?.turn)
-        // The turns after it are more than the model takes: the newest ones that it takes, and no snapshot.
-        val cut = builder.build(last, current(last), c3, budget = 600)
-        assertNull(cut.pinned)
-        assertEquals(listOf("u11", "a11", "u12", "a12", "now"), cut.messages.map { it.messageId })
+        assertEquals("u10", window.messages.first().messageId)
+        assertEquals(emptyList(), window.leftOut)
+    }
+
+    @Test
+    fun `the turns after the snapshot that the model has no room for are left out, and still named`() = runTest {
+        val last = branch(12, snapshotTurns = setOf(3, 6, 9))
+        val window = builder.build(last, current(last), c3, budget = 600)
+        assertEquals(9, window.pinned?.turn)
+        assertEquals(listOf("u11", "a11", "u12", "a12", "now"), window.messages.map { it.messageId })
+        assertEquals(listOf("u10", "a10"), window.leftOut.map { it.messageId })
+        assertEquals(12, window.lastTurn)
+        assertEquals("a10" to "a11", window.turnIds().let { it[10]?.reply to it[11]?.reply }, "so the model can still read turn 10")
+        assertTrue("a10" !in window.excludedMessageIds() && "a11" in window.excludedMessageIds(), "and a search finds it")
+        assertTrue("Turns 11 onward follow verbatim; turns 10–10 are not here" in window.block!!, window.block)
+        // One turn alone is too much for it.
+        assertEquals(listOf("now"), builder.build(last, current(last), c3, budget = 100).messages.map { it.messageId })
+    }
+
+    @Test
+    fun `a thread too long for the model is not read through for a snapshot it doesn't have`() = runTest {
+        val last = branch(40, snapshotTurns = setOf(3))
+        messageReads = 0
+        val window = builder.build(last, current(last), c3, budget = 600)
+        assertNull(window.pinned)
+        assertEquals(listOf("u39", "a39", "u40", "a40", "now"), window.messages.map { it.messageId })
+        assertEquals(17, messageReads, "nine turns, three times what lies between two snapshots")
     }
 
     @Test

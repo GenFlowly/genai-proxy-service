@@ -9,9 +9,7 @@ import com.genflowly.models.ModelShare
 import com.genflowly.models.ShareRole
 import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
-import io.mockk.Runs
 import io.mockk.coEvery
-import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
@@ -77,7 +75,7 @@ class ConversationForkPrivacyTest {
             prompt("u1", owner, 1, null), reply("a1", owner, 2, "u1"), prompt("u2", reader, 3, "a1"), reply("a2", reader, 4, "u2"),
         ))
         coEvery { conversationRepo.createForkedConversation(any(), any(), any(), any()) } returns "2026-12-25T00:00:00Z"
-        coEvery { conversationRepo.createMessage(capture(copies), any()) } just Runs
+        coEvery { conversationRepo.createCopies(any()) } answers { copies += firstArg<List<Message>>() }
         coEvery { conversationService.getConversationRole(conv, reader) } returns ShareRole.VIEW
         coEvery { conversationService.getConversationRole(conv, "PUBLIC") } returns ShareRole.VIEW
     }

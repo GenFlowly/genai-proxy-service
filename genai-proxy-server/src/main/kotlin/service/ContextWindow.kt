@@ -77,6 +77,8 @@ data class ContextWindow(
     val turnsSinceSnapshot: Int = 0,
     /** Every message the walk read, by id, so the fold reads none of them again. */
     val read: Map<String, Message> = emptyMap(),
+    /** The turns between the pinned snapshot and [messages], oldest first, that the model has no room for. */
+    val leftOut: List<Message> = emptyList(),
 ) {
     /** The thread as the retrieval server replays it for [viewer]'s turn. */
     fun history(viewer: String? = null): List<ConversationMessage> {
@@ -94,15 +96,15 @@ data class ContextWindow(
         .flatMap { listOfNotNull(it.messageId, it.forkedFromMessageId) }
         .distinct()
 
-    /** T-number → messages of every turn the pinned snapshot and the verbatim turns cover; empty with no pin. */
+    /** T-number → messages of every turn from the first to the newest; empty with no pin. */
     fun turnIds(): Map<Int, TurnIds> {
         val snapshot = pinned ?: return emptyMap()
-        val verbatim = turnsOf(messages, firstTurn = snapshot.turn + 1)
-        return snapshot.turns + verbatim.associate { it.number to TurnIds(it.userMessageId, it.reply.messageId) }
+        val later = turnsOf(leftOut + messages, firstTurn = snapshot.turn + 1)
+        return snapshot.turns + later.associate { it.number to TurnIds(it.userMessageId, it.reply.messageId) }
     }
 
     /** The customers who wrote the turns [turnIds] names. */
-    fun authors(): Set<String> = (pinned?.authors.orEmpty() + messages.map { it.customerId }).toSet()
+    fun authors(): Set<String> = (pinned?.authors.orEmpty() + (leftOut + messages).map { it.customerId }).toSet()
 
     /** What the retrieval server is told of this thread; null when there is nothing earlier in it. */
     fun payload(conversationId: String): ContextWindowPayload? {
@@ -158,8 +160,9 @@ fun turnsOf(chain: List<Message>, firstTurn: Int = 1): List<BranchTurn> {
  * about one window of messages however long the conversation is. A pinned
  * snapshot that can't be read gives way to the next older one.
  *
- * With nothing to pin, a thread that doesn't fit B, or what the server may
- * hold of it, is sent without its oldest turns ([firstKept]).
+ * What doesn't fit B, or what the server may hold, is sent without its
+ * oldest turns ([firstKept]): a thread with nothing to pin, and the turns
+ * after the newest snapshot, which stays pinned.
  */
 class ContextWindowBuilder(
     private val loadMessage: suspend (String) -> Message?,
@@ -192,17 +195,21 @@ class ContextWindowBuilder(
         var fitting: Int? = null
         var fallback: Int? = null
         var nextId: String? = previousMessageId
+        // An older message didn't fit B; the walk goes on for a snapshot only.
         var isCut = false
+        var hasNoRoom = false
         // Tool results without the call they answer are no thread a vendor takes.
         var isAnswering = current?.toolResultsJson != null
 
-        /** The next older message; null at the branch's start, and after the first one that doesn't fit, which ends [walked] without being in [sizeTo]. */
+        /** The next older message; null at the branch's start and where the walk ends. Only messages that fit are in [sizeTo]. */
         suspend fun step(): Message? {
-            val id = nextId?.takeIf { it.isNotBlank() && !isCut } ?: return null
+            if (hasNoRoom || isCut && (!pinning || completed >= SNAPSHOT_WITHIN * minTurnsAfter)) return null
+            val id = nextId?.takeIf { it.isNotBlank() } ?: return null
             if (!seen.add(id)) return null
             val message = loadMessage(id) ?: return null
             if (!hasRoom(message)) {
                 if (isAnswering) throw ConversationRefusedException.tooLarge()
+                hasNoRoom = true
                 isCut = true
                 return null
             }
@@ -210,12 +217,10 @@ class ContextWindowBuilder(
             completedAt.add(completed)
             if (message.role == "assistant") completed++
             nextId = message.previousMessageId
-            val size = estimate + ContextEstimate.of(message)
-            if (most != null && size > most && !isAnswering) {
-                isCut = true
-            } else {
-                estimate = size
-                sizeTo.add(size)
+            estimate += ContextEstimate.of(message)
+            if (most != null && estimate > most && !isAnswering) isCut = true
+            if (!isCut) {
+                sizeTo.add(estimate)
                 if (message.beginsTurn) isAnswering = false
             }
             return message
@@ -246,12 +251,13 @@ class ContextWindowBuilder(
             val snapshot = runCatching { loadSnapshot(reply.messageId) }.getOrNull()
                 ?.takeIf { it.replyId == reply.messageId && it.turn > 0 }
             if (snapshot != null) {
-                val verbatim = walked.subList(0, pinIndex).reversed() + listOfNotNull(current)
+                val sent = if (sizeTo.size < pinIndex) firstKept(walked, sizeTo) + 1 else pinIndex
                 val lastTurn = snapshot.turn + completedAt[pinIndex]
                 return ContextWindow(
-                    messages = verbatim,
+                    messages = walked.subList(0, sent).reversed() + listOfNotNull(current),
                     pinned = snapshot,
-                    block = SnapshotRenderer.render(snapshot.doc, snapshot.turn, snapshot.turn + 1),
+                    leftOut = walked.subList(sent, pinIndex).reversed(),
+                    block = SnapshotRenderer.render(snapshot.doc, snapshot.turn, nextTurn = lastTurn - completedAt[sent] + 1),
                     lastTurn = lastTurn,
                     turnsSinceSnapshot = turnsSinceSnapshot ?: completed,
                     read = walked.associateBy { it.messageId },
@@ -261,7 +267,7 @@ class ContextWindowBuilder(
         }
 
         // Nothing pinned: the whole branch, or as much of its end as fits.
-        while (step() != null) Unit
+        while (!isCut && step() != null) Unit
         val sent = if (isCut) walked.subList(0, firstKept(walked, sizeTo) + 1) else walked
         return ContextWindow(
             messages = sent.reversed() + listOfNotNull(current),
@@ -283,6 +289,11 @@ class ContextWindowBuilder(
     }
 
     private val Message.beginsTurn: Boolean get() = role == "user" && toolResultsJson == null
+
+    private companion object {
+        /** How many times C turns back a snapshot is looked for once the thread is too long: one is made every C turns, and one can fail. */
+        const val SNAPSHOT_WITHIN = 3
+    }
 
     /** The next reply older than [from] that has a snapshot, walking further back when needed. */
     private suspend fun olderSnapshotReply(walked: List<Message>, from: Int, step: suspend () -> Message?): Int? {
