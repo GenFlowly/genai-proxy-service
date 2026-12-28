@@ -88,12 +88,14 @@ export function sortedForSidebar(list: readonly InstructionResponse[]): Instruct
         || time(b.createdAt) - time(a.createdAt))
 }
 
-/** Who can use it, in a few words. */
-export function sharingSummary(t: TFunction, role: InstructionRole, shares: readonly SearchUserResponse[] | undefined): string {
+/** Who can use it, in a few words. [shares] is undefined while it is being read, and null when it couldn't be. */
+export function sharingSummary(t: TFunction, role: InstructionRole, shares: readonly SearchUserResponse[] | null | undefined): string {
     if (role === 'VIEW') return t('instructionsPage.sharing.sharedWithYouView')
     if (role === 'EDIT') return t('instructionsPage.sharing.sharedWithYouEdit')
-    const people = (shares ?? []).filter(user => user.customerId !== 'PUBLIC')
-    if ((shares ?? []).some(user => user.customerId === 'PUBLIC')) return t('instructionsPage.sharing.everyone')
+    if (shares === null) return t('common.shareModal.loadFailed')
+    if (!shares) return t('instructionsPage.loading')
+    const people = shares.filter(user => user.customerId !== 'PUBLIC')
+    if (people.length < shares.length) return t('instructionsPage.sharing.everyone')
     if (people.length === 0) return t('instructionsPage.sharing.onlyYou')
     return t('instructionsPage.sharing.youAndOthers', { count: people.length })
 }

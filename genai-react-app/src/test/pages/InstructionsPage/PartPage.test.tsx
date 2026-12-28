@@ -152,6 +152,37 @@ describe('the part page', () => {
         expect(await within(details).findByTestId('part-publish')).toBeInTheDocument()
     })
 
+    test('who can use it isn\'t "Only you" before the part is read, nor when it can\'t be', async () => {
+        let answer: (error?: Error) => void = () => {}
+        jest.mocked(partService.getPart).mockImplementation(() => new Promise((resolve, reject) => {
+            answer = error => error ? reject(error) : resolve(current)
+        }))
+        renderAt('/instructions/parts/PRT-CIT')
+        const visibility = await screen.findByTestId('part-details-visibility')
+        expect(visibility).toHaveTextContent('VisibilityLoading…')
+        await waitFor(() => expect(partService.getPart).toHaveBeenCalled())
+        await act(async () => answer(new Error('network')))
+        await waitFor(() => expect(visibility).toHaveTextContent("VisibilityCouldn't load who can open this."))
+    })
+
+    test('a part taken out of the Library when it can\'t be read again who else has it isn\'t listed as private', async () => {
+        jest.mocked(partService.getPartSharedUsers).mockResolvedValue([])
+        renderAt('/instructions/parts/PRT-CIT')
+        const publish = await screen.findByTestId('part-publish')
+        await act(async () => {})
+        jest.mocked(partService.getPartSharedUsers).mockRejectedValue(new Error('network'))
+        current = { ...CITATIONS, visibility: 'public' }
+        await userEvent.click(publish)
+        const unpublish = await screen.findByTestId('part-unpublish')
+        await act(async () => {})
+
+        jest.mocked(partService.listParts).mockImplementation(() => new Promise(() => {}))
+        await userEvent.click(unpublish)
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Citations is out of the Library. Instructions that use it keep the text they have.'))
+        await userEvent.click(screen.getByTestId('parts-row-mine'))
+        expect(await screen.findByTestId('part-row-PRT-CIT')).toHaveTextContent('yours · shared · v4')
+    })
+
     test('a publish that a newer change took the place of says nothing (UA-851)', async () => {
         ;(partService.sharePart as jest.Mock).mockRejectedValue(new ChangeReplacedError())
         renderAt('/instructions/parts/PRT-CIT')

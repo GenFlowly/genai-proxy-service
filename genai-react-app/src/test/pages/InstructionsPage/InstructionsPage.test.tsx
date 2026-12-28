@@ -329,6 +329,41 @@ describe('the dock', () => {
         expect(screen.getByTestId('instruction-version')).toHaveTextContent('Draft · changes since v4')
     })
 
+    test('who can use it isn\'t "Only you" before the list is read, nor when it can\'t be', async () => {
+        const answers: ((error?: Error) => void)[] = []
+        jest.mocked(instructionService.getInstructionSharedUsers).mockImplementation(() => new Promise((resolve, reject) => {
+            answers.push(error => error ? reject(error) : resolve([]))
+        }))
+        renderAt('/instructions/INS-VC')
+        const sharing = await screen.findByTestId('instruction-details-sharing')
+        expect(sharing).toHaveTextContent('SharingLoading…')
+        await waitFor(() => expect(answers).toHaveLength(1))
+        await act(async () => answers[0](new Error('network')))
+        await waitFor(() => expect(sharing).toHaveTextContent("SharingCouldn't load who can open this."))
+
+        await userEvent.click(screen.getByTestId('instruction-manage-sharing'))
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(answers).toHaveLength(2))
+        await act(async () => answers[1]())
+        await waitFor(() => expect(sharing).toHaveTextContent('SharingOnly you'))
+    })
+
+    test('a list that can\'t be read again after a save is not shown as it was before', async () => {
+        renderAt('/instructions/INS-VC')
+        const sharing = await screen.findByTestId('instruction-details-sharing')
+        await waitFor(() => expect(sharing).toHaveTextContent('SharingOnly you'))
+        jest.mocked(instructionService.getInstructionSharedUsers).mockRejectedValue(new Error('network'))
+        await userEvent.click(screen.getByTestId('instruction-manage-sharing'))
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(sharing).toHaveTextContent("SharingCouldn't load who can open this."))
+    })
+
+    test('an instruction never committed is only yours, without asking', async () => {
+        renderAt('/instructions/new')
+        expect(await screen.findByTestId('instruction-details-sharing')).toHaveTextContent('SharingOnly you')
+        expect(instructionService.getInstructionSharedUsers).not.toHaveBeenCalled()
+    })
+
     test('Manage sharing saves who can use it', async () => {
         renderAt('/instructions/INS-VC')
         await userEvent.click(await screen.findByTestId('instruction-manage-sharing'))
@@ -447,7 +482,7 @@ describe('phone', () => {
         await screen.findByTestId('instruction-sheet')
         expect(screen.queryByTestId('instructions-sidebar')).not.toBeInTheDocument()
         expect(screen.queryByTestId('instruction-dock')).not.toBeInTheDocument()
-        expect(screen.getByTestId('detail-row-details')).toHaveTextContent('v4 · Only you')
+        await waitFor(() => expect(screen.getByTestId('detail-row-details')).toHaveTextContent('v4 · Only you'))
         await waitFor(() => expect(screen.getByTestId('detail-row-usage')).toHaveTextContent('44 chats · last Nov 30, 2026'))
         expect(screen.getByTestId('detail-row-usage')).toHaveAttribute('href', '/instructions/INS-VC/usage')
         expect(screen.getByTestId('detail-row-versions')).toHaveAttribute('href', '/instructions/INS-VC/history')

@@ -96,7 +96,7 @@ export default function InstructionWorkspace({
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { getAccessTokenSilently, user, customerId, entitlements, refreshInstructions } = useAuth()
-    const { hint: accountHint } = useAccountHint()
+    const { hint: accountHint, local } = useAccountHint()
     const { showToast } = useToast()
     const { setSelectedInstructionId, setSystemPrompt } = useAI()
     const { resetConversation } = useConversation()
@@ -187,7 +187,9 @@ export default function InstructionWorkspace({
     }, [draft.commitFailure, showToast])
 
     const createdBy = role === 'OWNER' ? (!accountHint && user?.name) || t('instructionsPage.dock.you') : moderation.ownerLabel
-    const sharing = sharingSummary(t, role, sharesQuery.data)
+    // Nobody else can have an instruction that was never committed, nor one of This Mac.
+    const shares = !committed || local ? [] : sharesQuery.isError ? null : sharesQuery.data ?? (accountHint ? null : undefined)
+    const sharing = sharingSummary(t, role, shares)
     const canShare = canEdit && entitlements.canShare && !accountHint
     const sheetPath = instructionId ? instructionPath(instructionId) : INSTRUCTIONS_PATH
     const [historyLoaded, setHistoryLoaded] = useState<VersionSummary[] | undefined>(undefined)

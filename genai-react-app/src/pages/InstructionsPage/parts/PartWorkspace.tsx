@@ -317,7 +317,7 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             const token = await getAccessTokenSilently()
             await setInLibrary(token, partId, !inLibrary)
             showToast(t(inLibrary ? 'instructionsPage.part.unpublished' : 'instructionsPage.part.published', { name: part.name }))
-            showPartInLists(queryClient, { ...part, visibility: !inLibrary ? 'public' : people.length > 0 ? 'shared' : 'private' })
+            showPartInLists(queryClient, { ...part, visibility: !inLibrary ? 'public' : people?.length === 0 ? 'private' : 'shared' })
             refresh()
         } catch (error) {
             if (error instanceof SharingError) {
@@ -365,14 +365,17 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
     }
 
     const creatorName = role === 'OWNER' ? (!accountHint && user?.name) || t('instructionsPage.dock.you') : part?.creatorName || moderation.ownerLabel
-    const people = (sharesQuery.data ?? []).filter(shared => shared.customerId !== PUBLIC)
-    const visibility = !part || part.visibility === 'private'
-        ? t('instructionsPage.part.onlyYou')
-        : part.visibility === 'public'
-            ? t('instructionsPage.part.inLibrary')
-            : role === 'OWNER' || role === 'EDIT'
-                ? people.length > 0 ? t('instructionsPage.part.sharedWith', { count: people.length }) : t('instructionsPage.part.shared')
-                : t('instructionsPage.part.sharedWithYou')
+    // Undefined while it isn't known who has it.
+    const people = sharesQuery.isError ? undefined : sharesQuery.data?.filter(shared => shared.customerId !== PUBLIC)
+    const visibilityText = () => {
+        if (routeId && partQuery.isError) return t('common.shareModal.loadFailed')
+        if (routeId && !part) return t('instructionsPage.loading')
+        if (!part || part.visibility === 'private') return t('instructionsPage.part.onlyYou')
+        if (part.visibility === 'public') return t('instructionsPage.part.inLibrary')
+        if (!canEdit) return t('instructionsPage.part.sharedWithYou')
+        return people?.length ? t('instructionsPage.part.sharedWith', { count: people.length }) : t('instructionsPage.part.shared')
+    }
+    const visibility = visibilityText()
     const canShare = canEdit && entitlements.canShare && committed && !accountHint
     const name = snapshot.name.trim()
     const shownName = name || (partId ? t('instructionsPage.part.untitled') : t('instructionsPage.part.newPart'))
