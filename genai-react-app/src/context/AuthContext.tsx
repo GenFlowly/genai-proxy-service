@@ -504,7 +504,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         try {
             let token = ""
             if (isAuthenticated && auth0User) {
-                token = await getAccessTokenSilently().catch(() => "")
+                token = await getAccessTokenSilently()
             }
             const { getCustomerInstructions } = await import('../services/instructionService')
             const response = await getCustomerInstructions(token)

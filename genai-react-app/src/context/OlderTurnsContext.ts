@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import { ConversationTurn, OlderTurns, OutlineTurn } from '../models/conversation.models'
+import { hasSessionEnded } from '../utils/sessionToken'
 
 /** A turn someone asked to see: by one of its messages (the prompt or a reply), or by its number in the chat. */
 export type SoughtTurn = { messageId: string } | { number: number }
@@ -16,6 +17,8 @@ export interface OlderTurnsContextValue {
     hasFailed: boolean
     /** What the server said when it can't give the page before at all, so asking again won't help; null otherwise. */
     refusal: string | null
+    /** The session ended, so only a sign-in brings the page before: the next call to load it leads there. */
+    needsSignIn: boolean
     /**
      * Loads the page before the loaded turns. One at a time: a call while one loads does nothing.
      * A page that is there waits for `whenAtRest` before it comes on screen.
@@ -38,6 +41,7 @@ const WHOLE_CHAT: OlderTurnsContextValue = {
     isLoading: false,
     hasFailed: false,
     refusal: null,
+    needsSignIn: false,
     loadOlderTurns: async () => undefined,
     soughtTurn: null,
     seekTurn: () => undefined,
@@ -78,12 +82,15 @@ interface ChatOwner {
     /** Opens the chat again from its newest page; does nothing when that would disturb a reply being written. */
     openAnew: (conversationId: string) => Promise<void>
     accessRefused: () => void
+    signIn: () => void
 }
 
 interface OpenChat {
     conversationId: string
     older: OlderTurns | null
     isLoading?: boolean
+    /** A page was asked for after the session had ended. */
+    needsSignIn?: boolean
     /** Its outline is loaded, or on its way. */
     hasOutline?: boolean
 }
@@ -104,7 +111,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
     const [isPaged, setPaged] = useState(false)
     const [opening, setOpening] = useState(0)
     const [isLoading, setLoading] = useState(false)
-    const [failure, setFailure] = useState<{ refusal: string | null } | null>(null)
+    const [failure, setFailure] = useState<{ refusal?: string; needsSignIn?: boolean } | null>(null)
     const [soughtTurn, setSoughtTurn] = useState<SoughtTurn | null>(null)
     const [outline, setOutline] = useState<OutlineTurn[] | null>(null)
 
@@ -129,6 +136,11 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
     const loadOlderTurns = useCallback(async (whenAtRest?: () => Promise<void>) => {
         const chat = chatRef.current
         if (!chat.older || chat.isLoading) return
+        if (chat.needsSignIn) {
+            setFailure({ needsSignIn: true })
+            ownerRef.current.signIn()
+            return
+        }
         const isOnScreen = () => chatRef.current === chat
         chat.isLoading = true
         setLoading(true)
@@ -145,6 +157,8 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
             if (!isOnScreen()) return
             const status = (error as { status?: number } | null)?.status
             console.warn('Loading older turns failed', error)
+            // Not to the sign-in at once: that leaves the page, and the prompt being written with it
+            chat.needsSignIn = hasSessionEnded(error)
             if (status === 403) ownerRef.current.accessRefused()
             if (status === 400 && reopenedRef.current !== chat.conversationId) {
                 reopenedRef.current = chat.conversationId
@@ -153,7 +167,10 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
                 // It wasn't opened anew: Try again may do it
                 reopenedRef.current = null
             }
-            setFailure({ refusal: status === 403 || status === 413 ? (error as Error).message : null })
+            setFailure({
+                refusal: status === 403 || status === 413 ? (error as Error).message : undefined,
+                needsSignIn: chat.needsSignIn,
+            })
         } finally {
             chat.isLoading = false
             if (isOnScreen()) setLoading(false)
@@ -181,6 +198,7 @@ export function useOlderTurnsLoader(owner: ChatOwner): {
 
     const value = useMemo<OlderTurnsContextValue>(() => ({
         older, isPaged, opening, isLoading, hasFailed: failure !== null, refusal: failure?.refusal ?? null,
+        needsSignIn: failure?.needsSignIn ?? false,
         loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline,
     }), [older, isPaged, opening, isLoading, failure, loadOlderTurns, soughtTurn, seekTurn, outline, loadOutline])
 

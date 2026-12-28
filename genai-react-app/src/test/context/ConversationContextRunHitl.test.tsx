@@ -3,12 +3,14 @@ import { render, act, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { ConversationProvider, useConversation, useRunHitl } from '../../context/ConversationContext';
 
+const mockShowToast = jest.fn();
+const mockGetToken = jest.fn();
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
         customerId: 'user123',
         isAuthenticated: true,
         isSessionAuthenticated: true,
-        getAccessTokenSilently: jest.fn().mockResolvedValue('token'),
+        getAccessTokenSilently: mockGetToken,
     }),
 }));
 
@@ -34,7 +36,7 @@ jest.mock('../../context/LayoutContext', () => ({
     }),
 }));
 
-jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: jest.fn() }) }));
+jest.mock('../../context/ToastContext', () => ({ useToast: () => ({ showToast: mockShowToast }) }));
 
 jest.mock('../../services/generateTextStreamService');
 jest.mock('../../services/reattachRunService');
@@ -72,7 +74,35 @@ const LoadTester = () => {
 };
 
 describe('ConversationContext durable-run HITL', () => {
-    beforeEach(() => jest.clearAllMocks());
+    beforeEach(() => { jest.clearAllMocks(); mockGetToken.mockResolvedValue('token'); });
+
+    test('an answer whose token fails is not sent, says so, and still waits', async () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { generateTextStream } = require('../../services/generateTextStreamService');
+        generateTextStream.mockImplementation((...args: any[]) => {
+            args[3]?.({ conversationId: 'c1', messageId: 'm1', responseMessageId: 'rm1' });
+            args[8]?.({ type: 'human_input', prompt: 'Approve?', run_id: 'run-1', request_id: 'NODH' });
+            return new Promise(() => { /* never resolves */ });
+        });
+        const { resumeRun } = require('../../services/resumeRunService');
+        resumeRun.mockResolvedValue(true);
+        const { getByTestId } = render(
+            <MemoryRouter><ConversationProvider><HitlTester /></ConversationProvider></MemoryRouter>
+        );
+        await act(async () => { getByTestId('stream-btn').click(); });
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('1'));
+
+        mockGetToken.mockRejectedValue(new Error('Timeout'));
+        await act(async () => { getByTestId('reply-btn').click(); });
+        expect(resumeRun).not.toHaveBeenCalled();
+        expect(mockShowToast).toHaveBeenCalledTimes(1);
+        expect(getByTestId('await-count')).toHaveTextContent('1');
+
+        mockGetToken.mockResolvedValue('token');
+        await act(async () => { getByTestId('reply-btn').click(); });
+        expect(resumeRun).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(getByTestId('await-count')).toHaveTextContent('0'));
+    });
 
     test('sets awaitingInputs on an "ai" frame and resumes the run on reply', async () => {
         const { generateTextStream } = require('../../services/generateTextStreamService');

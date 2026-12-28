@@ -19,7 +19,7 @@ const LOAD_AHEAD = '200% 0px 0px 0px'
 export default function OlderTurns({ revealMessageId }: { revealMessageId: string | null }): React.ReactElement | null {
     const { t } = useTranslation()
     const { conversationBlockList } = useConversation()
-    const { older, isPaged, opening, isLoading, hasFailed, refusal, loadOlderTurns, soughtTurn, seekTurn } = useOlderTurns()
+    const { older, isPaged, opening, isLoading, hasFailed, refusal, needsSignIn, loadOlderTurns, soughtTurn, seekTurn } = useOlderTurns()
     const rowRef = useRef<HTMLDivElement>(null)
 
     // A person who scrolls on has given up what they asked for: it must not pull them away later
@@ -78,11 +78,11 @@ export default function OlderTurns({ revealMessageId }: { revealMessageId: strin
             {older && refusal && <span>{refusal}</span>}
             {older && hasFailed && !refusal && (
                 <>
-                    <span>{t('conversation.olderTurns.failed')}</span>
+                    <span>{t(needsSignIn ? 'conversation.olderTurns.signedOut' : 'conversation.olderTurns.failed')}</span>
                     <PillButton
                         variant="secondary"
                         size="sm"
-                        label={t('conversation.openFailure.retry')}
+                        label={t(needsSignIn ? 'conversation.olderTurns.signIn' : 'conversation.openFailure.retry')}
                         onClick={loadPage}
                         data-testid="older-turns-retry"
                     />

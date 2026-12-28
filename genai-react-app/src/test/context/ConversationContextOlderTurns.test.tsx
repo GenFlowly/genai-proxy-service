@@ -13,13 +13,16 @@ const mockSetInstruction = jest.fn()
 const mockShowToast = jest.fn()
 const mockNavigate = jest.fn()
 const mockGetToken = jest.fn()
+const mockLogin = jest.fn()
+let mockIsSignedIn = true
 jest.mock('react-router', () => ({ ...jest.requireActual('react-router'), useNavigate: () => mockNavigate }))
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
         customerId: 'user123',
-        isAuthenticated: true,
-        isSessionAuthenticated: true,
+        isAuthenticated: mockIsSignedIn,
+        isSessionAuthenticated: mockIsSignedIn,
         getAccessTokenSilently: mockGetToken,
+        loginWithRedirect: mockLogin,
     }),
 }))
 jest.mock('../../context/AIContext', () => ({
@@ -99,6 +102,7 @@ const loadOlder = async (result: Chat) => act(async () => { await result.current
 
 beforeEach(() => {
     jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mockIsSignedIn = true
     mockGetToken.mockResolvedValue('token')
     ;(createConversationTitle as jest.Mock).mockResolvedValue({ title: 'A title' })
     ;(markConversationRead as jest.Mock).mockResolvedValue(undefined)
@@ -581,4 +585,191 @@ test('a turn asked for stays asked for when its chat loads again, and not when a
     expect(result.current.older.soughtTurn).toEqual({ number: 3 })
     await open(result, 'c2')
     expect(result.current.older.soughtTurn).toBeNull()
+})
+
+/** The owner's own chat, shared by link as well: without a token the server answers with a guest's copy of it. */
+describe('a chat its owner also shared by link', () => {
+    const lines = [{ promptMessageId: 'p-1', responseMessageIds: ['r-1'], preview: 'Question 1' }]
+    const usage = [{ aiVendor: 'OPENAI', model: 'gpt-4', turns: 50, totalTokens: 9000, costUsd: 1.5 }]
+    const inPassing = Object.assign(new Error('Timeout'), { error: 'timeout' })
+    const ended = Object.assign(new Error('Login required'), { error: 'login_required' })
+
+    /** Longer than all the quiet retries. */
+    const waitOut = async () => {
+        for (let i = 0; i < 20; i++) await act(async () => { jest.advanceTimersByTime(500) })
+    }
+    /** What must not change on screen: the turns, as they are, what is said to lie before them, and the owner's place. */
+    const onScreen = (result: Chat) => ({
+        turns: result.current.chat.conversationBlockList,
+        older: result.current.older.older,
+        role: result.current.chat.conversationRole,
+    })
+    const openWithDraft = async () => {
+        const { result, rerender } = setUp('/chat/c1')
+        await open(result)
+        act(() => { result.current.chat.addNewConversationBlockWithId('draft-1') })
+        const before = onScreen(result)
+        expect(before).toMatchObject({ older: { turns: 50, usage }, role: 'OWNER' })
+        expect(before.turns).toHaveLength(26)
+        return { result, rerender, before }
+    }
+    const expectUntouched = (result: Chat, before: ReturnType<typeof onScreen>) => {
+        const now = onScreen(result)
+        expect(now).toEqual(before)
+        now.turns.forEach((shown, i) => expect(shown).toBe(before.turns[i]))
+        expect(mockShowToast).not.toHaveBeenCalled()
+        expect(mockNavigate).not.toHaveBeenCalled()
+        for (const [token] of [...mockGet.mock.calls, ...mockOutline.mock.calls]) expect(token).toBe('token')
+    }
+
+    beforeEach(() => {
+        jest.useFakeTimers()
+        jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        mockGet.mockImplementation(async (token: string, _id: string, cursor?: string) => {
+            const answer = cursor ? page(26, 50) : page(51, 75)
+            return token
+                ? { ...answer, older: { ...answer.older, usage } }
+                : { ...answer, role: 'VIEW', older: { ...answer.older, usage: [] } }
+        })
+        mockOutline.mockImplementation(async (token: string) => (token ? lines : []))
+    })
+    afterEach(() => jest.useRealTimers())
+
+    test('an older page waits for the token; without one the chat stays as it is, and Try again loads the page', async () => {
+        const { result, before } = await openWithDraft()
+        mockGetToken.mockRejectedValue(inPassing)
+        act(() => { void result.current.older.loadOlderTurns() })
+        await act(async () => undefined)
+        expect(result.current.older).toMatchObject({ isLoading: true, hasFailed: false })
+        await waitOut()
+
+        expect(result.current.older).toMatchObject({ isLoading: false, hasFailed: true, refusal: null, needsSignIn: false })
+        expectUntouched(result, before)
+        expect(mockLogin).not.toHaveBeenCalled()
+
+        mockGetToken.mockReset()
+        mockGetToken.mockRejectedValueOnce(inPassing).mockResolvedValue('token')
+        act(() => { void result.current.older.loadOlderTurns() })
+        await waitOut()
+        expect(result.current.chat.conversationBlockList).toHaveLength(51)
+        expect(result.current.older).toMatchObject({ hasFailed: false, older: { turns: 25, usage } })
+        expect(result.current.chat.conversationBlockList[50].conversationBlockId).toBe('draft-1')
+    })
+
+    test('the outline is asked for with a token only, and can be asked for again', async () => {
+        const { result, before } = await openWithDraft()
+        mockGetToken.mockRejectedValue(inPassing)
+        act(() => { void result.current.older.loadOutline() })
+        await waitOut()
+        expect(result.current.older.outline).toBeNull()
+        expect(mockOutline).not.toHaveBeenCalled()
+        expectUntouched(result, before)
+
+        mockGetToken.mockResolvedValue('token')
+        await act(async () => { await result.current.older.loadOutline() })
+        expect(result.current.older.outline).toEqual(lines)
+        expectUntouched(result, before)
+    })
+
+    test('it opens with the token of a later try, as the owner sees it', async () => {
+        mockGetToken.mockRejectedValueOnce(inPassing).mockRejectedValueOnce(inPassing)
+        const { result } = setUp('/chat/c1')
+        act(() => { void result.current.chat.loadConversation('c1') })
+        await waitOut()
+        expect(mockGet.mock.calls).toEqual([['token', 'c1']])
+        expect(onScreen(result)).toMatchObject({ older: { usage }, role: 'OWNER' })
+    })
+
+    test('without a token it doesn\'t open, says so, and opens by Try again', async () => {
+        mockGetToken.mockRejectedValue(inPassing)
+        const { result } = setUp('/chat/c1')
+        act(() => { void result.current.chat.loadConversation('c1') })
+        await waitOut()
+        expect(mockGet).not.toHaveBeenCalled()
+        expect(result.current.chat.openFailure).toEqual({ message: expect.stringMatching(/sign-in couldn't be checked/), canRetry: true })
+        expect(mockShowToast).not.toHaveBeenCalled()
+        expect(mockLogin).not.toHaveBeenCalled()
+
+        act(() => { void result.current.chat.loadConversation('c1') })
+        await waitOut()
+        expect(result.current.chat.openFailure).not.toBeNull()
+
+        mockGetToken.mockResolvedValue('token')
+        await open(result)
+        expect(result.current.chat.openFailure).toBeNull()
+        expect(onScreen(result)).toMatchObject({ older: { usage }, role: 'OWNER' })
+    })
+
+    test('opened again without a token, it stays on screen with the prompt being written', async () => {
+        const { result, before } = await openWithDraft()
+        mockGetToken.mockRejectedValue(inPassing)
+        act(() => { void result.current.chat.loadConversation('c1') })
+        await waitOut()
+        expect(result.current.chat.openFailure).toBeNull()
+        expectUntouched(result, before)
+    })
+
+    test('a token of a chat that was left is not asked for again', async () => {
+        const { result } = await openWithDraft()
+        mockGetToken.mockClear()
+        mockGetToken.mockRejectedValueOnce(inPassing)
+        act(() => { void result.current.chat.loadConversation('c2') })
+        await waitOut()
+        expect(mockGetToken).toHaveBeenCalledTimes(1)
+        expect(result.current.chat).toMatchObject({ conversationId: 'c1', openFailure: null })
+    })
+
+    test('once the session has ended, an older page is asked for no more, and the next call leads to the sign-in', async () => {
+        const { result, before } = await openWithDraft()
+        mockGetToken.mockClear()
+        mockGetToken.mockRejectedValue(ended)
+        await loadOlder(result)
+        expect(mockGetToken).toHaveBeenCalledTimes(1)
+        expect(result.current.older).toMatchObject({ hasFailed: true, needsSignIn: true, refusal: null })
+        // The sign-in leaves the page: the prompt being written would go with it unasked
+        expect(mockLogin).not.toHaveBeenCalled()
+        expectUntouched(result, before)
+
+        await loadOlder(result)
+        expect(mockLogin.mock.calls).toEqual([[{ appState: { returnTo: window.location.pathname } }]])
+        expect(mockGetToken).toHaveBeenCalledTimes(1)
+        expect(result.current.older).toMatchObject({ hasFailed: true, needsSignIn: true })
+        expectUntouched(result, before)
+    })
+
+    test('nor is it read as a guest\'s after this page has signed out', async () => {
+        const { result, rerender, before } = await openWithDraft()
+        mockIsSignedIn = false
+        rerender()
+        await act(async () => { await result.current.older.loadOutline() })
+        await loadOlder(result)
+        expect(result.current.older).toMatchObject({ outline: null, hasFailed: true, needsSignIn: true })
+        expectUntouched(result, before)
+    })
+
+    test('opening it after the session has ended leads to the sign-in, not to "no access"', async () => {
+        mockGetToken.mockRejectedValue(ended)
+        const { result } = setUp('/chat/c1')
+        await open(result)
+        expect(mockGetToken).toHaveBeenCalledTimes(1)
+        expect(mockLogin.mock.calls).toEqual([[{ appState: { returnTo: window.location.pathname } }]])
+        expect(mockGet).not.toHaveBeenCalled()
+        expect(mockShowToast).not.toHaveBeenCalled()
+        expect(mockNavigate).not.toHaveBeenCalled()
+        expect(result.current.chat.openFailure).toBeNull()
+    })
+
+    test('a guest reads all of it without a token', async () => {
+        mockIsSignedIn = false
+        const { result } = setUp('/chat/c1')
+        await open(result)
+        await act(async () => { await result.current.older.loadOutline() })
+        await loadOlder(result)
+        expect(mockGet.mock.calls).toEqual([['', 'c1'], ['', 'c1', 'before-51']])
+        expect(mockOutline.mock.calls).toEqual([['', 'c1']])
+        expect(result.current.chat.conversationBlockList).toHaveLength(50)
+        expect(result.current.older).toMatchObject({ hasFailed: false, outline: [] })
+        expect(mockGetToken).not.toHaveBeenCalled()
+        expect(mockLogin).not.toHaveBeenCalled()
+    })
 })

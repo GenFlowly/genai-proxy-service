@@ -108,7 +108,7 @@ beforeEach(() => {
     watched = []
     mockBlocks = turns(51, 75)
     context = {
-        older: before(50), isPaged: true, opening: 1, isLoading: false, hasFailed: false, refusal: null,
+        older: before(50), isPaged: true, opening: 1, isLoading: false, hasFailed: false, refusal: null, needsSignIn: false,
         loadOlderTurns, soughtTurn: null, seekTurn, outline: null, loadOutline: jest.fn(),
     }
     window.ResizeObserver = class {
@@ -227,6 +227,18 @@ describe('asking for the page before', () => {
         expect(watched).toHaveLength(0)
 
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+        expect(loadOlderTurns).toHaveBeenCalledTimes(1)
+    })
+
+    test('after the session has ended the row says so, and its button is the sign-in', () => {
+        show()
+        landingOver()
+        update({ hasFailed: true, needsSignIn: true })
+        expect(screen.getByText("You've been signed out. Sign in to see earlier messages.")).toBeInTheDocument()
+        expect(watched).toHaveLength(0)
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
         expect(loadOlderTurns).toHaveBeenCalledTimes(1)
     })
 
