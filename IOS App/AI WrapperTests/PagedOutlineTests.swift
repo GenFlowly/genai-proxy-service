@@ -51,6 +51,12 @@ struct PagedOutlineTests {
         #expect(items(chat.store).filter { !$0.isLoaded }.count == 10)
     }
 
+    @Test func aTurnWithoutTextInTheListIsStillARow() {
+        let rows = ChatOutline.olderItems(outline: [OutlineTurn(promptMessageId: "p", responseMessageIds: ["r"], preview: "")], olderTurns: 1)
+        #expect(rows.map(\.number) == [1])
+        #expect(rows.map(\.prompt) == ["…"])
+    }
+
     @Test func aServerThatCannotListThemLeavesWhatIsLoaded() async throws {
         let chat = PagedChat(["a": 60])
         chat.store.fetchOutline = { _, _ in nil }

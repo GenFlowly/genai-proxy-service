@@ -104,6 +104,15 @@ struct ConversationPageTests {
         #expect(older.instructionId == "ins-first")
     }
 
+    /// The server leaves out what is empty, and names no vendor or version it doesn't know.
+    @Test func aPageCanSayLittleAboutWhatLiesBeforeIt() throws {
+        func older(_ json: String) throws -> OlderTurns? { OlderTurns(json: try #require(JSONValue.parse(Data(json.utf8)))) }
+        #expect(try older(#"{"cursor":"c","turns":3}"#) == OlderTurns(cursor: "c", turns: 3))
+        let told = try #require(try older(#"{"cursor":"c","turns":3,"usage":[{"aiVendor":"UNKNOWN","inputTokens":5}],"instruction":{"instructionId":"i","instructionVersion":""}}"#))
+        #expect(told.usage.map(\.totals.inputTokens) == [5])
+        #expect(told.instructionId == "i")
+    }
+
     @Test(arguments: ["", #","older":null"#, #","older":{}"#])
     func withoutOlderTheChatIsWhole(_ older: String) throws {
         let page = try PagedServer.result(#"{"promptAndResponseList":[{"prompt":{"prompt":"Hi"},"promptMessageId":"p1","responses":[]}]\#(older)}"#)
@@ -185,9 +194,12 @@ struct OlderTurnsTests {
     @Test func oneRequestAtATime() async {
         let chat = PagedChat(["a": 60])
         await chat.store.loadConversation("a")
-        async let first = chat.store.loadOlderTurns()
-        async let second = chat.store.loadOlderTurns()
-        #expect(await [first, second] == [true, true])
+        chat.server.isHolding = true
+        let calls = (1...2).map { _ in Task { await chat.store.loadOlderTurns() } }
+        await settle { !chat.server.olderAsked.isEmpty }
+        try? await Task.sleep(for: .milliseconds(20))
+        chat.server.release()
+        for call in calls { #expect(await call.value) }
         #expect(chat.server.olderAsked == ["35"])
         #expect(chat.turnIds == chat.names("a", 11...60))
     }
@@ -310,6 +322,28 @@ struct OlderTurnsTests {
         #expect(await chat.store.loadOlderTurns() == false)
         #expect(chat.store.olderState == .failed)
         #expect(chat.server.asked.filter { $0.cursor == nil }.count == 2)
+    }
+
+    /// One turn can be more than the server reads at once.
+    @Test func aPageTheServerCannotGiveSaysWhyAndIsNotAskedForAgain() async {
+        let chat = PagedChat(["a": 60])
+        await chat.store.loadConversation("a")
+        let tooLarge = APIError(status: 413, message: "large", body: Data(#"{"code":"CONVERSATION_TOO_LARGE","error":"x"}"#.utf8))
+        chat.server.failures = [tooLarge]
+        await chat.store.loadOlderTurns()
+        await chat.store.loadOlderTurns()
+        #expect(chat.server.olderAsked.count == 1)
+        #expect(chat.store.olderState == .failed)
+        #expect(chat.store.olderRefusal == L("serverMessages.CONVERSATION_TOO_LARGE"))
+        #expect(chat.turnIds == chat.names("a", 36...60))
+
+        chat.server.failures = [URLError(.badURL)]
+        await chat.store.loadOlderTurns(retrying: true)
+        #expect(chat.store.olderRefusal == nil, "another failure can be tried again")
+        chat.server.failures = [tooLarge]
+        await chat.store.loadOlderTurns(retrying: true)
+        await chat.store.loadConversation("a")
+        #expect(chat.store.olderRefusal == nil)
     }
 
     @Test func accessTakenAwayEndsTheChat() async {

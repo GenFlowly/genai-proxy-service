@@ -40,6 +40,8 @@ final class ConversationStore: ObservableObject {
     @Published private(set) var older: OlderTurns?
     @Published private(set) var olderState = LoadState.idle
     enum LoadState { case idle, loading, failed }
+    /// The server's words when it can't give the page before at all. Asking again is no use.
+    @Published private(set) var olderRefusal: String?
     /// Turns are being loaded back to one the person asked for: a cited reply, or a pick in the Outline.
     @Published private(set) var isSeeking = false
     /// Every turn of the chat by its prompt, once the Outline asked for them. Empty from a server
@@ -416,6 +418,7 @@ final class ConversationStore: ObservableObject {
         olderTask?.cancel()
         olderTask = nil
         olderState = .idle
+        olderRefusal = nil
         endSeek()
         outline = nil
         outlineState = .idle
@@ -482,7 +485,7 @@ final class ConversationStore: ObservableObject {
         await loadBack { $0.responseMessages.contains { $0.messageId == messageId } }
         guard revealMessageId == messageId, blockId(holding: messageId) == nil else { return }
         revealMessageId = nil
-        if olderState == .failed { toasts?.showToast(L("conversation.olderTurns.failed")) }
+        if olderState == .failed { toasts?.showToast(olderRefusal ?? L("conversation.olderTurns.failed")) }
     }
 
     private func loadBack(until isWanted: @escaping (ConversationBlock) -> Bool) async {
@@ -503,6 +506,7 @@ final class ConversationStore: ObservableObject {
         guard let older, let auth else { return false }
         let load = openLoad
         olderState = .loading
+        olderRefusal = nil
         let task = Task { [weak self] in
             await self?.bringOlderTurns(before: older, load: load, auth: auth, until: isEnough) ?? false
         }
@@ -572,6 +576,8 @@ final class ConversationStore: ObservableObject {
                 await self?.loadConversation(id, revealing: self?.revealMessageId, anew: true)
             }.value
             if openLoad == load { olderState = .failed }
+        case 413:
+            olderRefusal = Self.reason(error)
         default:
             AppObservability.capture(error, context: ["where": "loadOlderTurns"])
         }

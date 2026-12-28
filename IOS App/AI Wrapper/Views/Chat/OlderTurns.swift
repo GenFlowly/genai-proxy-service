@@ -206,7 +206,17 @@ struct OlderTurnsLoader: View {
             switch conversation.olderState {
             case .idle: Color.clear
             case .loading: ProgressView().controlSize(.small).accessibilityLabel(L("conversation.olderTurns.loading"))
-            case .failed: OlderTurnsRetry { await conversation.loadOlderTurns(retrying: true) }
+            case .failed:
+                if let refusal = conversation.olderRefusal {
+                    Text(refusal)
+                        .webText(13)
+                        .foregroundStyle(AppTheme.textMuted)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                } else {
+                    OlderTurnsRetry { await conversation.loadOlderTurns(retrying: true) }
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 56)

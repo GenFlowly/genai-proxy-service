@@ -835,7 +835,7 @@ struct OlderTurns: Equatable {
 struct OutlineTurn: Decodable, Equatable {
     var promptMessageId: String
     var responseMessageIds: [String]
-    /// The start of the prompt.
+    /// The start of the prompt; the server leaves it empty in a chat with more text than it reads at once.
     var preview: String
 }
 

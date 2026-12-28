@@ -49,7 +49,7 @@ enum ChatOutline {
             OutlineItem(
                 id: turn.promptMessageId,
                 number: index + 1,
-                prompt: turn.preview,
+                prompt: turn.preview.isEmpty ? "…" : turn.preview,
                 meta: L("conversation.outline.responses", ["count": turn.responseMessageIds.count]),
                 isGenerating: false,
                 isLoaded: false
@@ -253,7 +253,7 @@ struct OutlineSheet: View {
                 onSelect(blockId)
                 onClose()
             } else {
-                toasts.showToast(L("conversation.olderTurns.failed"))
+                toasts.showToast(conversation.olderRefusal ?? L("conversation.olderTurns.failed"))
             }
         }
     }
