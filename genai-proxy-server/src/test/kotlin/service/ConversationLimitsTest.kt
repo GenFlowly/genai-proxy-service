@@ -35,6 +35,7 @@ import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.ShareRepository
 import io.ktor.client.request.get
 import io.ktor.client.statement.HttpResponse
@@ -91,7 +92,7 @@ class ConversationLimitsTest {
 
     private val ddb = DynamoDbLocal.client
     private val logger = KotlinLogging.logger("ConversationLimitsTest")
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = SequenceClock())
     private val shares = ShareRepository(ddb, logger)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val fixture = AgentSpecFixture()
