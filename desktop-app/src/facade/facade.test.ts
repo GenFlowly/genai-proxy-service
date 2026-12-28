@@ -446,6 +446,7 @@ describe('the facade', () => {
     it("only an attachment's bytes are read without a name, as an image asks for them; a write there needs one", async () => {
       const content = '/v1/attachments/0a0a0a0a-0a0a-0a0a-0a0a-0a0a0a0a0a0a/content';
       expect((await send(SIGNED_IN, null, 'GET', content)).status).toBe(200);
+      expect((await send(SIGNED_IN, 'Bearer something-else', 'GET', content)).status).toBe(400);
       expect((await send(SIGNED_IN, null, 'GET', '/v1/attachments/url?attachmentId=a')).status).toBe(400);
       expect((await send(SIGNED_IN, null, 'PUT', content, {})).status).toBe(400);
       expect((await send(OTHER, named('cus_1'), 'GET', content)).status).toBe(409);

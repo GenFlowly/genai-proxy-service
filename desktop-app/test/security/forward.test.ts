@@ -120,6 +120,15 @@ describe('a forwarded request (probe 2)', () => {
     for (const line of own) expect(line).toMatch(/token: \(account\) => identityService\.accountToken\(account\)/);
   });
 
+  it('a call the app makes itself through the facade names the account in use, This Mac only without one (UA-846)', () => {
+    const main = fs.readFileSync(path.join(__dirname, '../../src/main/main.ts'), 'utf8');
+    expect(main).toMatch(/const callHeaders = \(\) => \(\{ authorization: `Bearer \$\{hostToken\(\(identity && partitionOf\(identity\.state\)\) \?\? LOCAL_PARTITION\)\}`/);
+    const own = main.split(/(?:pageApi|\bapi)\(new Request\(/).slice(1);
+    expect(own.length).toBeGreaterThanOrEqual(2);
+    for (const call of own) expect(call.slice(0, call.indexOf('}));'))).toMatch(/\n\s+headers: callHeaders\(\),\n/);
+    expect(main.match(/hostToken\(/g)).toHaveLength(1);
+  });
+
   it("the facade's log names method, path, class and status, never the token, the marker or a body", async () => {
     const t = setup();
     await t.facade(pageRequest('/v1/instructions', { method: 'POST', body: JSON.stringify({ text: `use ${t.decoys.key}` }) }));
