@@ -106,7 +106,7 @@ class PartVersionAdapter(
 
     override suspend fun draftChanged(customerId: String, id: String) = parts.draftsChanged(customerId)
 
-    override suspend fun render(customerId: String, snapshot: JsonElement): String {
+    override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String): String {
         val shown = PartSnapshot.from(snapshot)
         return "${shown.name}\n\n${shown.text}"
     }

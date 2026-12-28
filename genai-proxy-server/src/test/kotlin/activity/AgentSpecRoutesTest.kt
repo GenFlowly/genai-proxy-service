@@ -2,8 +2,14 @@ package com.genflowly.activity
 
 import com.genflowly.activity.agent.registerAgentSpecRoutes
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.api.AgentSpecRenderRequest
+import com.genflowly.models.api.CreateGraphAgentRequest
+import com.genflowly.models.api.EditorGraph
+import com.genflowly.models.api.EditorGraphNode
+import com.genflowly.models.api.NewAgentNode
 import com.genflowly.service.AgentSpecFixture
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.InstructionAccess
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -29,6 +35,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -98,6 +105,42 @@ class AgentSpecRoutesTest {
         val refused = Json.parseToJsonElement(xml.bodyAsText()).jsonObject
         assertEquals("AGENT_SPEC_FORMAT_INVALID", refused["code"]?.jsonPrimitive?.content, refused.toString())
         assertEquals("format is yaml or json.", refused["error"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `neither a session nor a developer key gets another account's instruction out of a draft or an agent`() {
+        for (provider in listOf("auth0", "apiKey")) testApplication {
+            val shared = mutableSetOf("INS-theirs")
+            val f = AgentSpecFixture(instructionAccess = InstructionAccess { _, id, _ -> id in shared })
+            f.addInstruction("B", "INS-theirs", "Their plan", "their private text")
+            install(ContentNegotiation) { json() }
+            install(Authentication) {
+                for (name in listOf("auth0", "apiKey")) bearer(name) { authenticate { token -> ApiKeyPrincipal(token.token).takeIf { name == provider } } }
+            }
+            routing { registerAgentSpecRoutes(f.specService, mockk<CustomerProfileService>(relaxed = true)) }
+            fun config(id: String) = """{"instruction_id":"$id","output_key":"generated_response"}"""
+            val saved = f.graphService.createGraphAgent("A", CreateGraphAgentRequest(
+                name = "Saved", maxIterations = 5, entryPoint = "a", edges = """{"edges":[{"from":"a","to":"__end__"}]}""",
+                nodes = listOf(NewAgentNode("a", "GENERATION", "Answer", config("INS-theirs"))),
+            ))
+            shared.clear()
+
+            suspend fun render(id: String) = client.post("/api/v1/agents/spec") {
+                bearerAuth("A"); contentType(ContentType.Application.Json)
+                setBody(Json.encodeToString(AgentSpecRenderRequest.serializer(), AgentSpecRenderRequest(EditorGraph(
+                    name = "Draft", maxIterations = 5, entryPoint = "a", edges = """{"edges":[{"from":"a","to":"__end__"}]}""",
+                    nodes = listOf(EditorGraphNode("a", "GENERATION", "Answer", config(id))),
+                ), "json")))
+            }
+            val theirs = render("INS-theirs")
+            assertEquals(HttpStatusCode.OK, theirs.status, theirs.bodyAsText())
+            assertEquals(render("INS-nowhere").bodyAsText().replace("INS-nowhere", "ID"), theirs.bodyAsText().replace("INS-theirs", "ID"), provider)
+            val export = client.get("/api/v1/agents/${saved.graphId}/export?format=json") { bearerAuth("A") }
+            assertEquals(HttpStatusCode.OK, export.status)
+            for (text in listOf(theirs.bodyAsText(), export.bodyAsText())) {
+                assertFalse("their private text" in text || "Their plan" in text, text)
+            }
+        }
     }
 
     @Test

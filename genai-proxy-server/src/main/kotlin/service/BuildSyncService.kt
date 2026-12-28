@@ -537,7 +537,8 @@ class BuildSyncService(
     /**
      * The instructions, after the parts: each part block's id translated
      * through this push's `partIds` (SYNC_UNKNOWN_PART when it names a part
-     * the server doesn't have), a pin past the part's latest version pinned
+     * the server doesn't have or the caller can't see, unless the instruction
+     * already places it just so), a pin past the part's latest version pinned
      * to it and the row answered in `clamped`. A Mac id nothing was made from
      * becomes a new instruction rendered from its blocks (its persona after
      * the reply), whose server id goes back in `instructionIds`; a known one
@@ -557,10 +558,16 @@ class BuildSyncService(
             for (block in draft.content) {
                 if (block !is PartBlock) { blocks += block; continue }
                 val partId = context.parts.serverId(block.partId)
-                val latest = partId?.let { parts.latest(it, consistent = true) }
+                val latest = partId?.let { parts.latestFor(context.customerId, it)?.first }
                 if (partId == null || latest == null) {
-                    context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
-                    continue@rows
+                    // The commit renders as the instruction's owner, who may see parts the caller can't.
+                    val kept = partId?.let { PartBlock(it, block.version) }?.takeIf { it in placedBy(context, instructions, id) }
+                    if (kept == null) {
+                        context.reject(INSTRUCTIONS, id, SyncMessage.SYNC_UNKNOWN_PART, "id" to id, "partId" to block.partId)
+                        continue@rows
+                    }
+                    blocks += kept
+                    continue
                 }
                 val pinned = block.version?.let { minOf(it, latest.version) }
                 if (pinned != block.version) pinClamped = true
@@ -589,6 +596,10 @@ class BuildSyncService(
             }
         }
     }
+
+    /** The part blocks of the instruction [id] names as published, when the caller can see it. */
+    private suspend fun placedBy(context: PushContext, instructions: InstructionService, id: String): List<PartBlock> =
+        context.instructions.serverId(id)?.let { instructions.latestFor(context.customerId, it) }?.first?.content.orEmpty().filterIsInstance<PartBlock>()
 
     /** Whether a row pushed as changed at [pushedAt] wins over the server's copy, last changed at [serverAt]. */
     private fun wins(pushedAt: String, serverAt: String?): Boolean {

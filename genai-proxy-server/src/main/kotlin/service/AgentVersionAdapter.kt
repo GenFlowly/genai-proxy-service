@@ -64,8 +64,8 @@ class AgentVersionAdapter(
         )
     }
 
-    override suspend fun render(customerId: String, snapshot: JsonElement): String =
-        agentSpecService.render(agentSpecService.specOf(customerId, decode(snapshot)).spec, "yaml")
+    override suspend fun render(customerId: String, snapshot: JsonElement, ownerId: String): String =
+        agentSpecService.render(agentSpecService.specOf(customerId, decode(snapshot), ownerId).spec, "yaml")
 
     /** The parser's message quotes the draft and names server classes, so the refusal says only what it is. */
     private fun decode(snapshot: JsonElement): EditorGraph = try {

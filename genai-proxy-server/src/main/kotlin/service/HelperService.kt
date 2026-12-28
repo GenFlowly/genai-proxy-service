@@ -57,8 +57,8 @@ class HelperService(
     private val helperRepository: HelperRepository,
     private val graphRepository: GraphRepository,
     private val instructionRepository: InstructionRepository,
-    /** Whether a customer may read an instruction they didn't write; without it, only their own and System ones. */
-    private val instructionAccess: InstructionAccess? = null,
+    /** What a helper may name: by default only its owner's own and System instructions. */
+    private val readable: ReadableInstructions = ReadableInstructions(instructionRepository),
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -171,17 +171,10 @@ class HelperService(
 
         val instructionId = req.instructionId?.trim()?.takeIf { it.isNotEmpty() }
         if (instructionId != null) {
-            val latest = instructionRepository.getLatestInstructionVersion(instructionId)
-                ?: invalidInput(HelperMessage.HELPER_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId)
             val kept = existing != null && existing.instructionId == instructionId && existing.instructionVersion == req.instructionVersion
-            if (customerId != SYSTEM_GRAPH_OWNER && !kept) {
-                val head = instructionRepository.getInstruction(instructionId, latest)
-                requireInput(
-                    head != null && mayRead(customerId, head),
-                    HelperMessage.HELPER_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId,
-                )
-            }
-            val version = req.instructionVersion ?: latest
+            val head = (if (kept || customerId == SYSTEM_GRAPH_OWNER) instructionRepository.head(instructionId) else readable.head(customerId, instructionId))
+                ?: invalidInput(HelperMessage.HELPER_INSTRUCTION_NOT_FOUND, "instructionId" to instructionId)
+            val version = req.instructionVersion ?: head.version
             requireInput(
                 instructionRepository.getInstruction(instructionId, version) != null,
                 HelperMessage.HELPER_INSTRUCTION_VERSION_NOT_FOUND, "instructionId" to instructionId, "version" to version,
@@ -201,10 +194,6 @@ class HelperService(
             maxTurnTokens = req.maxTurnTokens,
         )
     }
-
-    private suspend fun mayRead(customerId: String, instruction: com.genflowly.models.Instruction): Boolean =
-        instruction.creator == customerId || instruction.creator == SYSTEM_GRAPH_OWNER ||
-            instructionAccess?.canRead(customerId, instruction) == true
 
     /** helperId → the account's agents whose LLM steps list it. */
     private suspend fun usageByHelper(customerId: String, failClosed: Boolean = false): Map<String, List<HelperUsage>> = try {

@@ -38,7 +38,7 @@ class AgentListLimitsTest {
     private val reads = ConversationReads(ConversationLimits(readHeapBytes = 2 * mib, wait = 50.milliseconds))
     private val lists = ItemLists(ddb, reads)
     private val service = GraphService(graphs, lists.instructionRepository, mockk(relaxed = true), mockk(relaxed = true), reads = reads)
-    private val specs = AgentSpecService(service, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads)
+    private val specs = AgentSpecService(service, mockk(relaxed = true), lists.instructionRepository, lists.instructions, reads = reads)
 
     private val ada = "CU-ada"
     private val bob = "CU-bob"

@@ -6,7 +6,6 @@ import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.invalidInput
-import com.genflowly.messages.requireInput
 import com.genflowly.models.RequestAgentMapEntry
 import com.genflowly.models.RequestType
 import com.genflowly.models.mapKeyFor
@@ -80,7 +79,7 @@ class CustomerRequestAgentMapService(
      * Upserts this customer's override for one action. The graph must be the
      * customer's own agent (or a System-published one), no Code agent, and
      * pass the same chain validation the admin mapping uses.
-     * @throws IllegalArgumentException on an unusable or foreign graph → 400.
+     * @throws IllegalArgumentException on an unusable graph → 400; somebody else's as one that doesn't exist.
      */
     suspend fun putEntry(
         customerId: String,
@@ -88,13 +87,8 @@ class CustomerRequestAgentMapService(
         request: PutCustomerRequestAgentRequest
     ) {
         val graphItem = graphRepository.getCustomerGraph(request.graphId)
+            ?.takeIf { graph -> graph[CUSTOMER_ID_KEY]?.s().let { it == customerId || it == SYSTEM_GRAPH_OWNER } }
             ?: invalidInput(AgentMessage.AGENT_GRAPH_ID_NOT_FOUND, "graphId" to request.graphId)
-        val owner = graphItem[CUSTOMER_ID_KEY]?.s()
-        requireInput(
-            owner == customerId || owner == SYSTEM_GRAPH_OWNER,
-            AgentMessage.AGENT_GRAPH_NOT_OWNED,
-            "graphId" to request.graphId
-        )
         graphRepository.requireNotCodeAgent(graphItem)
 
         // Validates the rest of the chain: GENERATION entry node → parseable

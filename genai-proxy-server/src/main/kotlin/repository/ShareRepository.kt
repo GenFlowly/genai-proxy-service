@@ -129,6 +129,21 @@ class ShareRepository(
         }.toList()
     }
 
+    /** [customerId]'s own share of an entity, or null; PUBLIC is a customer id here like any other. Read consistently: a share that ended is gone at once. */
+    suspend fun getEntityShare(entityId: String, customerId: String): ShareRole? = withContext(Dispatchers.IO) {
+        val item = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE)
+                .key(mapOf(
+                    DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    INSTRUCTION_ID_KEY to AttributeValue.builder().s(entityId).build()
+                ))
+                .consistentRead(true)
+                .build()
+        ).item()
+        if (item.isNullOrEmpty()) null else ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+    }
+
     /** Raw (sharedWithCustomerId, role) pairs for an entity, role defaulting to VIEW. */
     suspend fun getSharesForEntity(entityId: String): List<Pair<String, ShareRole>> = withContext(Dispatchers.IO) {
         val request = QueryRequest.builder()

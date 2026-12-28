@@ -126,8 +126,7 @@ class DeveloperKeyWritesTest {
     @Test
     fun `a key can't delete an instruction while the account has a Coding agent`() = runTest {
         val repo = mockk<InstructionRepository>(relaxed = true).also {
-            coEvery { it.getLatestInstructionVersion("INS-MINE") } returns 1
-            coEvery { it.getInstruction("INS-MINE", 1) } returns Instruction(id = "INS-MINE", creator = "CU1", name = "n", instructions = "t", version = 1)
+            it.answersFrom { listOf(Instruction(id = "INS-MINE", creator = "CU1", name = "n", instructions = "t", version = 1)) }
         }
         val service = InstructionService(
             repo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
