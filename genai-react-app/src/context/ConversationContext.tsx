@@ -1051,6 +1051,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         const knownConversationIds = new Set(
             [...(history?.items ?? []), ...(history?.pinned ?? []), ...Object.values(history?.projectItems ?? {}).flat()]
                 .map(c => c.conversationId))
+        const firstSentAt = (vendorToRegenerate && prep.conversationBlock.sentAt) || timestamp
+        const sameWordsSentAt = conversationBlockList
+            .filter(b => b.conversationBlockId !== id && b.prompt === promptToUse && !b.responseMessages.some(m => m.previousMessageId))
+            .flatMap(b => b.sentAt ?? [])
         const replaced = vendorToRegenerate
             ? prep.conversationBlock.responseMessages.find(m => m.aiVendor === vendorToRegenerate)
             : undefined
@@ -1376,8 +1380,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                         && (LOST_TURN_CODES.includes(err?.code) || (err?.code === 'SERVER_BUSY' && !idToUse))) {
                         const signal = turnControllers.get(streamKey)?.signal
                         found = await findLostTurn(getAccessTokenSilently, {
-                            conversationId: idToUse, space, prompt: promptToUse, vendor: conf.aiVendor, sentAt: timestamp,
-                            knownConversationIds, shownMessageIds, replaced,
+                            conversationId: idToUse, space, prompt: promptToUse, vendor: conf.aiVendor,
+                            sentAt: firstSentAt, sameWordsSentAt, knownConversationIds, shownMessageIds,
+                            messageId: regenerateMessageId, replaced,
+                            siblingsAtWork: Array.from(abortControllers.current.keys()).some(key => key !== streamKey && key.startsWith(`${id}-`)),
                         }, signal).catch(() => null)
                         if (found) {
                             if (found.runId) cursor.runId = found.runId

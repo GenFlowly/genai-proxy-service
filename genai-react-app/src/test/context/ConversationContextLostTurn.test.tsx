@@ -154,6 +154,80 @@ describe('a message whose answer never came (UA-851)', () => {
         expect(cancelGeneration).toHaveBeenCalledTimes(1);
     });
 
+    describe('what the look is told', () => {
+        const answered = async (...args: any[]) => {
+            args[3]({ conversationId: 'c1', messageId: 'u1', responseMessageId: 'r1' });
+            args[2]('Hello back');
+        };
+        const told = () => lookFor.mock.calls[lookFor.mock.calls.length - 1][1];
+        const again = async (vendor = 'OPENAI') => {
+            await act(async () => { void conversation.generateResponsesStream('conv-default', 'Hello', null, vendor as any); });
+            await act(async () => { await new Promise(r => setTimeout(r, 250)); });
+        };
+
+        const followUp = async (words: string) => {
+            await act(async () => { conversation.addNewConversationBlock(); });
+            const { conversationBlockId } = conversation.conversationBlockList[conversation.conversationBlockList.length - 1];
+            await act(async () => { void conversation.generateResponsesStream(conversationBlockId, words); });
+            await act(async () => { await new Promise(r => setTimeout(r, 250)); });
+        };
+
+        test('of a reply made again: its message, the reply it replaces, and that no other is at work', async () => {
+            send.mockImplementationOnce(answered).mockRejectedValue(lost());
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            await again();
+            expect(told()).toMatchObject({ conversationId: 'c1', messageId: 'u1', replaced: { messageId: 'r1', text: 'Hello back' }, sameWordsSentAt: [], siblingsAtWork: false });
+        });
+
+        test('of a message tried again: when it first went out', async () => {
+            send.mockRejectedValue(lost());
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            const { sentAt } = conversation.conversationBlockList[0];
+            await again();
+            expect(lookFor).toHaveBeenCalledTimes(2);
+            expect(told().sentAt).toBe(sentAt);
+            expect(told().sameWordsSentAt).toEqual([]);
+            expect(told().messageId).toBeUndefined();
+        });
+
+        test('that another model of the message is still at work', async () => {
+            mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-4' }, { aiVendor: 'XAI', model: 'grok' }];
+            send.mockImplementationOnce(answered).mockImplementationOnce(answered)
+                .mockImplementationOnce(() => new Promise(() => { })).mockRejectedValue(lost());
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            await again('XAI');
+            await again('OPENAI');
+            expect(told()).toMatchObject({ vendor: 'OPENAI', siblingsAtWork: true });
+        });
+
+        test('when the same words went out before without an answer, and only those', async () => {
+            send.mockRejectedValue(lost());
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            const { sentAt } = conversation.conversationBlockList[0];
+            await followUp('Hello');
+            expect(told().sameWordsSentAt).toEqual([sentAt]);
+            await followUp('Something else');
+            expect(told().sameWordsSentAt).toEqual([]);
+        });
+
+        test('not when the same words went out before and were answered', async () => {
+            send.mockImplementationOnce(answered).mockRejectedValue(lost());
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            await followUp('Hello');
+            expect(told()).toMatchObject({ prompt: 'Hello', messageId: undefined, sameWordsSentAt: [] });
+        });
+    });
+
     describe('with several models in a new chat', () => {
         beforeEach(() => { mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-4' }, { aiVendor: 'XAI', model: 'grok' }]; });
         const answers = (chatId: string) => async (...args: any[]) => {

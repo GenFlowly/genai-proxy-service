@@ -10,12 +10,14 @@ const chats = getConversation as jest.Mock
 const list = getCustomerConversations as jest.Mock
 const SENT_AT = Date.parse('2026-12-28T10:00:00Z')
 
-const reply = (messageId: string, text = '', aiVendor = AIVendor.OPENAI) => ({ messageId, text, aiVendor })
+const reply = (messageId: string, text = '', aiVendor = AIVendor.OPENAI, more: object = {}) => ({ messageId, text, aiVendor, ...more })
+const running = (messageId: string, previousMessageId?: string, aiVendor = AIVendor.OPENAI) => reply(messageId, '', aiVendor, { isLoading: true, previousMessageId })
 const block = (prompt: string, ...responseMessages: object[]) => ({ prompt, responseMessages })
-const chat = (conversationId: string, blocks: object[], pendingRuns: object[] = []) => ({ conversationId, blocks, pendingRuns })
+const chat = (conversationId: string, blocks: object[], pendingRuns: { messageId: string; runId: string }[] = [], pendingRunId: string | null = pendingRuns[0]?.runId ?? null) =>
+    ({ conversationId, blocks, pendingRuns, pendingRunId })
 const turn = (over: Partial<LostTurn> = {}): LostTurn => ({
     conversationId: 'c1', space: 'chat', prompt: 'Go on', vendor: AIVendor.OPENAI, sentAt: SENT_AT,
-    knownConversationIds: new Set(['old']), shownMessageIds: new Set(['r1']), ...over,
+    knownConversationIds: new Set(['old']), shownMessageIds: new Set(['r1']), sameWordsSentAt: [], siblingsAtWork: false, ...over,
 })
 const summary = (conversationId: string, createdAt: string | null = '2026-12-28T10:00:01Z') => ({ conversationId, createdAt })
 
@@ -44,8 +46,8 @@ describe('findLostTurn', () => {
     })
 
     test('the reply that is being made, with its run', async () => {
-        chats.mockResolvedValue(chat('c1', [block('Hi', reply('r1', 'Hello')), block('Go on', reply('r2'))], [{ messageId: 'r2', runId: 'run-2' }]))
-        expect(await look(turn())).toMatchObject({ conversationId: 'c1', reply: { messageId: 'r2' }, runId: 'run-2' })
+        chats.mockResolvedValue(chat('c1', [block('Hi', reply('r1', 'Hello')), block('Go on', running('r2', 'u2'))], [{ messageId: 'r2', runId: 'run-2' }]))
+        expect(await look(turn())).toMatchObject({ conversationId: 'c1', reply: { messageId: 'r2', previousMessageId: 'u2' }, runId: 'run-2' })
         expect(chats).toHaveBeenCalledTimes(1)
     })
 
@@ -61,12 +63,96 @@ describe('findLostTurn', () => {
         expect(await look(turn())).toBeNull()
     })
 
-    test('a reply made again has the id of the one it replaces: only another text is new', async () => {
-        const replaced = { messageId: 'r1', text: 'Earlier' }
-        chats.mockResolvedValue(chat('c1', [block('Go on', reply('r1', 'Earlier'))]))
-        expect(await look(turn({ replaced }))).toBeNull()
-        chats.mockResolvedValue(chat('c1', [block('Go on', reply('r1', 'Later'))]))
-        expect(await look(turn({ replaced }))).toMatchObject({ reply: { text: 'Later' } })
+    describe('a reply made again', () => {
+        const old = (more: object = {}) => reply('r1', 'Earlier', AIVendor.OPENAI, { previousMessageId: 'u1', ...more })
+        const again = (over: Partial<LostTurn> = {}) => turn({ messageId: 'u1', replaced: { messageId: 'r1', text: 'Earlier' }, ...over })
+        const other = { ...reply('x1', 'Grok says', AIVendor.CLAUDE), previousMessageId: 'u1' }
+
+        test('with the id of the one it replaces, only another text is new', async () => {
+            chats.mockResolvedValue(chat('c1', [block('Go on', old())]))
+            expect(await look(again())).toBeNull()
+            chats.mockResolvedValue(chat('c1', [block('Go on', old({ text: 'Later' }))]))
+            expect(await look(again())).toEqual({ conversationId: 'c1', reply: expect.objectContaining({ messageId: 'r1', text: 'Later' }) })
+        })
+
+        test('that is still being made under that id: the server names only its run', async () => {
+            chats.mockResolvedValue(chat('c1', [block('Go on', other, old())], [], 'run-1'))
+            expect(await look(again())).toMatchObject({ conversationId: 'c1', reply: { messageId: 'r1', previousMessageId: 'u1' }, runId: 'run-1' })
+        })
+
+        test.each<[string, object, Partial<LostTurn>]>([
+            ['another model of the message is at work here too', chat('c1', [block('Go on', other, old())], [], 'run-1'), { siblingsAtWork: true }],
+            ['it is the run of a reply that the server names', chat('c1', [block('Go on', old(), running('x2', 'u1', AIVendor.CLAUDE))], [{ messageId: 'x2', runId: 'run-1' }]), {}],
+            ['another message came after it', chat('c1', [block('Go on', old()), block('And then', reply('r9', 'Then', AIVendor.OPENAI))], [], 'run-1'), {}],
+        ])('a run is not taken for it when %s', async (_what, held, over) => {
+            chats.mockResolvedValue(held)
+            expect(await look(again(over))).toBeNull()
+        })
+
+        test('of an earlier message: its run is shown with the last one, under either id', async () => {
+            const last = (id: string) => block('And then', reply('r9', 'Then'), running(id, 'u9'))
+            const shownMessageIds = new Set(['r1', 'r9'])
+            for (const id of ['r1', 'r1-again']) {
+                chats.mockResolvedValue(chat('c1', [block('Go on', old()), last(id)], [{ messageId: id, runId: 'run-1' }]))
+                expect(await look(again({ shownMessageIds }))).toMatchObject({ reply: { messageId: id, previousMessageId: 'u1' }, runId: 'run-1' })
+            }
+        })
+
+        test('under an id of its own, beside the one from before', async () => {
+            chats.mockResolvedValue(chat('c1', [block('Go on', old(), reply('r1-again', 'Later', AIVendor.OPENAI, { previousMessageId: 'u1' }))]))
+            expect(await look(again())).toMatchObject({ reply: { messageId: 'r1-again', text: 'Later' } })
+        })
+
+        test('is looked for at its own message, not at a later one with the same words', async () => {
+            const later = block('Go on', reply('r5', 'Something else', AIVendor.OPENAI, { previousMessageId: 'u5' }))
+            chats.mockResolvedValue(chat('c1', [block('Go on', old({ text: 'Later' })), later]))
+            expect(await look(again())).toMatchObject({ reply: { messageId: 'r1', text: 'Later' } })
+            chats.mockResolvedValue(chat('c1', [later]))
+            expect(await look(again())).toBeNull()
+        })
+
+        test('the stopped reply it replaces is not the new one, also when the server had more of it than the page', async () => {
+            chats.mockResolvedValue(chat('c1', [block('Go on', old({ text: 'Earlier and more', stopReason: 'cancelled' }))]))
+            expect(await look(again())).toBeNull()
+        })
+    })
+
+    describe('the same words sent before', () => {
+        const at = (seconds: number) => SENT_AT + seconds * 1000
+        const sent = (seconds: number, ...replies: object[]) => ({ ...block('Go on', ...replies), sentAt: at(seconds) })
+
+        test('the answer to an earlier message is not the reply, also when the page never showed it', async () => {
+            chats.mockResolvedValue(chat('c1', [block('Go on', reply('r0', 'Elsewhere')), block('Hi', reply('r1', 'Hello'))]))
+            expect(await look(turn())).toBeNull()
+        })
+
+        test('and never answered on the page: the message whose time is nearer to this one', async () => {
+            const again = turn({ sameWordsSentAt: [at(-20)] })
+            chats.mockResolvedValue(chat('c1', [block('Hi', reply('r1', 'Hello')), sent(-19, reply('r2', 'To the first'))]))
+            expect(await look(again)).toBeNull()
+            chats.mockResolvedValue(chat('c1', [block('Hi', reply('r1', 'Hello')), sent(-19, reply('r2', 'To the first')), sent(1, reply('r3', 'To the second'))]))
+            expect(await look(again)).toMatchObject({ reply: { messageId: 'r3' } })
+            chats.mockResolvedValue(chat('c1', [block('Go on', reply('r2', 'Without a time'))]))
+            expect(await look(again)).toBeNull()
+        })
+
+        test('and stopped: the reply that was stopped is not the new one, unless it is being made again', async () => {
+            const stopped = reply('r2', 'So f', AIVendor.OPENAI, { stopReason: 'cancelled' })
+            chats.mockResolvedValue(chat('c1', [block('Hi', reply('r1', 'Hello')), sent(-3, stopped)]))
+            expect(await look(turn())).toBeNull()
+            chats.mockResolvedValue(chat('c1', [block('Hi', reply('r1', 'Hello')), sent(-3, stopped)], [], 'run-2'))
+            expect(await look(turn())).toMatchObject({ reply: { messageId: 'r2' }, runId: 'run-2' })
+        })
+
+        test('in a new chat: neither the chat of the stopped one nor that of the earlier sending', async () => {
+            const first = turn({ conversationId: '', shownMessageIds: new Set() })
+            list.mockResolvedValue({ conversations: [summary('stopped', '2026-12-28T09:59:50Z')] })
+            chats.mockResolvedValue(chat('stopped', [block('Go on', reply('r2', 'So f', AIVendor.OPENAI, { stopReason: 'cancelled' }))]))
+            expect(await look(first)).toBeNull()
+            chats.mockResolvedValue(chat('stopped', [block('Go on')]))
+            expect(await look({ ...first, sameWordsSentAt: [at(-11)] })).toBeNull()
+            expect(await look({ ...first, sameWordsSentAt: [at(-30)] })).toEqual({ conversationId: 'stopped' })
+        })
     })
 
     describe('the first message of a new chat', () => {
