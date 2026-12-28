@@ -4,6 +4,8 @@ import { isHostRefusal, recordHostRefusal, saysOutcome } from '../stores/hostRef
 import { noteNetworkFailure } from '../stores/connectivityStore'
 import { noteLostChange } from '../stores/engineStore'
 import { ServerMessage, serverMessageOf } from './serverMessage'
+// In place of the browser's: the answer to a call for an account that has left the page is dropped there
+import { accountFetch as fetch } from './accountFetch'
 
 export interface FetchRetryOptions extends RequestInit {
     retries?: number;

@@ -50,6 +50,7 @@ import {
     SIGN_OUT_KEYS,
     SignOutChannel,
 } from '../utils/signOut'
+import { setPageAccount } from '../utils/accountFetch'
 import { tokenSubject } from '../utils/parseJwt'
 
 const AuthContext = createContext<AuthContextType | null>(null)
@@ -116,7 +117,11 @@ function useHostIdentity(): HostIdentity | null | undefined {
         if (!bridge) return
         let listening = true
         const apply = (next: HostIdentity) => {
-            if (listening) setIdentity(isHostIdentity(next) ? next : null)
+            if (!listening) return
+            const announced = isHostIdentity(next) ? next : null
+            // At once, not with the render: an answer on its way must find the account changed already
+            setPageAccount(announced && hostToken(announced.user.id))
+            setIdentity(announced)
         }
         const unsubscribe = bridge.onIdentityChange(apply)
         bridge.identity().then(apply, (error) => {
@@ -125,6 +130,7 @@ function useHostIdentity(): HostIdentity | null | undefined {
         })
         return () => {
             listening = false
+            setPageAccount(undefined)
             unsubscribe()
         }
     }, [])

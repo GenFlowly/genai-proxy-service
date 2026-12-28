@@ -525,6 +525,11 @@ export function hostToken(account: string): string {
     return `${HOST_TOKEN_MARKER}.${encodeURIComponent(account)}`
 }
 
+/** Whether it is the token of a call made for a host's account. */
+export function isHostToken(token: string): boolean {
+    return token.startsWith(`${HOST_TOKEN_MARKER}.`)
+}
+
 /**
  * Version 3 of the bridge: who the app is. Any host can announce one, the Mac app beside the rest of
  * its bridge, a test or the local stack with these calls alone; the page asks nothing else of it.

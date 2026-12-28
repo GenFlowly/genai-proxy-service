@@ -246,6 +246,8 @@ describe('AuthContext under a host identity', () => {
                 act(() => bridge.announce(ben))
                 await waitFor(() => expect(screen.getByTestId('customer')).toHaveTextContent('cust-2'))
                 await act(async () => { goesWell ? late!.resolve(answerFor('cust-9', 'Ada')) : late!.reject(new Error('ACCOUNT_CHANGED')) })
+                // Coming back to the page repeats an account call that failed: this one is nobody's to repeat
+                await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
                 expect(screen.getByTestId('customer')).toHaveTextContent('cust-2')
                 expect(screen.getByTestId('user')).toHaveTextContent('cust-2|Ben|ben@example.com')
                 expect(localStorage.getItem('customerId')).toBe('cust-2')
