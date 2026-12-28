@@ -2,6 +2,8 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.DynamoDBConstants.CONVERSATION_CUSTOMER_UPDATED_GSI_KEY
+import com.genflowly.DynamoDBConstants.CONVERSATION_ID_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_SYNC_GSI_KEY
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_AGENT_USAGE_TABLE
@@ -89,9 +91,10 @@ import software.amazon.awssdk.services.dynamodb.model.Update
 class SyncPagesTest {
     private val mib = 1024L * 1024
     private val limits = ConversationLimits(readHeapBytes = 16 * mib, pullPageHeapBytes = 1 * mib, pullPageReadBytes = 4 * mib)
-    /** What another instance writes just after the counter, or the listing by number, was next read. */
+    /** What another instance writes just after the counter, or a listing by [listing], was next read. */
     @Volatile private var afterCounter: (suspend () -> Unit)? = null
     @Volatile private var afterListing: (suspend () -> Unit)? = null
+    @Volatile private var listing = CONVERSATION_SYNC_GSI_KEY
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
     private val ddb = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(DynamoDbClient::class.java)) { _, method, args ->
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
@@ -99,7 +102,7 @@ class SyncPagesTest {
             is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
             is QueryRequest -> {
                 queries += request
-                if (request.indexName() == CONVERSATION_SYNC_GSI_KEY) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
+                if (request.indexName() == listing) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
             }
         }
         answer
@@ -180,13 +183,29 @@ class SyncPagesTest {
         conversations.recordBuildMessages(ada, id, listOf("$id-m"))
     }
 
-    /** Another message in [conversation], as a turn stores it: written, then numbered. */
+    /** Another message in [conversation], as a turn stores it: written, its conversation moved to the front, then numbered. */
     private suspend fun say(conversation: String, id: String, size: Int = 50) {
         conversations.createMessage(
             Message(messageId = id, conversationId = conversation, text = "z".repeat(size), client = "MAC_APP", role = "user", customerId = ada, sequence = 1,
                 systemPrompt = "", aiConfig = emptyList(), previousMessageId = null, createdAt = Instant.now().toString()), preserveCreatedAt = true,
         )
+        conversations.touchConversation(ada, conversation)
         conversations.recordBuildMessages(ada, conversation, listOf(id))
+    }
+
+    /** [chats] conversations of [space], each with three messages of [size] from yesterday; conv-0 is the last one a history lists. The messages' ids. */
+    private suspend fun seedHistory(space: Space, size: Int = 100, chats: Int = 4): Set<String> {
+        val yesterday = AttributeValue.fromS(Instant.now().minusSeconds(86_400).toString())
+        return (0 until chats).map { "conv-$it" }.flatMap { id ->
+            conversation(id, space, size)
+            for (n in 2..3) say(id, "$id-$n", size)
+            listOf("m", "2", "3").map { "$id-$it" }.onEach { message ->
+                DynamoDbLocal.client.updateItem {
+                    it.tableName(MESSAGE_TABLE).key(mapOf(CONVERSATION_ID_KEY to AttributeValue.fromS(id), "messageId" to AttributeValue.fromS(message)))
+                        .updateExpression("SET updatedAt = :y").expressionAttributeValues(mapOf(":y" to yesterday))
+                }
+            }
+        }.toSet()
     }
 
     /** A change of every kind the feed carries, to what [seedForChanges] left. */
@@ -230,14 +249,17 @@ class SyncPagesTest {
         fun ids(table: String) = held.keys.filter { it.first == table }.map { it.second }
     }
 
-    private suspend fun page(cursor: String?, kinds: Set<SyncKind> = emptySet(), limit: Int = 200): JsonObject =
-        reads.leased("mac") { sync.pull(ada, cursor, limit, spaces = setOf(Space.BUILD, Space.CHAT), kinds = kinds) }.also { assertEquals(0L, reads.inUse) }
+    private suspend fun page(cursor: String?, kinds: Set<SyncKind> = emptySet(), limit: Int = 200, spaces: Set<Space> = Space.entries.toSet()): JsonObject =
+        reads.leased("mac") { sync.pull(ada, cursor, limit, spaces = spaces, kinds = kinds) }.also { assertEquals(0L, reads.inUse) }
 
     /** Every page from [since], as an installed Mac pulls: on from each cursor until there is no more. */
-    private suspend fun pullAll(since: String? = null, kinds: Set<SyncKind> = emptySet(), limit: Int = 200, mac: Mac = Mac(), between: suspend (Int) -> Unit = {}): Pair<Mac, String> {
+    private suspend fun pullAll(
+        since: String? = null, kinds: Set<SyncKind> = emptySet(), limit: Int = 200, mac: Mac = Mac(), spaces: Set<Space> = Space.entries.toSet(),
+        between: suspend (Int) -> Unit = {},
+    ): Pair<Mac, String> {
         var cursor = since
         while (true) {
-            val page = page(cursor, kinds, limit)
+            val page = page(cursor, kinds, limit, spaces)
             mac.pages += page
             assertTrue(page.toString().length < 2 * mib, "a page of ${page.toString().length}")
             for (table in listOf("projects", "agents", "parts", "instructions", "conversations", "messages")) page.rows(table).forEach { row ->
@@ -313,6 +335,114 @@ class SyncPagesTest {
 
         assertEquals(listOf("2", "1", "2"), listOf("parts" to "PRT-0", "parts" to "PRT-00new", "instructions" to "INS-0").map { mac.held.getValue(it).field("version") })
         assertTrue("instructions" to "INS-1" in mac.gone)
+    }
+
+    @Test
+    fun `a conversation written to before the history reached it comes whole with the changes, wherever the pages end`() = runBlocking<Unit> {
+        val both = Space.entries.toSet()
+        for ((space, spaces) in listOf(Space.BUILD to both, Space.CHAT to both, Space.BUILD to setOf(Space.BUILD))) for ((ends, limit, size) in listOf(Triple("by count", 1, 100), Triple("by size", 200, 300_000))) {
+            val case = "$space of $spaces, pages that end $ends"
+            setUp()
+            now = Instant.now()
+            val stored = seedHistory(space, size).toMutableSet()
+            val mac = Mac()
+            val (_, cursor) = pullAll(limit = limit, mac = mac, spaces = spaces) {
+                val stands = mac.pages.last().field("cursor").fields()
+                // Once the listing has gone past a conversation, one that moves to the front is behind it.
+                if ("late" in stored || "updatedAt" !in stands) return@pullAll
+                assertTrue("conv-0" !in mac.ids("conversations"), "$case: conv-0 is still to come")
+                say("conv-0", "late"); stored += "late"
+                // Sorts before the message the page stopped at.
+                stands["atConversation"]?.let { say(it, "a-late"); stored += "a-late" }
+            }
+            assertEquals(ends == "by size", "a-late" in stored, case)
+            assertTrue("conv-0" !in mac.ids("conversations"), "$case: the history went past conv-0's new place")
+
+            pullAll(cursor, limit = limit, mac = mac, spaces = spaces)
+
+            assertEquals(stored, mac.ids("messages").toSet(), case)
+            assertEquals(List(4) { "conv-$it" }.toSet(), mac.ids("conversations").toSet(), case)
+        }
+    }
+
+    @Test
+    fun `a Chat history of one page that took several listings misses no conversation`() = runBlocking<Unit> {
+        now = Instant.now()
+        val stored = seedHistory(Space.CHAT, chats = 1)
+        repeat(2) { conversation("build-$it") }
+        // Two rows a listing: the first holds the Build conversations alone, and conv-0 moves ahead of them.
+        listing = CONVERSATION_CUSTOMER_UPDATED_GSI_KEY
+        afterListing = { say("conv-0", "late") }
+
+        val (mac, cursor) = pullAll(limit = 2)
+        assertEquals(null, afterListing)
+        assertTrue("conv-0" !in mac.ids("conversations"))
+        pullAll(cursor, limit = 2, mac = mac)
+
+        assertEquals(stored + "late", mac.ids("messages").filterNot { it.startsWith("build-") }.toSet())
+    }
+
+    /** What a cursor could say, between two conversations, before the changes after a history came whole. */
+    private val oldFields = setOf("phase", "seq", "floor", "chatSince", "items", "buildCustomerId", "customerId", "conversationId", "updatedAt")
+
+    @Test
+    fun `the changes after a history come whole over as many pulls as they take, then only what is new`() = runBlocking<Unit> {
+        for (space in Space.entries) {
+            setUp()
+            now = Instant.now().minusSeconds(600)
+            val old = seedHistory(space)
+            val (_, cursor) = pullAll(limit = 1)
+            repeat(4) { say("conv-$it", "conv-$it-late") }
+
+            now = Instant.now()
+            val (mac, next) = pullAll(cursor, limit = 1)
+            assertTrue(mac.pages.size >= 4, "$space: ${mac.pages.size} pages")
+            assertEquals((old + List(4) { "conv-$it-late" }).associateWith { 1 }, mac.came.filterKeys { it.first == "messages" }.mapKeys { it.key.second }, "$space")
+
+            assertEquals(setOf("phase", "seq", "chatSince"), next.fields().keys, "$space: nothing is left to say of the history")
+            say("conv-0", "conv-0-new")
+            val later = pullAll(next, limit = 1).first.ids("messages").toSet()
+            assertTrue("conv-0-new" in later, "$space")
+            assertEquals(emptySet(), later intersect old, "$space")
+        }
+    }
+
+    @Test
+    fun `a pull that stopped in a history goes on with the cursor an older server gave it`() = runBlocking<Unit> {
+        for (space in Space.entries) {
+            setUp()
+            now = Instant.now()
+            val stored = seedHistory(space) + "late"
+            val mac = Mac()
+            val first = page(null, limit = 1)
+            first.rows("messages").forEach { mac.held["messages" to it.field("id")] = it }
+            val kept = first.field("cursor")
+            assertEquals(emptySet(), kept.fields().keys - oldFields, "$space: a cursor inside a history is as it was")
+            say("conv-0", "late")
+
+            val (_, cursor) = pullAll(kept, limit = 1, mac = mac)
+            assertTrue("conv-0" !in mac.ids("conversations"), "$space")
+            pullAll(cursor, limit = 1, mac = mac)
+            assertEquals(stored, mac.ids("messages").toSet(), "$space")
+        }
+    }
+
+    @Test
+    fun `an older server's cursor after the Build history brings the conversation that history missed`() = runBlocking<Unit> {
+        now = Instant.now()
+        val stored = seedHistory(Space.BUILD) + "late"
+        val seq = sequence.current(ada)
+        say("conv-0", "late")
+
+        // It says nothing of how many pages the Build history took, and conv-0 came on none.
+        val chat = mapOf("phase" to "chat", "seq" to "$seq", "chatSince" to "${now.minusSeconds(30)}", "items" to "DONE")
+        val (mac, cursor) = pullAll(chat.cursor())
+        pullAll(cursor, mac = mac)
+        assertEquals(stored.filter { it.startsWith("conv-0") }.toSet() + "late", mac.ids("messages").toSet())
+
+        // One past both histories goes on as before, with what is new.
+        val changes = mapOf("phase" to "changes", "seq" to "$seq", "chatSince" to "${now.minusSeconds(30)}")
+        assertEquals(listOf("late"), pullAll(changes.cursor()).first.ids("messages"))
     }
 
     @Test

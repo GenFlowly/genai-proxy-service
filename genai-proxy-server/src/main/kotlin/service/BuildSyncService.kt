@@ -1062,7 +1062,9 @@ class BuildSyncService(
      * Where the numbered Build feed stands: read up to [seq] and, on the way through a page's worth
      * of changes, inside a conversation ([at]). [floor] is the number the way began at: a
      * conversation numbered late can hold messages numbered early, so every page of it carries the
-     * messages after [floor], not after [seq].
+     * messages after [floor], not after [seq]. After a history of several pages that is
+     * [WHOLE_CONVERSATIONS]: one written to between two of them can have left its place in the listing
+     * before the listing reached it, and then the Mac has none of its messages.
      */
     private data class Feed(val seq: Long, val floor: Long? = null, val at: Position? = null) {
         val messagesAfter get() = floor ?: seq
@@ -1099,11 +1101,13 @@ class BuildSyncService(
         /**
          * Every later pull: the Build rows numbered after [feed] and, with a watermark, the Chat rows
          * changed after [since]; [key] and [at] continue a Chat page, [items] the Chat projects after the last one,
-         * which began to be read at [projectsAt].
+         * which began to be read at [projectsAt]. [historyTo] is when the Chat history ended: a
+         * conversation changed until then comes whole, as with [WHOLE_CONVERSATIONS], for one page of that
+         * history can take several listings.
          */
         data class Changes(
             val feed: Feed, val since: Instant?, val key: Map<String, String>? = null, val at: Position? = null, val items: ItemsAt? = null,
-            val projectsAt: Instant? = null,
+            val projectsAt: Instant? = null, val historyTo: Instant? = null,
             override val memories: Memories = Memories(),
         ) : Cursor()
 
@@ -1141,6 +1145,7 @@ class BuildSyncService(
                 is Cursor.Changes -> {
                     put(PHASE, CHANGES); feed(cursor.feed); cursor.since?.let { put(CHAT_SINCE, it.toString()) }; items(cursor.items, begun = true)
                     cursor.projectsAt?.let { put(CHAT_PROJECTS_AT, it.toString()) }
+                    cursor.historyTo?.let { put(CHAT_HISTORY_TO, it.toString()) }
                     position(cursor.at, AT_CONVERSATION, AT_MESSAGE, AT_VERSION); putAll(cursor.key.orEmpty())
                 }
             }
@@ -1190,9 +1195,10 @@ class BuildSyncService(
                 if (key != null && key[BUILD_CUSTOMER_ID_KEY] != customerId) invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
                 Cursor.History(seq, key, at, items, memories)
             }
-            CHAT -> Cursor.ChatHistory(feed, key, watermark, at, items, memories)
+            // One from before [WHOLE_CONVERSATIONS] doesn't say how many pages the Build history took.
+            CHAT -> Cursor.ChatHistory(feed.copy(floor = feed.floor ?: WHOLE_CONVERSATIONS), key, watermark, at, items, memories)
             CHANGES -> if (watermark == null && chat) Cursor.ChatHistory(feed, memories = memories)
-                else Cursor.Changes(feed, watermark, key, at, items.takeIf { ITEMS in values }, instant(CHAT_PROJECTS_AT), memories)
+                else Cursor.Changes(feed, watermark, key, at, items.takeIf { ITEMS in values }, instant(CHAT_PROJECTS_AT), instant(CHAT_HISTORY_TO), memories)
             else -> invalidInput(SyncMessage.SYNC_CURSOR_INVALID)
         }
     }
@@ -1248,10 +1254,11 @@ class BuildSyncService(
                 val page = conversations.listBuildRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit)
                 val stop = out.fill(page.rows, Space.BUILD, cursor.at, unversioned) { true }
                 val nextKey = page.keyAt(stop, cursor.key)
-                val chatHistory = Cursor.ChatHistory(Feed(cursor.seq))
+                val feed = Feed(cursor.seq, WHOLE_CONVERSATIONS.takeIf { cursor.key != null })
+                val chatHistory = Cursor.ChatHistory(feed)
                 when {
                     stop != null || nextKey != null -> { out.hasMore = true; Cursor.History(cursor.seq, nextKey, stop?.at, items = null) }
-                    !chat -> Cursor.Changes(Feed(cursor.seq), null)
+                    !chat -> Cursor.Changes(feed, null)
                     out.isFull -> { out.hasMore = true; chatHistory }
                     else -> chatHistory(customerId, chatHistory, limit, out)
                 }
@@ -1338,7 +1345,7 @@ class BuildSyncService(
     /**
      * One page of the Chat history: the Chat projects, then the conversations, newest activity first.
      * The watermark is fixed as this pass begins (the pull's time less [CHAT_WATERMARK_LAG]), so
-     * whatever changes while the history is read comes again as a change.
+     * whatever changes while the history is read comes again as a change, whole ([Cursor.Changes.historyTo]).
      */
     private suspend fun chatHistory(customerId: String, cursor: Cursor.ChatHistory, limit: Int, out: PullPage): Cursor {
         val since = cursor.since ?: clock().minus(CHAT_WATERMARK_LAG)
@@ -1351,22 +1358,25 @@ class BuildSyncService(
         val stop = out.fill(page.rows, Space.CHAT, cursor.at, unversioned) { true }
         val nextKey = page.keyAt(stop, cursor.key)
         out.hasMore = stop != null || nextKey != null
-        return if (out.hasMore) Cursor.ChatHistory(cursor.feed, nextKey, since, stop?.at, items = null) else Cursor.Changes(cursor.feed, since)
+        return if (out.hasMore) Cursor.ChatHistory(cursor.feed, nextKey, since, stop?.at, items = null)
+        else Cursor.Changes(cursor.feed, since, historyTo = clock())
     }
 
     /**
      * One page of the Chat rows changed after [since], oldest first from the cursor's key: each conversation
      * (a tombstone once archived) with its messages written after the watermark less
-     * [CHAT_MESSAGE_GRACE], and after the last of them the projects. The watermark moves to the time
-     * the projects began to be read less [CHAT_WATERMARK_LAG] once all of them went, never back: one
-     * renamed on the way through several pages of them comes with the next pull.
+     * [CHAT_MESSAGE_GRACE], all of them until the watermark has passed the history's end, and after the
+     * last of them the projects. The watermark moves to the time the projects began to be read less
+     * [CHAT_WATERMARK_LAG] once all of them went, never back: one renamed on the way through several
+     * pages of them comes with the next pull.
      */
     private suspend fun chatChanges(customerId: String, cursor: Cursor.Changes, since: Instant, limit: Int, out: PullPage): Cursor {
         val projectsAt = cursor.projectsAt ?: clock()
         val page = conversations.listChatRowsByActivity(customerId, cursor.key?.mapValues { av(it.value) }, limit, since = indexBound(since))
         val messagesAfter = since.minus(CHAT_MESSAGE_GRACE)
+        val whole = cursor.historyTo?.isAfter(since) == true
         val stop = out.fill(page.rows, Space.CHAT, cursor.at, timed, changed = { it.time("updatedAt")?.isAfter(since) == true }) {
-            it.time()?.isAfter(messagesAfter) == true
+            whole || it.time()?.isAfter(messagesAfter) == true
         }
         val nextKey = page.keyAt(stop, cursor.key)
         if (stop != null || nextKey != null) {
@@ -1374,7 +1384,9 @@ class BuildSyncService(
             return cursor.copy(key = nextKey, at = stop?.at)
         }
         val items = out.projects(Space.CHAT, cursor.items?.id.orEmpty()) { it.time("updatedAt")?.isAfter(since) == true }
-            ?: return cursor.copy(since = maxOf(since, projectsAt.minus(CHAT_WATERMARK_LAG)), key = null, at = null, items = null, projectsAt = null)
+            ?: return maxOf(since, projectsAt.minus(CHAT_WATERMARK_LAG)).let { next ->
+                Cursor.Changes(cursor.feed, next, historyTo = cursor.historyTo?.takeIf { it.isAfter(next) }, memories = cursor.memories)
+            }
         out.hasMore = true
         return cursor.copy(key = page.keys.lastOrNull()?.encoded() ?: cursor.key, at = null, items = items, projectsAt = projectsAt)
     }
@@ -1873,14 +1885,17 @@ class BuildSyncService(
         private const val AT_MESSAGE = "atMessage"
         private const val AT_VERSION = "atVersion"
         private const val CHAT_PROJECTS_AT = "chatProjectsAt"
+        private const val CHAT_HISTORY_TO = "chatHistoryTo"
         private const val MEMORIES = "mem"
         private const val MEMORIES_AT = "memAt"
         private const val ITEMS = "items"
         private const val ITEMS_DONE = "DONE"
         private val CURSOR_FIELDS = setOf(
             PHASE, SEQ, FLOOR, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, CHAT_SINCE, AT_CONVERSATION, AT_MESSAGE, MEMORIES, MEMORIES_AT, ITEMS,
-            FEED_AT_VERSION, AT_VERSION, CHAT_PROJECTS_AT,
+            FEED_AT_VERSION, AT_VERSION, CHAT_PROJECTS_AT, CHAT_HISTORY_TO,
         )
+        /** A [Feed.floor] below every message, one without a number (taken as -1) too: a conversation comes whole. */
+        private const val WHOLE_CONVERSATIONS = -2L
         /** Longer than any id made here; a cursor comes back from a client. */
         private const val MAX_ID_CHARS = 128
         /** The agents whose steps' types one read finds. */
