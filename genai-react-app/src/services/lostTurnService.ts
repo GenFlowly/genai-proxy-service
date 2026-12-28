@@ -5,6 +5,7 @@ import { getCustomerConversations } from './conversationHistoryService'
 import { sleep, waitUntilReachable } from './followRunService'
 import { STOP_REASON_CANCELLED } from './generateTextStreamService'
 import { endpoints } from '../config/endpoints'
+import { promptIdOf } from '../context/OlderTurnsContext'
 import { needsNetwork } from '../utils/repeatRule'
 import { parseServerDate } from '../utils/timeUtils'
 
@@ -67,7 +68,7 @@ const isShown = (block: ConversationBlock, turn: LostTurn) => block.responseMess
  * page can be far behind, only one that says the same, comes from the same person and was sent then is the turn's.
  */
 function messageOf({ blocks }: GetConversationResponse, turn: LostTurn): ConversationBlock | undefined {
-    if (turn.messageId) return blocks.find(b => b.responseMessages.some(m => m.previousMessageId === turn.messageId))
+    if (turn.messageId) return blocks.find(b => promptIdOf(b) === turn.messageId)
     const lastShown = blocks.map(b => isShown(b, turn)).lastIndexOf(true)
     const newest = blocks.slice(lastShown + 1).reverse().find(b => b.prompt === turn.prompt
         && sameFiles(attachmentIdsOf(b), turn.attachmentIds) && (!b.sender || !turn.customerId || b.sender.customerId === turn.customerId))

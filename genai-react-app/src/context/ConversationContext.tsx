@@ -14,7 +14,8 @@ import { reportReplyRecoveryFailed } from '../observability/sentry'
 import { resumeRun as resumeRunApi } from '../services/resumeRunService'
 import { getAIUsageActivity } from '../services/getAIUsageService'
 import { usageByModelOf, withUsage } from '../utils/replyUsage'
-import { getConversation } from '../services/conversationService'
+import { getConversation, getConversationOutline } from '../services/conversationService'
+import { OlderTurnsContext, promptIdOf, useOlderTurnsLoader, withOlderTurns } from './OlderTurnsContext'
 import { cancelGeneration } from '../services/cancelGenerationService'
 import {
     ConversationBlock,
@@ -24,6 +25,7 @@ import {
     WebSource,
 } from '../models/conversation.models'
 import { ActivityEvent, appendActivity, RunAnswer } from '@genflowly/component-library'
+import { getTokenWithRetry, hasSessionEnded, sessionEndedError, TokenUnavailableError } from '../utils/sessionToken'
 import { customerKey, StorageSuffix } from '../utils/storageKeys'
 import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
@@ -41,7 +43,7 @@ import { lacksAccount } from '../utils/macBridge'
 import { ServerMessageError } from '../utils/serverMessage'
 import i18n from '../i18n'
 
-/** A conversation the server refused to open: what it said, and whether asking again can help. */
+/** A conversation that didn't open: what to say about it, and whether asking again can help. */
 export interface OpenFailure {
     message: string
     canRetry: boolean
@@ -52,6 +54,20 @@ export interface OpenFailure {
 /** The refusals that say something about this conversation: too long to open, or no room for it right now. */
 const OPEN_REFUSALS = [413, 503]
 
+/**
+ * What to show in place of a chat that didn't open; null for a failure that shows nothing. One already
+ * on screen keeps its turns and the prompt being written when only the token couldn't be had.
+ */
+function openFailureOf(error: unknown, isOnScreen: boolean): Omit<OpenFailure, 'madeAt'> | null {
+    if (error instanceof ServerMessageError && OPEN_REFUSALS.includes(error.status)) {
+        return { message: error.message, canRetry: error.status === 503 }
+    }
+    if (error instanceof TokenUnavailableError && !isOnScreen) {
+        return { message: i18n.t('conversation.openFailure.noToken'), canRetry: true }
+    }
+    return null
+}
+
 /** The refusals of a turn that may be saved, and its reply on the way: the page looks for it once. */
 const LOST_TURN_CODES = ['ANSWER_LOST', 'ENGINE_STOPPED']
 
@@ -61,7 +77,7 @@ export interface AppConversationContext extends IConversationContext {
     conversationSpace: Space | null
     /** The server kept the conversation's messages back: a build conversation outside the Mac app. */
     contentWithheld: boolean
-    /** Why the conversation on screen didn't open (too long, or the server is busy); null once it did. */
+    /** Why the conversation on screen didn't open (too long, the server is busy, no token to ask with); null once it did. */
     openFailure: OpenFailure | null
     /**
      * Puts text into the composer, unsent: the prompt of the block the composer edits (the last
@@ -156,7 +172,7 @@ async function recoverPersistedResponse(
     return null
 }
 
-/** The saved copy of a reply, if it has text yet. */
+/** The saved copy of a reply, if it has text yet. Only the latest turn's replies are looked for: the newest page has them. */
 async function fetchPersistedResponse(
     token: string,
     conversationId: string,
@@ -173,6 +189,10 @@ async function fetchPersistedResponse(
         return null
     }
 }
+
+/** The composer's own block, while its prompt isn't sent. */
+const composerBlocks = (blocks: ConversationBlock[]) =>
+    blocks.slice(-1).filter(b => b.status === 'draft' && !b.isLoading && b.responseMessages.length === 0)
 
 const ConversationUIProvider = ({ children }: { children: ReactNode }) => {
     const [editorPrompt, setEditorPrompt] = useState<string>('')
@@ -325,10 +345,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         conversationIdRef.current = conversationId
     }, [conversationId])
 
-    // Changes when the user leaves the conversation. A turn from an earlier
-    // session belongs to a conversation no longer on screen: it must not write
-    // into this one, and a new chat's first block reuses its block id.
+    // Changes when another conversation takes the screen, not when one is asked for:
+    // the user may come back before it is there. A turn from an earlier session
+    // belongs to a conversation no longer on screen: it must not write into this
+    // one, and a new chat's first block reuses its block id.
     const streamSessionRef = useRef(0)
+
+    // Counts what makes an opening answer still on its way out of date: a chat that came on
+    // screen, a turn sent.
+    const chatChangesRef = useRef(0)
 
     useEffect(() => {
         onPageRef.current = true
@@ -444,8 +469,6 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             projectId: conversationIdRef.current ? undefined : pendingProjectIdRef.current,
         })
 
-        console.log('DEBUGGING response RECEVIEVED:', response)
-
         // ✅ Extract conversationId from the first result if missing at root
         const newConversationId =
             response.conversationId ??
@@ -457,13 +480,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             setConversationId(newConversationId)
             setConversationSpace(space)
             conversationIdRef.current = newConversationId
-            console.log('SET Conversation ID', newConversationId)
 
             // Sync URL
             navigate(spacePath(space, newConversationId))
         }
-
-        console.log('DEBUG response:', response)
 
         // ✅ Normalize single vs multi-response structure
         const rawResults = Array.isArray(response.results)
@@ -541,25 +561,69 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             .finally(listChanged)
     }, [getAccessTokenSilently])
 
+    // The chat on screen that was opened with a token. No more of it is read without one: a guest's
+    // copy of a chat shared by link lacks its usage, among other things.
+    const signedInChatRef = useRef('')
+
+    // Auth0-level check, NOT strict isAuthenticated: right after the
+    // login redirect /onboard hasn't returned a customerId yet, and
+    // fetching anonymously here 403s and bounces straight back to
+    // login — an infinite loop on deep-linked logins.
+    const readToken = useCallback(async (id: string): Promise<string> => {
+        if (!isSessionAuthenticated) {
+            if (signedInChatRef.current === id) throw sessionEndedError()
+            return ''
+        }
+        return getTokenWithRetry(getAccessTokenSilently, () => pathnameRef.current === spacePath(spaceRef.current, id))
+    }, [isSessionAuthenticated, getAccessTokenSilently])
+
+    const signIn = useCallback(() => {
+        loginWithRedirect({ appState: { returnTo: window.location.pathname } })
+    }, [loginWithRedirect])
+
+    const accessRefused = useCallback(() => {
+        if (!isSessionAuthenticated) {
+            signIn()
+        } else {
+            // 403 with a live Auth0 session is "no access", not
+            // "logged out" — redirecting to login here would loop.
+            showToast(i18n.t('toasts.conversation.noAccess'))
+            navigate(spacePath(spaceRef.current))
+        }
+    }, [isSessionAuthenticated, signIn, showToast, navigate])
+
+    const { startOpening, value: olderTurnsValue } = useOlderTurnsLoader({
+        fetchPage: async (id, cursor) => {
+            const page = await getConversation(await readToken(id), id, cursor)
+            return { blocks: page?.blocks ?? [], older: page?.older ?? null }
+        },
+        prepend: turns => setConversationBlockList(prev => withOlderTurns(prev, turns)),
+        fetchOutline: async id => getConversationOutline(await readToken(id), id),
+        openAnew: async id => {
+            // Opening replaces every turn, the one being written included
+            if (!conversationBlockList.some(block => block.isLoading)) await loadConversation(id)
+        },
+        accessRefused,
+        signIn,
+    })
+
     const loadConversation = useCallback(async (id: string) => {
-        if (id !== conversationIdRef.current) streamSessionRef.current++
+        const changes = chatChangesRef.current
+        const askedAt = pathnameRef.current
+        // The user went elsewhere before the answer came, maybe back to the chat on screen
+        const isGivenUp = () => ![askedAt, spacePath('chat', id), spacePath('build', id)].includes(pathnameRef.current)
         const madeAt = engineReadyCount()
         try {
-            let token = ''
-            // Auth0-level check, NOT strict isAuthenticated: right after the
-            // login redirect /onboard hasn't returned a customerId yet, and
-            // fetching anonymously here 403s and bounces straight back to
-            // login — an infinite loop on deep-linked logins.
-            if (isSessionAuthenticated) {
-                try {
-                    token = await getAccessTokenSilently()
-                } catch (e) {
-                    console.warn("Could not get access token", e)
-                }
-            }
+            const token = await readToken(id)
             const data = await getConversation(token, id)
+            if (isGivenUp()) return
+
+            // The server may have written this answer before the turn sent meanwhile
+            if (data?.conversationId === conversationIdRef.current && chatChangesRef.current !== changes) return
 
             if (data && data.blocks) {
+                chatChangesRef.current++
+                if (data.conversationId !== conversationIdRef.current) streamSessionRef.current++
                 const loadedSpace = data.space ?? 'chat'
                 // In the Mac app a conversation opens on its own space's page,
                 // when it was asked for on the other's. Same tick as the state
@@ -572,11 +636,15 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     // Keeps what the navigation asked for, e.g. a cited reply to show
                     navigate(spacePath(loadedSpace, data.conversationId), { replace: true, state: locationStateRef.current })
                 }
+                signedInChatRef.current = token ? data.conversationId : ''
                 setConversationId(data.conversationId)
                 setConversationSpace(loadedSpace)
                 setContentWithheld(!!data.contentWithheld)
                 setOpenFailure(null)
-                setConversationBlockList(data.blocks)
+                // The same chat opened again keeps the prompt being written
+                const isReopened = conversationIdRef.current === data.conversationId
+                setConversationBlockList(prev => isReopened ? [...data.blocks, ...composerBlocks(prev)] : data.blocks)
+                startOpening(data.conversationId, data.older ?? null)
                 setConversationRole(data.role)
                 if (token && data.role === 'OWNER') {
                     markConversationRead(token, data.conversationId).catch(e => console.warn('Mark read failed', e))
@@ -720,31 +788,30 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 }
             }
         } catch (err: any) {
+            if (isGivenUp()) return
+            // Only while the address still asks for it: another chat may have opened meanwhile.
+            const isAskedFor = pathnameRef.current === spacePath(spaceRef.current, id)
             if (err?.status === 403) {
-                if (!isSessionAuthenticated) {
-                    loginWithRedirect({ appState: { returnTo: window.location.pathname } })
-                } else if (pathnameRef.current === spacePath(spaceRef.current, id)) {
-                    // 403 with a live Auth0 session is "no access", not
-                    // "logged out" — redirecting to login here would loop.
-                    showToast(i18n.t('toasts.conversation.noAccess'))
-                    navigate(spacePath(spaceRef.current))
-                }
+                if (!isSessionAuthenticated || isAskedFor) accessRefused()
+            } else if (hasSessionEnded(err)) {
+                if (isAskedFor) signIn()
             } else {
                 console.error("Failed to load conversation", err)
-                // Only while the address still asks for it: another chat may have opened meanwhile.
-                if (err instanceof ServerMessageError && OPEN_REFUSALS.includes(err.status)
-                    && pathnameRef.current === spacePath(spaceRef.current, id)) {
+                const failure = openFailureOf(err, id === conversationIdRef.current)
+                if (failure && isAskedFor) {
+                    if (id !== conversationIdRef.current) streamSessionRef.current++
                     setConversationId(id)
                     setConversationSpace(null)
                     setContentWithheld(false)
                     setConversationBlockList([])
+                    startOpening(id, null)
                     setConversationTitle(null)
                     setConversationRole('VIEW')
-                    setOpenFailure({ message: err.message, canRetry: err.status === 503, madeAt })
+                    setOpenFailure({ ...failure, madeAt })
                 }
             }
         }
-    }, [isSessionAuthenticated, getAccessTokenSilently, showToast, navigate, setSelectedInstructionId, loginWithRedirect, replyEnded])
+    }, [readToken, accessRefused, isSessionAuthenticated, signIn, startOpening, getAccessTokenSilently, navigate, setSelectedInstructionId, replyEnded])
 
     // In the Mac app a conversation that didn't open while the engine started opens once it is ready.
     const engineReady = useEngineReadyCount()
@@ -764,13 +831,11 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             console.warn('No run id for awaiting message', messageId)
             return false
         }
-        let token = ''
-        try {
-            token = await getAccessTokenSilently()
-        } catch (e) {
+        const token = await getAccessTokenSilently().catch(e => {
             console.warn('Could not get access token', e)
-        }
-        const ok = await resumeRunApi(token, runId, conversationIdRef.current, answer)
+            return null
+        })
+        const ok = token ? await resumeRunApi(token, runId, conversationIdRef.current, answer) : false
         if (!ok) {
             if (ok === false) showToast(i18n.t('conversation.approval.notSent'))
             return false
@@ -850,11 +915,13 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                 status: 'draft',
             },
         ])
+        signedInChatRef.current = ''
+        startOpening('', null)
         setSelectedResponseByBlock({})
         setConversationTitle(null)
         setConversationRole('OWNER')
         setPendingProjectId(null)
-    }, [navigate, customerId, setPendingProjectId])
+    }, [navigate, customerId, setPendingProjectId, startOpening])
 
     /**
      * Start a fresh conversation that will be created inside the given
@@ -914,6 +981,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             showToast(i18n.t('sidebar.agentPickerWidget.noCodeAgents'))
             return null
         }
+
+        chatChangesRef.current++
 
         const index = conversationBlockList.findIndex(c => c.conversationBlockId === id)
         let parentResponseId = ''
@@ -1004,13 +1073,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         // Regeneration resends the turn's original attachments as part of the input
         const attachmentsToUse = attachments ?? prep.conversationBlock.attachments ?? []
 
-        // Regenerate reuses the turn's existing user message — its id travels
-        // on every response in the block as previousMessageId — instead of
-        // letting the backend guess from prompt text, which only works while
-        // the original send is still mid-flight, never for a later Regenerate.
-        const regenerateMessageId = vendorToRegenerate
-            ? prep.conversationBlock.responseMessages.find(m => m.previousMessageId)?.previousMessageId
-            : undefined
+        // Regenerate reuses the turn's existing user message instead of letting
+        // the backend guess from prompt text, which only works while the
+        // original send is still mid-flight, never for a later Regenerate.
+        const regenerateMessageId = vendorToRegenerate ? promptIdOf(prep.conversationBlock) : undefined
 
         if (vendorToRegenerate) {
              aiConfigs = aiConfigs.filter(c => c.aiVendor === vendorToRegenerate)
@@ -1025,6 +1091,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
         
         const session = streamSessionRef.current
         const onScreen = () => streamSessionRef.current === session
+        const sentFrom = pathnameRef.current
 
         const turnControllers = new Map<string, AbortController>()
         aiConfigs.forEach(c => {
@@ -1074,6 +1141,8 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                          model: aiConfigs[0]?.model ?? null,
                          text: '',
                          messageId: `resp-${timestamp}-regen`,
+                         // The turn keeps the id of its prompt when this try fails too
+                         previousMessageId: regenerateMessageId,
                          isLoading: true
                      }
                      if (existingIndex !== -1) {
@@ -1666,6 +1735,10 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
             })
             setSelectedResponseForBlock(id, '')
 
+            // Another chat was asked for and is on its way: the end of this turn doesn't undo that
+            const { current: address } = pathnameRef
+            if (address !== sentFrom && address.startsWith(`${spacePath(spaceRef.current)}/`)) return
+
             // Navigate securely after all streams are done to avoid cancellation
             if (conversationIdRef.current && conversationIdRef.current !== id) {
                 // Sync state so ChatPage knows we match
@@ -1826,7 +1899,9 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
     return (
         <ConversationContext.Provider value={value}>
             <RunHitlContext.Provider value={hitlValue}>
-                {children}
+                <OlderTurnsContext.Provider value={olderTurnsValue}>
+                    {children}
+                </OlderTurnsContext.Provider>
             </RunHitlContext.Provider>
         </ConversationContext.Provider>
     )
