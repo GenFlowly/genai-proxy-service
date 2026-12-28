@@ -3,6 +3,7 @@
 Message by (conversationId, messageId), pendingRuns and vendors as String
 Sets changed atomically, and the admin's model catalog over the bundled
 price map for cost."""
+import logging
 import os
 import time
 from decimal import Decimal
@@ -10,7 +11,13 @@ from decimal import Decimal
 from ports.cloud.lazy import boto3
 from turn_semantics.turn import now_iso
 
+logger = logging.getLogger(__name__)
+
 _CATALOG_TTL_SEC = 300.0
+# The conversation row's recentMessages, as the proxy's RecentMessage: "<saved at, epoch ms>\x1f<messageId>".
+_RECENT_DELIM = "\x1f"
+_RECENT_KEPT = 16
+_RECENT_MOST = 32
 _RATE_FIELDS = {
     "input": "inputCostPerMTok", "output": "outputCostPerMTok", "cache_read": "cacheReadCostPerMTok",
     "cache_write": "cacheWriteCostPerMTok", "input_audio": "inputAudioCostPerMTok",
@@ -29,6 +36,18 @@ def _dynamo(value):
     if isinstance(value, list):
         return [_dynamo(v) for v in value]
     return value
+
+
+def _surplus(entries) -> set:
+    """The recentMessages to drop so the newest stay; none while there are few."""
+    if len(entries) <= _RECENT_MOST:
+        return set()
+
+    def saved_at(entry):
+        at = entry.partition(_RECENT_DELIM)[0]
+        return int(at) if at.isdecimal() else 0
+
+    return set(sorted(entries, key=saved_at, reverse=True)[_RECENT_KEPT:])
 
 
 def _plain(value):
@@ -83,17 +102,33 @@ class DynamoTurnStore:
     def put_message(self, account_id, item):
         stamp = now_iso()
         self._messages().put_item(Item=_dynamo({**item, "createdAt": stamp, "updatedAt": stamp}))
-
-    def _update(self, account_id, conversation_id, expression, names, values):
         try:
-            self._conversations().update_item(
+            self._name_recent(account_id, item["conversationId"], item["messageId"])
+        except Exception as e:
+            # The message is saved, and the proxy's message index lists it within moments.
+            logger.warning("a saved message is not named on its conversation's row: %s", type(e).__name__)
+
+    def _name_recent(self, account_id, conversation_id, message_id):
+        """Names the message on its conversation's row: the proxy opens a chat
+        from an index that lists a message only some moments after it is saved."""
+        names = {"#rm": "recentMessages"}
+        entry = f"{int(time.time() * 1000)}{_RECENT_DELIM}{message_id}"
+        row = self._update(account_id, conversation_id, "ADD #rm :e", names, {":e": {entry}})
+        old = _surplus(row.get("recentMessages") or ())
+        if old:
+            self._update(account_id, conversation_id, "DELETE #rm :e", names, {":e": old})
+
+    def _update(self, account_id, conversation_id, expression, names, values) -> dict:
+        """What the update left in the attributes it changed; empty when there is no such conversation."""
+        try:
+            return self._conversations().update_item(
                 Key={"customerId": account_id, "conversationId": conversation_id},
                 UpdateExpression=expression, ConditionExpression="attribute_exists(#cid)",
                 ExpressionAttributeNames={**names, "#cid": "conversationId"},
-                ExpressionAttributeValues=values,
-            )
+                ExpressionAttributeValues=values, ReturnValues="UPDATED_NEW",
+            ).get("Attributes") or {}
         except self._db().meta.client.exceptions.ConditionalCheckFailedException:
-            pass
+            return {}
 
     def touch_conversation(self, account_id, conversation_id, vendors, replied):
         names = {"#ua": "updatedAt", "#st": "lastReplyAt" if replied else "lastReadAt"}

@@ -94,7 +94,7 @@ class LateMessageTest {
     )
 
     private fun touch(customerId: String, result: TouchResult) {
-        coEvery { conversationRepo.touchConversation(customerId, conv, any(), any()) } returns result
+        coEvery { conversationRepo.touchConversation(customerId, conv, any(), any(), any()) } returns result
     }
 
     @Test
@@ -158,43 +158,43 @@ class UnreadStampTest {
 
     @Test
     fun `a reply marks the conversation replied`() = runTest {
-        coEvery { conversationRepo.touchConversation(owner, conv, any(), any()) } returns TouchResult.TOUCHED
+        coEvery { conversationRepo.touchConversation(owner, conv, any(), any(), any()) } returns TouchResult.TOUCHED
 
         conversations.addMessageInConversation(message(owner, "assistant"))
 
-        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.REPLIED) }
+        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.REPLIED, any()) }
     }
 
     @Test
     fun `a reply the user stopped is not news`() = runTest {
-        coEvery { conversationRepo.touchConversation(owner, conv, any(), any()) } returns TouchResult.TOUCHED
+        coEvery { conversationRepo.touchConversation(owner, conv, any(), any(), any()) } returns TouchResult.TOUCHED
 
         conversations.addMessageInConversation(message(owner, "assistant").copy(stopReason = "cancelled"))
 
-        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.READ) }
-        coVerify(exactly = 0) { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.REPLIED) }
+        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.READ, any()) }
+        coVerify(exactly = 0) { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.REPLIED, any()) }
     }
 
     @Test
     fun `the owner's own message marks it read`() = runTest {
-        coEvery { conversationRepo.touchConversation(owner, conv, any(), any()) } returns TouchResult.TOUCHED
+        coEvery { conversationRepo.touchConversation(owner, conv, any(), any(), any()) } returns TouchResult.TOUCHED
 
         conversations.addMessageInConversation(message(owner, "user"))
 
-        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.READ) }
+        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.READ, any()) }
     }
 
     @Test
     fun `a recipient's message never marks the owner's row read, but a reply still counts`() = runTest {
-        coEvery { conversationRepo.touchConversation(recipient, conv, any(), any()) } returns TouchResult.NO_ROW
+        coEvery { conversationRepo.touchConversation(recipient, conv, any(), any(), any()) } returns TouchResult.NO_ROW
         coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
-        coEvery { conversationRepo.touchConversation(owner, conv, any(), any()) } returns TouchResult.TOUCHED
+        coEvery { conversationRepo.touchConversation(owner, conv, any(), any(), any()) } returns TouchResult.TOUCHED
 
         conversations.addMessageInConversation(message(recipient, "user"))
-        coVerify { conversationRepo.touchConversation(owner, conv, any(), null) }
+        coVerify { conversationRepo.touchConversation(owner, conv, any(), null, any()) }
 
         conversations.addMessageInConversation(message(recipient, "assistant"))
-        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.REPLIED) }
+        coVerify { conversationRepo.touchConversation(owner, conv, any(), ReadStamp.REPLIED, any()) }
     }
 }
 

@@ -190,12 +190,12 @@ class PurgeRepository(
                 UpdateItemRequest.builder()
                     .tableName(DynamoDBConstants.CONVERSATION_TABLE)
                     .key(key)
-                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #lr, #rd, #ag")
+                    .updateExpression("SET #aa = if_not_exists(#aa, :now), #ua = :now REMOVE #t, #pa, #pid, #v, #pr, #rm, #lr, #rd, #ag")
                     .conditionExpression("attribute_exists(#cid)")
                     .expressionAttributeNames(mapOf(
                         "#cid" to DynamoDBConstants.CONVERSATION_ID_KEY, "#aa" to DynamoDBConstants.ARCHIVED_AT_KEY, "#ua" to "updatedAt", "#t" to "title",
                         "#pa" to DynamoDBConstants.PINNED_AT_KEY, "#pid" to DynamoDBConstants.PROJECT_ID_KEY, "#v" to DynamoDBConstants.VENDORS_KEY,
-                        "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
+                        "#pr" to DynamoDBConstants.PENDING_RUNS_KEY, "#rm" to DynamoDBConstants.RECENT_MESSAGES_KEY, "#lr" to DynamoDBConstants.LAST_REPLY_AT_KEY,
                         "#rd" to DynamoDBConstants.LAST_READ_AT_KEY, "#ag" to DynamoDBConstants.CONVERSATION_AGENT_ID_KEY,
                     ))
                     .expressionAttributeValues(mapOf(":now" to s(java.time.Instant.now().toString())))

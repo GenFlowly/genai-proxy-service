@@ -35,6 +35,22 @@ class TurnsRouteTest(unittest.TestCase):
             response = client().post("/turns/generate-text-stream", json=BODY, headers={"X-Customer-Id": "cust-1"})
         self.assertEqual((response.status_code, response.json()), (403, {"code": "CONVERSATION_WRITE_FORBIDDEN"}))
 
+    def test_a_name_or_an_id_longer_than_the_message_index_keeps_is_refused_before_anything_is_saved(self):
+        long, longest = "x" * (route.MAX_TURN_FIELD_CHARS + 1), "x" * route.MAX_TURN_FIELD_CHARS
+        config, prompt = BODY["aiConfig"], BODY["prompt"]
+        bodies = {**{f: {"aiConfig": {**config, f: long}} for f in ("aiVendor", "model", "thinkingLevel")},
+                  **{f: {"prompt": {**prompt, f: long}} for f in ("instructionId", "instructionVersion")},
+                  "selectedResponseId": {"selectedResponseId": long}}
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                patch.object(turns, "start", AsyncMock(side_effect=turns.TurnRefused(403, "STARTED"))) as start:
+            for field, change in bodies.items():
+                for path, body in (("stream", {**BODY, **change}), ("", {**BODY, **change, "aiConfig": [{**config, **change.get("aiConfig", {})}]})):
+                    response = client().post("/turns/generate-text" + (path and "-" + path), json=body, headers={"X-Customer-Id": "cust-1"})
+                    self.assertEqual((response.status_code, response.json()["code"]), (400, "GENERATION_FIELD_TOO_LONG"), field)
+            start.assert_not_called()
+            client().post("/turns/generate-text-stream", json={**BODY, "selectedResponseId": longest}, headers={"X-Customer-Id": "cust-1"})
+            start.assert_called_once()
+
     def test_a_run_is_started_under_an_id_that_names_its_owner_and_streams_with_the_headers(self):
         started = turns.Turn("eng_cust-1_x", "cust-1", "conv", "m", "r", "OPENAI", "gpt-5.4-nano", "REACT_APP", None)
 

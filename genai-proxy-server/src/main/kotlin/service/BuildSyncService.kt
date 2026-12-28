@@ -938,10 +938,11 @@ class BuildSyncService(
         val text = row.string("text")
             ?: run { context.reject(MESSAGES, id, SyncMessage.SYNC_BAD_ROW, "table" to MESSAGES, "field" to "text"); return null }
         val createdAt = context.clampedTime(MESSAGES, id, row.string("createdAt"), report = false) ?: context.now.toString()
+        // Cut or left out where a message can't keep them (MAX_TURN_FIELD_CHARS), never refused: a refused message would stay on the Mac.
         val aiConfig = (row["aiConfig"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().mapNotNull { config ->
             val vendor = config.string("aiVendor")?.let { name -> AIVendor.entries.firstOrNull { it.name == name } } ?: return@mapNotNull null
-            AIConfig(aiVendor = vendor, model = config.string("model") ?: "")
-        }
+            AIConfig(aiVendor = vendor, model = config.string("model").orEmpty().take(MAX_TURN_FIELD_CHARS))
+        }.take(MAX_TURN_MODELS)
         // The attachments the message names stay references: the bytes go through the blob sync
         // route under the account's own prefix, so a key outside it is nobody's to name here.
         val attachments = (row["attachments"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map { ref ->
@@ -974,8 +975,8 @@ class BuildSyncService(
             totalTokens = row.int("totalTokens"),
             costUsd = (row["costUsd"] as? JsonPrimitive)?.doubleOrNull,
             createdAt = createdAt,
-            instructionId = instructionIdOf(context, row),
-            instructionVersion = (row["instructionVersion"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content,
+            instructionId = instructionIdOf(context, row)?.takeIf { it.length <= MAX_TURN_FIELD_CHARS },
+            instructionVersion = (row["instructionVersion"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.takeIf { it.length <= MAX_TURN_FIELD_CHARS },
         )
     }
 

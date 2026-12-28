@@ -92,8 +92,8 @@ data class AIConfig(
      * null = vendor default). On generate requests it rides to the response
      * generator, where it overrides the agent's node-config thinking_level;
      * in AIConfigPreferences.preferredModels it is the vendor's stored
-     * default. Invalid values are warned-and-ignored downstream, never an
-     * error.
+     * default. Invalid values are warned-and-ignored downstream, not an
+     * error, unless they are too long to keep (MAX_TURN_FIELD_CHARS).
      */
     val thinkingLevel: String? = null
 )

@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.messages.requireInput
+import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.AttachmentRef
 import com.genflowly.models.AttachmentKind
@@ -18,6 +19,14 @@ import com.genflowly.models.attachmentKind
 import com.genflowly.providers.S3Provider
 
 /**
+ * The longest vendor, model, thinking level, message id or instruction id and version a turn keeps, and the most models one
+ * message is sent to: far more than any app sends. They are kept on the message and in the message index, which is read for a
+ * whole conversation at a time.
+ */
+const val MAX_TURN_FIELD_CHARS = 200
+const val MAX_TURN_MODELS = 50
+
+/**
  * Validates the caller-supplied parts of a generation request — attachments
  * and tool definitions/results — before any orchestration work starts.
  * Failures throw IllegalArgumentException with a client-facing message.
@@ -25,6 +34,15 @@ import com.genflowly.providers.S3Provider
 class GenerationRequestValidator(
     private val s3Provider: S3Provider
 ) {
+
+    /** Refuses a turn sent to more than [MAX_TURN_MODELS], or with a value or an id ([ids], by field) of more than [MAX_TURN_FIELD_CHARS]. */
+    fun validateLengths(aiConfig: List<AIConfig>, vararg ids: Pair<String, String?>) {
+        requireInput(aiConfig.size <= MAX_TURN_MODELS, GenerationMessage.GENERATION_TOO_MANY_MODELS, "max" to MAX_TURN_MODELS)
+        val ofModels = aiConfig.flatMap { listOf("aiVendor" to it.aiVendor.name, "model" to it.model, "thinkingLevel" to it.thinkingLevel) }
+        for ((field, value) in ofModels + ids) {
+            requireInput((value?.length ?: 0) <= MAX_TURN_FIELD_CHARS, GenerationMessage.GENERATION_FIELD_TOO_LONG, "field" to field, "max" to MAX_TURN_FIELD_CHARS)
+        }
+    }
 
     /**
      * Rejects more than [MAX_ATTACHMENTS_PER_MESSAGE] attachments (and more than
