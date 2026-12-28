@@ -436,6 +436,7 @@ class SyncPagesTest {
         pullAll(cursor, mac = mac)
 
         assertEquals(setOf("conv-1-m", "early", "late"), mac.ids("messages").toSet())
+        assertEquals(520, mac.gone.size)
         assertEquals(1, mac.came.getValue("messages" to "early"))
     }
 
