@@ -360,6 +360,7 @@ struct BlockedUsersSettingsView: View {
             try await ModerationService.unblock(token: token, user: user)
             users.removeAll { $0.id == user.id }
             message = (L("moderation.blockedUsers.unblocked", ["name": user.label]), false)
+        } catch where error.isReplaced {
         } catch {
             message = (L("moderation.blockedUsers.unblockFailed", ["name": user.label]), true)
         }

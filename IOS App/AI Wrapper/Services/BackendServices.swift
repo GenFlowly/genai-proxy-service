@@ -151,7 +151,7 @@ enum ConversationService {
 
     static func shareConversation(token: String, conversationId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         let body = ShareRequest(conversationId: conversationId, instructionId: nil, targetCustomerId: targetCustomerId, role: role)
-        _ = try await APIClient.request(Endpoints.conversationShare, method: .post, token: token, body: body, safeToRepeat: .share)
+        _ = try await APIClient.request(Endpoints.conversationShare, method: .post, token: token, body: body, safeToRepeat: .share, change: .of(.access(.conversation(conversationId), customerId: targetCustomerId)))
     }
 
     static func unshareConversation(token: String, conversationId: String, targetCustomerId: String) async throws {
@@ -160,7 +160,7 @@ enum ConversationService {
             URLQueryItem(name: "conversationId", value: conversationId),
             URLQueryItem(name: "targetCustomerId", value: targetCustomerId),
         ]
-        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+        _ = try await APIClient.request(components.url!, method: .delete, token: token, change: .of(.access(.conversation(conversationId), customerId: targetCustomerId)))
     }
 
     static func getSharedUsers(token: String, conversationId: String) async throws -> [SearchUserResponse] {
@@ -421,7 +421,7 @@ enum InstructionService {
     static func shareInstruction(token: String, instructionId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         let url = AppConfig.backendBaseURL.appendingPathComponent("api/v1/instruction/share")
         struct Body: Codable { var instructionId: String; var targetCustomerId: String; var role: String }
-        _ = try await APIClient.request(url, method: .post, token: token, body: Body(instructionId: instructionId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share)
+        _ = try await APIClient.request(url, method: .post, token: token, body: Body(instructionId: instructionId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share, change: .of(.access(.instruction(instructionId), customerId: targetCustomerId)))
     }
 
     static func unshareInstruction(token: String, instructionId: String, targetCustomerId: String) async throws {
@@ -430,7 +430,7 @@ enum InstructionService {
             URLQueryItem(name: "instructionId", value: instructionId),
             URLQueryItem(name: "targetCustomerId", value: targetCustomerId),
         ]
-        _ = try await APIClient.request(components.url!, method: .delete, token: token)
+        _ = try await APIClient.request(components.url!, method: .delete, token: token, change: .of(.access(.instruction(instructionId), customerId: targetCustomerId)))
     }
 
     /// DP-002: the route takes the id as a query parameter (`/instruction/shared?instructionId=`).
@@ -499,11 +499,11 @@ enum PartService {
     /// Shares with a person, or with PUBLIC (the Library).
     static func share(token: String, partId: String, targetCustomerId: String, role: String = "VIEW") async throws {
         struct Body: Codable { var partId: String; var targetCustomerId: String; var role: String }
-        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share)
+        _ = try await APIClient.request(Endpoints.partShare, method: .post, token: token, body: Body(partId: partId, targetCustomerId: targetCustomerId, role: role), safeToRepeat: .share, change: .of(.access(.part(partId), customerId: targetCustomerId)))
     }
 
     static func unshare(token: String, partId: String, targetCustomerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.partUnshare(partId, targetCustomerId: targetCustomerId), method: .delete, token: token)
+        _ = try await APIClient.request(Endpoints.partUnshare(partId, targetCustomerId: targetCustomerId), method: .delete, token: token, change: .of(.access(.part(partId), customerId: targetCustomerId)))
     }
 
     static func sharedUsers(token: String, partId: String) async throws -> [SearchUserResponse] {

@@ -3,7 +3,7 @@ import Testing
 @testable import AI_Wrapper
 
 /// The server of these tests, which one test at a time answers for.
-private final class StubServer: URLProtocol {
+final class StubServer: URLProtocol {
     enum Answer {
         case status(Int, String = "", headers: [String: String] = [:])
         case lost(URLError.Code)
@@ -53,27 +53,28 @@ private final class StubServer: URLProtocol {
     }
 }
 
-private let lostText = "Something went wrong. This may have been done, so check before you try again."
+let lostText = "Something went wrong. This may have been done, so check before you try again."
 private let busyBody = #"{"code":"SERVER_BUSY","error":"The server is busy. Try again shortly."}"#
 private let tries = APIClient.defaultRetries + 1
 
 /// Runs `body` with every request answered by `answer`, and the network there or not, one entry for each time it is asked.
 @MainActor
-private func onServer<T>(
-    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true], _ body: () async throws -> T
+func onServer<T>(
+    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true],
+    wait: @escaping @MainActor (TimeInterval) async -> Void = { _ in }, _ body: () async throws -> T
 ) async rethrows -> T {
     StubServer.start(answer)
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [StubServer.self]
     var online = online
-    let transport = APIClient.Transport(session: URLSession(configuration: configuration), backoff: 0.001) {
+    let transport = APIClient.Transport(session: URLSession(configuration: configuration), wait: wait) {
         online.count > 1 ? online.removeFirst() : online[0]
     }
     return try await APIClient.$transport.withValue(transport) { try await body() }
 }
 
 @MainActor
-private func failure(_ call: () async throws -> Void) async -> Error? {
+func failure(_ call: () async throws -> Void) async -> Error? {
     do { try await call(); return nil } catch { return error }
 }
 
@@ -212,21 +213,32 @@ struct RepeatedChangesTests {
         "DevicesClient.live": "macRevoked",
     ]
 
+    /// Those that a newer change of the same thing takes the place of, and the ones that undo them.
+    private static let namingWhatTheyChange: Set = [
+        "ConversationService.shareConversation", "ConversationService.unshareConversation",
+        "InstructionService.shareInstruction", "InstructionService.unshareInstruction",
+        "PartService.share", "PartService.unshare",
+        "ModerationService.block", "ModerationService.blockOwner", "ModerationService.unblock",
+    ]
+
     @Test func theCallsThatMayBeSentAgainAreThese() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("AI Wrapper")
         let type = try Regex(#"(?:enum|struct|class) (\w+)[^\n]*\{$"#)
         let member = try Regex(#"static (?:func|let) (\w+)"#)
         let entry = try Regex(#"safeToRepeat: \.(\w+)"#)
-        var found: [String: String] = [:]
+        var found: [String: String] = [:], naming: Set<String> = []
         for case let file as URL in try #require(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
             var owner = "", name = ""
             for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") {
                 if !line.hasPrefix(" "), let match = try type.firstMatch(in: String(line)) { owner = String(match.output[1].substring ?? "") }
                 if line.hasPrefix("    static"), let match = try member.firstMatch(in: String(line)) { name = String(match.output[1].substring ?? "") }
                 if let match = try entry.firstMatch(in: String(line)) { found["\(owner).\(name)"] = String(match.output[1].substring ?? "") }
+                if line.contains("change: .of") { naming.insert("\(owner).\(name)") }
             }
         }
         #expect(found == Self.named)
+        #expect(naming == Self.namingWhatTheyChange)
+        #expect(Set(found.filter { ["share", "block"].contains($0.value) }.keys).isSubset(of: naming), "an older one would undo a newer one")
     }
 
     @Test func aChangeOnTheListIsSentAgainAndFailsInPlainWords() async {

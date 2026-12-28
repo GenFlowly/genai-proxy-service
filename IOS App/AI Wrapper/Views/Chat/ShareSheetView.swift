@@ -4,40 +4,35 @@ import SwiftUI
 /// link) / SPECIFIC (search users, per-user VIEW·EDIT). After saving a non-private share, the conversation's
 /// `<WEB_APP_URL>/chat/<id>` link goes on the clipboard, like the web.
 struct ShareModal: View {
-    enum Target {
-        case conversation(String)
-        case instruction(String)
-        case part(String)
-    }
-
-    enum VisibilityMode { case privateMode, publicMode, specific }
-
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var toasts: ToastCenter
 
-    let target: Target
     let onClose: () -> Void
 
-    @State private var mode: VisibilityMode = .privateMode
+    @StateObject private var model: ShareSheetModel
     @State private var searchTerm = ""
     @State private var searchResults: [SearchUserResponse] = []
-    @State private var selectedUsers: [SearchUserResponse] = []
-    @State private var initialUsers: [SearchUserResponse] = []
     @State private var isSearching = false
-    @State private var isSaving = false
-    @State private var isLoading = true
     @State private var searchTask: Task<Void, Never>?
     @State private var isSearchFocused = false
     @State private var blockingUser: SearchUserResponse?
-    @State private var isBlocking = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let contentRulesURL = AppConfig.webAppURL.appendingPathComponent("content-rules")
     private static var searchFont: UIFont { DSFont.uiArial(15.2) }
 
+    init(target: SharedItem, onClose: @escaping () -> Void) {
+        self.init(model: ShareSheetModel(item: target), onClose: onClose)
+    }
+
+    init(model: @autoclosure @escaping () -> ShareSheetModel, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        _model = StateObject(wrappedValue: model())
+    }
+
     var body: some View {
         Group {
-            if isLoading {
+            if model.isLoading {
                 Text(L("common.shareModal.loading"))
                     .webText(16)
                     .foregroundStyle(AppTheme.textPrimary)
@@ -53,8 +48,8 @@ struct ShareModal: View {
                         radio(L("common.shareModal.shareWithOnlySomeUsers"), .specific)
                     }
                     .padding(.vertical, -Self.radioGap / 2)
-                    if mode == .publicMode { publicSection }
-                    if mode == .specific { specificSection }
+                    if model.mode == .publicMode { publicSection }
+                    if model.mode == .specific { specificSection }
                     Text(SupportForm.linked(L("common.shareModal.rulesNote"), tag: "rules", to: Self.contentRulesURL))
                         .webText(13, lineHeight: 18)
                         .foregroundStyle(AppTheme.textMuted)
@@ -63,21 +58,23 @@ struct ShareModal: View {
                 }
             }
         }
-        .task { await loadInitial() }
+        .task { await model.load(auth: auth) }
+        .onAppear { model.isOpen = true }
+        .onDisappear { model.isOpen = false }
         .webConfirm(blockingUser.map { L("common.shareModal.blockConfirm", ["name": "@\($0.username)"]) }, isPresented: Binding(
             get: { blockingUser != nil },
             set: { if !$0 { blockingUser = nil } }
         )) {
-            if let user = blockingUser { Task { await block(user) } }
+            if let user = blockingUser { Task { await model.block(user, auth: auth, toasts: toasts) } }
         }
     }
 
     private static let radioGap: CGFloat = 12
 
-    private func radio(_ title: String, _ value: VisibilityMode) -> some View {
-        Button { mode = value } label: {
+    private func radio(_ title: String, _ value: ShareSheetModel.VisibilityMode) -> some View {
+        Button { model.mode = value } label: {
             HStack(spacing: 8) {
-                NativeRadioMark(isOn: mode == value, size: DSFont.scaledSize(18))
+                NativeRadioMark(isOn: model.mode == value, size: DSFont.scaledSize(18))
                 Text(title)
                     .webText(16)
                     .foregroundStyle(AppTheme.textPrimary)
@@ -87,7 +84,7 @@ struct ShareModal: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(mode == value ? .isSelected : [])
+        .accessibilityAddTraits(model.mode == value ? .isSelected : [])
     }
 
     /// `.publicSection`: padding 15, a bottom border, margin below.
@@ -172,7 +169,7 @@ struct ShareModal: View {
             if searchResults.isEmpty, searchTerm.count >= 3, !isSearching {
                 Text(L("common.shareModal.noUsersFound", ["searchTerm": searchTerm])).webText(13.6).foregroundStyle(AppTheme.textPrimary)
             }
-            if !selectedUsers.isEmpty {
+            if !model.selectedUsers.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("common.shareModal.sharedWith")).webText(14.4, 500).foregroundStyle(AppTheme.textPrimary)
                     // At the accessibility sizes a chip's name, role and menu flow onto lines of
@@ -181,12 +178,12 @@ struct ShareModal: View {
                         ? AnyLayout(FlowLayout(spacing: 6))
                         : AnyLayout(HStackLayout(spacing: 6))
                     WebFlowLayout(spacing: 8) {
-                        ForEach(selectedUsers) { user in
+                        ForEach(model.selectedUsers) { user in
                             chip {
                                 Text(user.username).webText(13.6).foregroundStyle(AppTheme.textPrimary)
-                                rolePicker(selection: user.role ?? "VIEW") { setRole(user, $0) }
+                                rolePicker(selection: user.role ?? "VIEW") { model.setRole(user, $0) }
                                 Menu {
-                                    Button(L("common.shareModal.remove")) { selectedUsers.removeAll { $0.customerId == user.customerId } }
+                                    Button(L("common.shareModal.remove")) { model.selectedUsers.removeAll { $0.customerId == user.customerId } }
                                     Button(L("common.shareModal.block", ["name": "@\(user.username)"]), role: .destructive) { blockingUser = user }
                                 } label: {
                                     Text("⋯").webText(arial: 17.6, lineHeight: 17.6).foregroundStyle(AppTheme.textPrimary)
@@ -212,10 +209,10 @@ struct ShareModal: View {
 
     private var actions: some View {
         HStack(spacing: 12) {
-            PillButton(label: L("common.shareModal.cancel"), style: .secondary, disabled: isSaving, action: onClose)
+            PillButton(label: L("common.shareModal.cancel"), style: .secondary, disabled: model.isSaving, action: onClose)
             PillButton(
-                label: isSaving ? L("common.shareModal.saving") : L("common.shareModal.save"),
-                disabled: isSaving || isBlocking || (mode == .specific && selectedUsers.isEmpty)
+                label: model.isSaving ? L("common.shareModal.saving") : L("common.shareModal.save"),
+                disabled: model.isSaving || model.isBlocking || (model.mode == .specific && model.selectedUsers.isEmpty)
             ) {
                 Task { await save() }
             }
@@ -227,31 +224,6 @@ struct ShareModal: View {
     }
 
     // MARK: - Data
-
-    private func loadInitial() async {
-        defer { isLoading = false }
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
-        let users: [SearchUserResponse]
-        switch target {
-        case .conversation(let id):
-            guard !id.isEmpty else { return }
-            users = (try? await ConversationService.getSharedUsers(token: token, conversationId: id)) ?? []
-        case .instruction(let id):
-            users = (try? await InstructionService.getInstructionSharedUsers(token: token, instructionId: id)) ?? []
-        case .part(let id):
-            users = (try? await PartService.sharedUsers(token: token, partId: id)) ?? []
-        }
-        initialUsers = users
-        if users.contains(where: { $0.customerId == "PUBLIC" }) {
-            mode = .publicMode
-            selectedUsers = users.filter { $0.customerId != "PUBLIC" }
-        } else if !users.isEmpty {
-            mode = .specific
-            selectedUsers = users
-        } else {
-            mode = .privateMode
-        }
-    }
 
     private func scheduleSearch(_ query: String) {
         searchTask?.cancel()
@@ -272,80 +244,22 @@ struct ShareModal: View {
     }
 
     private func addUser(_ user: SearchUserResponse) {
-        guard !selectedUsers.contains(where: { $0.customerId == user.customerId }) else { return }
-        var added = user
-        added.role = "VIEW"
-        selectedUsers.append(added)
+        model.add(user)
         searchTerm = ""
         searchResults = []
     }
 
-    private func setRole(_ user: SearchUserResponse, _ role: String) {
-        if let index = selectedUsers.firstIndex(where: { $0.customerId == user.customerId }) {
-            selectedUsers[index].role = role
-        }
-    }
-
     private func save() async {
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
-        isSaving = true
-        defer { isSaving = false }
-
-        var finalUsers: [SearchUserResponse] = []
-        switch mode {
-        case .privateMode: finalUsers = []
-        case .publicMode: finalUsers = [SearchUserResponse(customerId: "PUBLIC", name: nil, username: "Public", picture: nil, role: "VIEW")]
-        case .specific: finalUsers = selectedUsers
-        }
-        let removed = initialUsers.filter { initial in !finalUsers.contains { $0.customerId == initial.customerId } }
-
-        do {
-            for user in finalUsers { try await share(token, user.customerId, user.role ?? "VIEW") }
-            for user in removed { try await unshare(token, user.customerId) }
-            if case .conversation(let id) = target {
-                toasts.showToast(L("conversation.conversationHeader.shareSettingsUpdated"))
-                if mode != .privateMode {
+        await model.save(auth: auth, toasts: toasts, onClose: onClose) { hasAccess in
+            toasts.showToast(L("conversation.conversationHeader.shareSettingsUpdated"))
+            if case .conversation(let id) = model.item {
+                if hasAccess {
                     // The link is what the user shares next — put it on the clipboard.
                     let link = AppConfig.webAppURL.appendingPathComponent("chat").appendingPathComponent(id).absoluteString
                     UIPasteboard.general.string = link // nosemgrep: ios-pasteboard-general -- a share link the person sends to someone else, from any of their devices; it holds no content (UA-712)
                     toasts.showToast(L("conversation.conversationHeader.urlCopiedToClipboard"))
                 }
-            } else {
-                toasts.showToast(L("conversation.conversationHeader.shareSettingsUpdated"))
             }
-        } catch {
-            toasts.showToast(ModerationRefusal(error: error)?.shareMessage ?? error.changeFailure(L("conversation.conversationHeader.shareSettingsUpdateFailed")))
-        }
-        onClose()
-    }
-
-    private func block(_ user: SearchUserResponse) async {
-        isBlocking = true
-        defer { isBlocking = false }
-        do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.block(token: token, customerId: user.customerId)
-            selectedUsers.removeAll { $0.customerId == user.customerId }
-            initialUsers.removeAll { $0.customerId == user.customerId }
-            toasts.showToast(L("common.shareModal.blocked", ["name": "@\(user.username)"]))
-        } catch {
-            toasts.showToast(L("common.shareModal.blockFailed", ["name": "@\(user.username)"]))
-        }
-    }
-
-    private func share(_ token: String, _ customerId: String, _ role: String) async throws {
-        switch target {
-        case .conversation(let id): try await ConversationService.shareConversation(token: token, conversationId: id, targetCustomerId: customerId, role: role)
-        case .instruction(let id): try await InstructionService.shareInstruction(token: token, instructionId: id, targetCustomerId: customerId, role: role)
-        case .part(let id): try await PartService.share(token: token, partId: id, targetCustomerId: customerId, role: role)
-        }
-    }
-
-    private func unshare(_ token: String, _ customerId: String) async throws {
-        switch target {
-        case .conversation(let id): try await ConversationService.unshareConversation(token: token, conversationId: id, targetCustomerId: customerId)
-        case .instruction(let id): try await InstructionService.unshareInstruction(token: token, instructionId: id, targetCustomerId: customerId)
-        case .part(let id): try await PartService.unshare(token: token, partId: id, targetCustomerId: customerId)
         }
     }
 }

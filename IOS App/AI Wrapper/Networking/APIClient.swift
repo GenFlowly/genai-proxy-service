@@ -48,8 +48,10 @@ enum APIClient {
     /// What requests go out through. A test gives a call one of its own, which the tasks started in it keep.
     struct Transport {
         var session: URLSession
-        var backoff: TimeInterval = 1
+        /// Between two tries of a call.
+        var wait: @MainActor (_ seconds: TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
         var isOnline: @MainActor () -> Bool = { ReconnectGate.shared.isOnline }
+        var changes = ChangeOrder()
     }
 
     @TaskLocal static var transport = Transport(session: ownSession)
@@ -65,14 +67,16 @@ enum APIClient {
         return URLSession(configuration: configuration)
     }()
 
-    /// `safeToRepeat` names a change's entry on the list of those that may be sent again after any failure.
+    /// `safeToRepeat` names a change's entry on the list of those that may be sent again after any failure. Nothing is sent
+    /// over a newer change of what `change` names: a `ChangeReplaced`.
     static func request(
         _ url: URL,
         method: HttpMethod = .get,
         token: String? = nil,
         body: (some Encodable)? = Optional<Int>.none,
         retries: Int = defaultRetries,
-        safeToRepeat: RepeatRule.SafeChange? = nil
+        safeToRepeat: RepeatRule.SafeChange? = nil,
+        change: Change? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.httpMethod = method.rawValue
@@ -90,6 +94,7 @@ enum APIClient {
         let mayRepeat = method == .get || safeToRepeat != nil
         var attempt = 0
         while true {
+            if let change, !change.isNewest { throw ChangeReplaced() }
             let wasOnline = transport.isOnline()
             do {
                 let (data, response) = try await session.data(for: request)
@@ -104,7 +109,7 @@ enum APIClient {
                 if !mayRepeat, outcome == .unknown { throw answerLost(status: http.statusCode) }
                 // A FREE cap or no provider for the plan: a retry within seconds can't change it.
                 if mayRepeat || outcome == .nothingDone, retryOnStatuses.contains(http.statusCode), attempt < retries, !PaygoStore.isRefusal(refusal) {
-                    try await Task.sleep(nanoseconds: UInt64(transport.backoff * pow(2, Double(attempt)) * 1_000_000_000))
+                    try await transport.wait(pow(2, Double(attempt)))
                     attempt += 1
                     continue
                 }
@@ -118,7 +123,7 @@ enum APIClient {
             } catch {
                 guard mayRepeat || neverLeft(wasOnline: wasOnline) else { throw answerLost() }
                 if attempt < retries {
-                    try await Task.sleep(nanoseconds: UInt64(transport.backoff * pow(2, Double(attempt)) * 1_000_000_000))
+                    try await transport.wait(pow(2, Double(attempt)))
                     attempt += 1
                     continue
                 }

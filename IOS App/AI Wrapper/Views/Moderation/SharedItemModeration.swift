@@ -53,6 +53,7 @@ final class SharedItemModeration: ObservableObject {
             isReportPresented = false
             await auth.refreshInstructions(force: true)
             onGone()
+        } catch where error.isReplaced {
         } catch {
             blockError = error.changeFailure(L("moderation.block.failed", ["name": owner.label]))
             if !isReportPresented { toasts.showToast(blockError ?? "") }
@@ -73,6 +74,7 @@ final class SharedItemModeration: ObservableObject {
             isReportPresented = false
             await auth.refreshInstructions(force: true)
             onGone()
+        } catch where error.isReplaced {
         } catch {
             toasts.showToast(error.changeFailure(L("moderation.report.removeFailed")))
         }

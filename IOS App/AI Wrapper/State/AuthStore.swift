@@ -144,6 +144,7 @@ final class AuthStore: ObservableObject {
         aiDataConsentRequired = false
         aiDataConsentAt = nil
         PaygoStore.shared.setCustomer(nil)
+        APIClient.transport.changes.forgetOwners()
         // Tokens (Keychain)
         auth0.clearSession()
         isAuth0Authenticated = false
