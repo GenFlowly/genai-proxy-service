@@ -65,14 +65,25 @@ final class TestSession: TokenVault {
     /// Thrown, one after the other, before a new token is given.
     var failures: [Error] = []
     private(set) var refreshes = 0
+    /// While set, answers wait for `release`.
+    var isHolding = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func release() {
+        isHolding = false
+        held.forEach { $0.resume() }
+        held = []
+    }
 
     func get(_ key: String) -> String? { values[key] }
     func set(_ value: String, for key: String) { values[key] = value }
     func delete(_ key: String) { values[key] = nil }
 
-    func refresh(_ request: URLRequest) throws -> (Data, URLResponse) {
+    func refresh(_ request: URLRequest) async throws -> (Data, URLResponse) {
         refreshes += 1
-        if !failures.isEmpty { throw failures.removeFirst() }
+        let failure = failures.isEmpty ? nil : failures.removeFirst()
+        if isHolding { await withCheckedContinuation { held.append($0) } }
+        if let failure { throw failure }
         return (Data(#"{"access_token":"token","expires_in":0}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }

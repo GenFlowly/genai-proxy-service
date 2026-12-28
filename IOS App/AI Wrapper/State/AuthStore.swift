@@ -110,8 +110,18 @@ final class AuthStore: ObservableObject {
         await onboard()
     }
 
+    /// The session that is there now. A call takes it before it waits, and tells by it whether the person has signed out
+    /// since, and perhaps in again.
+    var session: Int { auth0.sessionGeneration }
+
+    /// Signs out when `session`, which the server refused, is still the one that is there.
+    func endSession(_ session: Int) {
+        if session == self.session { logout() }
+    }
+
     func logout() {
         onboardRetryTask?.cancel()
+        isOnboarding = false
         onLogout?()
         // In-memory state
         customerId = nil
@@ -141,20 +151,24 @@ final class AuthStore: ObservableObject {
         wipeDevice()
     }
 
-    /// Mirrors getAccessTokenSilently with logout-on-login_required.
+    /// Mirrors getAccessTokenSilently with logout-on-login_required. A refresh that ends after its session is no word on
+    /// the one that is there now, and a guest has none to end.
     func getAccessTokenSilently() async throws -> String {
         do {
             return try await auth0.getAccessTokenSilently()
         } catch Auth0Service.AuthError.loginRequired {
-            logout()
+            if !auth0.hasSession, isAuth0Authenticated || customerId != nil { logout() }
             throw Auth0Service.AuthError.loginRequired
         }
     }
 
     /// Not optimistic: the consent screen stays up until the server has recorded the agreement.
     func acceptAiDataConsent() async throws {
+        let session = session
         let token = try await getAccessTokenSilently()
-        aiDataConsentAt = try await OnboardingService.acceptAiDataConsent(token: token)
+        let agreedAt = try await OnboardingService.acceptAiDataConsent(token: token)
+        guard session == self.session else { return }
+        aiDataConsentAt = agreedAt
         aiDataConsentRequired = false
     }
 
@@ -162,13 +176,13 @@ final class AuthStore: ObservableObject {
 
     func onboard() async {
         guard isAuth0Authenticated, let auth0User = auth0.currentUser() else { return }
+        let session = session
         isOnboarding = true
-        defer { isOnboarding = false }
+        defer { if session == self.session { isOnboarding = false } }
         do {
             let token = try await getAccessTokenSilently()
             let data = try await OnboardUserService.onboardCustomer(user: auth0User, token: token)
-            // Signed out while this was in flight.
-            guard isAuth0Authenticated else { return }
+            guard session == self.session else { return }
 
             if let newCustomerId = data.customerId {
                 if newCustomerId != customerId {
@@ -214,6 +228,7 @@ final class AuthStore: ObservableObject {
             // Already logged out by getAccessTokenSilently
         } catch {
             AppObservability.capture(error, context: ["where": "onboard"])
+            guard session == self.session else { return }
             onboardFailed = true
             // Transient failure: keep the session on cached data and retry later.
             onboardRetryTask?.cancel()

@@ -1040,6 +1040,7 @@ final class ConversationStore: ObservableObject {
         // A turn the user left belongs to a conversation no longer on screen, and a new chat's
         // first block reuses this block's id.
         let session = streamSession
+        let signIn = auth.session
         func settle(_ transform: (inout ConversationBlock) -> Void) {
             if streamSession == session { updateBlock(id, transform) }
         }
@@ -1169,7 +1170,7 @@ final class ConversationStore: ObservableObject {
                 block.status = .draft
             }
             toasts?.showToast(L("toasts.auth.sessionExpiredDraftSaved"))
-            auth.logout()
+            auth.endSession(signIn)
         } catch {
             // Per-vendor failures are handled inside runStream; this only fires for errors
             // outside the streams (e.g. token fetch). Never wipe text that already streamed.

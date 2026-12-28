@@ -467,4 +467,60 @@ struct RepeatedChangesTests {
         #expect(!chat.auth.isAuth0Authenticated)
         #expect(chat.store.conversationId.isEmpty)
     }
+
+    @Test func aGuestFollowsAReplyWithoutASession() async {
+        let chat = PagedChat(["a": 60])
+        chat.auth.customerId = nil
+        var wipes = 0
+        chat.auth.wipeDevice = { wipes += 1 }
+        chat.auth.onLogout = { [store = chat.store] in store.resetConversation() }
+        #expect(await follow(chat) == [""])
+        #expect(wipes == 0)
+        #expect(chat.store.conversationId == "a")
+    }
+
+    // MARK: Two sessions
+
+    /// The sign-in of an account that the server names late.
+    @Test func whatTheServerSaysOfTheLastAccountIsNotTheNextOnes() async {
+        let chat = PagedChat([:])
+        chat.auth.wipeDevice = {}
+        chat.signIn(as: "first")
+        chat.session.set("e30.\(Data(#"{"sub":"s","email":"e"}"#.utf8).base64EncodedString()).x", for: "id_token")
+        await onServer({ request in
+            request.url!.path.hasSuffix("/onboard") ? .status(200, #"{"customerId":"first","customerName":"First"}"#) : .status(404)
+        }) {
+            StubServer.isHolding = true
+            let late = Task { await chat.auth.onboard() }
+            await settle { StubServer.asked("/onboard") == 1 }
+            #expect(StubServer.asked("/onboard") == 1)
+            chat.auth.logout()
+            #expect(!chat.auth.isOnboarding)
+            chat.signIn(as: "second")
+            chat.auth.isOnboarding = true
+            StubServer.release()
+            await late.value
+            #expect(chat.auth.customerId == "second")
+            #expect(chat.auth.customerName == nil)
+            #expect(chat.auth.isOnboarding, "the next one's is still going")
+        }
+    }
+
+    @Test func whatOnePersonAgreedToIsNotTheNextOnesAgreement() async {
+        let chat = PagedChat([:])
+        chat.auth.wipeDevice = {}
+        chat.signIn(as: "first")
+        await onServer({ _ in .status(200, #"{"aiDataConsentAt":"2099-01-01T00:00:00Z"}"#) }) {
+            StubServer.isHolding = true
+            let late = Task { try await chat.auth.acceptAiDataConsent() }
+            await settle { !StubServer.asked.isEmpty }
+            chat.auth.logout()
+            chat.signIn(as: "second")
+            chat.auth.aiDataConsentRequired = true
+            StubServer.release()
+            _ = await late.result
+            #expect(chat.auth.aiDataConsentRequired)
+            #expect(chat.auth.aiDataConsentAt == nil)
+        }
+    }
 }
