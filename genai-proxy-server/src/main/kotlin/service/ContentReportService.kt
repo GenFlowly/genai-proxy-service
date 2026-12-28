@@ -21,6 +21,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ShareRepository
+import com.genflowly.utils.nameShownToOthers
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -109,7 +110,7 @@ class ContentReportService(
         return SharedItemOwnerResponse(
             ownerCustomerId = if (sharedDirectly) ownerId else BlockedItem(entityType, entityId).standInId,
             ownerUsername = profile?.get(DynamoDBConstants.USERNAME_KEY)?.s()?.takeIf { sharedDirectly },
-            ownerName = profile?.get("name")?.s(),
+            ownerName = nameShownToOthers(profile?.get("name")?.s()),
             canBlock = profile != null,
             canRemove = sharedDirectly,
             alreadyReported = reportRepository.exists(entityId, callerCustomerId)

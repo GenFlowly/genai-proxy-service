@@ -41,6 +41,7 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredJson
 import com.genflowly.utils.StoredTextScrub
+import com.genflowly.utils.nameShownToOthers
 import com.genflowly.utils.redactedForLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -613,8 +614,9 @@ class ConversationService(
     /**
      * Display identity of the message author [author] for [viewer]: the
      * viewer's own messages carry their id, anyone else's the per-conversation
-     * [alias]; the picture only when [showPicture]. A missing profile leaves
-     * just the id or alias, so history still renders.
+     * [alias], and their name only when it holds no email address
+     * ([nameShownToOthers]); the picture only when [showPicture]. A missing
+     * profile leaves just the id or alias, so history still renders.
      */
     private suspend fun resolveSender(
         author: String,
@@ -626,7 +628,7 @@ class ConversationService(
         val profile = customerProfileRepository.getCustomerProfileByCustomerId(author)
         MessageSender(
             customerId = if (author == viewer) author else alias,
-            name = profile?.get("name")?.s(),
+            name = profile?.get("name")?.s().let { if (author == viewer) it else nameShownToOthers(it) },
             picture = when {
                 author == viewer -> profile?.get("picture")?.s()
                 showPicture -> profile?.let(CustomerProfileRepository::shownPicture)

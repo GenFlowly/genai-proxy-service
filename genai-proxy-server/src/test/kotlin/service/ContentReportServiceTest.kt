@@ -235,6 +235,21 @@ class ContentReportServiceTest {
     }
 
     @Test
+    fun `a shared item's owner is never named by an email address, to a public-link reader or a direct one (UA-808)`() = runTest {
+        stubConversation(ShareRole.VIEW)
+        coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf(
+            "username" to AttributeValue.builder().s("mara").build(), "name" to AttributeValue.builder().s("mara@example.com").build()
+        )
+        for (share in listOf(null, ShareRole.VIEW)) {
+            coEvery { shares.getConversationShare(conv, reporter) } returns share
+            val response = service.ownerOfSharedItem(reporter, ReportedEntityType.CONVERSATION, conv)
+            assertNull(response.ownerName, "$share")
+            assertTrue(response.canBlock)
+            assertFalse("@example.com" in Json.encodeToString(response))
+        }
+    }
+
+    @Test
     fun `blocking from a shared item resolves its owner server-side, for readers who may see it only (F-10 follow-up)`() = runTest {
         stubConversation(ShareRole.VIEW)
         assertEquals(owner, service.ownerToBlock(reporter, ReportedEntityType.CONVERSATION, conv))

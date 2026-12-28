@@ -863,6 +863,29 @@ class ConversationPagesTest {
         }
     }
 
+    @Test
+    fun `nobody but the person gets the email address that is their profile name, whole, by page or in the outline (UA-808)`() {
+        runBlocking {
+            plainChat(3)
+            store(listOf(row("his", "user", 6, "ben's question", ben, previous = "$chat-r2")))
+            for ((customer, name) in listOf(ada to "ada@example.com", ben to "Ben Baker")) ddb.putItem {
+                it.tableName(CUSTOMER_PROFILE_TABLE).item(mapOf("sub" to s("auth0|$customer"), "client" to s("REACT_APP"), "customerId" to s(customer), "username" to s(customer), "name" to s(name)))
+            }
+            shares.shareConversationWithCustomer(chat, ben, ada, ShareRole.EDIT)
+            shares.shareConversationWithCustomer(chat, anyone, ada, ShareRole.VIEW)
+        }
+        serve {
+            for (viewer in listOf(ada, ben, stranger, anyone)) {
+                val names = List(3) { "ada@example.com".takeIf { viewer == ada } } + "Ben Baker"
+                val answers = listOf(get(viewer), get(viewer, view = "outline"))
+                assertEquals(names, answers[0].chat.promptAndResponseList.map { it.sender!!.name }, viewer)
+                assertEquals(names, answers[1].outline.map { it.sender.name }, viewer)
+                assertEquals(names, joined(walk(viewer) { 1 }).map { it.sender!!.name }, viewer)
+                assertEquals(viewer == ada, answers.any { "ada@example.com" in it.body }, viewer)
+            }
+        }
+    }
+
     // ─── Copies of a prompt ───────────────────────────────────────────────────
 
     /** [turns] turns as an old app left them: the prompt once more for each of the other vendors, each copy in answer to the one before, and a reply to each. */

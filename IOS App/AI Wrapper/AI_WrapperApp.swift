@@ -14,7 +14,6 @@ struct AI_WrapperApp: App {
     @StateObject private var router: AppRouter
     @StateObject private var history = HistoryStore()
     @StateObject private var memories = MemoriesStore()
-    @StateObject private var appLock: AppLock
     @AppStorage("theme") private var themeMode: ThemeMode = .system
     @Environment(\.scenePhase) private var scenePhase
 
@@ -30,13 +29,12 @@ struct AI_WrapperApp: App {
         DebugBackend.startIfEnabled()
         #endif
         // After the debug backend, whose sign-in the store reads. The session restores from the
-        // Keychain here, so the first frame is already the screen the app launches on.
+        // Keychain here, so the first frame is already the screen the app launches on. The session
+        // alone decides it: the account's id is in the cache, which can be shut at launch.
         let auth = AuthStore()
         _auth = StateObject(wrappedValue: auth)
-        _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
-        let appLock = AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated })
-        _appLock = StateObject(wrappedValue: appLock)
-        PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
+        _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuth0Authenticated))
+        PrivacyShield.shared.install()
     }
 
     var body: some Scene {
@@ -324,15 +322,13 @@ struct AI_WrapperApp: App {
                 .onChange(of: ai.systemPrompt) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedInstructionId) { _, _ in ai.persistSelections() }
                 .onChange(of: ai.selectedAgentId) { _, _ in ai.persistSelections() }
-                .onChange(of: auth.isAuth0Authenticated) { _, signedIn in
-                    if !signedIn { appLock.signedOut() }
-                }
                 .onOpenURL { url in handleDeepLink(url) }
                 .onChange(of: scenePhase) { previous, phase in
                     if phase == .active {
                         // A notification missed while suspended: in front, the device is unlocked.
                         CacheStore.shared.protectedDataAvailability(UIApplication.shared.isProtectedDataAvailable)
                         CacheStore.shared.reopenIfNeeded()
+                        auth.restoreCachedAccount()
                     }
                     if phase == .active, previous == .background {
                         Task { await auth.checkSessionOnReturn() }
