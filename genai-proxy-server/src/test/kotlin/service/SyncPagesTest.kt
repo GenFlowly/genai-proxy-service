@@ -752,6 +752,20 @@ class SyncPagesTest {
     }
 
     @Test
+    fun `a message no read shows yet on one page comes after them, though its number is an old one by then`() = runBlocking<Unit> {
+        for (id in listOf("conv-1", "conv-2")) conversation(id)
+        val cursor = upToDate()
+        sequenceClock.stopped = true
+        say("conv-1", "late"); say("conv-2", "late-2")
+        unread = setOf("late")
+        val (mac, next) = pullAll(cursor, limit = 1) { unread = emptySet(); sequenceClock.stopped = false }
+        assertEquals(listOf("late-2"), mac.ids("messages"))
+
+        pullAll(next, limit = 1, mac = mac)
+        assertEquals(setOf("late", "late-2"), mac.ids("messages").toSet())
+    }
+
+    @Test
     fun `a pull goes back over what is new, and once it isn't there is nothing more to send`() = runBlocking<Unit> {
         conversation("conv-1")
         val cursor = upToDate()
@@ -768,6 +782,9 @@ class SyncPagesTest {
         assertEquals(sequence.current(ada).toString(), last.fields().getValue("seq"))
         assertEquals(emptyMap(), pullAll(last).first.held)
         assertEquals(setOf("phase", "seq", "chatSince"), last.fields().keys - "chatHistoryTo")
+        queries.clear()
+        pullAll(last, spaces = setOf(Space.BUILD))
+        assertEquals(emptyList(), queries.map { it.tableName() }, "a pull with nothing new reads the counter alone")
     }
 
     @Test

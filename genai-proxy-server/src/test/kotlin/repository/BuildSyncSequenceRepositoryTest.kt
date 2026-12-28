@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -250,8 +251,9 @@ class BuildSyncSequenceRepositoryTest {
 
         val waiting = async { sequence.allocate("CU1") { listOf(row) } }
         refused.await()
-        repeat(5) { sequence.allocate("CU1") { emptyList() } }
+        val others = withTimeoutOrNull(5_000) { repeat(5) { sequence.allocate("CU1") { emptyList() } } }
 
+        assertNotNull(others, "the others waited while it tried again")
         assertFalse(waiting.isCompleted, "the others waited until it gave up")
         refusing.set(false)
         assertEquals(1, waiting.await())
