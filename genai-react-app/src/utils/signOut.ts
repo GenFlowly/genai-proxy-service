@@ -19,10 +19,14 @@ export const SIGN_OUT_KEYS: readonly string[] = [SIGNED_OUT_AT_KEY, SIGNED_IN_AT
 /** The whole message: it names no account and carries no token. */
 export const SIGN_OUT_MESSAGE = { type: 'signed-out' } as const
 
+function timeOf(value: string | null): number | null {
+    const time = Number(value)
+    return Number.isFinite(time) && time > 0 ? time : null
+}
+
 function readTime(key: string): number | null {
     try {
-        const time = Number(localStorage.getItem(key))
-        return Number.isFinite(time) && time > 0 ? time : null
+        return timeOf(localStorage.getItem(key))
     } catch {
         return null
     }
@@ -90,6 +94,14 @@ export interface SignOutChannel {
  * said so. A tab never hears its own.
  */
 export function openSignOutChannel(onMaybeSignedOut: (told: boolean) => void): SignOutChannel {
+    // The sign-out this tab knows of. Its time again is no news: a tab put it back after clearing the storage,
+    // or a message came before the write it is about, whose storage event follows.
+    let known = readTime(SIGNED_OUT_AT_KEY)
+    const tell = (at: number | null) => {
+        if (at === null || at === known) return
+        known = at
+        onMaybeSignedOut(true)
+    }
     let channel: BroadcastChannel | null = null
     try {
         if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel(SIGN_OUT_CHANNEL)
@@ -98,11 +110,11 @@ export function openSignOutChannel(onMaybeSignedOut: (told: boolean) => void): S
     }
     if (channel) {
         channel.onmessage = (event: MessageEvent) => {
-            if (event.data?.type === SIGN_OUT_MESSAGE.type) onMaybeSignedOut(true)
+            if (event.data?.type === SIGN_OUT_MESSAGE.type) tell(readTime(SIGNED_OUT_AT_KEY))
         }
     }
     const onStorage = (event: StorageEvent) => {
-        if (event.key === SIGNED_OUT_AT_KEY && event.newValue) onMaybeSignedOut(true)
+        if (event.key === SIGNED_OUT_AT_KEY) tell(timeOf(event.newValue))
     }
     const onPageShow = (event: PageTransitionEvent) => {
         if (event.persisted) onMaybeSignedOut(false)

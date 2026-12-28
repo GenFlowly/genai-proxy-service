@@ -73,25 +73,23 @@ function forgetTabStorage(): void {
     }
 }
 
+const SURVIVORS: readonly string[] = ['theme', ...SIGN_OUT_KEYS]
+
 /**
  * Wipes ALL of localStorage so no user data survives the session on this machine — a `${customerId}_`
  * prefix sweep proved leaky (unprefixed cache keys survived it). The Auth0 SDK's localstorage token cache
  * goes too; safe because the session ends right after. The device-level theme preference and the sign-out
- * times other tabs check (utils/signOut.ts) are the deliberate survivors.
+ * times other tabs check (utils/signOut.ts) are the deliberate survivors. They are never written here: every
+ * other tab hears a write of the sign-out time as a sign-out from now.
  */
 function forgetDeviceStorage(): void {
-    const kept: [string, string][] = []
     try {
-        for (const key of ['theme', ...SIGN_OUT_KEYS]) {
-            const value = localStorage.getItem(key)
-            if (value !== null) kept.push([key, value])
+        const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+        for (const key of keys) {
+            if (key !== null && !SURVIVORS.includes(key)) localStorage.removeItem(key)
         }
-        localStorage.clear()
     } catch (e) {
         console.warn('Failed to clear localStorage on logout', e)
-    }
-    for (const [key, value] of kept) {
-        try { localStorage.setItem(key, value) } catch { /* best-effort */ }
     }
 }
 

@@ -202,6 +202,104 @@ describe('a sign-out in one tab', () => {
         expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_IN')
     })
 
+    describe('days after an earlier sign-out on this device', () => {
+        const DAYS_AGO = String(Date.now() - 3 * 86_400_000)
+
+        /** What a browser hands every other tab when this one writes, removes or clears localStorage, in that order. */
+        function asOtherTabsHearIt() {
+            const { setItem, removeItem, clear } = Storage.prototype
+            const heard = (event: StorageEventInit) => setTimeout(() => window.dispatchEvent(new StorageEvent('storage', event)), 0)
+            const spies = [
+                jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+                    const oldValue = this.getItem(key)
+                    setItem.call(this, key, value)
+                    if (this === localStorage && oldValue !== value) heard({ key, oldValue, newValue: value })
+                }),
+                jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, key: string) {
+                    const oldValue = this.getItem(key)
+                    removeItem.call(this, key)
+                    if (this === localStorage && oldValue !== null) heard({ key, oldValue, newValue: null })
+                }),
+                jest.spyOn(Storage.prototype, 'clear').mockImplementation(function (this: Storage) {
+                    clear.call(this)
+                    if (this === localStorage) heard({ key: null, newValue: null })
+                }),
+            ]
+            return { written: spies[0], cleared: spies[2], restore: () => spies.forEach(spy => spy.mockRestore()) }
+        }
+
+        async function twoTabs() {
+            localStorage.setItem(SIGNED_OUT_AT_KEY, DAYS_AGO)
+            localStorage.setItem('theme', 'dark')
+            const a = tabAuth0('token-a')
+            const b = tabAuth0('token-b')
+            renderTabs(a, b)
+            await waitFor(() => expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_IN'))
+            await waitFor(() => expect(screen.getByTestId('a-auth')).toHaveTextContent('SIGNED_IN'))
+            return { a, b }
+        }
+
+        const staysSignedIn = async (b: TabAuth0) => {
+            await settle()
+            expect(b.logout).not.toHaveBeenCalled()
+            expect(b.revokeRefreshToken).not.toHaveBeenCalled()
+            expect(mockOpenPage).not.toHaveBeenCalled()
+            expect(screen.getByTestId('b-auth')).toHaveTextContent('SIGNED_IN')
+            fireEvent.click(screen.getByTestId('b-get-token'))
+            await waitFor(() => expect(screen.getByTestId('b-token')).toHaveTextContent('token-b'))
+        }
+
+        test("a tab whose session ends on its own clears the device's storage without a word of that sign-out", async () => {
+            const { a, b } = await twoTabs()
+            localStorage.setItem('left-by-anything', 'of the account')
+            const others = asOtherTabsHearIt()
+            try {
+                a.getAccessTokenSilently.mockRejectedValue({ error: 'login_required' })
+                fireEvent.click(screen.getByTestId('a-get-token'))
+                await waitFor(() => expect(a.logout).toHaveBeenCalledWith({ logoutParams: { returnTo: window.location.origin }, openUrl: false }))
+
+                await staysSignedIn(b)
+                expect(others.cleared.mock.instances).not.toContain(localStorage)
+                expect(others.written).not.toHaveBeenCalledWith(SIGNED_OUT_AT_KEY, expect.anything())
+                expect(Object.keys(localStorage).sort()).toEqual([SIGNED_IN_AT_KEY, SIGNED_OUT_AT_KEY, 'theme'].sort())
+                expect([localStorage.getItem(SIGNED_OUT_AT_KEY), localStorage.getItem('theme')]).toEqual([DAYS_AGO, 'dark'])
+            } finally {
+                others.restore()
+            }
+        })
+
+        test('its time in a storage event, from a tab that cleared the storage and put it back, signs nobody out', async () => {
+            const { b } = await twoTabs()
+            sessionStorage.setItem('cust-1_draft', 'not sent yet')
+
+            act(() => {
+                window.dispatchEvent(new StorageEvent('storage', { key: null, newValue: null }))
+                window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, oldValue: null, newValue: DAYS_AGO }))
+            })
+
+            await staysSignedIn(b)
+            expect(sessionStorage.getItem('cust-1_draft')).toBe('not sent yet')
+        })
+
+        test.each([['with', NodeBroadcastChannel], ['without', undefined]])('a Log out from now signs the other tab out as one from now, %s BroadcastChannel', async (_with, channel) => {
+            ;(window as any).BroadcastChannel = channel
+            const { a, b } = await twoTabs()
+            const others = asOtherTabsHearIt()
+            try {
+                fireEvent.click(screen.getByTestId('a-logout'))
+                await waitFor(() => expect(b.logout).toHaveBeenCalled())
+                await settle()
+                signedOutEverywhere(a)
+                signedOutEverywhere(b)
+                // Never as a session somebody has begun since
+                expect(mockOpenPage).not.toHaveBeenCalled()
+                expect(Number(localStorage.getItem(SIGNED_OUT_AT_KEY))).toBeGreaterThan(Number(DAYS_AGO))
+            } finally {
+                others.restore()
+            }
+        })
+    })
+
     test('without BroadcastChannel the other tabs hear of it through a storage event', async () => {
         ;(window as any).BroadcastChannel = undefined
         // The browser hands a localStorage write to every other tab of the origin as a storage event

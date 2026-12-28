@@ -160,6 +160,25 @@ describe('openSignOutChannel', () => {
             }
         })
 
+        test('a message that comes before the time it is about waits for that, and acts on no older one', async () => {
+            localStorage.setItem(SIGNED_OUT_AT_KEY, '1766000000000')
+            const heard = jest.fn()
+            const channel = openSignOutChannel(heard)
+            const other = new NodeBroadcastChannel(SIGN_OUT_CHANNEL)
+            try {
+                other.postMessage(SIGN_OUT_MESSAGE)
+                await nextTask()
+                expect(heard).not.toHaveBeenCalled()
+
+                localStorage.setItem(SIGNED_OUT_AT_KEY, '1767000000000')
+                window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue: '1767000000000' }))
+                expect(heard.mock.calls).toEqual([[true]])
+            } finally {
+                channel.close()
+                other.close()
+            }
+        })
+
         test('ignores any other message on the channel, and hears nothing once closed', async () => {
             const heard = jest.fn()
             const channel = openSignOutChannel(heard)
@@ -231,6 +250,27 @@ describe('openSignOutChannel', () => {
 
                 window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue: '1766000000000' }))
                 expect(heard.mock.calls).toEqual([[true]])
+            } finally {
+                channel.close()
+            }
+        })
+
+        test('the time it knows already, put back by a tab that cleared the storage, is no sign-out; a new one is', () => {
+            localStorage.setItem(SIGNED_OUT_AT_KEY, '1766000000000')
+            const heard = jest.fn()
+            const channel = openSignOutChannel(heard)
+            const written = (newValue: string) => window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_AT_KEY, newValue }))
+            try {
+                written('1766000000000')
+                written('not a time')
+                expect(heard).not.toHaveBeenCalled()
+
+                // Also an earlier one: the clock was put back
+                written('1765000000000')
+                written('1765000000000')
+                expect(heard.mock.calls).toEqual([[true]])
+                written('1767000000000')
+                expect(heard.mock.calls).toEqual([[true], [true]])
             } finally {
                 channel.close()
             }
