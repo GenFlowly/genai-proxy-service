@@ -29,20 +29,17 @@ export function isHostRefusal(message: ServerMessage | null | undefined): boolea
     return !!message?.code && HOST_REFUSAL_CODES.includes(message.code)
 }
 
-/** The last host refusal this session, with a counter so the same refusal twice is two events. */
 export interface HostRefusal {
     code: string
     params: Record<string, string> | null
-    seq: number
 }
 
-let state: HostRefusal | null = null
-let seq = 0
+/** What the person is still to be told, oldest first. */
+let untold: HostRefusal[] = []
 const listeners = new Set<() => void>()
 
-function set(next: HostRefusal | null): void {
-    if (next === state) return
-    state = next
+function note(refusal: HostRefusal): void {
+    untold.push(refusal)
     listeners.forEach(listener => listener())
 }
 
@@ -51,24 +48,30 @@ export function subscribeHostRefusal(listener: () => void): () => void {
     return () => listeners.delete(listener)
 }
 
+/** Hands over what the person is still to be told. Each refusal is handed over once: nobody hears it again, on whichever screen. */
+export function takeHostRefusals(): HostRefusal[] {
+    const taken = untold
+    untold = []
+    return taken
+}
+
+/** The newest refusal that nobody was told of. */
 export function getHostRefusal(): HostRefusal | null {
-    return state
+    return untold[untold.length - 1] ?? null
 }
 
 /** Remembers [message] when it is a host refusal; returns whether it was one. */
 export function recordHostRefusal(message: ServerMessage | null | undefined): boolean {
     if (!message?.code || !isHostRefusal(message)) return false
-    seq += 1
-    set({ code: message.code, params: message.params ?? null, seq })
+    note({ code: message.code, params: message.params ?? null })
     return true
 }
 
 /** Tells whoever is on the page by now that a change made before the switch failed. It names nothing of it, nor whose it was. */
 export function recordLeftChange(mayBeDone: boolean): void {
-    seq += 1
-    set({ code: mayBeDone ? LEFT_CHANGE_UNKNOWN : LEFT_CHANGE_NOT_DONE, params: null, seq })
+    note({ code: mayBeDone ? LEFT_CHANGE_UNKNOWN : LEFT_CHANGE_NOT_DONE, params: null })
 }
 
 export function clearHostRefusal(): void {
-    set(null)
+    untold = []
 }

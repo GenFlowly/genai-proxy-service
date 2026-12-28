@@ -429,6 +429,11 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   page by then hears of it in words that name nothing; the card or toast of the page
   before is gone. What a module keeps of an account is forgotten in `AuthContext`,
   at the switch and in `forgetTabAccount`.
+- What the app itself tells (a host's refusal, a notice of the Mac app) is told once,
+  over whichever screen stands, by `AccountNotices` in `AppContent.tsx`. It goes with
+  the account it was for. Only a toast about the switch itself, or about an account
+  that ended on this Mac, is shown with `acrossAccounts`; its words may name that
+  account, and nothing in it.
 
 ---
 

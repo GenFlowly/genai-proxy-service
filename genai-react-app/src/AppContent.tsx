@@ -11,7 +11,7 @@ import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
-import { hostToken, isHostIdentity } from './utils/macBridge'
+import { HostIdentity, hostToken, isHostIdentity } from './utils/macBridge'
 import ChatPage from './pages/ChatPage'
 import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -71,8 +71,21 @@ function HomeRoute(): React.ReactElement {
 function MacAppUpdates(): null {
     useMacAppUpdates()
     useMacEngine()
+    return null
+}
+
+/** Whose toasts a page's are (PageToasts). */
+const accountOf = (identity: HostIdentity | null) => isHostIdentity(identity) ? hostToken(identity.user.id) : ''
+
+function MacNotices(): null {
     useMacNotices()
     return null
+}
+
+/** What the app has to tell, over whichever screen stands. It is for the account on the page: with it, it goes. */
+function AccountNotices(): React.ReactElement {
+    const account = accountOf(useAuth().hostIdentity)
+    return <PageToasts key={account} account={account}><HostRefusalNotice /><MacNotices /></PageToasts>
 }
 
 /**
@@ -94,7 +107,7 @@ const ACCOUNT_PAGES = ['chat', 'build', 'memory', 'agents', 'instructions']
  * what became of a sign-out is said over them too.
  */
 export default function AppContent(): React.ReactElement {
-    return <ToastProvider><Screens /></ToastProvider>
+    return <ToastProvider><AccountNotices /><Screens /></ToastProvider>
 }
 
 function Screens(): React.ReactElement | null {
@@ -149,10 +162,9 @@ function Screens(): React.ReactElement | null {
             <PageToasts account="">
                 <ServiceWorkerUpdateNotifier />
                 <MacAppUpdates />
-                <HostRefusalNotice />
                 <TakenOverNotice />
                 <ConnectivityNotice />
-                {!isSwitchingAccount && <PageToasts account={isHostIdentity(hostIdentity) ? hostToken(hostIdentity.user.id) : ''}><AIProvider>
+                {!isSwitchingAccount && <PageToasts account={accountOf(hostIdentity)}><AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>
                         <EdgeSwipeProvider>

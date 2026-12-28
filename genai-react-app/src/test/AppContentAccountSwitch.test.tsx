@@ -10,8 +10,10 @@ import { queryClient } from '../queryClient'
 import DeleteMemoryDialog from '../pages/MemoryPage/components/DeleteMemoryDialog'
 import { MacAccountSettings } from '../pages/SettingsPage/components/macApp/MacAccountSettings'
 import { FakeHostIdentityBridge, installIdentityBridge, removeMacBridge } from '../pages/SettingsPage/settingsTestUtils'
+import { deleteMemory } from '../services/memoriesService'
+import { resumeRun } from '../services/resumeRunService'
 import { clearHostRefusal, recordHostRefusal } from '../stores/hostRefusalStore'
-import { HostIdentity, hostToken, LOCAL_IDENTITY } from '../utils/macBridge'
+import { HostIdentity, hostToken, LOCAL_IDENTITY, MacNotice } from '../utils/macBridge'
 import { mockOnboardResponse } from './fixtures/customerProfile'
 
 const mockAuth0 = { isAuthenticated: false, isLoading: false, user: undefined, loginWithRedirect: jest.fn(), logout: jest.fn(), getAccessTokenSilently: jest.fn() }
@@ -33,6 +35,7 @@ const { onboardCustomer } = jest.requireMock('../services/onboardUserService') a
 
 const A: HostIdentity = { mode: 'signedIn', user: { id: 'cust-a', name: 'Ada', email: 'a@example.com' } }
 const B: HostIdentity = { mode: 'signedIn', user: { id: 'cust-b', name: 'Ben', email: 'b@example.com' } }
+const C: HostIdentity = { mode: 'signedIn', user: { id: 'cust-c', name: 'Cleo', email: 'c@example.com' } }
 const MEMORY = { memoryId: 'mem-1', text: 'private to A', placements: [{ projectId: null }] } as any
 
 function MockMemoryPage() {
@@ -42,8 +45,9 @@ function MockSettingsPage() {
     return <div data-testid={`settings-page-of-${useAuth().user?.sub}`}><MacAccountSettings /></div>
 }
 
-/** The answer to the page's deletion, given when the test says so. */
-let answerDeletion: (status: number, body: object) => void
+/** The answers to the changes asked for, in their order, each given when the test says so. */
+let answers: ((status: number, body: object) => void)[] = []
+const answerDeletion = (status: number, body: object) => answers[answers.length - 1](status, body)
 
 describe('what a page says of a change once another account is on it (UA-852)', () => {
     const originalFetch = global.fetch
@@ -54,10 +58,11 @@ describe('what a page says of a change once another account is on it (UA-852)', 
         sessionStorage.clear()
         queryClient.clear()
         clearHostRefusal()
+        answers = []
         onboardCustomer.mockImplementation(async (user: { sub: string }) => ({ ...mockOnboardResponse, customerId: user.sub, onboardingCompleted: true, aiDataConsentRequired: false }))
-        global.fetch = jest.fn((_url: string, init: any) => init?.method === 'DELETE'
+        global.fetch = jest.fn((_url: string, init: any) => init?.method && init.method !== 'GET'
             ? new Promise(resolve => {
-                answerDeletion = (status, body) => resolve({ ok: status < 400, status, headers: new Headers(), json: async () => body, text: async () => JSON.stringify(body), clone() { return this } })
+                answers.push((status, body) => resolve({ ok: status < 400, status, headers: new Headers(), json: async () => body, text: async () => JSON.stringify(body), clone() { return this } }))
             })
             : new Promise(() => undefined)) as any
         jest.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -93,6 +98,19 @@ describe('what a page says of a change once another account is on it (UA-852)', 
         act(() => bridge.announce(B))
         await screen.findByTestId(`${page}-of-cust-b`)
     }
+    /** The next accounts see the consent screen until they agree. */
+    const askForConsent = () => onboardCustomer.mockImplementation(async (user: { sub: string }) => ({
+        ...mockOnboardResponse, customerId: user.sub, onboardingCompleted: true, aiDataConsentRequired: true, aiDataConsentAt: undefined,
+    }))
+    /** The Mac app's way to tell its page something. */
+    function macNotices() {
+        const handlers = new Set<(notice: MacNotice) => void>()
+        return {
+            onNotice: (handler: (notice: MacNotice) => void) => { handlers.add(handler); return () => { handlers.delete(handler) } },
+            send: (code: string, params: Record<string, string>) => act(() => { handlers.forEach(handler => handler({ code, params })) }),
+        }
+    }
+    const KEY_REPLACED = { vendor: 'OpenAI', setOn: "Ada's studio Mac", replacedAt: '2026-12-28' }
     const notices = () => screen.queryAllByRole('status').map(notice => notice.textContent)
 
     test('a deletion is said to be done, or to have failed, to the account that asked for it', async () => {
@@ -152,6 +170,94 @@ describe('what a page says of a change once another account is on it (UA-852)', 
         act(() => bridge.announce(B))
         await screen.findByTestId('consent')
         expect(notices()).toEqual([])
+    })
+
+    test.each<[string, () => void, string]>([
+        ['the page', () => undefined, 'memory-page-of-cust-b'],
+        ['the consent screen', askForConsent, 'consent'],
+    ])("what the app told one account, some of it with names, isn't left over %s of the next; what the switch did is", async (_what, prepare, shown) => {
+        const { onNotice, send } = macNotices()
+        await pageOfA('/memory', 'memory-page', { onNotice })
+        prepare()
+        send('KEY_REPLACED_ELSEWHERE', KEY_REPLACED)
+        act(() => {
+            recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } })
+            recordHostRefusal({ code: 'ENGINE_STOPPED' })
+            recordHostRefusal({ code: 'ACCOUNT_CHANGED' })
+        })
+        send('DEVICE_REVOKED', { account: 'Ada' })
+        send('ACCOUNT_DELETED', { account: 'Ada' })
+        expect(notices()).toHaveLength(6)
+        act(() => bridge.announce(B))
+        await screen.findByTestId(shown)
+        expect(notices()).toEqual([
+            expect.stringContaining("You switched accounts, so this wasn't done."),
+            expect.stringContaining('This Mac was removed from Ada.'),
+            expect.stringContaining('This account no longer exists.'),
+        ])
+    })
+
+    test('a refusal is told once, whoever comes next and whatever screen they see first', async () => {
+        await deleteOnPageOfA()
+        act(() => { recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } }) })
+        askForConsent()
+        act(() => bridge.announce(B))
+        await screen.findByTestId('consent')
+        await answered(404, {})
+        const once = [expect.stringContaining("A change you made before you switched accounts wasn't done.")]
+        expect(notices()).toEqual(once)
+        onboardCustomer.mockImplementation(async (user: { sub: string }) => ({ ...mockOnboardResponse, customerId: user.sub, onboardingCompleted: true, aiDataConsentRequired: false }))
+        act(() => bridge.announce(C))
+        await screen.findByTestId('memory-page-of-cust-c')
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+        expect(notices()).toEqual(once)
+        act(() => { recordHostRefusal({ code: 'LOGIN_REQUIRED', params: { feature: 'sharing' } }) })
+        expect(notices()).toEqual([...once, expect.stringContaining('Sign in to use sharing.')])
+    })
+
+    test('two changes that fail while the consent screen stands are both told, over it', async () => {
+        await deleteOnPageOfA()
+        const other = deleteMemory(hostToken('cust-a'), 'mem-2').catch(() => undefined)
+        await waitFor(() => expect(answers).toHaveLength(2))
+        askForConsent()
+        act(() => bridge.announce(B))
+        await screen.findByTestId('consent')
+        await act(async () => {
+            answers[0](404, {})
+            answers[1](500, {})
+            await other
+            await new Promise(resolve => setTimeout(resolve, 20))
+        })
+        expect(notices().sort()).toEqual([
+            expect.stringContaining('may not have been done.'),
+            expect.stringContaining("wasn't done."),
+        ])
+    })
+
+    test('a Mac that was removed from an account, or an account that was deleted, is told over the consent screen too', async () => {
+        const { onNotice, send } = macNotices()
+        askForConsent()
+        bridge = installIdentityBridge(A, { onNotice })
+        render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/memory']}><AuthProvider><AppContent /></AuthProvider></MemoryRouter></QueryClientProvider>)
+        await screen.findByTestId('consent')
+        send('DEVICE_REVOKED', { account: 'Ada' })
+        send('ACCOUNT_DELETED', { account: 'Ada' })
+        const both = [expect.stringContaining('This Mac was removed from Ada.'), expect.stringContaining('This account no longer exists.')]
+        expect(notices()).toEqual(both)
+        act(() => bridge.announce(B))
+        await waitFor(() => expect(onboardCustomer).toHaveBeenLastCalledWith(expect.objectContaining({ sub: 'cust-b' }), expect.anything()))
+        await screen.findByTestId('consent')
+        expect(notices()).toEqual(both)
+    })
+
+    test('the answer to a paused run that fails after the switch is told on the next page (UA-851)', async () => {
+        await pageOfA('/memory', 'memory-page')
+        const sent = resumeRun(hostToken('cust-a'), 'r1', 'c1', { reply: 'yes' })
+        await waitFor(() => expect(answers).toHaveLength(1))
+        await switchToB('memory-page')
+        await answered(404, {})
+        await sent
+        expect(notices()).toEqual([expect.stringContaining("A change you made before you switched accounts wasn't done.")])
     })
 
     test('the next account hears of its own', async () => {

@@ -79,6 +79,20 @@ describe('HostRefusalNotice', () => {
         expect(screen.getAllByText('Saved')).toHaveLength(2)
     })
 
+    test('tells what was refused before it stood, all of it, and none of it again when it stands anew', () => {
+        recordLeftChange(true)
+        recordLeftChange(false)
+        const { unmount } = renderNotice()
+        const told = () => screen.queryAllByText(/^A change you made before you switched accounts/).map(notice => notice.textContent)
+        expect(told()).toEqual([
+            'A change you made before you switched accounts may not have been done.',
+            "A change you made before you switched accounts wasn't done.",
+        ])
+        unmount()
+        renderNotice()
+        expect(told()).toEqual([])
+    })
+
     test('ignores a code that is not a host refusal', () => {
         renderNotice()
         act(() => { recordHostRefusal({ code: 'NOT_FOUND' }) })
