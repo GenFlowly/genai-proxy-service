@@ -1999,6 +1999,11 @@
 "common.shareModal.blockConfirm" = "Block {{name}}? Shares between you are removed.";
 "common.shareModal.blocked" = "Blocked {{name}}.";
 "common.shareModal.blockFailed" = "Couldn't block {{name}}. Please try again.";
+"common.shareModal.notRemoved" = "Not removed: {{names}}.";
+"common.shareModal.notAdded" = "Not added: {{names}}.";
+"common.shareModal.roleNotChanged" = "Role not changed: {{names}}.";
+"common.shareModal.publicAccess" = "public access";
+"common.shareModal.mayBeDone" = "Some of this may have been done after all. Open Share Options again to check.";
 "common.shareModal.rulesNote" = "By sharing you agree to the <rules>content rules</rules>.";
 "moderation.postRefusedByFilter" = "This can't be posted because it contains language that breaks our content rules.";
 

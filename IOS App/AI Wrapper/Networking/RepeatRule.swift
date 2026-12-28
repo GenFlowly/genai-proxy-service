@@ -57,6 +57,12 @@ extension Error {
     /// Nobody knows whether the change was done.
     var isAnswerLost: Bool { (self as? APIError)?.code == APIError.answerLostCode }
 
+    /// The same of any change, also one on the list, whose last try fails in the words of its error.
+    var mayBeDone: Bool {
+        guard let error = self as? APIError else { return true }
+        return isAnswerLost || RepeatRule.outcome(status: error.status, code: error.code) == .unknown
+    }
+
     /// What to say of a change that failed: `refused`, the screen's own words, only when it was not done.
     func changeFailure(_ refused: String) -> String { isAnswerLost ? localizedDescription : refused }
 }

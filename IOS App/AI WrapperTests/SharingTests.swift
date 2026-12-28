@@ -237,6 +237,95 @@ extension RepeatedChangesTests {
             #expect(server.access == ["ada": "EDIT"])
         }
 
+        // MARK: A save that works in part
+
+        private static let refused = StubServer.Answer.status(403, #"{"code":"FORBIDDEN","error":"Forbidden"}"#)
+        private static let blocked = StubServer.Answer.status(403, #"{"code":"BLOCKED","error":"Blocked"}"#)
+        private static let filtered = StubServer.Answer.status(403, #"{"code":"CONTENT_BLOCKED","error":"Refused"}"#)
+        private static let mayBeDone = " Some of this may have been done after all. Open Share Options again to check."
+
+        struct Partly: CustomTestStringConvertible {
+            let what: String
+            fileprivate let failures: [String: [AccessServer.Failure]]
+            let access: [String: String]
+            let says: String
+            var testDescription: String { what }
+        }
+
+        /// Ada is added, Ben removed, and Cleo may edit from now on.
+        private static let partly = [
+            Partly(what: "a grant that is refused", failures: ["share ada VIEW": [.notDone(blocked)]],
+                   access: ["cleo": "EDIT"], says: "Not added: @ada. You can't share with this user."),
+            Partly(what: "a removal that is refused", failures: ["unshare ben": [.notDone(refused)]],
+                   access: ["ada": "VIEW", "ben": "EDIT", "cleo": "EDIT"], says: "Not removed: @ben."),
+            Partly(what: "a removal whose answer is lost", failures: ["unshare ben": [.done]],
+                   access: ["ada": "VIEW", "cleo": "EDIT"], says: "Not removed: @ben." + mayBeDone),
+            Partly(what: "all of it", failures: ["unshare ben": [.notDone(refused)], "share ada VIEW": [.notDone(filtered)], "share cleo EDIT": Array(repeating: .notDone(.status(500)), count: 4)],
+                   access: ["ben": "EDIT", "cleo": "VIEW"],
+                   says: "Not removed: @ben. Not added: @ada. Role not changed: @cleo. Can't share this. It contains language that breaks our content rules, so it stays private." + mayBeDone),
+        ]
+
+        @Test(arguments: partly) func whatFailsKeepsNothingElseFromBeingSavedAndIsNamed(failed: Partly) async {
+            let server = AccessServer(access: ["ben": "EDIT", "cleo": "VIEW", "dan": "EDIT"], failures: failed.failures)
+            await onServer(server.answer) {
+                let sheet = await opened()
+                #expect(sheet.model.selectedUsers.map(\.customerId) == ["ben", "cleo", "dan"])
+                sheet.model.selectedUsers.removeFirst()
+                sheet.model.setRole(person("cleo"), "EDIT")
+                sheet.model.add(person("ada"))
+                await save(sheet)
+                #expect(sheet.saved == 0)
+                #expect(sheet.closed == 1)
+            }
+            #expect(server.access == failed.access.merging(["dan": "EDIT"]) { $1 })
+            #expect(server.calls.first == "unshare ben")
+            #expect(!server.calls.contains("share dan EDIT"), "nothing changed for them")
+            #expect(told == [failed.says])
+        }
+
+        /// Nothing left the phone, so there is nothing to check.
+        @Test func whatIsSavedWithoutANetworkWasNotDone() async {
+            let sheet = Sheet(Self.item)
+            await onServer(AccessServer(access: ["ben": "VIEW"]).answer) { await sheet.model.load(auth: chat.auth) }
+            await onServer({ _ in .lost(.notConnectedToInternet) }, online: [false]) {
+                sheet.model.mode = .privateMode
+                await save(sheet)
+            }
+            #expect(told == ["Not removed: @ben."])
+        }
+
+        @Test func publicAccessThatStaysIsNamedToo() async {
+            let server = AccessServer(access: ["PUBLIC": "VIEW"], failures: ["unshare PUBLIC": [.notDone(Self.refused)]])
+            await onServer(server.answer) {
+                let sheet = await opened(.part("p"))
+                #expect(sheet.model.mode == .publicMode)
+                sheet.model.mode = .specific
+                sheet.model.add(person("ada"))
+                await save(sheet)
+            }
+            #expect(server.access == ["PUBLIC": "VIEW", "ada": "VIEW"])
+            #expect(told == ["Not removed: public access."])
+        }
+
+        /// The names of the people are the last account's.
+        @Test func whatFailedIsNotToldToTheNextPerson() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ben": "VIEW"], failures: ["unshare ben": [.notDone(Self.refused)]])
+            await onServer(server.answer) {
+                let sheet = await opened()
+                sheet.model.mode = .privateMode
+                StubServer.isHolding = true
+                let late = Task { await save(sheet) }
+                await settle { StubServer.asked("/share") == 1 }
+                chat.auth.logout()
+                chat.signIn(as: "second")
+                StubServer.release()
+                await late.value
+                #expect(sheet.saved == 0)
+            }
+            #expect(told.isEmpty)
+        }
+
         @Test func theSheetKnowsWhetherItIsOnTheScreen() async throws {
             let model = ShareSheetModel(item: Self.item)
             let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
