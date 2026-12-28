@@ -2,6 +2,7 @@ package com.genflowly.contract
 
 import com.genflowly.DynamoDBConstants.CUSTOMER_TOOLS_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE
+import com.genflowly.DynamoDBConstants.LOCAL_MCP_SERVERS_TABLE
 import com.genflowly.config.AppConfig
 import com.genflowly.di.appModule
 import com.genflowly.messages.InvalidInputException
@@ -41,7 +42,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 class KeyAddressesWiringContractTest {
 
     @BeforeTest
-    fun setUp() = DynamoDbLocal.recreate(CUSTOMER_TOOL_CREDENTIALS_TABLE, CUSTOMER_TOOLS_TABLE)
+    fun setUp() = DynamoDbLocal.recreate(CUSTOMER_TOOL_CREDENTIALS_TABLE, CUSTOMER_TOOLS_TABLE, LOCAL_MCP_SERVERS_TABLE)
 
     private fun proxy(migration: String?, test: suspend Koin.() -> Unit) {
         val kms = mockk<KMSProvider>().also { coEvery { it.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" } }

@@ -310,8 +310,9 @@ class ConnectorKeyAddressesContractTest {
         storeTyped()
         saves.getValue("connect")("https://new.example.com", "CRM")
         assertNull(list())
-        // An hour later the key has arrived: what is saved from then on adds nothing.
-        now = now.plus(ConnectorKeyAddresses.ON_ITS_WAY).plusSeconds(1)
+        // An hour later the key has arrived: what is saved from then on adds nothing. (The row has the
+        // time the key was stored, which on a slow machine is seconds after `now` was read.)
+        now = now.plus(ConnectorKeyAddresses.ON_ITS_WAY).plusSeconds(60)
         saves.getValue("tool save")(EVIL, "CRM")
         assertEquals(listOf(CRM, "https://new.example.com"), list())
     }
