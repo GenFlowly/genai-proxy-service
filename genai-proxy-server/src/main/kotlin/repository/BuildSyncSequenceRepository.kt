@@ -37,9 +37,17 @@ import software.amazon.awssdk.services.dynamodb.model.Update
 /**
  * Where an account's sequence stood when it was read: the highest number taken, and by id the
  * numbers of the conversations and agents among the last [BuildSyncSequenceRepository.RECENT_NUMBERS].
- * What is numbered up to [shown] was written long enough ago for every index to show it.
+ * A number can be read before what it numbers can: up to [settled] every consistent read shows it,
+ * and up to [shown] every index does too.
  */
-class SyncPosition(val seq: Long, val conversations: Map<String, Long> = emptyMap(), val agents: Map<String, Long> = emptyMap(), val shown: Long = seq)
+class SyncPosition(
+    val seq: Long, val conversations: Map<String, Long> = emptyMap(), val agents: Map<String, Long> = emptyMap(), val settled: Long = seq, val shown: Long = seq,
+) {
+    /** Whether [conversations] and [agents] name all that an index may not show yet. */
+    val named: Boolean get() = shown >= seq - BuildSyncSequenceRepository.RECENT_NUMBERS
+    /** Up to here nothing is missing for whoever read everything numbered up to [seq]. */
+    val sure: Long get() = if (named) settled else shown
+}
 
 /**
  * The per-customer sequence behind the Build sync's total order: the
@@ -55,10 +63,11 @@ class SyncPosition(val seq: Long, val conversations: Map<String, Long> = emptyMa
  * pull at the latest. Projects, parts, instructions, memory operations and messages are read
  * consistently. Conversations and agents are found through an index, which DynamoDB updates a
  * moment after the table, so the counter's item also names those numbered last
- * ([BUILD_SYNC_RECENT_KEY]), in the same transaction and read with the counter ([position]): the
- * index has to show a row only once [RECENT_NUMBERS] more numbers are taken. One the index still
+ * ([BUILD_SYNC_RECENT_KEY]), in the same transaction and read with the counter ([position]). One the index still
  * has at an older number is harmless when that number is new to the pull: the row and its messages
- * come as they are by then.
+ * come as they are by then. When more than [RECENT_NUMBERS] are taken before the index shows a row,
+ * nothing names it, so the item says when the last numbers were taken as well
+ * ([BUILD_SYNC_TIMES_KEY]) and the pull goes back over the newest of them ([SyncPosition.sure]).
  */
 class BuildSyncSequenceRepository(
     private val dynamoDbClient: DynamoDbClient,
@@ -81,7 +90,11 @@ class BuildSyncSequenceRepository(
     suspend fun position(customerId: String): SyncPosition {
         val counter = withContext(Dispatchers.IO) { read(customerId) }
         fun of(table: String) = counter.recent.filterKeys { it.startsWith("$table#") }.mapKeys { it.key.substringAfter('#') }
-        return SyncPosition(counter.seq, of(CONVERSATION_TABLE), of(CUSTOMER_GRAPHS_TABLE), shown = counter.takenBy(now().epochSecond - SHOWN_AFTER_S))
+        val second = now().epochSecond
+        return SyncPosition(
+            counter.seq, of(CONVERSATION_TABLE), of(CUSTOMER_GRAPHS_TABLE),
+            settled = counter.takenBy(second - SETTLED_AFTER_S), shown = counter.takenBy(second - SHOWN_AFTER_S),
+        )
     }
 
     /** The counter with the [BUILD_SYNC_RECENT_KEY] and [BUILD_SYNC_TIMES_KEY] beside it. */
@@ -237,6 +250,8 @@ class BuildSyncSequenceRepository(
         private val NAMES = mapOf("#c" to BUILD_SYNC_SEQ_KEY, "#r" to BUILD_SYNC_RECENT_KEY, "#t" to BUILD_SYNC_TIMES_KEY)
         /** Every index shows what was written this long ago: they lag by a moment, seconds at the worst. */
         private const val SHOWN_AFTER_S = 30L
+        /** A transaction's rows become readable one by one, within milliseconds; two servers' clocks differ by less than the rest. */
+        private const val SETTLED_AFTER_S = 2L
         /** Tries against the other servers' one writer each. A message whose number isn't taken in the end reaches no Mac. */
         private const val ATTEMPTS = 40
         private const val BACKOFF_MS = 20L

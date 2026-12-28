@@ -1068,9 +1068,10 @@ class BuildSyncService(
      * conversation numbered late can hold messages numbered early, so every page of it carries the
      * messages after [floor], not after [seq]. After a history that is [WHOLE_CONVERSATIONS]: one
      * written to just before or during it can be missing where the history looked for it, and then the
-     * Mac has none of its messages.
+     * Mac has none of its messages. [back] is where the next way begins when this one passed numbers
+     * whose rows can't all have been seen ([SyncPosition.sure]).
      */
-    private data class Feed(val seq: Long, val floor: Long? = null, val at: Position? = null) {
+    private data class Feed(val seq: Long, val floor: Long? = null, val at: Position? = null, val back: Long? = null) {
         val messagesAfter get() = floor ?: seq
     }
 
@@ -1132,6 +1133,7 @@ class BuildSyncService(
         fun MutableMap<String, String>.feed(feed: Feed) {
             put(SEQ, feed.seq.toString())
             feed.floor?.let { put(FLOOR, it.toString()) }
+            feed.back?.let { put(BACK, it.toString()) }
             position(feed.at, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, FEED_AT_VERSION)
         }
         // A history with neither a key nor a position hasn't begun its conversations, so its items' end is spelled out.
@@ -1187,6 +1189,7 @@ class BuildSyncService(
         val feed = Feed(
             seq, values[FLOOR]?.let { it.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
             position(FEED_AT_CONVERSATION, FEED_AT_MESSAGE, values[FEED_AT_VERSION]?.let { it.toLongOrNull()?.toString() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) }),
+            values[BACK]?.let { it.toLongOrNull() ?: invalidInput(SyncMessage.SYNC_CURSOR_INVALID) },
         )
         val key = (values - CURSOR_FIELDS).takeIf { it.isNotEmpty() }
         // A history's cursor from before items were paged has a key or a position, and its first page carried them all.
@@ -1294,19 +1297,22 @@ class BuildSyncService(
      * One page of the Build rows numbered after [feed], conversations, projects, agents, parts,
      * instructions and ([memoryOps]) memory operations in the order of their numbers; answers where
      * the feed stands now: everything numbered up to it went, and it is never past [position], the
-     * counter as it was before any of them was read.
+     * counter as it was before any of them was read. Once all went it goes back over the newest
+     * numbers, whose rows may not all have been there to see, and what they number comes again.
      *
      * A conversation has one number, the last it was written at, while its messages keep theirs. So
      * once the items reach the counter the conversations are listed past it too: one written again since
      * the counter was read is at a later number, and is the only way to its earlier messages. The feed
      * moves by the number a conversation was listed at: its row is read later, and whatever was
      * numbered between the two wasn't listed. Until the listing is over the floor stays, for those
-     * still to come.
+     * still to come; and longer while one can have been missed, for it may hold messages from anywhere
+     * above the floor. None was when all that the index may lack is named and the counter stood still
+     * meanwhile, for no conversation left its place then.
      */
     private suspend fun buildChanges(customerId: String, feed: Feed, position: SyncPosition, limit: Int, out: PullPage, memoryOps: Boolean): Feed {
         val upper = position.seq
         // Nothing is numbered after the feed, and so neither is a conversation that an earlier way or a history missed.
-        if (feed.seq == upper && feed.at == null) return Feed(upper)
+        if (feed.seq == upper && feed.at == null && feed.back == null) return Feed(minOf(upper, position.sure))
         val items = feedItems(customerId, feed.seq, position, memoryOps, out)
         val waiting = ArrayDeque(items.rows)
         var sent = feed.seq
@@ -1330,7 +1336,10 @@ class BuildSyncService(
         ) { it.numberedAfter(feed.messagesAfter) }
         val listedTo = if (page.nextKey != null) minOf(page.lastNumber ?: feed.seq, items.end) else items.end
         out.hasMore = stop != null || !itemsTo(listedTo) || listedTo < upper || page.nextKey != null
-        return if (out.hasMore) Feed(sent, feed.messagesAfter, stop?.at) else Feed(sent)
+        val back = minOf(feed.back ?: sent, position.sure, sent)
+        if (out.hasMore) return Feed(sent, feed.messagesAfter, stop?.at, back.takeIf { it < sent })
+        val floor = feed.messagesAfter.takeIf { it < back && !(feed.back == null && position.named && sequence.current(customerId) == upper) }
+        return Feed(back, floor)
     }
 
     /**
@@ -1892,6 +1901,7 @@ class BuildSyncService(
         private const val PHASE = "phase"
         private const val SEQ = "seq"
         private const val FLOOR = "floor"
+        private const val BACK = "back"
         private const val FEED_AT_CONVERSATION = "feedAtConversation"
         private const val FEED_AT_MESSAGE = "feedAtMessage"
         private const val FEED_AT_VERSION = "feedAtVersion"
@@ -1906,7 +1916,7 @@ class BuildSyncService(
         private const val ITEMS = "items"
         private const val ITEMS_DONE = "DONE"
         private val CURSOR_FIELDS = setOf(
-            PHASE, SEQ, FLOOR, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, CHAT_SINCE, AT_CONVERSATION, AT_MESSAGE, MEMORIES, MEMORIES_AT, ITEMS,
+            PHASE, SEQ, FLOOR, BACK, FEED_AT_CONVERSATION, FEED_AT_MESSAGE, CHAT_SINCE, AT_CONVERSATION, AT_MESSAGE, MEMORIES, MEMORIES_AT, ITEMS,
             FEED_AT_VERSION, AT_VERSION, CHAT_PROJECTS_AT, CHAT_HISTORY_TO,
         )
         /** A [Feed.floor] below every message: a conversation comes whole. */

@@ -108,6 +108,8 @@ class SyncPagesTest {
     @Volatile private var afterMessage: (() -> Unit)? = null
     /** The conversations and agents no index shows yet, as for a moment after they were written. */
     @Volatile private var unlisted = emptySet<String>()
+    /** The messages a read doesn't show yet, though their numbers are counted: a transaction's rows become readable one by one. */
+    @Volatile private var unread = emptySet<String>()
     /** While it is set, the table takes no transaction, and so no number. */
     @Volatile private var refusing = false
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
@@ -123,6 +125,9 @@ class SyncPagesTest {
                 queries += request
                 if (request.indexName() == listing) afterListing?.let { write -> afterListing = null; runBlocking { write() } }
                 if (request.indexName() != null && unlisted.isNotEmpty()) return@newProxyInstance lagging(request, answer as QueryResponse)
+                if (request.tableName() == MESSAGE_TABLE && unread.isNotEmpty()) return@newProxyInstance (answer as QueryResponse).let { whole ->
+                    whole.toBuilder().items(whole.items().filterNot { it["messageId"]?.s() in unread }).build()
+                }
             }
         }
         answer
@@ -659,6 +664,96 @@ class SyncPagesTest {
         assertEquals(emptyMap(), pullAll(next).first.held)
     }
 
+    /** So many changes that nothing numbered before them is named beside the counter any more. */
+    private suspend fun manyChanges() = repeat(BuildSyncSequenceRepository.RECENT_NUMBERS + 10) { feed.mark(listOf(ada), "parts", "PRT-gone-$it") }
+
+    @Test
+    fun `a chat the index still lacks after a hundred more numbers comes later, with all its messages`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (mac, cursor) = pullAll()
+        say("conv-1", "early")
+        sequenceClock.stopped = true
+        say("conv-1", "late"); conversation("conv-new"); agent("GRP-new", size = 10)
+        manyChanges()
+        unlisted = setOf("conv-1", "conv-new", "GRP-new")
+        val (_, next) = pullAll(cursor, mac = mac)
+        assertEquals(listOf("conv-1-m"), mac.ids("messages"))
+
+        unlisted = emptySet()
+        sequenceClock.stopped = false
+        val (_, last) = pullAll(next, mac = mac)
+        assertEquals(setOf("conv-1-m", "early", "late", "conv-new-m"), mac.ids("messages").toSet())
+        assertEquals(listOf("GRP-new"), mac.ids("agents"))
+        assertEquals(emptyMap(), pullAll(last).first.held)
+    }
+
+    @Test
+    fun `a chat the index lacks on one page comes after them, though the others take longer than the index did`() = runBlocking<Unit> {
+        for (id in listOf("conv-0", "conv-1", "conv-2")) conversation(id)
+        val (mac, cursor) = pullAll()
+        sequenceClock.stopped = true
+        say("conv-1", "late")
+        manyChanges()
+        say("conv-0", "late-0"); say("conv-2", "late-2")
+        unlisted = setOf("conv-1")
+        val (_, next) = pullAll(cursor, limit = 1, mac = mac) { pages -> if (pages == 1) sequenceClock.stopped = false }
+        assertTrue(mac.ids("messages").containsAll(listOf("late-0", "late-2")) && "late" !in mac.ids("messages"), "${mac.ids("messages")}")
+
+        unlisted = emptySet()
+        pullAll(next, limit = 1, mac = mac)
+        assertTrue("late" in mac.ids("messages"))
+    }
+
+    @Test
+    fun `a chat that is written to while a pull looks for it comes with its earlier messages`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (mac, cursor) = pullAll()
+        say("conv-1", "early")
+        manyChanges()
+        // It leaves its place in the index, and its new one isn't there yet.
+        afterCounter = { say("conv-1", "late"); unlisted = setOf("conv-1") }
+        val (_, next) = pullAll(cursor, mac = mac)
+        assertEquals(listOf("conv-1-m"), mac.ids("messages"))
+
+        unlisted = emptySet()
+        pullAll(next, mac = mac)
+        assertEquals(setOf("conv-1-m", "early", "late"), mac.ids("messages").toSet())
+    }
+
+    @Test
+    fun `a message no read shows yet though its number is counted comes with the next pull`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val (mac, cursor) = pullAll()
+        sequenceClock.stopped = true
+        say("conv-1", "late")
+        unread = setOf("late")
+        val (_, next) = pullAll(cursor, mac = mac)
+        assertEquals(listOf("conv-1-m"), mac.ids("messages"))
+
+        unread = emptySet()
+        pullAll(next, mac = mac)
+        assertEquals(setOf("conv-1-m", "late"), mac.ids("messages").toSet())
+    }
+
+    @Test
+    fun `a pull goes back over what is new, and once it isn't there is nothing more to send`() = runBlocking<Unit> {
+        conversation("conv-1")
+        val cursor = upToDate()
+        say("conv-1", "earlier")
+        val (_, first) = pullAll(cursor)
+        sequenceClock.stopped = true
+        say("conv-1", "new")
+
+        val (again, second) = pullAll(first)
+        assertEquals(listOf("new"), again.ids("messages"))
+        assertEquals(listOf("new"), pullAll(second).first.ids("messages"))
+        sequenceClock.stopped = false
+        val (_, last) = pullAll(second)
+        assertEquals(sequence.current(ada).toString(), last.fields().getValue("seq"))
+        assertEquals(emptyMap(), pullAll(last).first.held)
+        assertEquals(setOf("phase", "seq", "chatSince"), last.fields().keys - "chatHistoryTo")
+    }
+
     @Test
     fun `pages stay as long as they were asked for, whichever of their conversations the index shows`() = runBlocking<Unit> {
         val all = List(6) { "conv-$it" }
@@ -691,6 +786,8 @@ class SyncPagesTest {
 
     @Test
     fun `nothing is lost to a Mac that pulls while others write`() = runBlocking<Unit> {
+        // With all of it too new for a pull to be sure of: as it is while many write.
+        sequenceClock.stopped = true
         val all = List(4) { "conv-$it" }
         all.forEach { conversation(it) }
         val (mac, first) = pullAll()
