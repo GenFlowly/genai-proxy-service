@@ -781,6 +781,7 @@ final class ConversationStore: ObservableObject {
         }
         // Stop cancels the run by its reply id; the server answered long ago.
         generationIds[key] = messageId
+        stopRequested.remove(key)
         headersReceived.insert(key)
         streamTasks[key] = task
     }
@@ -1119,6 +1120,8 @@ final class ConversationStore: ObservableObject {
                         // Stopped before the server answered: the stopped request may already
                         // have opened the conversation, so another starter would open a second one.
                         if stopRequested.contains("\(id)-\(prep.aiConfigs[index].aiVendor.rawValue)") { break }
+                        // Nothing more is sent for a person who has signed out.
+                        if auth.session != signIn { break }
                         starterIndex += 1
                     }
                 }
@@ -1157,7 +1160,7 @@ final class ConversationStore: ObservableObject {
                     if starterIndex + 1 < prep.aiConfigs.count {
                         // Small delay to let the initial write settle on the backend.
                         try? await Task.sleep(nanoseconds: 200_000_000)
-                        for index in (starterIndex + 1)..<prep.aiConfigs.count {
+                        for index in (starterIndex + 1)..<prep.aiConfigs.count where auth.session == signIn {
                             pending.append(Task { _ = try await run(index, explicitId: newId, onIdResolved: nil) })
                         }
                     }
@@ -1453,6 +1456,10 @@ final class ConversationStore: ObservableObject {
             }
         } catch {
             guard streamSession == session else { return error.isAnswerLost }
+            if stopRequested.contains(key) {
+                finish(error: nil, stopReason: StopReasonNote.cancelled)
+                return error.isAnswerLost
+            }
             replyText.flush(everywhere: true)
             // No durable run to reattach to (the server fell back to a direct stream): it
             // still saves the reply, so poll for it once its response id is known.

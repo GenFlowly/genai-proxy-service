@@ -516,6 +516,73 @@ struct PagedChatSendingTests {
         }
     }
 
+    /// Its request is still open then, for the ids that its answer names.
+    @Test func aReplyStoppedBeforeTheServerAnsweredShowsNoError() async throws {
+        let (chat, stream) = await opened(["a": 60])
+        chat.store.cancelOnServer = { _ in }
+        let sending = send("New question", in: chat)
+        await settle { stream.sent.count == 1 }
+        let sent = try #require(stream.sent.first)
+        let block = try #require(chat.store.lastResponseBlockId)
+        chat.store.stopGenerating(blockId: block)
+        sent.end.resume(throwing: URLError(.networkConnectionLost))
+        await sending.value
+        let card = try #require(chat.store.blocks.first { $0.conversationBlockId == block })
+        #expect(card.responseMessages.map(\.error) == [nil] && card.responseMessages.map(\.stopReason) == [StopReasonNote.cancelled])
+        #expect(!card.isLoading && !card.responseMessages[0].isLoading)
+    }
+
+    /// The chat was left and opened again before the server had stopped it.
+    @Test func aReplyThatIsFollowedAgainCanBeStoppedAgain() async throws {
+        let chat = PagedChat(["a": 60])
+        chat.signIn()
+        var stopped: [String] = []
+        chat.store.cancelOnServer = { stopped += $0 }
+        chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+            var page = try await server.page(id, cursor, token: token)
+            page.pendingRuns = [PendingRunRef(messageId: "a-r60", runId: "run")]
+            return page
+        }
+        chat.store.reattachRun = { _, _, _, _, _ in
+            try await Task.sleep(for: .seconds(60))
+            return true
+        }
+        try await onEmptyServer {
+            for times in 1...2 {
+                await chat.store.loadConversation("a")
+                let block = try #require(chat.store.lastResponseBlockId)
+                chat.store.stopGenerating(blockId: block)
+                await settle { stopped.count == times && chat.store.generationIds.isEmpty }
+                #expect(stopped == Array(repeating: "a-r60", count: times))
+                #expect(chat.store.generationIds.isEmpty)
+                chat.store.resetConversation()
+            }
+        }
+    }
+
+    /// Between Send and the first answer: whether that opens the chat, or the next model would have to.
+    @Test(arguments: [true, false]) func theOtherModelsAreNotAskedOnceThePersonHasSignedOut(isTaken: Bool) async throws {
+        let chat = PagedChat([:])
+        chat.signIn()
+        chat.auth.wipeDevice = {}
+        chat.ai.config.append(AIConfig(aiVendor: .claude, model: "m"))
+        let stream = TestStream(chat)
+        try await onEmptyServer {
+            let sending = send("First", in: chat)
+            await settle { stream.sent.count == 1 }
+            let sent = try #require(stream.sent.first)
+            chat.auth.logout()
+            if isTaken { sent.onMetadata(StreamMetadata(conversationId: "new", messageId: "p-1", responseMessageId: "r-1")) }
+            // Longer than the others wait for the chat to be there.
+            try await Task.sleep(for: .milliseconds(400))
+            sent.end.resume(throwing: isTaken ? CancellationError() : APIError(status: 400, message: "No such model"))
+            await settle { stream.sent.count > 1 }
+            #expect(stream.sent.count == 1)
+            for other in stream.sent.dropFirst() { other.end.resume(throwing: CancellationError()) }
+            await sending.value
+        }
+    }
+
     /// How far a reply had come when its chat was left.
     enum Late: CaseIterable { case streamed, streamedByARun, followedRun, lookedFor }
 
