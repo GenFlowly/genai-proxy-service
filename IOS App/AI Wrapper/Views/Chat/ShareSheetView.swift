@@ -32,13 +32,24 @@ struct ShareModal: View {
 
     var body: some View {
         Group {
-            if model.isLoading {
+            switch model.phase {
+            case .loading:
                 Text(L("common.shareModal.loading"))
                     .webText(16)
                     .foregroundStyle(AppTheme.textPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(20)
-            } else {
+            case .failed:
+                VStack(alignment: .leading, spacing: 24) {
+                    Text(L("common.shareModal.loadFailed")).webText(16, lineHeight: 24).foregroundStyle(AppTheme.textPrimary)
+                    HStack(spacing: 12) {
+                        PillButton(label: L("common.shareModal.cancel"), style: .secondary, action: onClose)
+                        PillButton(label: L("common.shareModal.tryAgain")) { Task { await model.load(auth: auth) } }
+                            .accessibilityIdentifier("share-load-retry")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            case .loaded:
                 VStack(alignment: .leading, spacing: 24) {
                     // The rows are 12pt apart, and each reaches halfway into the gaps around it, so a
                     // tap between two rows still picks one.

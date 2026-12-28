@@ -85,7 +85,7 @@ private nonisolated extension URLRequest {
 
 /// The time between two tries of a call, which a test lets pass.
 @MainActor
-private final class Pause {
+final class Pause {
     private(set) var isOn = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var isOver = false
@@ -237,12 +237,104 @@ extension RepeatedChangesTests {
             #expect(server.access == ["ada": "EDIT"])
         }
 
+        // MARK: Before and without a save
+
+        private static let noToken = "Your sign-in couldn't be checked. Check your connection and try again."
+
+        /// "Not shared (Private)" of a chat that everyone can open.
+        @Test func nothingIsSaidOrSavedBeforeTheListOfPeopleIsThere() async {
+            let server = AccessServer(access: ["PUBLIC": "VIEW"])
+            let sheet = Sheet(Self.item)
+            #expect(sheet.model.phase == .loading)
+            await onServer({ _ in .status(502) }) {
+                await save(sheet)
+                await sheet.model.load(auth: chat.auth)
+                #expect(sheet.model.phase == .failed)
+                await save(sheet)
+                #expect(StubServer.asked.allSatisfy { $0.hasPrefix("GET") })
+            }
+            await onServer(server.answer) {
+                await sheet.model.load(auth: chat.auth)
+                #expect(sheet.model.phase == .loaded)
+                #expect(sheet.model.mode == .publicMode)
+                sheet.model.mode = .privateMode
+                await save(sheet)
+            }
+            #expect(server.calls == ["unshare PUBLIC"])
+            #expect(sheet.saved == 1 && sheet.closed == 1)
+        }
+
+        /// The sheet's page appears again after something covered it.
+        @Test func whatWasChosenStaysWhenTheListIsAskedForAgain() async {
+            await onServer(AccessServer().answer) {
+                let sheet = await opened()
+                sheet.model.mode = .publicMode
+                await sheet.model.load(auth: chat.auth)
+                #expect(sheet.model.mode == .publicMode)
+                #expect(StubServer.asked.count == 1)
+            }
+        }
+
+        @Test func withoutASignInTheListIsNotThereEither() async {
+            chat.session.failures = [TestSession.offline]
+            await onServer(AccessServer(access: ["ben": "VIEW"]).answer) {
+                let sheet = await opened()
+                #expect(sheet.model.phase == .failed)
+                await sheet.model.load(auth: chat.auth)
+                #expect(sheet.model.selectedUsers.map(\.customerId) == ["ben"])
+            }
+        }
+
+        @Test func aSaveWithoutASignInSaysSoAndCanBeMadeAgain() async {
+            let server = AccessServer(access: ["ben": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened()
+                sheet.model.mode = .privateMode
+                chat.session.failures = [TestSession.offline]
+                await save(sheet)
+                #expect(told == [Self.noToken])
+                #expect(sheet.closed == 0 && !sheet.model.isSaving)
+                #expect(server.calls.isEmpty)
+                await save(sheet)
+                #expect(told == [Self.noToken, Self.updated])
+                #expect(sheet.closed == 1)
+            }
+            #expect(server.access.isEmpty)
+        }
+
+        /// It changes nothing, so it leaves an older change that waits to be sent again as it is.
+        @Test func aSaveWithoutASignInIsNoNewerChange() async {
+            let server = AccessServer(access: ["ben": "EDIT"], failures: ["unshare ben": [.notDone(.status(503, #"{"code":"SERVER_BUSY","error":"Busy"}"#))]])
+            await overtaken(on: server) {
+                try? await ConversationService.unshareConversation(token: "t", conversationId: "c", targetCustomerId: "ben")
+            } by: {
+                let sheet = await opened()
+                chat.session.failures = [TestSession.offline]
+                await save(sheet)
+            }
+            #expect(server.access.isEmpty)
+        }
+
+        @Test func aSaveAfterTheSessionEndedSaysThatNothingWasSaved() async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ben": "VIEW"])
+            await onServer(server.answer) {
+                let sheet = await opened()
+                sheet.model.mode = .privateMode
+                chat.session.delete("refresh_token")
+                await save(sheet)
+                #expect(sheet.closed == 1 && sheet.saved == 0)
+            }
+            #expect(told == ["Failed to update share settings"])
+            #expect(server.access == ["ben": "VIEW"])
+        }
+
         // MARK: A save that works in part
 
-        private static let refused = StubServer.Answer.status(403, #"{"code":"FORBIDDEN","error":"Forbidden"}"#)
+        private static let refused = StubServer.Answer.status(404)
         private static let blocked = StubServer.Answer.status(403, #"{"code":"BLOCKED","error":"Blocked"}"#)
         private static let filtered = StubServer.Answer.status(403, #"{"code":"CONTENT_BLOCKED","error":"Refused"}"#)
-        private static let mayBeDone = " Some of this may have been done after all. Open Share Options again to check."
+        private static let notAllowed = StubServer.Answer.status(403, #"{"code":"PART_SHARE_FORBIDDEN","error":"No"}"#)
 
         struct Partly: CustomTestStringConvertible {
             let what: String
@@ -255,14 +347,17 @@ extension RepeatedChangesTests {
         /// Ada is added, Ben removed, and Cleo may edit from now on.
         private static let partly = [
             Partly(what: "a grant that is refused", failures: ["share ada VIEW": [.notDone(blocked)]],
-                   access: ["cleo": "EDIT"], says: "Not added: @ada. You can't share with this user."),
+                   access: ["cleo": "EDIT"], says: "Access not saved: @ada. You can't share with this user."),
             Partly(what: "a removal that is refused", failures: ["unshare ben": [.notDone(refused)]],
-                   access: ["ada": "VIEW", "ben": "EDIT", "cleo": "EDIT"], says: "Not removed: @ben."),
+                   access: ["ada": "VIEW", "ben": "EDIT", "cleo": "EDIT"], says: "Can still open it: @ben."),
             Partly(what: "a removal whose answer is lost", failures: ["unshare ben": [.done]],
-                   access: ["ada": "VIEW", "cleo": "EDIT"], says: "Not removed: @ben." + mayBeDone),
+                   access: ["ada": "VIEW", "cleo": "EDIT"], says: "May still be able to open it: @ben."),
+            Partly(what: "one reason for two people", failures: ["share ada VIEW": [.notDone(notAllowed)], "share cleo EDIT": [.notDone(notAllowed)]],
+                   access: ["cleo": "VIEW"],
+                   says: "Access not saved: @cleo, @ada. Only the part's creator and people it's shared with to edit can share it."),
             Partly(what: "all of it", failures: ["unshare ben": [.notDone(refused)], "share ada VIEW": [.notDone(filtered)], "share cleo EDIT": Array(repeating: .notDone(.status(500)), count: 4)],
                    access: ["ben": "EDIT", "cleo": "VIEW"],
-                   says: "Not removed: @ben. Not added: @ada. Role not changed: @cleo. Can't share this. It contains language that breaks our content rules, so it stays private." + mayBeDone),
+                   says: "Can still open it: @ben. Access may not be saved: @cleo. Access not saved: @ada. Can't share this. It contains language that breaks our content rules, so it stays private."),
         ]
 
         @Test(arguments: partly) func whatFailsKeepsNothingElseFromBeingSavedAndIsNamed(failed: Partly) async {
@@ -291,7 +386,7 @@ extension RepeatedChangesTests {
                 sheet.model.mode = .privateMode
                 await save(sheet)
             }
-            #expect(told == ["Not removed: @ben."])
+            #expect(told == ["Can still open it: @ben."])
         }
 
         @Test func publicAccessThatStaysIsNamedToo() async {
@@ -304,7 +399,7 @@ extension RepeatedChangesTests {
                 await save(sheet)
             }
             #expect(server.access == ["PUBLIC": "VIEW", "ada": "VIEW"])
-            #expect(told == ["Not removed: public access."])
+            #expect(told == ["Can still open it: everyone."])
         }
 
         /// The names of the people are the last account's.

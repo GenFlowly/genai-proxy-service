@@ -5,11 +5,13 @@ import Foundation
 @MainActor
 final class ShareSheetModel: ObservableObject {
     enum VisibilityMode { case privateMode, publicMode, specific }
+    /// Nothing is said of who has access, and nothing saved, before the list of them is there.
+    enum Phase { case loading, failed, loaded }
 
     let item: SharedItem
     @Published var mode: VisibilityMode = .privateMode
     @Published var selectedUsers: [SearchUserResponse] = []
-    @Published private(set) var isLoading = true
+    @Published private(set) var phase = Phase.loading
     @Published private(set) var isSaving = false
     @Published private(set) var isBlocking = false
     /// Whether the sheet of this model is the one on screen. A save that ends later has none to close.
@@ -19,9 +21,14 @@ final class ShareSheetModel: ObservableObject {
     init(item: SharedItem) { self.item = item }
 
     func load(auth: AuthStore) async {
-        defer { isLoading = false }
-        guard !item.entityId.isEmpty, let token = try? await auth.getAccessTokenSilently() else { return }
-        show((try? await SharingService.users(token: token, item: item)) ?? [])
+        guard phase != .loaded else { return }
+        phase = .loading
+        do {
+            if !item.entityId.isEmpty { show(try await SharingService.users(token: try await auth.getAccessTokenSilently(), item: item)) }
+            phase = .loaded
+        } catch {
+            phase = .failed
+        }
     }
 
     private func show(_ users: [SearchUserResponse]) {
@@ -35,6 +42,7 @@ final class ShareSheetModel: ObservableObject {
     /// before any is given, and what fails doesn't keep the rest from being done. `onSaved` hears that all of it was, and
     /// whether somebody has access now.
     func save(auth: AuthStore, toasts: ToastCenter, onClose: () -> Void, onSaved: (Bool) -> Void) async {
+        guard phase == .loaded else { return }
         let given: [SearchUserResponse]
         switch mode {
         case .privateMode: given = []
@@ -42,24 +50,33 @@ final class ShareSheetModel: ObservableObject {
         case .specific: given = selectedUsers
         }
         let removed = initialUsers.filter { initial in !given.contains { $0.customerId == initial.customerId } }
-        let steps = removed.map { Step(user: $0, kind: .remove) } + given.compactMap { user in
-            guard let before = initialUsers.first(where: { $0.customerId == user.customerId }) else { return Step(user: user, kind: .add) }
-            return before.roleOrView == user.roleOrView ? nil : Step(user: user, kind: .changeRole)
-        }
-        let access = { [item] (user: SearchUserResponse) in ChangeOrder.Thing.access(item, customerId: user.customerId) }
-        let change = APIClient.transport.changes.begin([.sharing(item)] + (given + removed).map(access))
-
+        let steps = removed.map { Step(user: $0, isRemoval: true) } + given.filter { user in
+            !initialUsers.contains { $0.customerId == user.customerId && $0.roleOrView == user.roleOrView }
+        }.map { Step(user: $0, isRemoval: false) }
         let session = auth.session
         isSaving = true
         defer { isSaving = false }
-        guard let token = try? await auth.getAccessTokenSilently() else { return }
+        let token: String
+        do {
+            token = try await auth.getAccessTokenSilently()
+        } catch Auth0Service.AuthError.loginRequired {
+            toasts.showToast(L("conversation.conversationHeader.shareSettingsUpdateFailed"))
+            if isOpen { onClose() }
+            return
+        } catch {
+            toasts.showToast(L("conversation.openFailure.noToken"))
+            return
+        }
+        let access = { [item] (user: SearchUserResponse) in ChangeOrder.Thing.access(item, customerId: user.customerId) }
+        let change = APIClient.transport.changes.begin([.sharing(item)] + (given + removed).map(access))
         var failures: [Failure] = []
         for step in steps where change.isNewest(of: access(step.user)) {
             let wasOnline = APIClient.transport.isOnline()
             do {
-                switch step.kind {
-                case .remove: try await SharingService.unshare(token: token, item: item, customerId: step.user.customerId)
-                case .add, .changeRole: try await SharingService.share(token: token, item: item, customerId: step.user.customerId, role: step.user.roleOrView)
+                if step.isRemoval {
+                    try await SharingService.unshare(token: token, item: item, customerId: step.user.customerId)
+                } else {
+                    try await SharingService.share(token: token, item: item, customerId: step.user.customerId, role: step.user.roleOrView)
                 }
             } catch where error.isReplaced {
             } catch {
@@ -76,30 +93,40 @@ final class ShareSheetModel: ObservableObject {
     }
 
     private struct Step {
-        enum Kind: String, CaseIterable { case remove = "notRemoved", add = "notAdded", changeRole = "roleNotChanged" }
         let user: SearchUserResponse
-        let kind: Kind
+        let isRemoval: Bool
     }
 
     private struct Failure {
         let step: Step
         let error: Error
         let mayBeDone: Bool
+
+        var name: String {
+            step.user.customerId == PublicShare.customerId ? L("common.shareFailure.everyone") : "@\(step.user.username)"
+        }
+
+        /// The server's, when it has one for a person to read.
+        var reason: String {
+            if mayBeDone { return "" }
+            if let refusal = ModerationRefusal(error: error) { return refusal.shareMessage }
+            guard let body = (error as? APIError)?.body, let message = ServerMessage(body: body), message.code != nil else { return "" }
+            return serverMessageText(message)
+        }
     }
 
-    /// Whom each part of the save didn't work for, why when that is theirs to know, and whether it may have worked after all.
+    /// Whose access the save didn't change, those who can still open the item first, and each reason after those it is for. A
+    /// change whose answer was lost may have been made.
     private static func text(_ failures: [Failure]) -> String {
-        var lines = Step.Kind.allCases.compactMap { kind -> String? in
-            let names = failures.filter { $0.step.kind == kind }.map { failure in
-                failure.step.user.customerId == PublicShare.customerId ? L("common.shareModal.publicAccess") : "@\(failure.step.user.username)"
-            }
-            return names.isEmpty ? nil : L("common.shareModal.\(kind.rawValue)", ["names": names.joined(separator: ", ")])
-        }
-        for refusal in [ModerationRefusal.blocked, .contentBlocked] where failures.contains(where: { ModerationRefusal(error: $0.error) == refusal }) {
-            lines.append(refusal.shareMessage)
-        }
-        if failures.contains(where: \.mayBeDone) { lines.append(L("common.shareModal.mayBeDone")) }
-        return lines.joined(separator: " ")
+        let sentences = [(true, false, "canStillOpen"), (true, true, "mayStillOpen"), (false, false, "notSaved"), (false, true, "mayNotBeSaved")]
+        var reasons: [String] = []
+        for failure in failures where !reasons.contains(failure.reason) { reasons.append(failure.reason) }
+        return reasons.flatMap { reason in
+            sentences.map { isRemoval, mayBeDone, key in
+                let names = failures.filter { $0.reason == reason && $0.step.isRemoval == isRemoval && $0.mayBeDone == mayBeDone }.map(\.name)
+                return names.isEmpty ? "" : L("common.shareFailure.\(key)", ["names": names.joined(separator: ", ")])
+            } + [reason]
+        }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     func block(_ user: SearchUserResponse, auth: AuthStore, toasts: ToastCenter) async {
