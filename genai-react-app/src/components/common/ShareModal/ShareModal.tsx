@@ -5,7 +5,7 @@ import { Modal } from '@genflowly/component-library';
 import { PillButton } from '@genflowly/component-library';
 import { searchUserByUsername } from '../../../services/userService';
 import { blockUser } from '../../../services/moderationService';
-import { SearchUserResponse } from '../../../models/user.models';
+import { PUBLIC, SearchUserResponse } from '../../../models/user.models';
 import { ContentRulesLink } from '../ModerationDialogs/ContentRulesLink';
 import styles from './ShareModal.module.scss';
 
@@ -29,7 +29,11 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
     const [selectedUsers, setSelectedUsers] = useState<SearchUserResponse[]>([]);
     const [initialUsers, setInitialUsers] = useState<SearchUserResponse[]>([]);
     const [isSaving, setIsSaving] = useState(false);
-    const [isLoadingInitial, setIsLoadingInitial] = useState(false);
+    // A save compares with who has access, so there is none before that list is here.
+    const [loadedFor, setLoadedFor] = useState<string | null>(null);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [loadAttempt, setLoadAttempt] = useState(0);
+    const needsList = !!entityId && !!fetchSharedUsers && loadedFor !== entityId;
     const [menuUserId, setMenuUserId] = useState<string | null>(null);
     const [blockingUser, setBlockingUser] = useState<SearchUserResponse | null>(null);
     const [isBlocking, setIsBlocking] = useState(false);
@@ -53,14 +57,16 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
             setMenuUserId(null);
             setBlockingUser(null);
             setBlockMessage(null);
+            setLoadedFor(null);
         } else if (entityId && fetchSharedUsers) {
-            setIsLoadingInitial(true);
+            let left = false;
             fetchSharedUsers(entityId)
                 .then(users => {
-                    const publicUser = users.find(u => u.customerId === 'PUBLIC');
+                    if (left) return;
+                    const publicUser = users.find(u => u.customerId === PUBLIC);
                     if (publicUser) {
                         setMode('PUBLIC');
-                        const specificUsers = users.filter(u => u.customerId !== 'PUBLIC');
+                        const specificUsers = users.filter(u => u.customerId !== PUBLIC);
                         setSelectedUsers(specificUsers);
                         setInitialUsers(users);
                     } else if (users.length > 0) {
@@ -69,18 +75,19 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
                         setInitialUsers(users);
                     } else {
                         setMode('PRIVATE');
+                        setSelectedUsers([]);
                         setInitialUsers([]);
                     }
+                    setLoadedFor(entityId);
                 })
                 .catch(err => {
                     console.error('Failed to fetch shared users', err);
-                    setMode('PRIVATE');
-                })
-                .finally(() => {
-                    setIsLoadingInitial(false);
+                    if (!left) setLoadFailed(true);
                 });
+            return () => { left = true; setLoadFailed(false); };
         }
-    }, [isOpen, entityId]);
+        return undefined;
+    }, [isOpen, entityId, loadAttempt]);
 
     useEffect(() => {
         const delayDebounceFn = setTimeout(async () => {
@@ -148,7 +155,7 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
             } else if (mode === 'PUBLIC') {
                 // The public link is view-only: the server refuses EDIT for it.
                 finalUsers = [{
-                    customerId: 'PUBLIC',
+                    customerId: PUBLIC,
                     username: 'Public',
                     role: 'VIEW'
                 }];
@@ -169,7 +176,15 @@ const ShareModal: React.FC<ShareModalProps> = ({ isOpen, onClose, onSave, entity
 
     return (
         <Modal isOpen={isOpen} onClose={onClose} title={t('common.shareModal.title')}>
-            {isLoadingInitial ? (
+            {needsList && loadFailed ? (
+                <div className={styles.container}>
+                    <p className={styles.blockError} role="alert">{t('common.shareModal.loadFailed')}</p>
+                    <div className={styles.actions}>
+                        <PillButton label={t('common.shareModal.cancel')} variant="secondary" onClick={onClose} />
+                        <PillButton label={t('common.shareModal.tryAgain')} variant="primary" onClick={() => setLoadAttempt(attempt => attempt + 1)} />
+                    </div>
+                </div>
+            ) : needsList ? (
                 <div style={{ padding: '20px', textAlign: 'center' }}>{t('common.shareModal.loading')}</div>
             ) : (
             <div className={styles.container}>

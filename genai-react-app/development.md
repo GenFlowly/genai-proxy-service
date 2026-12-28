@@ -415,9 +415,11 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   item. Emptied, it stays while its page is open, and goes when it is left empty.
 - A change that is sent again must not undo a newer one. A call that sets,
   gives or takes away something names it in `changes: startChange('<thing>')`
-  (`src/utils/changeOrder.ts`), also the call that undoes it. Several changes
-  made one after another go through `changeEach`. A call that gave way ends in
-  a `ChangeReplacedError`: say nothing of it, the newer change does.
+  (`src/utils/changeOrder.ts`), also the call that undoes it. A call that gave way
+  ends in a `ChangeReplacedError`: say nothing of it, the newer change does.
+- Several changes made one after another go through `changeEach`. With `onFailure`
+  it goes on after one that fails, and the page names what didn't work: `saveSharing`
+  takes access away first, and says who can still open the item.
 
 ---
 

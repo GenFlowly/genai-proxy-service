@@ -317,6 +317,11 @@ describe('ConversationHeader', () => {
 
         fireEvent.click(screen.getByTestId('conversation-share-button'))
 
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load who can open this.")
+        ;(conversationService.getConversationSharedUsers as jest.Mock).mockResolvedValue([])
+        getAccessTokenSilentlyMock.mockResolvedValueOnce('token')
+        fireEvent.click(screen.getByText('Try again'))
+
         const saveButton = await screen.findByText('Save')
         fireEvent.click(saveButton)
 
@@ -466,12 +471,12 @@ describe('ConversationHeader', () => {
     })
 
     test.each([
-        ['CONTENT_BLOCKED', "Can't share this. It contains language that breaks our content rules, so it stays private."],
+        ['CONTENT_BLOCKED', "This can't be shared because it contains language that breaks our content rules."],
         ['BLOCKED', "You can't share with this user."],
-    ])('a share refused with %s says why', async (code, message) => {
+    ])('a share refused with %s says whose access is not saved, and why', async (code, reason) => {
         mockUseConversation.mockReturnValue({ conversationId: '123', conversationTitle: 'Test', conversationRole: 'OWNER', resetConversation: jest.fn() })
         ;(conversationService.getConversationSharedUsers as jest.Mock).mockResolvedValue([])
-        ;(conversationService.shareConversation as jest.Mock).mockRejectedValue(new ModerationError('refused', code as 'BLOCKED'))
+        ;(conversationService.shareConversation as jest.Mock).mockRejectedValue(new ModerationError(reason, code as 'BLOCKED'))
         jest.spyOn(console, 'error').mockImplementation(() => undefined)
 
         render(<LayoutProvider><ConversationHeader /></LayoutProvider>)
@@ -479,7 +484,8 @@ describe('ConversationHeader', () => {
         fireEvent.click(await screen.findByLabelText('Make public to everyone'))
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-        await waitFor(() => expect(showToastMock).toHaveBeenCalledWith(message))
+        await waitFor(() => expect(showToastMock).toHaveBeenCalledWith(`Access not saved: everyone. ${reason}`))
+        expect(showToastMock).toHaveBeenCalledTimes(1)
     })
 
     test("mobile: the slide-out menu is titled after the page's navbar item", () => {

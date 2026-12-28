@@ -66,16 +66,19 @@ export interface ChangeStep {
 
 /**
  * Makes several changes one after another. All of them begin now: one whose thing is changed again meanwhile, also
- * before its turn, is left to that newer change.
+ * before its turn, is left to that newer change. One that fails ends it, unless [onFailure] takes the error.
  */
-export async function changeEach(steps: readonly ChangeStep[]): Promise<void> {
-    const begun = steps.map(({ thing, make }) => ({ change: startChange(thing), make }))
-    for (const { change, make } of begun) {
+export async function changeEach<Step extends ChangeStep>(
+    steps: readonly Step[],
+    onFailure: (error: unknown, step: Step) => void = error => { throw error }
+): Promise<void> {
+    const begun = steps.map(step => ({ change: startChange(step.thing), step }))
+    for (const { change, step } of begun) {
         if (!change.isNewest()) continue
         try {
-            await make()
+            await step.make()
         } catch (error) {
-            if (!isReplaced(error)) throw error
+            if (!isReplaced(error)) onFailure(error, step)
         }
     }
 }

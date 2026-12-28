@@ -15,7 +15,7 @@ import { blockSharedItemOwner, blockUser, unblock, unblockSharedItemOwner, unblo
 import { sharePart, unsharePart } from '../../services/partService'
 import { deleteRequestAgentMapping, putRequestAgentMapping } from '../../services/requestAgentsService'
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
-import { saveSharing } from '../../services/sharingService'
+import { SharingError, saveSharing } from '../../services/sharingService'
 import { storeCustomerVectorDBConfig } from '../../services/storeCustomerVectorDBConfigService'
 import { storeCustomerVendorApiKey, storeCustomerVendorConfig } from '../../services/storeCustomerVendorApiKeysService'
 import { updateDiscoverability } from '../../services/userService'
@@ -200,14 +200,14 @@ describe('saving who can use an item (UA-851)', () => {
     const user = (customerId: string, role?: 'VIEW' | 'EDIT') => ({ customerId, username: customerId, role })
     const KINDS = ['conversation', 'instruction', 'part'] as const
 
-    test.each(KINDS)('%s: gives each person their role, then takes away the rest', async kind => {
+    test.each(KINDS)('%s: takes access away first, then gives each person their role', async kind => {
         serve()
         await saveSharing('tok', kind, 'X1', [user('CU-2', 'EDIT'), user('CU-3')], [user('CU-4')])
         const sent = requests()
-        expect(sent.map(request => request.split(' ')[0])).toEqual(['POST', 'POST', 'DELETE'])
-        expect(sent[0]).toContain('"targetCustomerId":"CU-2","role":"EDIT"')
-        expect(sent[1]).toContain('"targetCustomerId":"CU-3","role":"VIEW"')
-        expect(sent[2]).toContain('targetCustomerId=CU-4')
+        expect(sent.map(request => request.split(' ')[0])).toEqual(['DELETE', 'POST', 'POST'])
+        expect(sent[0]).toContain('targetCustomerId=CU-4')
+        expect(sent[1]).toContain('"targetCustomerId":"CU-2","role":"EDIT"')
+        expect(sent[2]).toContain('"targetCustomerId":"CU-3","role":"VIEW"')
     })
 
     test.each(KINDS)('%s: a person removed while an earlier save waits gets no access from it, before or at their turn; the others do', async kind => {
@@ -223,9 +223,14 @@ describe('saving who can use an item (UA-851)', () => {
         expect(sent[sent.length - 1]).toMatch(/^POST .*"targetCustomerId":"CU-4"/)
     })
 
-    test('a refusal ends the save as before', async () => {
-        serve(403)
-        await expect(saveSharing('tok', 'part', 'X1', [user('CU-2'), user('CU-3')], [])).rejects.toMatchObject({ status: 403 })
-        expect(requests()).toHaveLength(1)
+    test.each(KINDS)('%s: goes on after a refusal, and names those whose access did not change (UA-862)', async kind => {
+        serve(403, 200, 403)
+        const error = await saveSharing('tok', kind, 'X1', [user('CU-2'), user('CU-3')], [user('CU-4'), user('CU-5')]).catch(e => e)
+        expect(requests()).toHaveLength(4)
+        expect(error).toBeInstanceOf(SharingError)
+        expect(error.failures).toEqual([
+            { user: user('CU-4'), removed: true, error: expect.objectContaining({ status: 403 }) },
+            { user: user('CU-2'), removed: false, error: expect.objectContaining({ status: 403 }) },
+        ])
     })
 })

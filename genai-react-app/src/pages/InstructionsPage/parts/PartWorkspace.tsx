@@ -34,13 +34,14 @@ import {
     VERSION_HISTORY_QUERY_KEY,
 } from '../../../hooks/queries/queryKeys'
 import { PartFollowersResponse, PartResponse, PartSnapshot } from '../../../models/part.models'
-import { SearchUserResponse } from '../../../models/user.models'
+import { PUBLIC, SearchUserResponse } from '../../../models/user.models'
 import { ModerationError } from '../../../services/moderationService'
 import { createPartDraft, findCreatedPart, getPartSharedUsers, sharePart, unsharePart } from '../../../services/partService'
-import { saveSharing } from '../../../services/sharingService'
+import { saveSharing, SharingError } from '../../../services/sharingService'
 import { getVersionHistory } from '../../../services/versioningService'
 import { isReplaced } from '../../../utils/changeOrder'
 import { ServerMessageError } from '../../../utils/serverMessage'
+import { sharingFailureText } from '../../../utils/sharingFailure'
 import { formatServerDateOnly } from '../../../utils/timeUtils'
 import { KeyValue, VersionsCard } from '../dockCards'
 import { committedWhen } from '../instructionLabels'
@@ -59,7 +60,6 @@ const EMPTY: PartSnapshot = { name: '', text: '' }
 const samePart = (a: PartSnapshot, b: PartSnapshot) => a.name === b.name && a.text === b.text
 const snapshotOfPart = (part: PartResponse | undefined): PartSnapshot =>
     part && part.version > 0 ? { name: part.name, text: part.text } : EMPTY
-const PUBLIC = 'PUBLIC'
 // The dock's Versions card lists the newest few; History has the rest.
 const DOCK_VERSIONS = 5
 const noop = () => {}
@@ -302,10 +302,11 @@ export default function PartWorkspace({ view, partId: routeId, narrow, onLiveNam
             await saveSharing(token, 'part', partId, users, removed)
             showToast(t('instructionsPage.sharing.updated'))
             if (part && part.visibility !== 'public') showPartInLists(queryClient, { ...part, visibility: users.length > 0 ? 'shared' : 'private' })
-            refresh()
         } catch (error) {
-            shareFailure(error)
+            if (error instanceof SharingError) showToast(sharingFailureText(t, error))
+            else shareFailure(error)
         }
+        refresh()
     }
 
     const inLibrary = part?.visibility === 'public'

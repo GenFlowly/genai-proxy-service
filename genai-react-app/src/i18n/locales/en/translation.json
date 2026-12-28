@@ -373,7 +373,16 @@
             "blockConfirm": "Block {{name}}? Shares between you are removed.",
             "blocked": "Blocked {{name}}.",
             "blockFailed": "Couldn't block {{name}}. Please try again.",
+            "loadFailed": "Couldn't load who can open this.",
+            "tryAgain": "Try again",
             "rulesNote": "By sharing you agree to the <rules>content rules</rules>."
+        },
+        "shareFailure": {
+            "canStillOpen": "Can still open it: {{names}}.",
+            "mayStillOpen": "May still be able to open it: {{names}}.",
+            "notSaved": "Access not saved: {{names}}.",
+            "mayNotBeSaved": "Access may not be saved: {{names}}.",
+            "everyone": "everyone"
         },
         "textContainer": {
             "askSelection": "Ask",
@@ -3513,8 +3522,8 @@
         "CONVERSATION_UNPIN_FORBIDDEN": "Customer {{customerId}} cannot unpin conversation {{conversationId}}",
         "CONVERSATION_ASSIGN_PROJECT_FORBIDDEN": "Customer {{customerId}} cannot assign-project conversation {{conversationId}}",
         "CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN": "Customer {{customerId}} cannot unassign-project conversation {{conversationId}}",
-        "CONVERSATION_SHARE_FORBIDDEN": "Customer {{customerId}} cannot share conversation {{conversationId}}",
-        "CONVERSATION_UNSHARE_FORBIDDEN": "Customer {{customerId}} cannot unshare conversation {{conversationId}}",
+        "CONVERSATION_SHARE_FORBIDDEN": "Only the chat's owner can do this.",
+        "CONVERSATION_UNSHARE_FORBIDDEN": "Only the chat's owner can do this.",
         "CONVERSATION_LIST_SHARES_FORBIDDEN": "Customer {{customerId}} cannot list-shares conversation {{conversationId}}",
         "CONVERSATION_WRITE_FORBIDDEN": "You can read this chat but not add to it.",
         "CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED": "Conversation not found or access denied",

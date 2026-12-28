@@ -35,7 +35,7 @@ jest.mock('../../../components/common/ShareModal/ShareModal', () => function Moc
     if (!props.isOpen) return null
     return (
         <div data-testid="share-modal">
-            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c7', role: 'VIEW' }], [{ customerId: 'c8' }])}>Save sharing</button>
+            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c7', username: 'cy', role: 'VIEW' }], [{ customerId: 'c8', username: 'bo' }])}>Save sharing</button>
         </div>
     )
 })
@@ -183,8 +183,11 @@ describe('the part page', () => {
 
         const body = { error: "Only the part's creator and people it's shared with to edit can share it.", code: 'PART_SHARE_FORBIDDEN' }
         ;(partService.sharePart as jest.Mock).mockRejectedValue(new ServerMessageError(serverMessageText(body), 403, body.code))
+        await screen.findByTestId('part-manage-sharing')
+        const read = (partService.getPartSharedUsers as jest.Mock).mock.calls.length
         await userEvent.click(screen.getByText('Save sharing'))
-        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(serverMessageText(body)))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(`Access not saved: @cy. ${serverMessageText(body)}`))
+        await waitFor(() => expect(partService.getPartSharedUsers).toHaveBeenCalledTimes(read + 1))
     })
 
     test('Delete names the instructions that keep its text, then deletes', async () => {

@@ -12,7 +12,7 @@ import ChatMenuContent from './ChatMenuContent'
 import styles from './ConversationHeader.module.scss'
 import { useToast } from '../../../context/ToastContext'
 import { getConversationSharedUsers } from '../../../services/conversationService'
-import { saveSharing } from '../../../services/sharingService'
+import { saveSharing, SharingError } from '../../../services/sharingService'
 import { SearchUserResponse } from '../../../models/user.models'
 import { ICONS } from '../../../constants/icons'
 import { MoreMenu } from '../../DetailPage/DetailParts'
@@ -20,7 +20,7 @@ import { useSharedItemModeration } from '../../../hooks/useSharedItemModeration'
 import { useConversationOutline } from '../../../hooks/useConversationOutline'
 import { usePendingProjectName } from '../../../hooks/usePendingProjectName'
 import { useSpace } from '../../../hooks/useSpace'
-import { ModerationError } from '../../../services/moderationService'
+import { sharingFailureText } from '../../../utils/sharingFailure'
 
 export default function ConversationHeader(): React.ReactElement | null {
     const { t } = useTranslation()
@@ -78,8 +78,8 @@ export default function ConversationHeader(): React.ReactElement | null {
             }
         } catch (err) {
             console.error('Failed to update conversation share', err)
-            showToast(err instanceof ModerationError
-                ? t(err.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
+            showToast(err instanceof SharingError
+                ? sharingFailureText(t, err)
                 : t('conversation.conversationHeader.shareSettingsUpdateFailed'))
         }
     }

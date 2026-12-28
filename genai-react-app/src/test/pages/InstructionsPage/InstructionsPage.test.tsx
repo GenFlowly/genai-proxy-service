@@ -45,7 +45,7 @@ jest.mock('../../../components/common/ShareModal/ShareModal', () => function Moc
     if (!props.isOpen) return null
     return (
         <div data-testid="share-modal">
-            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c1', role: 'EDIT' }], [])}>Save sharing</button>
+            <button onClick={() => props.onSave('SPECIFIC', [{ customerId: 'c1', username: 'ann', role: 'EDIT' }], [{ customerId: 'c2', username: 'bo' }])}>Save sharing</button>
         </div>
     )
 })
@@ -102,6 +102,7 @@ beforeEach(() => {
     jest.spyOn(instructionService, 'searchInstructions').mockResolvedValue({ instructions: [GPA, { ...GPA, version: 1 }] })
     jest.spyOn(instructionService, 'deleteInstruction').mockResolvedValue(undefined)
     jest.spyOn(instructionService, 'shareInstruction').mockResolvedValue(undefined)
+    jest.spyOn(instructionService, 'unshareInstruction').mockResolvedValue(undefined)
     jest.spyOn(moderationService, 'getSharedItemOwner').mockResolvedValue({ ownerCustomerId: 'C9', ownerName: 'Maria', ownerUsername: 'maria' } as any)
     jest.spyOn(versioningService, 'getDraft').mockResolvedValue({ publishedVersion: 4, draft: null })
     jest.spyOn(versioningService, 'saveDraft').mockImplementation(async (_t, _k, _id, req: any) => ({
@@ -334,6 +335,19 @@ describe('the dock', () => {
         await userEvent.click(screen.getByText('Save sharing'))
         await waitFor(() => expect(instructionService.shareInstruction).toHaveBeenCalledWith('tok', 'INS-VC', 'c1', 'EDIT'))
         expect(mockShowToast).toHaveBeenCalledWith('Sharing saved.')
+    })
+
+    test('someone who could not be removed: it says who can still use it, saves the rest, and reads the list again', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => { })
+        ;(instructionService.unshareInstruction as jest.Mock).mockRejectedValueOnce(new Error('network'))
+        renderAt('/instructions/INS-VC')
+        await userEvent.click(await screen.findByTestId('instruction-manage-sharing'))
+        const read = (instructionService.getInstructionSharedUsers as jest.Mock).mock.calls.length
+        await userEvent.click(screen.getByText('Save sharing'))
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('Can still open it: @bo.'))
+        expect(instructionService.shareInstruction).toHaveBeenCalledWith('tok', 'INS-VC', 'c1', 'EDIT')
+        expect(mockShowToast).not.toHaveBeenCalledWith('Sharing saved.')
+        await waitFor(() => expect(instructionService.getInstructionSharedUsers).toHaveBeenCalledTimes(read + 1))
     })
 })
 

@@ -37,12 +37,12 @@ import {
     getInstructionSharedUsers,
     getInstructionVersion,
 } from '../../services/instructionService'
-import { ModerationError } from '../../services/moderationService'
-import { saveSharing } from '../../services/sharingService'
+import { saveSharing, SharingError } from '../../services/sharingService'
 import { VersionSummary, getVersionHistory } from '../../services/versioningService'
 import { removeInstruction, upsertInstruction } from '../../stores/instructionsStore'
 import { formatServerDateOnly } from '../../utils/timeUtils'
 import { ServerMessageError } from '../../utils/serverMessage'
+import { sharingFailureText } from '../../utils/sharingFailure'
 import InstructionDock, { InstructionDockModel, InstructionDockRows } from './InstructionDock'
 import InstructionSheet, { AddPartRequest } from './InstructionSheet'
 import { useVersionPartNames } from './useVersionPartNames'
@@ -245,13 +245,11 @@ export default function InstructionWorkspace({
             const token = await getAccessTokenSilently()
             await saveSharing(token, 'instruction', instructionId, users, removed)
             showToast(t('instructionsPage.sharing.updated'))
-            sharesQuery.refetch()
         } catch (error) {
             console.error('Failed to share instruction', error)
-            showToast(error instanceof ModerationError
-                ? t(error.code === 'CONTENT_BLOCKED' ? 'moderation.shareRefusedByFilter' : 'moderation.shareRefusedByBlock')
-                : t('instructionsPage.sharing.failed'))
+            showToast(error instanceof SharingError ? sharingFailureText(t, error) : t('instructionsPage.sharing.failed'))
         }
+        sharesQuery.refetch()
     }
 
     const openHistory = instructionId && committed ? () => navigate(instructionPath(instructionId, '/history')) : undefined
