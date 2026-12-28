@@ -848,5 +848,55 @@
       "summary": "The production engine has let unsigned requests through (ENGINE_SERVICE_AUTH=report) for over an hour: a deploy's rollout lasts minutes, so its proxy deploy failed or report mode was set by hand. It ends by itself at ENGINE_SERVICE_AUTH_REPORT_UNTIL; deploy the proxy, or set ENGINE_SERVICE_AUTH=enforce on genai-retrieval-server-production. Backend Services > Engine service identity (UA-679)."
     },
     "labels": { "severity": "critical", "service": "retrieval-server" }
+  },
+  {
+    "uid": "database-read-timeouts-prod",
+    "title": "Database reads without an answer for 10 minutes",
+    "ruleGroup": "genflowly-production",
+    "folderUID": "genflowly-production",
+    "orgID": 1,
+    "condition": "C",
+    "data": [
+      {
+        "refId": "A",
+        "relativeTimeRange": { "from": 600, "to": 0 },
+        "datasourceUid": "__PROM_DS_UID__",
+        "model": {
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "intervalMs": 1000,
+          "maxDataPoints": 43200,
+          "expr": "sum(increase(database_read_timeout_total{app=\"genai-proxy-server-production\"}[5m])) > 0"
+        }
+      },
+      {
+        "refId": "B",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": { "refId": "B", "type": "reduce", "expression": "A", "reducer": "last" }
+      },
+      {
+        "refId": "C",
+        "relativeTimeRange": { "from": 0, "to": 0 },
+        "datasourceUid": "__expr__",
+        "model": {
+          "refId": "C",
+          "type": "threshold",
+          "expression": "B",
+          "conditions": [
+            { "evaluator": { "params": [-1e308], "type": "gt" }, "operator": { "type": "and" }, "query": { "params": ["C"] }, "reducer": { "type": "last", "params": [] }, "type": "query" }
+          ]
+        }
+      }
+    ],
+    "noDataState": "OK",
+    "execErrState": "Error",
+    "for": "10m",
+    "annotations": {
+      "summary": "For 10 minutes the production proxy has kept giving up reads that DynamoDB didn't answer within DATABASE_READ_TIMEOUT_SECONDS; each such request was refused with 503 SERVER_BUSY (\"The server is busy. Try again shortly.\"). Check the health of DynamoDB in the region and the proxy's network to it; the proxy's log names the operation and the table (\"had no answer in time\"). Backend Services > Database (DynamoDB) (UA-836)."
+    },
+    "labels": { "severity": "critical", "service": "genai-proxy-server" }
   }
 ]

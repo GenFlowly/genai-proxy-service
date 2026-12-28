@@ -10,6 +10,7 @@ import com.genflowly.config.configureCors
 import com.genflowly.config.configureRateLimits
 import com.genflowly.config.configureRequestBodyLimits
 import com.genflowly.config.configureWebSockets
+import com.genflowly.config.configureDatabaseTimeLimits
 import com.genflowly.config.configureRequestErrors
 import com.genflowly.config.configureRequestIds
 import com.genflowly.di.AppScope
@@ -108,6 +109,7 @@ fun Application.module() {
     }
     configureRequestIds()
     configureRequestErrors()
+    configureDatabaseTimeLimits()
     install(CallLogging) {
         callIdMdc("request_id")
         filter { call -> call.request.path() != "/metrics" && call.request.path() != "/health" }

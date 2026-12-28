@@ -51,7 +51,7 @@ class RepeatedTransactionContractTest {
     }
 
     private val answers = FirstAnswerWrong()
-    private val client = DynamoDbLocal.clientWith { it.retryPolicy(DynamoDbRetries.policy).addExecutionInterceptor(answers) }
+    private val client = DynamoDbLocal.clientWith { it.retryPolicy(DynamoDbRetries.policy()).addExecutionInterceptor(answers) }
 
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(CUSTOMER_USAGE_TABLE, CUSTOMER_PREFERENCES_TABLE)

@@ -192,10 +192,10 @@ class ProjectRepository(
 
     private fun requireSync(): BuildSyncSequenceRepository = syncSequence ?: error("Build sync is not configured")
 
-    /** Numbers a build project's row for the sync. Best effort: the row's own write stands. */
+    /** Numbers a build project's row for the sync. The row's own write stands, whatever becomes of it. */
     private suspend fun stampBuildRow(customerId: String, projectId: String) {
         val sequence = syncSequence ?: return
-        try {
+        sequence.numberStored("project") {
             sequence.allocate(customerId) { seq ->
                 listOf(
                     Update.builder()
@@ -209,8 +209,6 @@ class ProjectRepository(
                         .asItem()
                 )
             }
-        } catch (e: Exception) {
-            logger.error(e) { "Build sync: could not number project $projectId" }
         }
     }
 

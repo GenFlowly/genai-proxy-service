@@ -22,7 +22,9 @@ class DynamoDbRetriesTest {
         .cancellationReasons(reasons.map { CancellationReason.builder().code(it).build() })
         .awsErrorDetails(details("TransactionCanceledException")).build() as DynamoDbException
 
-    private fun retried(e: DynamoDbException, attempts: Int = 0): Boolean = DynamoDbRetries.policy.aggregateRetryCondition().shouldRetry(
+    private val policy = DynamoDbRetries.policy()
+
+    private fun retried(e: DynamoDbException, attempts: Int = 0): Boolean = policy.aggregateRetryCondition().shouldRetry(
         RetryPolicyContext.builder().exception(e).retriesAttempted(attempts).httpStatusCode(400).executionAttributes(ExecutionAttributes()).build()
     )
 
@@ -31,7 +33,7 @@ class DynamoDbRetriesTest {
         val conflict = TransactionConflictException.builder().awsErrorDetails(details("TransactionConflictException")).build() as DynamoDbException
         assertTrue(retried(conflict))
         assertTrue(retried(cancelled("None", "TransactionConflict")))
-        assertFalse(retried(conflict, attempts = DynamoDbRetries.policy.numRetries()))
+        assertFalse(retried(conflict, attempts = policy.numRetries()))
     }
 
     @Test
@@ -39,7 +41,7 @@ class DynamoDbRetriesTest {
         for (busy in listOf("ThrottlingError", "ProvisionedThroughputExceeded")) {
             assertTrue(retried(cancelled(busy)), busy)
             assertTrue(retried(cancelled("None", busy, "TransactionConflict")), busy)
-            assertFalse(retried(cancelled(busy), attempts = DynamoDbRetries.policy.numRetries()), busy)
+            assertFalse(retried(cancelled(busy), attempts = policy.numRetries()), busy)
         }
     }
 
@@ -61,6 +63,6 @@ class DynamoDbRetriesTest {
         val throttled = DynamoDbException.builder()
             .awsErrorDetails(details("ProvisionedThroughputExceededException")).build() as DynamoDbException
         assertTrue(retried(throttled))
-        assertEquals(8, DynamoDbRetries.policy.numRetries())
+        assertEquals(8, policy.numRetries())
     }
 }

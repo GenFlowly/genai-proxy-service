@@ -215,7 +215,7 @@ class ChangedWhileGeneratingContractTest {
 
     /** One account's memories, with the operation log the Macs pull from or without it. */
     private inner class Learning(withLog: Boolean) {
-        val memories = MemoryRepository(ddb, logger, versions, if (withLog) MemoryOpLog(ddb, sequence, logger) else null)
+        val memories = MemoryRepository(ddb, logger, versions, if (withLog) MemoryOpLog(ddb, sequence) else null)
         val service = MemoryService(
             memories, mockk { coEvery { getMemoryPreferences(any()) } returns StoredMemoryPreferences() }, mockk(relaxed = true), purge,
             mockk(relaxed = true), mockk(relaxed = true), scope,

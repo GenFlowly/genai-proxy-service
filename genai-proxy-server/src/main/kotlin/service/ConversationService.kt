@@ -33,6 +33,10 @@ import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredJson
 import com.genflowly.utils.StoredTextScrub
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 
 class ConversationAccessDeniedException(
@@ -716,22 +720,26 @@ class ConversationService(
             conversationRepository.countUsage(message)
             throw e
         }
-        try {
-            conversationRepository.createMessage(updateSequenceMessage)
-            if (!touchConversationForMessage(message)) {
-                // Deleted between the two writes.
-                runCatching { conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId) }
-                    .onFailure { logger.warn("Message {} of a deleted conversation could not be removed: {}", updateSequenceMessage.messageId, it.javaClass.simpleName) }
-                throw ConversationRefusedException.deleted()
+        currentCoroutineContext().ensureActive()
+        // One step, whatever becomes of the request: a stored message its conversation doesn't know of reaches no Mac.
+        withContext(NonCancellable) {
+            try {
+                conversationRepository.createMessage(updateSequenceMessage)
+                if (!touchConversationForMessage(message)) {
+                    // Deleted between the two writes.
+                    runCatching { conversationRepository.deleteMessage(message.conversationId, updateSequenceMessage.messageId) }
+                        .onFailure { logger.warn("Message {} of a deleted conversation could not be removed: {}", updateSequenceMessage.messageId, it.javaClass.simpleName) }
+                    throw ConversationRefusedException.deleted()
+                }
+            } catch (e: ConversationRefusedException) {
+                if (!e.isDeleted) throw e
+                Metrics.count("conversation_late_message_dropped_total")
+                logger.info("Dropped message ${updateSequenceMessage.messageId}: conversation ${message.conversationId} was deleted")
+                deleteGeneratedFiles(message)
+                throw e
             }
-        } catch (e: ConversationRefusedException) {
-            if (!e.isDeleted) throw e
-            Metrics.count("conversation_late_message_dropped_total")
-            logger.info("Dropped message ${updateSequenceMessage.messageId}: conversation ${message.conversationId} was deleted")
-            deleteGeneratedFiles(message)
-            throw e
+            conversationRepository.recordBuildMessages(message.customerId, message.conversationId, listOf(updateSequenceMessage.messageId))
         }
-        conversationRepository.recordBuildMessages(message.customerId, message.conversationId, listOf(updateSequenceMessage.messageId))
         return updateSequenceMessage.messageId
     }
 

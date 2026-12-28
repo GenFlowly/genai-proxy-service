@@ -2,6 +2,7 @@ package com.genflowly.repository
 
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
+import com.genflowly.messages.refusal
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -202,6 +203,7 @@ class NotesRepository(
             if (item["is_delete"]?.bool() == true) return@withContext null
             item
         } catch (e: Exception) {
+            e.refusal()?.let { throw it }
             logger.error("Failed to fetch note $noteKey for $customerId", e)
             null
         }

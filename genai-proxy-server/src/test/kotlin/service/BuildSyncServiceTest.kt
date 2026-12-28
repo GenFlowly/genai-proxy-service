@@ -51,6 +51,7 @@ import com.genflowly.repository.MemorySnapshot
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.ReadStamp
+import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.UsageRollupRepository
 import com.genflowly.repository.UsageSyncRepository
 import io.ktor.client.request.bearerAuth
@@ -101,7 +102,7 @@ class BuildSyncServiceTest {
     private val ddb = DynamoDbLocal.client
     private val logger = KotlinLogging.logger {}
     private val cid = "CU-ada"
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = SequenceClock())
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val audit = CodingAuditRepository(ddb, logger, { null })
@@ -122,7 +123,7 @@ class BuildSyncServiceTest {
     }
     private val f = AgentSpecFixture()
     private val cache = FakeCacheVersions()
-    private val memoryOps = MemoryOpLog(ddb, sequence, logger)
+    private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), ops = memoryOps)
     private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), purge, projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)
@@ -978,11 +979,14 @@ class BuildSyncServiceTest {
         assertEquals(emptyList(), history.ids("projects"))
         assertEquals(setOf("build"), (history.rows("conversations") + history.rows("messages") + history.rows("pins")).map { it.field("space") }.toSet())
         assertFalse(history.hasMore())
-        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}"}""", history.cursor().decoded())
+        // A conversation the history missed comes whole with the first changes; there is none.
+        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}","floor":"-2"}""", history.cursor().decoded())
+        val quiet = service.pull(cid, history.cursor(), 50)
+        assertEquals("""{"phase":"changes","seq":"${sequence.current(cid)}"}""", quiet.cursor().decoded())
 
         engineTurn(c2, engineMessage(c2, "assistant", m2))
         service.push(cid, body("conversations" to listOf(conversation(c1, "Build, renamed", at(30)))))
-        val changes = service.pull(cid, history.cursor(), 50)
+        val changes = service.pull(cid, quiet.cursor(), 50)
         assertEquals(listOf(c1), changes.ids("conversations"))
         assertEquals(emptyList(), changes.ids("messages"))
         assertFalse(changes.cursor().decoded().contains("chatSince"))

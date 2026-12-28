@@ -130,7 +130,7 @@ class SyncRowTooLargeTest {
     private val bob = "CU-bob"
 
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
-    private val feed = SyncChangeRepository(ddb, sequence, logger)
+    private val feed = SyncChangeRepository(ddb, sequence)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
@@ -165,7 +165,7 @@ class SyncRowTooLargeTest {
     private val preferences = CodingPreferenceService(
         preferenceRepository, mockk(relaxed = true), conversations, projects, graphs, connectors = connectors, localServers = servers,
     )
-    private val memoryOps = MemoryOpLog(ddb, sequence, logger)
+    private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, versions, ops = memoryOps)
     private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)

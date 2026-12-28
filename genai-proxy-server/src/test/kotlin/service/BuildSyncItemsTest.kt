@@ -29,6 +29,7 @@ import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.providers.EncodingServerClient
 import io.mockk.coEvery
@@ -67,8 +68,8 @@ class BuildSyncItemsTest {
     private val cid = "CU-ada"
     private val other = "CU-bo"
 
-    private val sequence = BuildSyncSequenceRepository(ddb, logger)
-    private val feed = SyncChangeRepository(ddb, sequence, logger)
+    private val sequence = BuildSyncSequenceRepository(ddb, logger, now = SequenceClock())
+    private val feed = SyncChangeRepository(ddb, sequence)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val audit = CodingAuditRepository(ddb, logger, { null })

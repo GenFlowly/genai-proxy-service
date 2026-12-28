@@ -3,8 +3,10 @@ import com.genflowly.Routes
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.HelperMessage
 import com.genflowly.messages.errorResponse
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.GetHelpersResponse
 import com.genflowly.models.api.Helper
@@ -134,6 +136,7 @@ private suspend fun handle(
     } catch (e: IllegalStateException) {
         call.respondError(HttpStatusCode.NotFound, e, HelperMessage.HELPER_NOT_FOUND, "helperId" to call.parameters["helperId"])
     } catch (e: Exception) {
+        e.refusal()?.let { return call.respondRefusal(it) }
         logger.error("Helper request failed for $customerId", e.redactedForLog())
         call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
     }

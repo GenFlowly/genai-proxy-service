@@ -2,6 +2,7 @@ package com.genflowly.activity.customer
 
 import com.genflowly.Routes
 import com.genflowly.messages.AccountMessage
+import com.genflowly.messages.respondInternalError
 import com.genflowly.messages.respondMessage
 import com.genflowly.models.api.AiDataConsentResponse
 import com.genflowly.models.api.ErrorResponse
@@ -17,9 +18,6 @@ import io.ktor.server.auth.principal
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
-import mu.KotlinLogging
-
-private val logger = KotlinLogging.logger {}
 
 fun Route.registerCustomerProfileSettingsRoutes(
     customerProfileService: CustomerProfileService
@@ -67,7 +65,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
                     return@post
                 }
                 
-                val customerId = profile["customerId"]?.s() ?: return@post call.respond(HttpStatusCode.InternalServerError)
+                val customerId = profile["customerId"]?.s() ?: error("A profile without a customer id")
                 val oldUsername = profile["username"]?.s()
                 
                 customerProfileService.updateUsername(sub, client, customerId, oldUsername, request.username)
@@ -75,8 +73,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
             } catch (e: IllegalArgumentException) {
                 call.respondMessage(HttpStatusCode.Conflict, AccountMessage.ACCOUNT_USERNAME_TAKEN)
             } catch (e: Exception) {
-                logger.error("Failed to update username", e)
-                call.respond(HttpStatusCode.InternalServerError)
+                call.respondInternalError(e)
             }
         }
 
@@ -111,8 +108,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
                 customerProfileService.updateDiscoverability(sub, client, request.isDiscoverable)
                 call.respond(HttpStatusCode.OK, mapOf("success" to true))
             } catch (e: Exception) {
-                logger.error("Failed to update discoverability", e)
-                call.respond(HttpStatusCode.InternalServerError)
+                call.respondInternalError(e)
             }
         }
 
@@ -139,8 +135,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
                 customerProfileService.completeOnboarding(sub, client)
                 call.respond(HttpStatusCode.OK, mapOf("success" to true))
             } catch (e: Exception) {
-                logger.error("Failed to complete onboarding", e)
-                call.respond(HttpStatusCode.InternalServerError)
+                call.respondInternalError(e)
             }
         }
 
@@ -168,8 +163,7 @@ fun Route.registerCustomerProfileSettingsRoutes(
                 val acceptedAt = customerProfileService.acceptAiDataConsent(sub, client)
                 call.respond(HttpStatusCode.OK, AiDataConsentResponse(aiDataConsentAt = acceptedAt))
             } catch (e: Exception) {
-                logger.error("Failed to record AI data consent", e)
-                call.respond(HttpStatusCode.InternalServerError)
+                call.respondInternalError(e)
             }
         }
     }

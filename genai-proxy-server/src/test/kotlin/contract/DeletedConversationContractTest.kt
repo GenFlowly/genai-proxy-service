@@ -198,7 +198,7 @@ class DeletedConversationContractTest {
     @Test
     fun `replies saved at the same moment are all stored`() = runBlocking<Unit> {
         conversation("busy")
-        val retrying = DynamoDbLocal.clientWith { it.retryPolicy(DynamoDbRetries.policy) }
+        val retrying = DynamoDbLocal.clientWith { it.retryPolicy(DynamoDbRetries.policy()) }
         val instance = ConversationRepository(retrying, logger, usage, syncSequence, reads)
         (1..24).map { i ->
             async(Dispatchers.IO) {

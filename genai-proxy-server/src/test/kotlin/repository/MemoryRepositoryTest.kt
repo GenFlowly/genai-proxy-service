@@ -115,7 +115,7 @@ class MemoryRepositoryTest {
         val sequence = mockk<BuildSyncSequenceRepository>()
         var items: List<TransactWriteItem> = emptyList()
         coEvery { sequence.allocate("CU1", any()) } coAnswers { items = secondArg<(Long) -> List<TransactWriteItem>>()(7); 7L }
-        val logged = MemoryRepository(client, KotlinLogging.logger {}, EntityVersionRepository(client, KotlinLogging.logger {}), ops = MemoryOpLog(client, sequence, KotlinLogging.logger {}))
+        val logged = MemoryRepository(client, KotlinLogging.logger {}, EntityVersionRepository(client, KotlinLogging.logger {}), ops = MemoryOpLog(client, sequence))
         val opId = "MEMOP#1766570400000#3f0a3c7e-2b1d-4e8f-9a0b-1c2d3e4f5a01"
 
         assertTrue(logged.updateMemoryText("CU1", tracked(version = 2), "Prefers concise answers.", MemoryChangeCause(MemoryChangeType.EDITED_BY_YOU), at = "2026-12-24T10:00:00Z", opId = opId))

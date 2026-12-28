@@ -29,6 +29,7 @@ import com.genflowly.DynamoDBConstants.NODE_TYPE_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.notFound
+import com.genflowly.messages.refusal
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -168,6 +169,7 @@ class GraphRepository(
                 val item = dynamoDbClient.getItem(request).item()
                 if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
             } catch (e: Exception) {
+                e.refusal()?.let { throw it }
                 logger.error("Failed to get graph node $nodeId", e)
                 null
             }
@@ -502,6 +504,7 @@ class GraphRepository(
                 val item = dynamoDbClient.getItem(request).item()
                 if (item.isNullOrEmpty() || item.containsKey(DELETED_AT_KEY)) null else item
             } catch (e: Exception) {
+                e.refusal()?.let { throw it }
                 logger.error("Failed to get graph $graphId", e)
                 null
             }
@@ -604,6 +607,7 @@ class GraphRepository(
                     count = 1
                 ).firstOrNull()
             } catch (e: Exception) {
+                e.refusal()?.let { throw it }
                 logger.error("Failed to get default graph for customer $customerId", e)
                 null
             }

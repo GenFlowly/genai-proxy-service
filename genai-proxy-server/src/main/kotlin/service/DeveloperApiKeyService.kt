@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.config.AppConfig
 import com.genflowly.di.AppScope
+import com.genflowly.messages.refusal
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.UsageCategory
 import com.genflowly.models.api.DeveloperApiKeyCreatedResponse
@@ -201,7 +202,8 @@ class DeveloperApiKeyService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Fail closed: any lookup error means the key is not accepted
+            // Fail closed: any lookup error means the key is not accepted. One the database didn't answer is 503, not a wrong key.
+            e.refusal()?.let { throw it }
             logger.error("Developer API key lookup failed", e)
             DeveloperApiKeyCheck.Rejected
         }
