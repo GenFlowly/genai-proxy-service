@@ -95,6 +95,7 @@ for (const [kind, name] of Object.entries(NAMES)) {
     servers: Array.from({ length: 40 }, (_, i) => ({ kind: 'local' as const, id: `lms_${i}`, name, hasSecrets: true, ticked: true })),
   }) };
   pages[`confirm-${kind}`] = { size: 'confirm', url: confirmPage({ title: `Remove ${named(name)} from this Mac?`, message: `${named(name)}, a secret of the local MCP server ${named(name)}, is deleted from this Mac's Keychain.`, details: Array.from({ length: 40 }, () => name), action: 'Remove' }) };
+  pages[`confirm-loss-${kind}`] = { size: 'confirm', url: confirmPage({ title: `Remove ${named(name)}'s data from this Mac?`, message: `${named(name)} goes.`, action: 'Remove', loss: { warning: `${named(name)} exists only here.`, choice: `Also delete ${named(name)}.` } }) };
   // A caller that forgot `named`: the page still holds.
   pages[`raw-confirm-${kind}`] = { size: 'confirm', url: confirmPage({ title: 'Go on?', message: `${name} goes.`, action: 'Remove' }) };
   pages[`path-${kind}`] = { size: 'path', url: pathPage({ cli: 'Claude Code', tool: name, access: 'read', path: `/private/etc/${name}`, folder: `/Users/someone/${name}`, by: { agentName: name, stepName: name } }) };
@@ -118,6 +119,11 @@ pages['run-secrets'] = { size: 'run', url: approvalPage({
 pages['path-usual'] = { size: 'path', url: pathPage({ cli: 'Claude Code', tool: 'Read', access: 'read', path: '/private/etc/hosts', folder: '/Users/someone/work/site', by: { agentName: USUAL.agentName, stepName: USUAL.stepName } }) };
 pages['secret-usual'] = { size: 'secret', url: secretPage({ server: 'Browser', name: 'BROWSER_TOKEN', by: USUAL }) };
 pages['confirm-usual'] = { size: 'confirm', url: confirmPage({ title: "Move Claude Code's originals to the Trash?", message: '12 files (3 MB) that Claude Code keeps on this Mac go to the Trash.', details: Array.from({ length: 12 }, (_, i) => `/Users/someone/.claude/projects/site/${i}.jsonl`), action: 'Move to Trash' }) };
+pages['confirm-loss-usual'] = { size: 'confirm', url: confirmPage({
+  title: `Remove ${named('Ana')}'s data from this Mac?`, action: 'Remove',
+  message: "Its 1200 conversations, 14 agents, 310 coding jobs, 25 instructions and 12 connectors on this Mac are deleted. Only what is in Unbiase AI's cloud stays. You are signed out.",
+  loss: { warning: "3480 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete the 3480 changes that exist only on this Mac. They can't be brought back." },
+}) };
 
 describe('the dialogs at their real size (UA-803)', () => {
   jest.setTimeout(240_000);

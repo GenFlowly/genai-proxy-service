@@ -54,6 +54,11 @@ describe('a press allows something only if it was meant for the dialog it lands 
     expect([out.assistedEarly, out.assisted]).toEqual(['open', 'always']);
   });
 
+  it('what exists nowhere else is deleted only with its own box ticked; Return as the window opens is Cancel (UA-830)', () => {
+    expect(out.unticked).toEqual(['open', false]);
+    expect([out.ticked, out.returnAtOnce]).toEqual([true, false]);
+  });
+
   it('what was not read to its end stays held', () => {
     expect(out.unread).toEqual(['open', expect.stringMatching(/^\d+ more lines\. Scroll to the end to run it\.$/)]);
     expect(out.readToTheEnd).toEqual({ level: 'read', remember: 'run', servers: [] });

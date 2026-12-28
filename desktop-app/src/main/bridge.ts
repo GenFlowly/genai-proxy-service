@@ -264,6 +264,27 @@ export interface ModelsBridgeDeps {
   remove(id: string): Promise<void>;
 }
 
+/** What the person reads before an account's data leaves this Mac: what goes, and what of it the cloud doesn't have, which takes its own yes (UA-830). */
+function removalRequest({ displayName, counts, current, unsynced }: PartitionInfo): ConfirmRequest {
+  const name = displayName ? named(displayName) : 'this account';
+  const request = {
+    title: `Remove ${name}'s data from this Mac?`,
+    message: `Its ${counts.conversations} conversations, ${counts.agents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${current ? ' You are signed out.' : ''}`,
+    action: 'Remove',
+  };
+  if (unsynced === 0) return request;
+  const one = unsynced === 1;
+  return {
+    ...request,
+    loss: unsynced === null
+      ? { warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back." }
+      : {
+        warning: `${unsynced} ${one ? 'change exists' : 'changes exist'} only on this Mac: ${one ? 'it' : 'they'} never reached Unbiase AI's cloud.`,
+        choice: `Also delete the ${one ? 'change that exists' : `${unsynced} changes that exist`} only on this Mac. ${one ? 'It' : 'They'} can't be brought back.`,
+      },
+  };
+}
+
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
 const MAX_ID = 200;
@@ -608,7 +629,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
       if (keys > 0) {
         await confirmed({
           title: `Sign out of ${identity.mode === 'signedIn' || identity.mode === 'cached' ? named(identity.user.name) : 'the account'}?`,
-          message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. The account's data on this Mac stays.`,
+          message: `${keys === 1 ? 'The key' : `The ${keys} keys`} this Mac keeps for the account ${keys === 1 ? 'is' : 'are'} deleted from it. A key that isn't saved in the account too has to be typed in again. The account's data on this Mac stays.`,
           action: 'Sign Out',
         }, 'sign-out', { keys });
       }
@@ -627,14 +648,14 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     removeAccountData: async (accountId) => {
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
-      const partition = (await deps.sync.partitions()).find((p) => p.id === id);
+      const held = async () => (await deps.sync.partitions()).find((p) => p.id === id);
+      const ask = (partition: PartitionInfo) => confirmed(removalRequest(partition), 'account data removal', { account: id, unsynced: partition.unsynced ?? 'unknown' });
+      const partition = await held();
       if (partition) {
-        const { counts } = partition;
-        await confirmed({
-          title: `Remove ${partition.displayName ? named(partition.displayName) : 'this account'}'s data from this Mac?`,
-          message: `Its ${counts.conversations} conversations, ${counts.agents + counts.localAgents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted. What is in Unbiase AI's cloud stays.${partition.current ? ' You are signed out.' : ''}`,
-          action: 'Remove',
-        }, 'account data removal', { account: id });
+        await ask(partition);
+        // Written while the window was open: a yes to removing what the cloud has too is none to deleting the only copy.
+        const now = partition.unsynced === 0 ? await held() : undefined;
+        if (now && now.unsynced !== 0) await ask(now);
       }
       await deps.sync.removeAccountData(id);
       deps.addresses?.forgetPartition(id);

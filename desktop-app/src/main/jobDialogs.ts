@@ -42,7 +42,7 @@ footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}p.note{colo
 progress.download{display:block;width:100%;height:6px;margin:8px 0 0;accent-color:var(--accent)}
 a.button,button{font:inherit;padding:5px 14px;border-radius:6px;border:1px solid var(--line);background:var(--well);color:var(--fg);text-decoration:none;cursor:default}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
-button:disabled{opacity:.45}
+button:disabled,form:has(input:invalid) button[type=submit]{opacity:.45}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-top:1px solid var(--line);vertical-align:top}td.actions{white-space:nowrap;text-align:right}
 td.actions a{margin-left:12px;color:var(--accent);text-decoration:none}p.empty{color:var(--muted)}
 td ul{list-style:none;margin:6px 0 0;padding:0}td ul li{padding:2px 0}td ul a,td small+a{margin-left:8px;color:var(--accent);text-decoration:none}
@@ -374,12 +374,14 @@ export interface ConfirmRequest {
   details?: string[];
   /** The button that does it, such as "Move to Trash". */
   action: string;
+  /** What exists nowhere else and goes too: the warning, and the box to tick for it before the button works. */
+  loss?: { warning: string; choice: string };
 }
 
 /** Details shown at most; the rest are counted. */
 export const CONFIRM_DETAILS = 12;
 
-/** The page that asks before a destructive call from the web page goes ahead; Cancel has the focus. */
+/** The page that asks before a destructive call from the web page goes ahead; Cancel has the focus, and a loss has its own box, unticked. */
 export function confirmPage(request: ConfirmRequest): string {
   const details = request.details ?? [];
   const shown = details.slice(0, CONFIRM_DETAILS);
@@ -388,15 +390,17 @@ export function confirmPage(request: ConfirmRequest): string {
     ? `<pre class="command" data-testid="confirm-details">${textHtml(shown.map(spelled).join('\n'))}${more > 0 ? escapeText(`\n… and ${more} more`) : ''}</pre>` : '';
   return dataPage(page(request.title, `<form class="ask" method="get" action="${CONFIRM_URL}yes">
 <h1>${sentence(request.title)}</h1>
-${mustRead(`<p data-testid="confirm-message">${sentence(request.message)}</p>
+${mustRead(`${request.loss ? `<p class="warn" data-testid="confirm-loss">${sentence(request.loss.warning)}</p>` : ''}<p data-testid="confirm-message">${sentence(request.message)}</p>
 ${block}`, 'Scroll to the end to go on.')}
-<footer><a class="button" href="${CONFIRM_URL}cancel" autofocus>Cancel</a><button class="primary" type="submit" data-hold disabled>${escapeText(request.action)}</button></footer>
+${request.loss ? `<fieldset class="value"><label><input type="checkbox" name="loss" value="yes" required><span>${sentence(request.loss.choice)}</span></label></fieldset>` : ''}
+<footer><a class="button" href="${CONFIRM_URL}cancel" autofocus>Cancel</a><button${request.loss ? '' : ' class="primary"'} type="submit" data-hold disabled>${escapeText(request.action)}</button></footer>
 </form>`, CONFIRM_URL));
 }
 
-/** Whether the confirmation page's answer was yes. */
-export function parseConfirm(rawUrl: string): boolean {
-  return rawUrl === `${CONFIRM_URL}yes` || rawUrl.startsWith(`${CONFIRM_URL}yes?`);
+/** Whether the confirmation page's answer was yes; where something is lost for good, only with its box ticked. */
+export function parseConfirm(rawUrl: string, request: Pick<ConfirmRequest, 'loss'>): boolean {
+  if (rawUrl !== `${CONFIRM_URL}yes` && !rawUrl.startsWith(`${CONFIRM_URL}yes?`)) return false;
+  return !request.loss || new URL(rawUrl).searchParams.get('loss') === 'yes';
 }
 
 /** Where the path dialog's answers go; the window catches them. */

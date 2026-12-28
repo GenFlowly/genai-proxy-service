@@ -110,7 +110,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       removeTerminalSwitchFromShell: jest.fn(() => SWITCH),
     };
     const sync = {
-      partitions: jest.fn(async () => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 12, messages: 80, agents: 2, localAgents: 1, jobs: 4, instructions: 3, parts: 0, connectors: 5 } }]),
+      partitions: jest.fn(async () => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 12, messages: 80, agents: 2, localAgents: 1, jobs: 4, instructions: 3, parts: 0, connectors: 5 }, unsynced: 0 }]),
       removeAccountData: jest.fn(async () => undefined),
     };
     const deps = {
@@ -153,7 +153,7 @@ describe('the Mac app asks before every destructive bridge call (UA-719)', () =>
       expect(t.asked[4].message).toContain('/Users/someone/.claude.json');
       expect(t.asked[4].message).toContain('GitHub tools');
       expect(t.asked[5].title).toBe(`Remove ${named('Neel K')}'s data from this Mac?`);
-      expect(t.asked[5].message).toContain('12 conversations, 3 agents, 4 coding jobs, 3 instructions and 5 connectors');
+      expect(t.asked[5].message).toContain('12 conversations, 2 agents, 4 coding jobs, 3 instructions and 5 connectors');
       expect(t.asked[5].message).toContain('You are signed out.');
       expect(t.agentData.removeOriginals).toHaveBeenCalledWith('claude-code', 'plan-1');
       expect(await mcpSecrets(t.vault).get('lms_1', 'GITHUB_TOKEN')).toBeNull();
@@ -212,7 +212,7 @@ describe('more destructive calls ask on this Mac first (UA-719)', () => {
     const yes = setup(true);
     await yes.bridge.signOut();
     expect(yes.asked).toEqual([expect.objectContaining({ title: `Sign out of ${named('Neel K')}?`, action: 'Sign Out' })]);
-    expect(yes.asked[0].message).toContain('The 3 keys this Mac keeps for the account are deleted from it.');
+    expect(yes.asked[0].message).toContain('The 3 keys this Mac keeps for the account are deleted from it. A key that isn\'t saved in the account too has to be typed in again.');
     expect(yes.deps.identity.signOut).toHaveBeenCalledTimes(1);
     const no = setup(false);
     await expect(no.bridge.signOut()).rejects.toThrow(NOT_CONFIRMED);
