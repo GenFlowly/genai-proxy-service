@@ -45,11 +45,12 @@ final class ShareSheetModel: ObservableObject {
     /// be sent, gives way. A person whose access is changed again meanwhile is left to that change. Access is taken away
     /// before any is given, and what fails doesn't keep the rest from being done; only everyone's comes before that, and
     /// when it isn't given, nobody loses theirs. `onSaved` hears that all of it was, and whether somebody has access now.
-    /// Of an access whose change isn't the newest any more nothing is said: the newer one says how it went.
+    /// Of an access whose change isn't the newest any more nothing is said: the newer one says how it went. `onPeopleChange`
+    /// hears that the people may be others now, however it went, and also when the sheet was closed meanwhile.
     ///
     /// The list doesn't show a grant that is on its way. So whom this app gave access loses it too, and so does everyone by
     /// the owner's save that isn't for everyone. Nobody else's save asks for that.
-    func save(auth: AuthStore, toasts: ToastCenter, onClose: () -> Void, onSaved: (Bool) -> Void) async {
+    func save(auth: AuthStore, toasts: ToastCenter, onPeopleChange: () -> Void, onClose: () -> Void, onSaved: (Bool) -> Void) async {
         guard phase == .loaded else { return }
         let given: [SearchUserResponse]
         switch mode {
@@ -75,9 +76,15 @@ final class ShareSheetModel: ObservableObject {
         let steps = steps(to: given, changes)
         let change = changes.begin([.sharing(item)] + steps.map { access($0).thing })
         var failures: [SharingFailure] = []
+        // Everyone's access isn't given any more once its person has signed out.
+        var isEveryoneLeftOut = false
         for step in steps {
             let access = access(step)
-            guard change.isNewest(of: access.thing), step.isRemoval || session == auth.session else { continue }
+            var isMade = false
+            defer {
+                if !step.isRemoval, step.user.customerId == PublicShare.customerId, !isMade, session != auth.session { isEveryoneLeftOut = true }
+            }
+            guard change.isNewest(of: access.thing), step.isRemoval ? !isEveryoneLeftOut : session == auth.session else { continue }
             if step.isRemoval, let everyone = failures.first(where: { !$0.isRemoval && $0.user.customerId == PublicShare.customerId }) {
                 failures.append(SharingFailure(user: step.user, isRemoval: true, error: everyone.error, mayBeDone: !step.isListed))
                 continue
@@ -87,14 +94,20 @@ final class ShareSheetModel: ObservableObject {
                 continue
             }
             do {
-                guard var failure = try await SharingService.setAccess(access, of: step.user, in: change, token: token) else { continue }
+                guard var failure = try await SharingService.setAccess(access, of: step.user, in: change, token: token) else {
+                    isMade = true
+                    continue
+                }
                 // An editor may take away only the access they gave: this grant of theirs gave none, and never will.
                 if !isOwner, !step.isListed, failure.error.isRefusal, !changes.mayUndo(access) { continue }
                 if !step.isListed { failure.mayBeDone = true }
                 failures.append(failure)
-            } catch {}
+            } catch {
+                isMade = (error as? ChangeReplaced)?.isMade == true
+            }
         }
         guard session == auth.session else { return }
+        onPeopleChange()
         failures.removeAll { !change.isNewest(of: .access(item, customerId: $0.user.customerId)) }
         if !failures.isEmpty {
             toasts.showToast(SharingFailure.text(failures), duration: 8)
@@ -122,15 +135,19 @@ final class ShareSheetModel: ObservableObject {
         initialUsers.forEach { unlisted[$0.customerId] = nil }
         let removals = initialUsers.filter { !isGiven($0) }.map { Step(user: $0, isRemoval: true) }
             + unlisted.values.filter { !isGiven($0) }.sorted { $0.username < $1.username }.map { Step(user: $0, isRemoval: true, isListed: false) }
-        // A person who has the role already may be about to lose it to an older change that is on its way. What somebody else
-        // took away, who used this app before, stays taken.
+        // A person who has the role already may be about to lose it to an older change that is on its way, or have another
+        // one that this app gave them after the list was read. What somebody else took away, who used this app before,
+        // stays taken.
         let grants = given.map { Step(user: $0, isRemoval: false) }.filter { step in
-            !initialUsers.contains { $0.customerId == step.user.customerId && $0.roleOrView == step.user.roleOrView } || changes.mayUndo(access(step))
+            let role = step.user.roleOrView
+            return !initialUsers.contains { $0.customerId == step.user.customerId && $0.roleOrView == role }
+                || changes.granted[item]?[step.user.customerId].map { $0.roleOrView != role } == true
+                || changes.mayUndo(access(step))
         }
         return isGiven(PublicShare.user) ? grants + removals : removals + grants
     }
 
-    func block(_ user: SearchUserResponse, auth: AuthStore, toasts: ToastCenter) async {
+    func block(_ user: SearchUserResponse, auth: AuthStore, toasts: ToastCenter, onPeopleChange: () -> Void) async {
         isBlocking = true
         defer { isBlocking = false }
         guard let answer = await auth.ask({ try await ModerationService.block(token: $0, customerId: user.customerId) }) else { return }
@@ -138,6 +155,7 @@ final class ShareSheetModel: ObservableObject {
             try answer.get()
             selectedUsers.removeAll { $0.customerId == user.customerId }
             initialUsers.removeAll { $0.customerId == user.customerId }
+            onPeopleChange()
             toasts.showToast(L("common.shareModal.blocked", ["name": "@\(user.username)"]))
         } catch where error.isReplaced {
         } catch {

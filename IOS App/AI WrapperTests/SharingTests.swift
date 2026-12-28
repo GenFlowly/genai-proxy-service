@@ -119,10 +119,11 @@ extension RepeatedChangesTests {
 
         private var told: [String] { chat.toasts.toasts.map(\.message) }
 
-        /// A share sheet on the screen, and how often it was closed by its save.
+        /// A share sheet on the screen, how often it was closed by its save, and how often the page behind it was told that
+        /// the people may be others.
         @MainActor private final class Sheet {
             let model: ShareSheetModel
-            var closed = 0, saved = 0
+            var closed = 0, saved = 0, changed = 0
             init(_ item: SharedItem, isOwner: Bool = true) {
                 model = ShareSheetModel(item: item, isOwner: isOwner)
                 model.isOpen = true
@@ -136,7 +137,7 @@ extension RepeatedChangesTests {
         }
 
         private func save(_ sheet: Sheet) async {
-            await sheet.model.save(auth: chat.auth, toasts: chat.toasts, onClose: { sheet.closed += 1 }) { _ in
+            await sheet.model.save(auth: chat.auth, toasts: chat.toasts, onPeopleChange: { sheet.changed += 1 }, onClose: { sheet.closed += 1 }) { _ in
                 sheet.saved += 1
                 chat.toasts.showToast(Self.updated)
             }
@@ -228,6 +229,58 @@ extension RepeatedChangesTests {
             #expect(server.access.isEmpty)
             #expect(server.calls.contains("share \(whom) VIEW"))
             #expect(told == [Self.updated])
+        }
+
+        /// It says who has access. The sheet can be closed, by its X or by a tap beside it, before its save has ended.
+        @Test(arguments: [true, false], [true, false]) func thePageHearsOfEverySaveThatEnded(isOpen: Bool, isDone: Bool) async {
+            let server = AccessServer(failures: isDone ? [:] : ["share PUBLIC VIEW": [.notDone(.status(403))]])
+            await onServer(server.answer) {
+                let sheet = await opened()
+                sheet.model.mode = .publicMode
+                StubServer.isHolding = true
+                let saving = Task { await save(sheet) }
+                await settle { StubServer.asked("/share") == 1 }
+                sheet.model.isOpen = isOpen
+                #expect(sheet.changed == 0)
+                StubServer.release()
+                await saving.value
+                #expect(sheet.changed == 1 && sheet.closed == (isOpen ? 1 : 0))
+            }
+            #expect(server.access == (isDone ? ["PUBLIC": "VIEW"] : [:]))
+        }
+
+        @Test func thePagesThatSayWhoHasAccessReadItAgain() throws {
+            let pages = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("AI Wrapper/Views/Instructions")
+            var sheets = 0
+            for file in try FileManager.default.contentsOfDirectory(at: pages, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
+                for call in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "ShareModal(").dropFirst() {
+                    sheets += 1
+                    #expect(call.prefix { $0 != "\n" }.contains("onPeopleChange: { Task { await "), "\(file.lastPathComponent)")
+                }
+            }
+            #expect(sheets == 2)
+        }
+
+        /// The list of the second sheet was read before the server made the change of the first one.
+        @Test(arguments: [("EDIT", "VIEW"), ("VIEW", "EDIT")]) func whoeverIsShownWithARoleHasThatRoleAfterTheSave(given: String, shown: String) async {
+            let server = AccessServer(access: ["ada": shown])
+            await onServer(server.answer) {
+                let first = await opened()
+                first.model.setRole(person("ada"), given)
+                StubServer.heldMethod = "POST"
+                StubServer.isHolding = true
+                let older = Task { await save(first) }
+                await settle { StubServer.asked.last?.hasPrefix("POST") == true }
+                first.model.isOpen = false
+                let second = await opened()
+                #expect(second.model.selectedUsers.map(\.role) == [shown])
+                StubServer.release()
+                await older.value
+                #expect(server.access == ["ada": given])
+                await save(second)
+            }
+            #expect(server.access == ["ada": shown])
+            #expect(server.calls.suffix(1) == ["share ada \(shown)"])
         }
 
         /// An editor gave a person access, and may take that away. Everyone's isn't theirs to take.
@@ -540,6 +593,30 @@ extension RepeatedChangesTests {
             }
             #expect(server.access == ["dan": "VIEW"])
             #expect(told == [Self.updated])
+        }
+
+        /// Everyone's access takes the place of theirs, and isn't given any more once its person has signed out.
+        @Test(arguments: [true, false]) func theRestIsTakenAwayOnlyWhenEveryoneHasAccess(isOut: Bool) async {
+            chat.auth.wipeDevice = {}
+            let server = AccessServer(access: ["ben": "EDIT"])
+            await onServer(server.answer) {
+                let sheet = await opened()
+                sheet.model.mode = .publicMode
+                StubServer.isHolding = true
+                // The save waits for this one.
+                let older: Task<Result<SharingFailure?, Error>, Never>? = isOut ? nil : Task { await set(Self.everyone, role: nil, on: Self.item) }
+                if older != nil { await settle { StubServer.asked("/share") == 1 } }
+                let saving = Task { await save(sheet) }
+                if isOut { await settle { StubServer.asked("/share") == 1 } } else { await pass() }
+                #expect(StubServer.asked("/share") == 1)
+                chat.auth.logout()
+                StubServer.release()
+                _ = await older?.value
+                await saving.value
+            }
+            #expect(server.calls == (isOut ? ["share PUBLIC VIEW", "unshare ben"] : ["unshare PUBLIC"]))
+            #expect(server.access == (isOut ? ["PUBLIC": "VIEW"] : ["ben": "EDIT"]))
+            #expect(told.isEmpty)
         }
 
         /// Nor does the next one's save take it away: it was never given.
@@ -974,7 +1051,7 @@ extension RepeatedChangesTests {
             struct Page: View {
                 @ObservedObject var shown: Shown
                 let model: ShareSheetModel
-                var body: some View { if shown.isOn { ShareModal(model: model, onClose: {}) } }
+                var body: some View { if shown.isOn { ShareModal(model: model, onPeopleChange: {}, onClose: {}) } }
             }
             final class Shown: ObservableObject { @Published var isOn = true }
             let shown = Shown()
@@ -1060,7 +1137,7 @@ extension RepeatedChangesTests {
             let sheet = Sheet(Self.item)
             await overtaken(on: server) {
                 await sheet.model.load(auth: chat.auth)
-                await sheet.model.block(person("mara"), auth: chat.auth, toasts: chat.toasts)
+                await sheet.model.block(person("mara"), auth: chat.auth, toasts: chat.toasts) {}
             } by: {
                 try? await ModerationService.unblock(token: "t", customerId: "mara")
             }

@@ -43,11 +43,12 @@ enum InstructionLabels {
         return counts
     }
 
-    /// Who can use it, in a few words.
-    static func sharingSummary(role: String, shares: [SearchUserResponse]?) -> String {
+    /// Who can use it, in a few words. `shares` is nil until the server has been asked. When that failed, nobody knows.
+    static func sharingSummary(role: String, shares: Result<[SearchUserResponse], Error>?) -> String {
         if role == "VIEW" { return L("instructionsPage.sharing.sharedWithYouView") }
         if role == "EDIT" { return L("instructionsPage.sharing.sharedWithYouEdit") }
-        let shares = shares ?? []
+        guard let shares else { return L("instructionsPage.loading") }
+        guard case .success(let shares) = shares else { return L("common.shareModal.loadFailed") }
         if shares.contains(where: { $0.customerId == PublicShare.customerId }) { return L("instructionsPage.sharing.everyone") }
         let people = shares.filter { $0.customerId != PublicShare.customerId }
         return people.isEmpty ? L("instructionsPage.sharing.onlyYou") : L("instructionsPage.sharing.youAndOthers", ["count": people.count])

@@ -3,8 +3,10 @@ import SwiftUI
 // MARK: - Labels
 
 enum PartPageLabels {
-    /// Who can use a part: only you, you and others, or anyone (the Library).
-    static func sharing(_ part: PartResponse, shares: [SearchUserResponse]?) -> String {
+    /// Who can use a part: only you, you and others, or anyone (the Library). `isKnown`: the part is as the server had it
+    /// when it was last asked.
+    static func sharing(_ part: PartResponse, shares: [SearchUserResponse]?, isKnown: Bool = true) -> String {
+        if !isKnown, part.role == "OWNER" { return L("common.shareModal.loadFailed") }
         if part.visibility == .public || shares?.contains(where: { $0.customerId == PublicShare.customerId }) == true {
             return L("instructionsPage.part.inLibrary")
         }
@@ -233,6 +235,7 @@ struct PartDetailView: View {
     @State private var loadFailed = false
     @State private var followers: PartFollowersResponse?
     @State private var shares: [SearchUserResponse]?
+    @State private var isSharingKnown = true
     @State private var opened = false
     @State private var showShare = false
     @State private var confirmDelete = false
@@ -308,10 +311,7 @@ struct PartDetailView: View {
         .task(id: auth.isAuthenticated) { await open() }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
-                ShareModal(target: .part(currentId), isOwner: isOwner, onClose: {
-                    showShare = false
-                    Task { await reload() }
-                })
+                ShareModal(target: .part(currentId), isOwner: isOwner, onPeopleChange: { Task { await reload() } }, onClose: { showShare = false })
             }
         }
         .webConfirm(PartPageLabels.deleteConfirm(part?.name ?? "", followers), isPresented: $confirmDelete) {
@@ -389,7 +389,7 @@ struct PartDetailView: View {
                         icon: "document-text",
                         accent: true,
                         title: L("instructionsPage.dock.details"),
-                        summary: L("instructionsPage.dock.phoneDetails", ["version": part.version, "sharing": PartPageLabels.sharing(part, shares: shares)]),
+                        summary: L("instructionsPage.dock.phoneDetails", ["version": part.version, "sharing": PartPageLabels.sharing(part, shares: shares, isKnown: isSharingKnown)]),
                         action: canEdit && auth.canShare ? { showShare = true } : nil
                     ),
                     DetailRowItem(
@@ -490,15 +490,21 @@ struct PartDetailView: View {
     /// The part as the server has it now; nil when it couldn't be read.
     @discardableResult
     private func reload() async -> PartResponse? {
-        guard let currentId, let token = try? await auth.getAccessTokenSilently() else { return nil }
+        guard let currentId else { return nil }
+        guard let token = try? await auth.getAccessTokenSilently() else {
+            isSharingKnown = false
+            return nil
+        }
         let fresh: PartResponse
         do {
             fresh = try await PartService.get(token: token, partId: currentId)
             part = fresh
             draft.setPublished(Self.published(fresh), version: fresh.version)
             loadFailed = false
+            isSharingKnown = true
         } catch {
             if part == nil { loadFailed = true }
+            isSharingKnown = false
             return nil
         }
         guard committed else { return fresh }

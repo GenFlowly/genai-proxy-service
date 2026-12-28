@@ -110,7 +110,7 @@ struct Change {
 
     /// The server has made it. Whether that is the last word on the thing is another question.
     @MainActor func isMade() throws {
-        guard isNewest else { throw ChangeReplaced() }
+        guard isNewest else { throw ChangeReplaced(isMade: true) }
         if let access, order.mayUndo(access, of: author) { throw MayBeUndone() }
     }
 
@@ -125,6 +125,8 @@ struct Change {
 /// A change that isn't the last word on its thing, whether it was sent or not, because a newer one has begun: that one
 /// decides, and says how it went.
 struct ChangeReplaced: LocalizedError {
+    /// The server has made it.
+    var isMade = false
     var errorDescription: String? { L("common.changeReplaced") }
 }
 

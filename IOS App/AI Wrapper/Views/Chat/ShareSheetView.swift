@@ -7,6 +7,8 @@ struct ShareModal: View {
     @EnvironmentObject var auth: AuthStore
     @EnvironmentObject var toasts: ToastCenter
 
+    /// The people who have access may be others now. It can come after the sheet was closed.
+    let onPeopleChange: () -> Void
     let onClose: () -> Void
 
     @StateObject private var model: ShareSheetModel
@@ -21,11 +23,12 @@ struct ShareModal: View {
     private static let contentRulesURL = AppConfig.webAppURL.appendingPathComponent("content-rules")
     private static var searchFont: UIFont { DSFont.uiArial(15.2) }
 
-    init(target: SharedItem, isOwner: Bool, onClose: @escaping () -> Void) {
-        self.init(model: ShareSheetModel(item: target, isOwner: isOwner), onClose: onClose)
+    init(target: SharedItem, isOwner: Bool, onPeopleChange: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.init(model: ShareSheetModel(item: target, isOwner: isOwner), onPeopleChange: onPeopleChange, onClose: onClose)
     }
 
-    init(model: @autoclosure @escaping () -> ShareSheetModel, onClose: @escaping () -> Void) {
+    init(model: @autoclosure @escaping () -> ShareSheetModel, onPeopleChange: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.onPeopleChange = onPeopleChange
         self.onClose = onClose
         _model = StateObject(wrappedValue: model())
     }
@@ -76,7 +79,7 @@ struct ShareModal: View {
             get: { blockingUser != nil },
             set: { if !$0 { blockingUser = nil } }
         )) {
-            if let user = blockingUser { Task { await model.block(user, auth: auth, toasts: toasts) } }
+            if let user = blockingUser { Task { await model.block(user, auth: auth, toasts: toasts, onPeopleChange: onPeopleChange) } }
         }
     }
 
@@ -261,7 +264,7 @@ struct ShareModal: View {
     }
 
     private func save() async {
-        await model.save(auth: auth, toasts: toasts, onClose: onClose) { hasAccess in
+        await model.save(auth: auth, toasts: toasts, onPeopleChange: onPeopleChange, onClose: onClose) { hasAccess in
             toasts.showToast(L("conversation.conversationHeader.shareSettingsUpdated"))
             if case .conversation(let id) = model.item {
                 if hasAccess {

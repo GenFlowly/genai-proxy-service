@@ -147,7 +147,7 @@ struct ChatView: View {
             }
         }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
-            ShareModal(target: .conversation(conversation.conversationId), isOwner: conversation.conversationRole == .owner, onClose: { showShare = false })
+            ShareModal(target: .conversation(conversation.conversationId), isOwner: conversation.conversationRole == .owner, onPeopleChange: {}, onClose: { showShare = false })
         }
         .onChange(of: router.showInstructionPicker) { _, open in
             if open {

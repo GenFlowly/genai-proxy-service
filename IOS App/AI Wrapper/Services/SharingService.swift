@@ -28,7 +28,8 @@ enum SharingService {
             }
             return nil
         } catch {
-            guard !error.isReplaced, save.isNewest(of: access.thing) else { throw ChangeReplaced() }
+            guard !error.isReplaced else { throw error }
+            guard save.isNewest(of: access.thing) else { throw ChangeReplaced() }
             let mayBeDone = error.mayBeDone && !(error is URLError && APIClient.neverLeft(wasOnline: wasOnline))
             return SharingFailure(user: user, isRemoval: access.role == nil, error: error, mayBeDone: mayBeDone)
         }

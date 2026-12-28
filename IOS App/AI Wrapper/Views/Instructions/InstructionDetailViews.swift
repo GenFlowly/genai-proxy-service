@@ -152,7 +152,7 @@ struct InstructionDetailView: View {
     @StateObject private var model: InstructionEditorModel
     @State private var opened = false
     @State private var usage: InstructionUsageResponse?
-    @State private var people: [SearchUserResponse]?
+    @State private var people: Result<[SearchUserResponse], Error>?
     @State private var past: InstructionResponse?
     @State private var pastFailed = false
     @State private var showShare = false
@@ -181,7 +181,8 @@ struct InstructionDetailView: View {
     private var canShare: Bool { canEdit && auth.canShare && committed }
     private var older: Int? { version.flatMap { $0 != latest?.version ? $0 : nil } }
     private var sharedItem: SharedItem? { latest != nil && role != "OWNER" ? currentId.map(SharedItem.instruction) : nil }
-    private var sharing: String { InstructionLabels.sharingSummary(role: role, shares: people) }
+    /// One that isn't committed yet can't be shared.
+    private var sharing: String { InstructionLabels.sharingSummary(role: role, shares: committed ? people : .success([])) }
 
     private static func published(_ instruction: InstructionResponse?) -> InstructionSnapshot {
         guard let instruction, instruction.version > 0 else { return empty }
@@ -232,6 +233,7 @@ struct InstructionDetailView: View {
             await auth.refreshInstructions()
             await load()
         }
+        .task(id: "\(auth.customerId ?? "")#\(canEdit && committed)") { await loadPeople() }
         .task(id: "\(latest != nil || isNew)#\(auth.isAuthenticated)") { await open() }
         .task(id: older) { await loadPast() }
         .onAppear { if let currentId { InstructionsPageView.remember(currentId, customerId: auth.customerId) } }
@@ -278,10 +280,7 @@ struct InstructionDetailView: View {
         }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
-                ShareModal(target: .instruction(currentId), isOwner: role == "OWNER", onClose: {
-                    showShare = false
-                    Task { await loadPeople() }
-                })
+                ShareModal(target: .instruction(currentId), isOwner: role == "OWNER", onPeopleChange: { Task { await loadPeople() } }, onClose: { showShare = false })
             }
         }
         .webConfirm(L("instructionsPage.sheet.deleteConfirm"), isPresented: $confirmDelete) {
@@ -497,7 +496,6 @@ struct InstructionDetailView: View {
     private func load() async {
         guard committed, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
         usage = try? await InstructionService.usage(token: token, instructionId: currentId)
-        await loadPeople()
     }
 
     private func loadPast() async {
@@ -512,8 +510,10 @@ struct InstructionDetailView: View {
     }
 
     private func loadPeople() async {
-        guard canEdit, committed, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
-        people = try? await InstructionService.getInstructionSharedUsers(token: token, instructionId: currentId)
+        guard canEdit, committed, let currentId,
+              let answer = await auth.ask({ try await InstructionService.getInstructionSharedUsers(token: $0, instructionId: currentId) }),
+              !Task.isCancelled else { return }
+        people = answer
     }
 
     private func delete() async {
