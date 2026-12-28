@@ -37,12 +37,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from graph_tools.base import GraphTool, ToolContext, ToolResult
-from graph_tools.providers.keys import KeyAddressError
+from graph_tools.providers.keys import KeyRefusedError, key_address, secret_values
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict
 from graph_tools.providers.safe_client import (
     UnsafeRequestError,
     pinned_transport,
     redact,
+    redact_all,
+    sanitize_headers,
     validate_url,
     validated_destination,
 )
@@ -129,11 +131,16 @@ class McpTool(GraphTool):
         self.credential_ref = credential_ref or None
         self.timeout = timeout
 
+    @property
+    def templates(self) -> dict:
+        """What the request is rendered from, for StoredKey.values_for to see where a key would stand."""
+        return {"url": self.url, "headers": self.header_templates}
+
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
         try:
-            credentials = context.secrets(self.credential_ref, self.url) if self.credential_ref else {}
-        except KeyAddressError as e:
-            logger.warning("McpTool %s: refused — its key isn't for %s", self.name, self.url)
+            credentials = context.secrets(self.credential_ref, self.url, self.templates) if self.credential_ref else {}
+        except KeyRefusedError as e:
+            logger.warning("McpTool %s: refused its key for %s — %s", self.name, key_address(self.url), e.code)
             return ToolResult(content=f"'{self.name}' could not be called: {e}")
         outcome = await self.call(args, credentials, customer_id=context.customer_id)
         if outcome.code == "MCP_NOT_CONNECTED":
@@ -159,7 +166,8 @@ class McpTool(GraphTool):
 
     async def call(self, args: dict, credentials: dict | None, customer_id: str = "") -> McpCallOutcome:
         """One call to the server with the customer's stored credentials, within this
-        tool's timeout. The result's text is whole: callers cap it for their reader."""
+        tool's timeout. The result's text is whole, but for the values the call was made with:
+        callers cap it for their reader."""
         if self.credential_ref and not credentials:
             return McpCallOutcome(code="MCP_NOT_CONNECTED")
 
@@ -178,8 +186,9 @@ class McpTool(GraphTool):
 
         logger.info(
             "McpTool %s: customer=%s calling %s on %s",
-            self.name, customer_id, self.remote_name, self.url,
+            self.name, customer_id, self.remote_name, key_address(self.url),
         )
+        secrets = secret_values(credentials)
         try:
             result = await asyncio.wait_for(self._call(headers, args or {}), timeout=self.timeout)
         except UnsafeRequestError as e:
@@ -189,17 +198,17 @@ class McpTool(GraphTool):
             # An upstream error can quote the credential back at us.
             logger.error(
                 "McpTool %s: failed — %s",
-                self.name, redact(e, (credentials or {}).values()),
+                self.name, redact(e, secrets),
             )
             return McpCallOutcome(code="MCP_TIMEOUT" if _is_timeout(e) else "MCP_UNREACHABLE")
 
-        text = _flatten_content(getattr(result, "content", None))
+        text = redact(_flatten_content(getattr(result, "content", None)), secrets)
         if getattr(result, "is_error", False):
             return McpCallOutcome(text=text, is_error=True)
         if not text:
             structured = getattr(result, "structured_content", None)
             if structured:
-                text = json.dumps(structured, indent=2, default=str)
+                text = json.dumps(redact_all(structured, secrets), indent=2, default=str)
         return McpCallOutcome(text=text)
 
     async def _call(self, headers: dict, args: dict):
@@ -217,14 +226,15 @@ class McpTool(GraphTool):
 def mcp_http_client(url: str, headers: dict | None):
     """The httpx2 client for one MCP connection to `url`. The URL is validated
     now (https, every address public) and the client connects only to the
-    addresses that check approved, never follows a redirect and ignores proxy
-    environment variables. Raises UnsafeRequestError before anything is sent."""
+    addresses that check approved, never follows a redirect, ignores proxy
+    environment variables and sends no header that isn't a connector's to set.
+    Raises UnsafeRequestError before anything is sent."""
     import httpx2
     from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
 
     destination = validated_destination(url)
     return httpx2.AsyncClient(
-        headers=headers or None,
+        headers=sanitize_headers(headers or {}) or None,
         timeout=httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
         follow_redirects=False,
         trust_env=False,

@@ -49,8 +49,10 @@ StoredKey, which gives its values only for an address on the list:
   * a key without one was stored before keys had lists, or by an app that names
     no address. It goes anywhere until the proxy's KeyAddressMigration has
     written every key's list and left its marker (MIGRATION_KEY, in this same
-    table, so what can read a key can read it), and nowhere after that. When
-    the marker can't be read, it goes nowhere.
+    table, so what can read a key can read it), and nowhere after that.
+From the marker on, a connector's key also goes only where in a request a
+server reads a key and publishes none (keys.misplaced_key); a tool that puts it
+elsewhere works until then. A marker that can't be read counts as there.
 
 The CMK id is embedded in the ciphertext blob, so no key id is passed — the
 same as graph/credentials.py and KMSProvider on the Kotlin side, which caches
@@ -153,20 +155,20 @@ def _listed_addresses(item: dict, stored: str) -> Optional[list[str]]:
     return [address for address in addresses if isinstance(address, str)]
 
 
-# Once every key has its list that stays so: read until then, and never again.
+# Read until the marker is there, and never again: taking it away needs a restart (the proxy's development.md).
 _every_key_listed = False
 
 
-def _unlisted_addresses(table) -> Optional[list[str]]:
-    """Where a key without a list may go: None (anywhere) before the migration is done, [] (nowhere) after it."""
+def _is_every_key_listed(table) -> bool:
+    """Whether the migration is done; True as well when that can't be read, which allows less."""
     global _every_key_listed
     if not _every_key_listed:
         try:
             _every_key_listed = bool((table.get_item(Key=MIGRATION_KEY).get("Item") or {}).get("completedAt"))
         except Exception:
             logger.exception("Could not read whether every key has its addresses — a key without them goes nowhere")
-            return []
-    return [] if _every_key_listed else None
+            return True
+    return _every_key_listed
 
 
 class ToolCredentialResolver:
@@ -282,12 +284,14 @@ class ToolCredentialResolver:
         # defensively so a tool can rely on .get() returning a string or None.
         values = {str(k): v for k, v in values.items()}
         if credential_ref in BUILT_IN_ADDRESSES:
-            addresses = [BUILT_IN_ADDRESSES[credential_ref]]
+            key = StoredKey(credential_ref, values, [BUILT_IN_ADDRESSES[credential_ref]])
         else:
+            bound = _is_every_key_listed(table)
             addresses = _listed_addresses(item, encrypted)
-            if addresses is None:
-                addresses = _unlisted_addresses(table)
-        self._cache[cache_key] = (StoredKey(credential_ref, values, addresses), settings)
+            if addresses is None and bound:
+                addresses = []
+            key = StoredKey(credential_ref, values, addresses, any_place=not bound)
+        self._cache[cache_key] = (key, settings)
         return self._cache[cache_key]
 
     def credentials(self, customer_id: str, credential_ref: str) -> StoredKey:
@@ -372,8 +376,8 @@ def secrets_accessor(resolved: dict[str, StoredKey]):
     """Wrap an already-resolved {ref: key} map as the callable ToolContext
     expects, so tools never trigger I/O themselves."""
 
-    def secrets(credential_ref: Optional[str], url: str) -> dict:
+    def secrets(credential_ref: Optional[str], url: str, request: dict) -> dict:
         key = resolved.get(credential_ref) if credential_ref else None
-        return key.values_for(url) if key else {}
+        return key.values_for(url, request) if key else {}
 
     return secrets

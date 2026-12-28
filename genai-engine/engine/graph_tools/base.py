@@ -108,7 +108,7 @@ class ToolResult:
     details: dict = field(default_factory=dict)
 
 
-def _no_secrets(credential_ref: str, url: str) -> dict:
+def _no_secrets(credential_ref: str, url: str, request: dict) -> dict:
     """Default secrets accessor: the host injected none, so every tool sees an
     empty credential map and must degrade gracefully (see GraphTool.run)."""
     return {}
@@ -123,8 +123,10 @@ class ToolContext:
     tools only ever call save_artifact.
 
     secrets gives the caller's decrypted credential values for a tool's
-    credential_ref and the URL THIS request goes to; it raises KeyAddressError
-    for a URL the key isn't for (graph_tools/providers/keys.py). It is a plain callable
+    credential_ref, the URL THIS request goes to and the templates it is
+    rendered from ({} for a tool that builds its own request); it raises
+    KeyRefusedError for a URL the key isn't for, or a place no key goes
+    (graph_tools/providers/keys.py). It is a plain callable
     over an already-resolved map, never a live fetch: the host resolves
     credentials once per run, off the event loop, before any tool executes.
     Tools therefore never reach for process environment variables (shared by
@@ -135,7 +137,7 @@ class ToolContext:
     customer_id: str
     store: ArtifactStore
     key_template: str = "{artifact_id}"
-    secrets: Callable[[str, str], dict] = _no_secrets
+    secrets: Callable[[str, str, dict], dict] = _no_secrets
     # Host-injected runtime services/facts beyond credentials: the scratch-FS
     # key prefix for this run ("fs_prefix"), the agent-nesting depth ("depth"),
     # the configured subagent profiles ("subagents"), a spawn callable
@@ -168,7 +170,7 @@ class GraphTool(ABC):
 
     `credential_ref` names the credential this tool needs, if any. The host
     resolves it per request and exposes the values through
-    `context.secrets(credential_ref, url)`. None means the tool needs no caller
+    `context.secrets(credential_ref, url, request)`. None means the tool needs no caller
     credential. The spec the model sees never includes it.
 
     `shareable` marks a pure lookup: the result depends on the arguments alone

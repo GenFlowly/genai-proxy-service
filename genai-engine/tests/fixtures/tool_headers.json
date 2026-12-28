@@ -1,0 +1,12 @@
+{
+  "comment": "The headers a tool or a connector may not set. The proxy refuses them when one is saved or its tools are looked up (CustomerToolValidator.validateHeaderShape), the engine drops them from every request (graph_tools/providers/safe_client.py).",
+  "reserved": [
+    "Host", "HOST", " host", "Cookie", "Connection", "Keep-Alive", "Transfer-Encoding", "TE", "Trailer", "Upgrade", "Content-Length", "Expect",
+    "Forwarded", "Via", "X-Real-IP", "X-Customer-Id", "X-Client-App", "X-Runner-Id", "X-Identity",
+    "Proxy-Authorization", "Proxy-Connection", "X-Forwarded-Host", "X-Forwarded-For", "X-Forwarded-Proto",
+    "X-Service-Token", "X-Engine-Key", "X-Genflowly-User", "Fly-Replay", "fly-replay", "Fly-Client-IP", "Fly-Prefer-Region"
+  ],
+  "allowed": [
+    "Authorization", "Accept", "Content-Type", "User-Agent", "X-Api-Key", "Api-Key", "X-Auth-Token", "PRIVATE-TOKEN", "Notion-Version", "X-GitHub-Api-Version", "OpenAI-Organization", "Mcp-Protocol-Version"
+  ]
+}

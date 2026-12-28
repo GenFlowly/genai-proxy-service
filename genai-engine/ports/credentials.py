@@ -8,9 +8,7 @@ gateway port.
 """
 from typing import Iterable, Optional, Protocol
 
-from graph_tools.providers.keys import StoredKey
-
-GATEWAY = "gateway"
+from graph_tools.providers.keys import GATEWAY as GATEWAY, StoredKey
 
 
 class CredentialsPort(Protocol):

@@ -26,7 +26,7 @@ import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
-from graph_tools.providers.keys import KeyAddressError
+from graph_tools.providers.keys import KeyRefusedError, key_address, secret_values
 from graph_tools.providers import safe_client
 from graph_tools.providers.mcp_tool import DEFAULT_TIMEOUT_SECONDS as MCP_TIMEOUT_SECONDS
 from graph_tools.providers.openapi import SpecError, operations_from_spec
@@ -169,7 +169,7 @@ async def preview_openapi(req: OpenApiPreviewRequest, request: Request) -> OpenA
     except SpecError as e:
         return OpenApiPreviewResponse(ok=False, **_coded(e))
     except Exception:
-        logger.exception("OpenAPI preview: parsing failed for %s", req.spec_url)
+        logger.exception("OpenAPI preview: parsing failed for a spec at %s", key_address(req.spec_url))
         return OpenApiPreviewResponse(ok=False, **messages.payload("CONNECTOR_PREVIEW_UNREADABLE"))
 
     if not operations:
@@ -211,9 +211,9 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
                 resolve_tool_credentials, req.customer_id, {req.credential_ref}
             )
             key = resolved.get(req.credential_ref)
-            credentials = key.values_for(req.server_url) if key else {}
-        except KeyAddressError as e:
-            logger.warning("MCP discover: customer=%s has no key for that address", req.customer_id)
+            credentials = key.values_for(req.server_url, {"url": req.server_url, "headers": req.headers}) if key else {}
+        except KeyRefusedError as e:
+            logger.warning("MCP discover: customer=%s refused a key — %s", req.customer_id, e.code)
             return McpDiscoverResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception(
@@ -238,14 +238,14 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
         return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
-        server_name, tools = await _list_mcp_tools(req.server_url, headers)
+        server_name, tools = await _list_mcp_tools(req.server_url, headers, secret_values(credentials))
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused at connect for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))
     except Exception as e:
         logger.warning(
             "MCP discover failed for %s: %s",
-            req.server_url, safe_client.redact(e, (credentials or {}).values()),
+            key_address(req.server_url), safe_client.redact(e, secret_values(credentials)),
         )
         return McpDiscoverResponse(ok=False, **messages.payload("CONNECTOR_DISCOVER_UNREACHABLE"))
 
@@ -261,8 +261,9 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
     )
 
 
-async def _list_mcp_tools(server_url: str, headers: dict):
-    """One connection, one tools/list, then close.
+async def _list_mcp_tools(server_url: str, headers: dict, secrets: list[str]):
+    """One connection, one tools/list, then close. `secrets` are the values in `headers`: what the
+    server says comes back without them.
 
     The server's own `instructions` are deliberately ignored: that is a third
     party offering text for our prompt, and it is not going there.
@@ -284,9 +285,9 @@ async def _list_mcp_tools(server_url: str, headers: dict):
                 schema = {"type": "object", "properties": {}}
             tools.append(
                 McpDiscoveredTool(
-                    name=getattr(tool, "name", "") or "",
-                    description=(getattr(tool, "description", "") or "")[:1024],
-                    inputSchema=schema,
+                    name=safe_client.redact(getattr(tool, "name", "") or "", secrets),
+                    description=safe_client.redact(getattr(tool, "description", "") or "", secrets)[:1024],
+                    inputSchema=safe_client.redact_all(schema, secrets),
                 )
             )
-    return server_name, [t for t in tools if t.name]
+    return safe_client.redact(server_name, secrets), [t for t in tools if t.name]

@@ -115,7 +115,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolved={"WEB_SEARCH": {"api_key": "tvly-customer"}},
         )
 
-        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search"), {"api_key": "tvly-customer"})
+        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {"api_key": "tvly-customer"})
         self.assertEqual(tool.seen_context.customer_id, "cust-1")
 
     async def test_a_tool_sees_only_an_empty_map_for_another_tools_ref(self):
@@ -126,7 +126,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolved={"WEB_SEARCH": {"api_key": "k"}},
         )
 
-        self.assertEqual(tool.seen_context.secrets("EMAIL", "https://api.tavily.com/search"), {})
+        self.assertEqual(tool.seen_context.secrets("EMAIL", "https://api.tavily.com/search", {}), {})
 
     async def test_resolution_is_skipped_when_no_tool_needs_credentials(self):
         tool = _Recorder("generate_pdf")
@@ -166,7 +166,7 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
             resolve_error=RuntimeError("kms denied"),
         )
 
-        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search"), {})
+        self.assertEqual(tool.seen_context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {})
         self.assertEqual(out["loop_messages"][1]["content"], "web_search ran")
 
     async def test_credentials_never_appear_in_the_returned_state(self):

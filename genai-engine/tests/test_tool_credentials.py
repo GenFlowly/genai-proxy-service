@@ -65,7 +65,7 @@ class ToolCredentialResolverTests(unittest.TestCase):
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
         self.assertEqual(
-            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {"api_key": "tvly-abc"}
+            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {"api_key": "tvly-abc"}
         )
 
     def test_multi_field_blob_survives_round_trip(self):
@@ -73,13 +73,13 @@ class ToolCredentialResolverTests(unittest.TestCase):
         ddb, kms, _ = _fake_clients({("cust-1", "DATABASE_QUERY"): stored})
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
-        self.assertEqual(resolver.credentials("cust-1", "DATABASE_QUERY").values_for(ANYWHERE), stored)
+        self.assertEqual(resolver.credentials("cust-1", "DATABASE_QUERY").values_for(ANYWHERE, {}), stored)
 
     def test_missing_row_yields_empty_map_not_an_error(self):
         ddb, kms, _ = _fake_clients({})
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
-        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {})
+        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {})
 
     def test_row_without_credentials_attribute_yields_empty_map(self):
         table = MagicMock()
@@ -88,7 +88,7 @@ class ToolCredentialResolverTests(unittest.TestCase):
         ddb.Table.return_value = table
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=MagicMock())
 
-        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {})
+        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {})
 
     def test_non_object_blob_is_rejected_rather_than_returned(self):
         # A blob that decrypts to a JSON scalar would otherwise flow into a
@@ -102,14 +102,14 @@ class ToolCredentialResolverTests(unittest.TestCase):
         kms.decrypt.side_effect = lambda CiphertextBlob: {"Plaintext": CiphertextBlob}
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
-        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {})
+        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {})
 
     def test_hits_are_cached_for_the_resolver_lifetime(self):
         ddb, kms, calls = _fake_clients({("cust-1", "WEB_SEARCH"): {"api_key": "k"}})
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
         for _ in range(3):
-            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY)
+            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {})
 
         self.assertEqual(calls["get_item"], 1)
         self.assertEqual(calls["decrypt"], 1)
@@ -119,7 +119,7 @@ class ToolCredentialResolverTests(unittest.TestCase):
 
         for _ in range(3):
             resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
-            self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {"api_key": "k"})
+            self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {"api_key": "k"})
 
         self.assertEqual(calls["get_item"], 3)
         self.assertEqual(calls["decrypt"], 1)
@@ -128,21 +128,21 @@ class ToolCredentialResolverTests(unittest.TestCase):
         store = {("cust-1", "WEB_SEARCH"): {"api_key": "old"}}
         ddb, kms, calls = _fake_clients(store)
         running = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
-        self.assertEqual(running.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {"api_key": "old"})
+        self.assertEqual(running.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {"api_key": "old"})
 
         store[("cust-1", "WEB_SEARCH")] = {"api_key": "new"}
 
-        self.assertEqual(running.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {"api_key": "old"})
+        self.assertEqual(running.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {"api_key": "old"})
         fresh = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
-        self.assertEqual(fresh.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY), {"api_key": "new"})
+        self.assertEqual(fresh.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {}), {"api_key": "new"})
         self.assertEqual(calls["decrypt"], 2)
 
     def test_misses_are_cached_too(self):
         ddb, kms, calls = _fake_clients({})
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
-        resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY)
-        resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY)
+        resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {})
+        resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {})
 
         self.assertEqual(calls["get_item"], 1)
 
@@ -153,15 +153,15 @@ class ToolCredentialResolverTests(unittest.TestCase):
         })
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
-        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY)["api_key"], "one")
-        self.assertEqual(resolver.credentials("cust-2", "WEB_SEARCH").values_for(TAVILY)["api_key"], "two")
+        self.assertEqual(resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {})["api_key"], "one")
+        self.assertEqual(resolver.credentials("cust-2", "WEB_SEARCH").values_for(TAVILY, {})["api_key"], "two")
 
     def test_blank_inputs_short_circuit_without_touching_aws(self):
         ddb, kms, calls = _fake_clients({})
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
-        self.assertEqual(resolver.credentials("", "WEB_SEARCH").values_for(TAVILY), {})
-        self.assertEqual(resolver.credentials("cust-1", "").values_for(ANYWHERE), {})
+        self.assertEqual(resolver.credentials("", "WEB_SEARCH").values_for(TAVILY, {}), {})
+        self.assertEqual(resolver.credentials("cust-1", "").values_for(ANYWHERE, {}), {})
         self.assertEqual(calls["get_item"], 0)
 
     def test_fetch_failure_raises(self):
@@ -172,7 +172,7 @@ class ToolCredentialResolverTests(unittest.TestCase):
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=MagicMock())
 
         with self.assertRaises(RuntimeError):
-            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY)
+            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {})
 
     def test_decrypt_failure_raises(self):
         blob = base64.b64encode(b'{"api_key": "k"}').decode()
@@ -185,7 +185,7 @@ class ToolCredentialResolverTests(unittest.TestCase):
         resolver = ToolCredentialResolver(dynamodb_resource=ddb, kms_client=kms)
 
         with self.assertRaises(RuntimeError):
-            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY)
+            resolver.credentials("cust-1", "WEB_SEARCH").values_for(TAVILY, {})
 
 
 class ResolveManyTests(unittest.TestCase):
@@ -198,10 +198,10 @@ class ResolveManyTests(unittest.TestCase):
 
         out = resolver.resolve("cust-1", ["WEB_SEARCH", "EMAIL", "CALENDAR"])
 
-        self.assertEqual(out["WEB_SEARCH"].values_for(TAVILY), {"api_key": "k1"})
-        self.assertEqual(out["EMAIL"].values_for(ANYWHERE), {"token": "k2"})
+        self.assertEqual(out["WEB_SEARCH"].values_for(TAVILY, {}), {"api_key": "k1"})
+        self.assertEqual(out["EMAIL"].values_for(ANYWHERE, {}), {"token": "k2"})
         self.assertFalse(out["CALENDAR"])
-        self.assertEqual(out["CALENDAR"].values_for(ANYWHERE), {})
+        self.assertEqual(out["CALENDAR"].values_for(ANYWHERE, {}), {})
 
     def test_module_helper_uses_shared_clients(self):
         with patch.object(tool_credentials, "make_resolver") as make:
@@ -217,19 +217,19 @@ class SecretsAccessorTests(unittest.TestCase):
 
     def test_returns_values_for_a_known_ref(self):
         secrets = secrets_accessor(stored({"WEB_SEARCH": {"api_key": "k"}}))
-        self.assertEqual(secrets("WEB_SEARCH", TAVILY), {"api_key": "k"})
+        self.assertEqual(secrets("WEB_SEARCH", TAVILY, {}), {"api_key": "k"})
 
     def test_unknown_ref_yields_empty_map(self):
         secrets = secrets_accessor(stored({"WEB_SEARCH": {"api_key": "k"}}))
-        self.assertEqual(secrets("EMAIL", ANYWHERE), {})
+        self.assertEqual(secrets("EMAIL", ANYWHERE, {}), {})
 
     def test_none_ref_yields_empty_map(self):
         secrets = secrets_accessor({})
-        self.assertEqual(secrets(None, ANYWHERE), {})
+        self.assertEqual(secrets(None, ANYWHERE, {}), {})
 
     def test_null_stored_value_yields_empty_map(self):
         secrets = secrets_accessor({"WEB_SEARCH": None})
-        self.assertEqual(secrets("WEB_SEARCH", TAVILY), {})
+        self.assertEqual(secrets("WEB_SEARCH", TAVILY, {}), {})
 
 
 if __name__ == "__main__":

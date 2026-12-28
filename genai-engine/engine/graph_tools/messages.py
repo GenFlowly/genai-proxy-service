@@ -58,9 +58,14 @@ ENGLISH: dict[str, str] = {
     "UNSAFE_REQUEST_URL_NO_HOST": "URL has no host",
     "UNSAFE_REQUEST_HEADER_NEWLINE": "Header '{header}' contains a newline and would allow header injection",
     "UNSAFE_REQUEST_METHOD_NOT_ALLOWED": "HTTP method '{method}' is not allowed",
-    # A stored key was asked for by a request to an address it isn't for.
+    # A stored key was asked for by a request it isn't for.
     "TOOL_KEY_NOT_FOR_ADDRESS": (
-        "The saved key '{credentialRef}' isn't for {address}. Type the key again for this connector to use it there."
+        "This connector's address is {address}, and the saved key '{credentialRef}' isn't for that address. "
+        "If the address is right, type the key again. If you don't know it, remove the connector."
+    ),
+    "TOOL_KEY_NO_ADDRESS": "A saved key is sent only to an https address with a host name, such as https://crm.example.com.",
+    "TOOL_KEY_PLACE_NOT_ALLOWED": (
+        "{placeholder} stands where a key can't go. Put it in a header, or in a query parameter named for a key, such as api_key."
     ),
     # A tool's request template couldn't be rendered.
     "TEMPLATE_ARGUMENT_MISSING": "'{name}' is not present in the call arguments",

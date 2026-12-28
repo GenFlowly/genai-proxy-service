@@ -224,7 +224,7 @@ class McpToolRunTimeoutTest(unittest.IsolatedAsyncioTestCase):
         from graph_tools.base import ToolContext
 
         context = ToolContext(customer_id="CU-A", store=object())
-        context.secrets = lambda ref, url: {"token": KEY}
+        context.secrets = lambda ref, url, request: {"token": KEY}
         with patch.object(McpTool, "_call", side_effect=slow), \
                 patch.object(mcp_tool, "validate_url", return_value=("h", 443)):
             result = await tool.run({}, context)

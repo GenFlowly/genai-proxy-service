@@ -252,7 +252,7 @@ class WebSearchTool(GraphTool):
         if not query:
             return ToolResult(content="Error: query is empty — pass a search query.")
 
-        credentials = context.secrets(self.credential_ref, _TAVILY_URL) or {}
+        credentials = context.secrets(self.credential_ref, _TAVILY_URL, {}) or {}
         api_key = credentials.get("api_key")
         if not api_key:
             logger.warning(

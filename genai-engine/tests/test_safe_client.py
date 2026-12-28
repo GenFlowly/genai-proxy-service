@@ -8,6 +8,10 @@ exercised against the ranges that matter. The cases below are the destinations
 a tool must never reach from inside our network — cloud instance metadata above
 all, since reaching it would hand out the process's AWS identity.
 """
+import base64
+import json
+import logging
+import pathlib
 import socket
 import unittest
 from unittest.mock import patch
@@ -17,6 +21,7 @@ from graph_tools.providers.safe_client import (
     UnsafeRequestError,
     _is_public_address,
     redact,
+    redact_all,
     resolve_public_addresses,
     sanitize_headers,
     validate_url,
@@ -304,6 +309,13 @@ class HeaderTests(unittest.TestCase):
         out = sanitize_headers({"Connection": "close", "Upgrade": "h2c", "X-Ok": "1"})
         self.assertEqual(out, {"X-Ok": "1"})
 
+    def test_drops_the_headers_the_proxy_refuses_and_no_other(self):
+        cases = json.loads((pathlib.Path(__file__).parent / "fixtures" / "tool_headers.json").read_text())
+        for name in cases["reserved"]:
+            self.assertEqual({}, sanitize_headers({name: "x"}), name)
+        for name in cases["allowed"]:
+            self.assertEqual({name: "x"}, sanitize_headers({name: "x"}), name)
+
     def test_dropping_is_case_insensitive(self):
         self.assertEqual(sanitize_headers({"hOsT": "evil"}), {})
 
@@ -340,9 +352,42 @@ class RedactionTests(unittest.TestCase):
         # Scrubbing a 2-character value would mangle unrelated text.
         self.assertEqual(redact("abc def", ["ab"]), "abc def")
 
+    def test_base64_hides_a_value_wherever_it_starts_and_ends_in_it(self):
+        value = "sk/abc+123"
+        for before in ("", "a", "ab", "abc", "Bearer "):
+            for after in ("", "z", "zz", "zzz"):
+                for encode in (base64.b64encode, base64.urlsafe_b64encode):
+                    text = encode((before + value + after).encode()).decode()
+                    shown = redact(text, [value])
+                    self.assertIn("[redacted]", shown, (before, after))
+                    # What is left can't be read back to more than a character of the value at each end.
+                    self.assertLessEqual(len(shown.replace("[redacted]", "").rstrip("=")), len(encode((before + "x" + after).encode())) + 4)
+
+    def test_a_value_of_two_words_is_hidden_word_by_word_too(self):
+        self.assertEqual("bad token [redacted], Bearer expected", redact("bad token sk-0123456789abcdef, Bearer expected", ["Bearer sk-0123456789abcdef"]))
+
+    def test_a_text_that_was_cut_loses_the_start_of_a_value_at_its_end(self):
+        self.assertEqual("token: ", redact("token: sk-abc12", ["sk-abc123def"], cut_off=True))
+        self.assertEqual("token: sk-abc12", redact("token: sk-abc12", ["sk-abc123def"]))
+        self.assertEqual("all of it", redact("all of it", ["sk-abc123def"], cut_off=True))
+
+    def test_every_string_of_a_structure_is_searched(self):
+        value = {"a": ["sk-abc123def", {"sk-abc123def": 1}], "b": None, "c": 2.5, "d": ("sk-abc123def",)}
+        self.assertEqual({"a": ["[redacted]", {"[redacted]": 1}], "b": None, "c": 2.5, "d": ["[redacted]"]}, redact_all(value, ["sk-abc123def"]))
+
     def test_no_secrets_is_a_no_op(self):
         self.assertEqual(redact("plain message", []), "plain message")
         self.assertEqual(redact("plain message", None), "plain message")
+
+
+class LogTests(unittest.TestCase):
+    def test_the_http_libraries_write_no_url(self):
+        # They write each request's whole URL at INFO, the level development logs at.
+        root = logging.getLogger()
+        self.addCleanup(root.setLevel, root.level)
+        root.setLevel(logging.DEBUG)
+        for name in ("httpx", "httpx2"):
+            self.assertFalse(logging.getLogger(name).isEnabledFor(logging.INFO), name)
 
 
 class MethodTests(unittest.IsolatedAsyncioTestCase):

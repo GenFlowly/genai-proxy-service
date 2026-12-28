@@ -31,7 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from graph_tools.messages import CodedMessage
 from graph_tools.base import GraphTool, ToolContext, ToolResult
-from graph_tools.providers.keys import KeyAddressError
+from graph_tools.providers.keys import KeyRefusedError, secret_values
 from graph_tools.providers import safe_client, template
 from graph_tools.providers.template import TemplateError
 
@@ -199,6 +199,14 @@ class HttpTool(GraphTool):
             return names
         return set()
 
+    @property
+    def templates(self) -> dict:
+        """What the request is rendered from, for StoredKey.values_for to see where a key would stand."""
+        return {
+            "url": self.path_template, "headers": self.header_templates,
+            "query": self.query_templates, "body": self.body_template,
+        }
+
     def build_request(self, args: dict, credentials: dict) -> dict:
         """Render the template into a concrete request.
 
@@ -227,16 +235,19 @@ class HttpTool(GraphTool):
             "bodyType": self.body_type,
         }
 
-    def transform_response(self, response: safe_client.HttpResponse) -> str:
-        """Turn the HTTP response into the string the model will read."""
+    def transform_response(self, response: safe_client.HttpResponse, credentials: dict) -> str:
+        """Turn the HTTP response into the string the model will read, without the values the
+        request was made with."""
+        secrets = secret_values(credentials)
+        body = safe_client.redact(response.text, secrets, cut_off=response.truncated)
         if self.response_mode == "text":
-            text, cut = _truncate(response.text, self.max_chars)
+            text, cut = _truncate(body, self.max_chars)
             return text + ("\n\n[truncated]" if cut or response.truncated else "")
 
         try:
-            data = json.loads(response.text) if response.text.strip() else None
+            data = json.loads(body) if body.strip() else None
         except json.JSONDecodeError:
-            text, cut = _truncate(response.text, self.max_chars)
+            text, cut = _truncate(body, self.max_chars)
             return (
                 "The response was not valid JSON. Raw body:\n"
                 + text + ("\n\n[truncated]" if cut else "")
@@ -251,15 +262,17 @@ class HttpTool(GraphTool):
                 )
             data = value
 
+        # Again, as JSON may spell any character of a value as an escape, which reading it undoes.
+        data = safe_client.redact_all(data, secrets)
         rendered = data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
         text, cut = _truncate(rendered, self.max_chars)
         return text + ("\n\n[truncated]" if cut or response.truncated else "")
 
     async def run(self, args: dict, context: ToolContext) -> ToolResult:
         try:
-            credentials = context.secrets(self.credential_ref, self.origin) if self.credential_ref else {}
-        except KeyAddressError as e:
-            logger.warning("HttpTool %s: refused — its key isn't for %s", self.name, self.origin)
+            credentials = context.secrets(self.credential_ref, self.origin, self.templates) if self.credential_ref else {}
+        except KeyRefusedError as e:
+            logger.warning("HttpTool %s: refused its key for %s — %s", self.name, self.origin, e.code)
             return ToolResult(content=f"'{self.name}' could not be called: {e}")
         if self.credential_ref and not credentials:
             return ToolResult(content=(
@@ -294,7 +307,7 @@ class HttpTool(GraphTool):
             # An upstream error can quote the credential back at us.
             logger.error(
                 "HttpTool %s: request failed — %s",
-                self.name, safe_client.redact(e, (credentials or {}).values()),
+                self.name, safe_client.redact(e, secret_values(credentials)),
             )
             return ToolResult(content=(
                 f"'{self.name}' failed to reach {self.origin}. "
@@ -302,9 +315,10 @@ class HttpTool(GraphTool):
             ))
 
         if not response.ok:
-            body, _ = _truncate(response.text, 1000)
+            body = safe_client.redact(response.text, secret_values(credentials), cut_off=response.truncated)
+            body, _ = _truncate(body, 1000)
             return ToolResult(content=(
                 f"'{self.name}' returned HTTP {response.status_code}.\n{body}"
             ))
 
-        return ToolResult(content=self.transform_response(response))
+        return ToolResult(content=self.transform_response(response, credentials))

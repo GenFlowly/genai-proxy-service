@@ -105,11 +105,11 @@ class CredentialRefsTests(unittest.TestCase):
 class MakeToolContextTests(unittest.TestCase):
     def test_default_context_exposes_no_secrets(self):
         context = make_tool_context("cust-1")
-        self.assertEqual(context.secrets("WEB_SEARCH", "https://api.tavily.com/search"), {})
+        self.assertEqual(context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {})
 
     def test_injected_secrets_reach_the_tool(self):
-        context = make_tool_context("cust-1", secrets=lambda ref, url: {"WEB_SEARCH": {"api_key": "k"}}[ref])
-        self.assertEqual(context.secrets("WEB_SEARCH", "https://api.tavily.com/search"), {"api_key": "k"})
+        context = make_tool_context("cust-1", secrets=lambda ref, url, request: {"WEB_SEARCH": {"api_key": "k"}}[ref])
+        self.assertEqual(context.secrets("WEB_SEARCH", "https://api.tavily.com/search", {}), {"api_key": "k"})
 
     def test_key_template_matches_the_proxy_convention(self):
         context = make_tool_context("cust-1")

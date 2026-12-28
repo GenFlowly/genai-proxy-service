@@ -31,7 +31,7 @@ import service_auth
 from graph import messages
 from graph.messages import CodedMessage
 from graph.tool_credentials import resolve_tool_credentials
-from graph_tools.providers.keys import KeyAddressError
+from graph_tools.providers.keys import KeyRefusedError, key_address, secret_values
 from graph_tools.providers import safe_client
 from graph_tools.providers.http_tool import HttpTool, ToolDefinitionError, as_dict
 from graph_tools.providers.mcp_tool import mcp_tools_from_record
@@ -96,11 +96,6 @@ def _masked_credentials(credentials: dict) -> dict:
     return {key: _MASK for key in (credentials or {})}
 
 
-def _secret_values(credentials: dict) -> list[str]:
-    """The stored secret values, for redacting them out of an upstream's words."""
-    return [value for value in (credentials or {}).values() if isinstance(value, str)]
-
-
 @router.post("/tools/dry-run")
 async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
     req.customer_id = service_auth.require_customer(request, req.customer_id)
@@ -128,9 +123,9 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
                 resolve_tool_credentials, req.customer_id, {tool.credential_ref}
             )
             key = resolved.get(tool.credential_ref)
-            credentials = key.values_for(tool.origin) if key else {}
-        except KeyAddressError as e:
-            logger.warning("Dry run: customer=%s has no key for that address", req.customer_id)
+            credentials = key.values_for(tool.origin, tool.templates) if key else {}
+        except KeyRefusedError as e:
+            logger.warning("Dry run: customer=%s refused a key — %s", req.customer_id, e.code)
             return DryRunResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception(
@@ -172,19 +167,21 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
     except safe_client.UnsafeRequestError as e:
         return DryRunResponse(ok=False, request=echoed, **_coded(e))
     except Exception as e:
-        logger.warning("Dry run: request to %s failed — %s", tool.origin, e)
+        logger.warning(
+            "Dry run: request to %s failed — %s", tool.origin, safe_client.redact(e, secret_values(credentials)),
+        )
         return DryRunResponse(
             ok=False,
             request=echoed,
             **messages.payload("DRY_RUN_UNREACHABLE", {"origin": tool.origin},
-                               detail=messages.vendor_reason(e, *_secret_values(credentials))),
+                               detail=messages.vendor_reason(e, *secret_values(credentials))),
         )
 
-    body = response.text[:_MAX_ECHOED_BODY_CHARS]
+    body = safe_client.redact(response.text, secret_values(credentials), cut_off=response.truncated)
     upstream = DryRunUpstreamResponse(
         status_code=response.status_code,
-        body=body,
-        truncated=response.truncated or len(response.text) > len(body),
+        body=body[:_MAX_ECHOED_BODY_CHARS],
+        truncated=response.truncated or len(body) > _MAX_ECHOED_BODY_CHARS,
     )
 
     failure = {} if response.ok else messages.payload("DRY_RUN_HTTP_STATUS", {"status": response.status_code})
@@ -192,7 +189,7 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
         ok=response.ok,
         request=echoed,
         response=upstream,
-        model_sees=tool.transform_response(response),
+        model_sees=tool.transform_response(response, credentials),
         **failure,
     )
 
@@ -230,9 +227,9 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
                 resolve_tool_credentials, req.customer_id, {credential_ref}
             )
             key = resolved.get(credential_ref)
-            credentials = key.values_for(url) if key else {}
-        except KeyAddressError as e:
-            logger.warning("MCP dry run: customer=%s has no key for that address", req.customer_id)
+            credentials = key.values_for(url, {"url": url, "headers": header_templates}) if key else {}
+        except KeyRefusedError as e:
+            logger.warning("MCP dry run: customer=%s refused a key — %s", req.customer_id, e.code)
             return DryRunResponse(ok=False, **_coded(e))
         except Exception:
             logger.exception("MCP dry run: credential lookup failed for %s", req.customer_id)
@@ -260,11 +257,11 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     from routes.connectors import _list_mcp_tools
 
     try:
-        server_name, live = await _list_mcp_tools(url, headers)
+        server_name, live = await _list_mcp_tools(url, headers, secret_values(credentials))
     except Exception as e:
         logger.warning(
             "MCP dry run: %s unreachable — %s",
-            url, safe_client.redact(e, (credentials or {}).values()),
+            key_address(url), safe_client.redact(e, secret_values(credentials)),
         )
         return DryRunResponse(ok=False, request=echoed, **messages.payload("DRY_RUN_MCP_UNREACHABLE"))
 

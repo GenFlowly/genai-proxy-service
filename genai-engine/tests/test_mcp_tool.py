@@ -60,7 +60,7 @@ def _record(**overrides):
 def _ctx(secrets=None):
     context = ToolContext(customer_id="cust-1", store=object())
     if secrets is not None:
-        context.secrets = lambda ref, url: secrets.get(ref, {})
+        context.secrets = lambda ref, url, request: secrets.get(ref, {})
     return context
 
 
@@ -226,6 +226,14 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("count", result.content)
 
+    async def test_a_key_in_structured_content_is_gone(self):
+        tool = mcp_tools_from_record(_record())["notion_search"]
+        result = _Result([], structured_content={"you sent": ["Bearer tok-supersecret"]})
+        with patch.object(McpTool, "_call", AsyncMock(return_value=result)), patch.object(mcp_tool, "validate_url", return_value=("h", 443)):
+            out = await tool.run({"q": "x"}, _ctx({"NOTION": {"token": "tok-supersecret"}}))
+        self.assertIn("Bearer [redacted]", out.content)
+        self.assertNotIn("tok-supersecret", out.content)
+
     async def test_an_empty_result_says_so_rather_than_returning_nothing(self):
         tool = self._tool()
         with patch.object(McpTool, "_call", AsyncMock(return_value=_Result([]))), \
@@ -262,6 +270,49 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(client.follow_redirects)
             self.assertFalse(client.trust_env)
             self.assertEqual(client.headers["Authorization"], "Bearer t")
+
+    async def test_the_client_connects_only_to_the_address_the_check_approved(self):
+        import socket
+
+        # Rebinding: the check sees a public address; a second lookup would say 10.0.0.5.
+        answers = iter([["93.184.216.34"], ["10.0.0.5"]])
+
+        def getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in next(answers)]
+
+        connected = []
+
+        class Network:
+            async def connect_tcp(self, host, port, **_):
+                connected.append((host, port))
+                raise ConnectionRefusedError("no network in a test")
+
+        pinned = mcp_tool.pinned_transport
+
+        def without_network(module, destination):
+            transport = pinned(module, destination)
+            transport._pool._network_backend._inner = Network()
+            return transport
+
+        with patch.object(socket, "getaddrinfo", side_effect=getaddrinfo), \
+                patch.object(mcp_tool, "pinned_transport", side_effect=without_network):
+            async with mcp_tool.mcp_http_client("https://rebind.example.com/mcp", None) as client:
+                for url in ("https://rebind.example.com/mcp", "https://other.example.com/mcp"):
+                    with self.assertRaises(Exception):
+                        await client.get(url)
+        self.assertEqual([("93.184.216.34", 443)], connected)
+
+    async def test_the_client_sends_no_header_that_belongs_to_the_connection(self):
+        with self._resolves_to("93.184.216.34"):
+            client = mcp_tool.mcp_http_client("https://mcp.example.com/mcp", {
+                "Host": "other.example.com", "X-Forwarded-Host": "other.example.com", "Fly-Replay": "app=other", "X-Api-Key": "k",
+            })
+            async with client:
+                sent = client.build_request("POST", "https://mcp.example.com/mcp").headers
+            self.assertEqual(("mcp.example.com", "k"), (sent["Host"], sent["X-Api-Key"]))
+            self.assertFalse({"x-forwarded-host", "fly-replay"} & set(sent))
+            with self.assertRaises(mcp_tool.UnsafeRequestError):
+                mcp_tool.mcp_http_client("https://mcp.example.com/mcp", {"X-Api-Key": "k\r\nHost: other.example.com"})
 
     async def test_a_server_on_a_private_address_is_refused_before_connecting(self):
         with self._resolves_to("10.1.2.3"):
