@@ -9,11 +9,13 @@ import SwiftUI
 struct AI_WrapperApp: App {
     @StateObject private var auth: AuthStore
     @StateObject private var ai = AIStore()
-    @StateObject private var conversation = ConversationStore()
-    @StateObject private var toasts = ToastCenter()
-    @StateObject private var router: AppRouter
-    @StateObject private var history = HistoryStore()
-    @StateObject private var memories = MemoriesStore()
+    // Held here, not observed: a new evaluation of this body gives the window a new environment,
+    // and every text on the page is drawn again.
+    @State private var conversation = ConversationStore()
+    @State private var toasts = ToastCenter()
+    @State private var router: AppRouter
+    @State private var history = HistoryStore()
+    @State private var memories = MemoriesStore()
     @StateObject private var appLock: AppLock
     @AppStorage("theme") private var themeMode: ThemeMode = .system
     @Environment(\.scenePhase) private var scenePhase
@@ -33,7 +35,7 @@ struct AI_WrapperApp: App {
         // Keychain here, so the first frame is already the screen the app launches on.
         let auth = AuthStore()
         _auth = StateObject(wrappedValue: auth)
-        _router = StateObject(wrappedValue: AppRouter(signedIn: auth.isAuthenticated))
+        _router = State(initialValue: AppRouter(signedIn: auth.isAuthenticated))
         let appLock = AppLock(timeout: AppConfig.appLockTimeout, enabled: AppConfig.appLockEnabled, isSignedIn: { [auth] in auth.isAuth0Authenticated })
         _appLock = StateObject(wrappedValue: appLock)
         PrivacyShield.shared.install(lock: appLock, signOut: { [auth] in auth.logout() })
