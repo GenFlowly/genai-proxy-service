@@ -13,6 +13,8 @@ final class PagedServer {
     var words = ""
     /// Every page asked for, with the cursor it was asked with.
     private(set) var asked: [(chat: String, cursor: String?)] = []
+    /// The token of each of them; empty for a guest.
+    private(set) var tokens: [String] = []
     /// Thrown, one after the other, before anything is answered.
     var failures: [Error] = []
     /// While set, answers wait for `release`.
@@ -29,8 +31,9 @@ final class PagedServer {
         held = []
     }
 
-    func page(_ chat: String, _ cursor: String?) async throws -> GetConversationResult {
+    func page(_ chat: String, _ cursor: String?, token: String = "") async throws -> GetConversationResult {
         asked.append((chat, cursor))
+        tokens.append(token)
         if isHolding { await withCheckedContinuation { held.append($0) } }
         if !failures.isEmpty { throw failures.removeFirst() }
         return try Self.answer(chat, turns: chats[chat] ?? 0, pageSize: pageSize, cursor: cursor, words: words)
@@ -54,10 +57,24 @@ final class PagedServer {
     }
 }
 
-private struct NoTokens: TokenVault {
-    func get(_ key: String) -> String? { nil }
-    func set(_ value: String, for key: String) {}
-    func delete(_ key: String) {}
+/// Auth0 for one device: a session in memory, whose token is out of date each time it is asked for.
+@MainActor
+final class TestSession: TokenVault {
+    static let offline = URLError(.notConnectedToInternet)
+    private var values: [String: String] = [:]
+    /// Thrown, one after the other, before a new token is given.
+    var failures: [Error] = []
+    private(set) var refreshes = 0
+
+    func get(_ key: String) -> String? { values[key] }
+    func set(_ value: String, for key: String) { values[key] = value }
+    func delete(_ key: String) { values[key] = nil }
+
+    func refresh(_ request: URLRequest) throws -> (Data, URLResponse) {
+        refreshes += 1
+        if !failures.isEmpty { throw failures.removeFirst() }
+        return (Data(#"{"access_token":"token","expires_in":0}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
 }
 
 /// The store on that server, with what it needs around it.
@@ -65,16 +82,38 @@ private struct NoTokens: TokenVault {
 final class PagedChat {
     let server: PagedServer
     let store = ConversationStore()
-    let auth = AuthStore(auth0: Auth0Service(vault: NoTokens(), send: { _ in throw URLError(.notConnectedToInternet) }))
+    let session: TestSession
+    let auth: AuthStore
     let ai = AIStore()
     let toasts = ToastCenter()
     private(set) var waits: [Duration] = []
 
     init(_ chats: [String: Int]) {
         server = PagedServer(chats)
+        let session = TestSession()
+        self.session = session
+        auth = AuthStore(auth0: Auth0Service(vault: session, send: { try await session.refresh($0) }))
         store.configure(auth: auth, ai: ai, toasts: toasts)
-        store.fetchPage = { [server] _, id, cursor in try await server.page(id, cursor) }
+        store.fetchPage = { [server] token, id, cursor in try await server.page(id, cursor, token: token) }
         store.retrySleep = { [weak self] in self?.waits.append($0) }
+        store.markReadOnServer = { _, _ in }
+        store.streamTurn = { _, _, _, _ in throw URLError(.notConnectedToInternet) }
+    }
+
+    /// As `customer`, wired as the App does it.
+    func signIn(as customer: String = "paged-chat-tests") {
+        session.set("refresh", for: "refresh_token")
+        auth.customerId = customer
+        auth.isAuth0Authenticated = true
+        ai.config = [AIConfig(aiVendor: .openai, model: "m")]
+        auth.onLogout = { [store] in store.resetConversation() }
+    }
+
+    /// `AuthStore.logout` without its wipe of the device, which other tests are using.
+    func signOut() {
+        auth.onLogout?()
+        auth.customerId = nil
+        auth.isAuth0Authenticated = false
     }
 
     var turnIds: [String] { store.blocks.compactMap(\.turnId) }
@@ -84,7 +123,7 @@ final class PagedChat {
 
 /// Runs what is due on the main actor until `done`, for work the test doesn't await.
 @MainActor
-private func settle(_ done: () -> Bool) async {
+func settle(_ done: () -> Bool) async {
     for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
 }
 

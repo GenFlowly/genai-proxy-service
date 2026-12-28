@@ -270,6 +270,11 @@ struct AI_WrapperApp: App {
                         conversation.blocks = DebugFixtures.approvalConversation
                         conversation.awaitingInputs["approval-1"] = DebugFixtures.approvalRequest
                     }
+                    if CommandLine.arguments.contains("--mock-late-turn") {
+                        router.navigate(.chat)
+                        conversation.conversationId = "mock"
+                        DebugFixtures.playLateTurn(into: conversation)
+                    }
                     if CommandLine.arguments.contains("--mock-generating") {
                         conversation.blocks = conversation.blocks.map { block in
                             var block = block

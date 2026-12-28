@@ -112,6 +112,19 @@ struct PagedOutlineTests {
         return (window, try #require(find(window)), chat)
     }
 
+    /// Its list goes with the chat that was loaded before, and a spinner would stand in for it.
+    @Test func theListComesAnewWhenTheChatIsLoadedAnewUnderTheSheet() async throws {
+        let (window, _, chat) = try await sheet(of: 60, reading: "a-p60")
+        defer { window.isHidden = true }
+        #expect(chat.store.outline?.count == 60)
+        chat.server.chats["a"] = 61
+        chat.store.fetchOutline = { _, _ in self.list(61) }
+        await chat.store.loadConversation("a")
+        await settle { chat.store.outline?.count == 61 }
+        #expect(chat.store.outline?.count == 61)
+        #expect(chat.store.outlineState == .idle)
+    }
+
     private func layers(in layer: CALayer) -> Int { 1 + (layer.sublayers ?? []).map(layers).reduce(0, +) }
 
     @Test func theListOpensAtTheTurnBeingReadAndDrawsOnlyWhatIsNearIt() async throws {

@@ -82,6 +82,18 @@ final class ConversationStore: ObservableObject {
         try await ConversationService.getOutline(token: token, conversationId: id)
     }
     var retrySleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Sends a turn to one model and streams its reply. Replaced in tests.
+    var streamTurn: (_ token: String, _ request: GenerateTextStreamRequest, _ onMetadata: @escaping (StreamMetadata) -> Void, _ callbacks: StreamCallbacks) async throws -> Void = { token, request, onMetadata, callbacks in
+        try await GenerateTextStreamService.generateTextStream(token: token, request: request, onMetadata: onMetadata, callbacks: callbacks)
+    }
+    /// Replaced in tests.
+    var createTitle: (_ token: String, _ request: CreateConversationTitleRequest) async throws -> CreateConversationTitleResponse = { token, request in
+        try await CreateConversationTitleService.createConversationTitle(token: token, request: request)
+    }
+    /// Replaced in tests.
+    var markReadOnServer: (_ token: String, _ conversationId: String) async -> Void = { token, id in
+        try? await ConversationHistoryService.markConversationRead(token: token, conversationId: id)
+    }
 
     var streamTasks: [String: Task<Void, Error>] = [:]
     /// The text of each reply still streaming, by message id: its placeholder's, then the
@@ -329,16 +341,15 @@ final class ConversationStore: ObservableObject {
         guard let auth else { return }
         let request = UUID()
         openRequest = request
-        if id != conversationId {
-            detachStreams()
-        } else if !streamTasks.isEmpty {
+        // Another chat's replies stay attached until it is on screen: the person may come back first.
+        if id == conversationId, !streamTasks.isEmpty {
             // already on screen and streaming live
             await loadBackToCitedReply()
             return
         }
         resetAskSession()
         do {
-            let token = await token(auth)
+            let token = try await retrying(while: { openRequest == request }) { try await token(auth) }
             let data = try await fetchPage(token, id, nil)
             guard openRequest == request else { return }
             // A message sent in this chat meanwhile isn't in the answer.
@@ -356,12 +367,13 @@ final class ConversationStore: ObservableObject {
         } catch let error as APIError where error.status == 403 {
             guard openRequest == request else { return }
             toasts?.showToast(L("toasts.conversation.noAccess"))
-            resetConversation()
+            clearChat()
         } catch is CancellationError {
             return
         } catch {
+            guard openRequest == request else { return }
             AppObservability.capture(error, context: ["where": "loadConversation"])
-            guard openRequest == request, id != conversationId else { return }
+            guard id != conversationId else { return }
             clearChat()
             openFailure = OpenFailure(conversationId: id, revealMessageId: messageId, reason: Self.reason(error))
         }
@@ -384,8 +396,26 @@ final class ConversationStore: ObservableObject {
         return code == .notConnectedToInternet || code == .dataNotAllowed ? L("connectivity.noInternet") : nil
     }
 
-    private func token(_ auth: AuthStore) async -> String {
-        auth.isAuth0Authenticated ? (try? await auth.getAccessTokenSilently()) ?? "" : ""
+    /// The token to read a chat with, empty for a guest. Someone signed in never reads as a guest
+    /// for want of a token: their private chat would be refused, and their own shared one would
+    /// come as its public link shows it.
+    private func token(_ auth: AuthStore) async throws -> String {
+        auth.isAuth0Authenticated ? try await auth.getAccessTokenSilently() : ""
+    }
+
+    /// Tries again after each of `olderRetryDelays` while the failure is a passing one and the
+    /// answer is still wanted.
+    private func retrying<Answer>(while isWanted: () -> Bool, _ work: () async throws -> Answer) async throws -> Answer {
+        var delays = Self.olderRetryDelays[...]
+        while true {
+            do {
+                return try await work()
+            } catch {
+                guard isWanted(), Self.isPassing(error), let delay = delays.popFirst() else { throw error }
+                try await retrySleep(delay)
+                guard isWanted() else { throw CancellationError() }
+            }
+        }
     }
 
     private func show(_ data: GetConversationResult, anew: Bool) {
@@ -455,6 +485,7 @@ final class ConversationStore: ObservableObject {
     @discardableResult
     func loadOlderTurns(retrying: Bool = false) async -> Bool {
         guard retrying || olderState != .failed else { return false }
+        if retrying { wasCursorRefused = false }
         return await loadOlder { _ in true }
     }
 
@@ -551,15 +582,7 @@ final class ConversationStore: ObservableObject {
     }
 
     private func olderPage(of id: String, cursor: String, load: UUID, auth: AuthStore) async throws -> GetConversationResult {
-        var delays = Self.olderRetryDelays[...]
-        while true {
-            do {
-                return try await fetchPage(await token(auth), id, cursor)
-            } catch {
-                guard openLoad == load, Self.isPassing(error), let delay = delays.popFirst() else { throw error }
-                try await retrySleep(delay)
-            }
-        }
+        try await retrying(while: { openLoad == load }) { try await fetchPage(try await token(auth), id, cursor) }
     }
 
     /// A failure that asking again soon can get past: a busy server or a lost connection.
@@ -572,7 +595,7 @@ final class ConversationStore: ObservableObject {
         switch (error as? APIError)?.status {
         case 403:
             toasts?.showToast(L("toasts.conversation.noAccess"))
-            resetConversation()
+            clearChat()
         case 400 where !wasCursorRefused && streamTasks.isEmpty:
             wasCursorRefused = true
             olderState = .loading
@@ -594,7 +617,8 @@ final class ConversationStore: ObservableObject {
         let load = openLoad
         outlineState = .loading
         do {
-            let turns = try await fetchOutline(await token(auth), conversationId)
+            let token = try await retrying(while: { openLoad == load }) { try await token(auth) }
+            let turns = try await fetchOutline(token, conversationId)
             guard openLoad == load else { return }
             // Made plain once: the sheet is drawn again with every word that streams in under it.
             outline = (turns ?? []).map { turn in
@@ -770,7 +794,8 @@ final class ConversationStore: ObservableObject {
     /// The owner has read the conversation: its dot goes now, and the server is told.
     private func markRead(_ id: String, token: String) {
         history?.markRead(id: id)
-        Task { try? await ConversationHistoryService.markConversationRead(token: token, conversationId: id) }
+        let tell = markReadOnServer
+        Task { await tell(token, id) }
     }
 
     /// Delivers the person's answer (a decision, or a typed reply) to the durable run generating
@@ -822,6 +847,7 @@ final class ConversationStore: ObservableObject {
     private func detachStreams() {
         streamSession = UUID()
         for (key, task) in streamTasks where headersReceived.contains(key) { task.cancel() }
+        streamTasks = [:]
     }
 
     func resetConversation() {
@@ -921,10 +947,8 @@ final class ConversationStore: ObservableObject {
 
         // Regeneration resends the turn's original attachments as part of the input.
         let attachmentsToUse = attachments ?? prep.block.attachments
-        // Regenerate reuses the turn's user message (its id travels on every response).
-        let regenerateMessageId = vendorToRegenerate != nil
-            ? prep.block.responseMessages.first { $0.previousMessageId != nil }?.previousMessageId
-            : nil
+        // Regenerate reuses the turn's user message.
+        let regenerateMessageId = vendorToRegenerate != nil ? prep.block.turnId : nil
 
         if let vendor = vendorToRegenerate {
             prep.aiConfigs = prep.aiConfigs.filter { $0.aiVendor == vendor }
@@ -952,7 +976,9 @@ final class ConversationStore: ObservableObject {
 
         updateBlock(id) { block in
             if let vendor = vendorToRegenerate {
-                let newMessage = Message(aiVendor: vendor, text: "", messageId: "resp-\(timestamp)-regen", isLoading: true, model: prep.aiConfigs.first?.model)
+                var newMessage = Message(aiVendor: vendor, text: "", messageId: "resp-\(timestamp)-regen", isLoading: true, model: prep.aiConfigs.first?.model)
+                // The turn keeps its name when this try fails too.
+                newMessage.previousMessageId = regenerateMessageId
                 if let existing = block.responseMessages.firstIndex(where: { $0.aiVendor == vendor }) {
                     block.responseMessages[existing] = newMessage
                 } else {
@@ -988,7 +1014,7 @@ final class ConversationStore: ObservableObject {
 
             func run(_ index: Int, explicitId: String?, onIdResolved: ((String) -> Void)?) async throws {
                 try await runStream(
-                    token: token, config: prep.aiConfigs[index], blockId: id,
+                    session: session, token: token, config: prep.aiConfigs[index], blockId: id,
                     placeholderMessageId: initialMessages[index].messageId,
                     prompt: prep.prompt, selectedResponseId: prep.selectedResponseId,
                     instructionId: instructionId, instructionVersion: instructionVersion,
@@ -1060,11 +1086,11 @@ final class ConversationStore: ObservableObject {
                     let titlePrompt = prep.prompt
                     let titleVendors = prep.aiConfigs.map(\.aiVendor)
                     let instructionName = instruction?.name
-                    let session = streamSession
+                    let createTitle = createTitle
                     Task { [weak self] in
-                        if let response = try? await CreateConversationTitleService.createConversationTitle(
-                            token: token,
-                            request: CreateConversationTitleRequest(conversationId: newId, prompt: titlePrompt, instructionName: instructionName)
+                        if let response = try? await createTitle(
+                            token,
+                            CreateConversationTitleRequest(conversationId: newId, prompt: titlePrompt, instructionName: instructionName)
                         ), let title = response.title {
                             if self?.streamSession == session { self?.conversationTitle = title }
                             self?.history?.didTitleConversation(id: newId, title: title, vendors: titleVendors, pendingProjectId: self?.pendingProjectId)
@@ -1148,6 +1174,7 @@ final class ConversationStore: ObservableObject {
     }
 
     private func runStream(
+        session: UUID,
         token: String,
         config: AIConfig,
         blockId: String,
@@ -1163,7 +1190,7 @@ final class ConversationStore: ObservableObject {
         onIdResolved: ((String) -> Void)?
     ) async throws {
         let key = "\(blockId)-\(config.aiVendor.rawValue)"
-        let session = streamSession
+        let generationId = generationIds[key]
         let cursor = ReplyCursor()
         let background = BackgroundTime("reply")
         defer { background.end() }
@@ -1180,7 +1207,7 @@ final class ConversationStore: ObservableObject {
             // Starting fresh inside a project: the new conversation is born in it.
             projectId: idToUse.isEmpty ? pendingProjectId : nil,
             regenerateMessageId: regenerateMessageId,
-            generationId: generationIds[key],
+            generationId: generationId,
             turnResponseCount: turnResponseCount
         )
 
@@ -1234,19 +1261,20 @@ final class ConversationStore: ObservableObject {
             onSeq: { cursor.lastSeq = $0 }
         )
 
+        let send = streamTurn
+        var stream: Task<Void, Error>?
         let task = Task { [weak self] in
-            try await GenerateTextStreamService.generateTextStream(
-                token: token,
-                request: request,
-                onMetadata: { metadata in
+            try await send(
+                token,
+                request,
+                { metadata in
                     guard let self else { return }
                     let sanitizedId = metadata.conversationId?.split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) }
                     guard self.streamSession == session else {
                         // Left before the server answered: the turn is taken, so the turn's other
                         // vendors still start in its conversation, and this client is done.
                         if let sanitizedId, !sanitizedId.isEmpty { onIdResolved?(sanitizedId) }
-                        self.headersReceived.insert(key)
-                        self.streamTasks[key]?.cancel()
+                        stream?.cancel()
                         return
                     }
                     if let sanitizedId, !sanitizedId.isEmpty, sanitizedId != self.conversationId {
@@ -1274,11 +1302,13 @@ final class ConversationStore: ObservableObject {
                     // Stopped before the headers: the request stayed open only for the ids above.
                     if self.stopRequested.contains(key) { self.streamTasks[key]?.cancel() }
                 },
-                callbacks: callbacks
+                callbacks
             )
         }
-        streamTasks[key] = task
-        defer { generationIds.removeValue(forKey: key) }
+        stream = task
+        // The key of a new chat's first turn is every new chat's.
+        if streamSession == session { streamTasks[key] = task }
+        defer { if generationIds[key] == generationId { generationIds.removeValue(forKey: key) } }
 
         do {
             try await task.value

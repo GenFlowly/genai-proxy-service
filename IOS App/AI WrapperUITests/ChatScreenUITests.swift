@@ -113,6 +113,29 @@ final class ChatScreenUITests: XCTestCase {
         XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
     }
 
+    /// The scene holds the stores without watching them, so each screen has to.
+    @MainActor
+    func testATitleARequestAndTheAnswerShowUpInAnOpenChat() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--mock-backend", "--mock-late-turn", "--ui-testing"]
+        app.launch()
+        XCTAssertTrue(app.buttons["mobile-header-pill"].waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app.buttons, labelled: "Outline: Fence-painting quote email").waitForExistence(timeout: 20))
+
+        let approve = app.buttons["run-request-approve"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 20))
+        XCTAssertFalse(element(app.textViews, labelled: "Generate").exists)
+        let answer = element(app.textViews, labelled: "The email is on its way to Sam.")
+        XCTAssertFalse(answer.exists)
+        approve.tap()
+
+        XCTAssertTrue(approve.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app.textViews, labelled: "Generate").waitForExistence(timeout: 20))
+        XCTAssertTrue(element(app.buttons, labelled: "Stop").waitForNonExistence(timeout: 20))
+        XCTAssertTrue(element(app.buttons, labelled: "Fork").waitForExistence(timeout: 20))
+    }
+
     @MainActor
     func testTheEditorStaysOnTheBottomWhileAResponseGenerates() throws {
         let app = XCUIApplication()

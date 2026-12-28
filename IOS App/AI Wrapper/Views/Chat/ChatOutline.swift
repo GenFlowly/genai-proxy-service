@@ -216,8 +216,9 @@ struct OutlineSheet: View {
             .accessibilityLabel(L("conversation.outline.title"))
         }
         .transition(.opacity)
-        // Unstructured: closing the sheet must not cancel a list that's already on its way.
-        .onAppear { Task { await conversation.loadOutline() } }
+        // For every load of the chat, which drops the list of the one before. Unstructured: closing
+        // the sheet must not cancel a list that's already on its way.
+        .onChange(of: conversation.openLoad, initial: true) { Task { await conversation.loadOutline() } }
         .onDisappear {
             loadBack?.cancel()
             if awaited != nil { conversation.stopSeeking() }
