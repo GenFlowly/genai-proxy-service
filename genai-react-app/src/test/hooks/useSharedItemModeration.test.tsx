@@ -104,7 +104,7 @@ describe('useSharedItemModeration', () => {
         expect(mockBlock).not.toHaveBeenCalled()
         fireEvent.click(screen.getByTestId('block-confirm-button'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1', 'CU-M')
         expect(mockRefresh).toHaveBeenCalled()
         expect(changed).toHaveBeenCalled()
         expect(mockToast).toHaveBeenCalledWith('Blocked @mara.')
@@ -182,7 +182,7 @@ describe('useSharedItemModeration', () => {
     })
 
     test.each([
-        ['no owner id', {}],
+        ['no owner id', { ownerCustomerId: undefined }],
         ["the item's stand-in for the owner id", { ownerCustomerId: 'item:CONVERSATION:item-1' }],
     ])('a public-link reader, who gets %s, names the owner and still blocks them by the item', async (_, id) => {
         mockOwner.mockResolvedValue({ ...id, ownerName: 'Mara', canBlock: true, canRemove: false, alreadyReported: false })
@@ -191,7 +191,7 @@ describe('useSharedItemModeration', () => {
         fireEvent.click(screen.getByTestId('conversation-block'))
         fireEvent.click(screen.getByTestId('block-confirm-button'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1', id.ownerCustomerId)
         expect(mockToast).toHaveBeenCalledWith('Blocked Mara.')
         expect(document.body).not.toHaveTextContent('item:')
     })
@@ -201,6 +201,6 @@ describe('useSharedItemModeration', () => {
         await sendReport('conversation-report')
         fireEvent.click(screen.getByTestId('report-block'))
         await waitFor(() => expect(onGone).toHaveBeenCalled())
-        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1')
+        expect(mockBlock).toHaveBeenCalledWith('token', 'CONVERSATION', 'item-1', 'CU-M')
     })
 })

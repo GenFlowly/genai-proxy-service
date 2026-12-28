@@ -7,13 +7,18 @@ import i18n from '../i18n'
 export interface Change {
     /** False from the moment a newer change of any of its things begins. */
     isNewest(): boolean
+    /** Its things that a newer change has begun with since. */
+    replaced(): string[]
 }
 
 const newest = new Map<string, Change>()
 
 /** Begins a change of [things]. Every change that sets, gives or takes away the same thing names it the same way. */
 export function startChange(...things: string[]): Change {
-    const change: Change = { isNewest: () => things.every(thing => newest.get(thing) === change) }
+    const change: Change = {
+        isNewest: () => change.replaced().length === 0,
+        replaced: () => things.filter(thing => newest.get(thing) !== change),
+    }
     things.forEach(thing => newest.set(thing, change))
     return change
 }
@@ -42,6 +47,17 @@ export const agentFor = (requestType: string) => `agent-for:${requestType}`
 
 /** The model settings of a provider: its own page sets one, the sidebar all of them at once. */
 export const modelOf = (vendor: string) => `model:${vendor}`
+
+/**
+ * A save of all the models that wasn't sent (again) because the page of [vendor] set its own since. The server takes
+ * them only together, and no newer change sets the others: they may not be saved.
+ */
+export class ModelsGaveWayError extends ChangeReplacedError {
+    constructor(readonly vendor: string) {
+        super()
+        this.name = 'ModelsGaveWayError'
+    }
+}
 
 export interface ChangeStep {
     thing: string

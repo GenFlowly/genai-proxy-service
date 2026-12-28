@@ -11,7 +11,7 @@ import { deleteToolCredentials, storeToolCredentials } from '../../services/cust
 import { EmbeddingVendor, deleteEmbeddingKey, storeEmbeddingKey } from '../../services/embeddingKeysService'
 import { shareInstruction, unshareInstruction } from '../../services/instructionService'
 import { sealForAccount } from '../../services/keySealing'
-import { blockSharedItemOwner, blockUser, unblockSharedItemOwner, unblockUser } from '../../services/moderationService'
+import { blockSharedItemOwner, blockUser, unblock, unblockSharedItemOwner, unblockUser } from '../../services/moderationService'
 import { sharePart, unsharePart } from '../../services/partService'
 import { deleteRequestAgentMapping, putRequestAgentMapping } from '../../services/requestAgentsService'
 import { saveAIConfigPreferences } from '../../services/saveAIConfigService'
@@ -20,7 +20,7 @@ import { storeCustomerVectorDBConfig } from '../../services/storeCustomerVectorD
 import { storeCustomerVendorApiKey, storeCustomerVendorConfig } from '../../services/storeCustomerVendorApiKeysService'
 import { updateDiscoverability } from '../../services/userService'
 import { getAiPreferences, replaceAiPreferences } from '../../stores/aiPreferencesStore'
-import { isReplaced } from '../../utils/changeOrder'
+import { ModelsGaveWayError, isReplaced } from '../../utils/changeOrder'
 
 jest.mock('../../services/keySealing', () => ({
     forgetSealingKey: () => {},
@@ -97,6 +97,8 @@ const PAIRS: [string, Call, Call, Call][] = [
     ['a block, then lifted', () => blockUser('tok', 'CU-2'), () => unblockUser('tok', 'CU-2'), () => unblockUser('tok', 'CU-3')],
     ['a lifted block, then blocked', () => unblockUser('tok', 'CU-2'), () => blockUser('tok', 'CU-2'), () => blockUser('tok', 'CU-3')],
     ["a lifted block of an item's owner, then blocked", () => unblockSharedItemOwner('tok', 'PART', 'P1'), () => blockSharedItemOwner('tok', 'PART', 'P1'), () => blockSharedItemOwner('tok', 'PART', 'P2')],
+    ["the same from the list, which names the item in the person's place", () => unblock('tok', { customerId: 'item:PART:P1', blockedAt: '', entityType: 'PART', entityId: 'P1' }), () => blockSharedItemOwner('tok', 'PART', 'P1', 'item:PART:P1'), () => blockSharedItemOwner('tok', 'INSTRUCTION', 'P1')],
+    ['a lifted block of a person, then blocked by an item of theirs', () => unblockUser('tok', 'CU-2'), () => blockSharedItemOwner('tok', 'PART', 'P1', 'CU-2'), () => blockSharedItemOwner('tok', 'PART', 'P2', 'CU-3')],
     ['access to a chat, then removed', () => shareConversation('tok', 'C1', 'CU-2', 'EDIT'), () => unshareConversation('tok', 'C1', 'CU-2'), () => unshareConversation('tok', 'C1', 'CU-3')],
     ['access to an instruction, then removed', () => shareInstruction('tok', 'I1', 'CU-2', 'EDIT'), () => unshareInstruction('tok', 'I1', 'CU-2'), () => unshareInstruction('tok', 'I2', 'CU-2')],
     ['access to a part, then removed', () => sharePart('tok', 'P1', 'CU-2', 'EDIT'), () => unsharePart('tok', 'P1', 'CU-2'), () => unsharePart('tok', 'P1', 'PUBLIC')],
@@ -151,6 +153,25 @@ test('the newer setting is also what the page keeps', async () => {
     await pass(EVERY_WAIT_MS)
     await settled
     expect(getAiPreferences()?.contextSummarizeAtPercent).toBe(80)
+})
+
+test("the models that gave way to one on its provider's own page: nobody else sets the others, so it says which one", async () => {
+    serve(500)
+    const older = models('OPENAI', 'CLAUDE')().catch(error => error)
+    await pass(10)
+    await vendorModel('CLAUDE')()
+    await pass(EVERY_WAIT_MS)
+    expect(await older).toBeInstanceOf(ModelsGaveWayError)
+    expect(await older).toMatchObject({ vendor: 'CLAUDE' })
+
+    serve(500)
+    const replaced = models('OPENAI', 'CLAUDE')().catch(error => error)
+    await pass(10)
+    await vendorModel('CLAUDE')()
+    await models('OPENAI')()
+    await pass(EVERY_WAIT_MS)
+    expect(isReplaced(await replaced)).toBe(true)
+    expect(await replaced).not.toBeInstanceOf(ModelsGaveWayError)
 })
 
 test('being found by others: the older one is no failure, and the page keeps what the newer one set', async () => {

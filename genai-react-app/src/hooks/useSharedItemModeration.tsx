@@ -62,7 +62,7 @@ export function useSharedItemModeration({ entityType, entityId, enabled, onGone 
         setBlocking(true)
         setBlockError(null)
         try {
-            await blockSharedItemOwner(await getAccessTokenSilently(), entityType, entityId)
+            await blockSharedItemOwner(await getAccessTokenSilently(), entityType, entityId, visibleOwner.ownerCustomerId)
             showToast(t('moderation.block.done', { name: ownerLabel }))
             setBlockOpen(false)
             setReportOpen(false)

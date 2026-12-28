@@ -2969,6 +2969,7 @@
             "aiModelsTooltip": "AI Models",
             "apiKeyNotSet": "API key not set",
             "failedToSavePreferences": "Failed to save preferences: {{message}}",
+            "modelsGaveWay": "These models may not be saved, because the model of {{provider}} was changed in Settings at the same time. Check them and save again.",
             "noApiKeysSet": "No API keys set",
             "noModelsAvailable": "No models available",
             "pleaseLogInFirst": "Please log in first.",

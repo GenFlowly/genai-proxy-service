@@ -39,7 +39,7 @@ jest.mock('../../services/generateTextStreamService', () => ({
     ...jest.requireActual('../../services/generateTextStreamService'),
     generateTextStream: jest.fn(),
 }));
-jest.mock('../../services/lostTurnService');
+jest.mock('../../services/lostTurnService', () => ({ ...jest.requireActual('../../services/lostTurnService'), findLostTurn: jest.fn() }));
 jest.mock('../../services/reattachRunService');
 jest.mock('../../services/conversationService');
 jest.mock('../../services/cancelGenerationService');
@@ -167,10 +167,11 @@ describe('a message whose answer never came (UA-851)', () => {
             await act(async () => { await new Promise(r => setTimeout(r, 250)); });
         };
 
-        const followUp = async (words: string) => {
+        const followUp = async (words: string, ...files: string[]) => {
             await act(async () => { conversation.addNewConversationBlock(); });
             const { conversationBlockId } = conversation.conversationBlockList[conversation.conversationBlockList.length - 1];
-            await act(async () => { void conversation.generateResponsesStream(conversationBlockId, words); });
+            const attachments = files.map(attachmentId => ({ attachmentId, fileName: `${attachmentId}.pdf`, mediaType: 'application/pdf', sizeBytes: 1 }));
+            await act(async () => { void conversation.generateResponsesStream(conversationBlockId, words, null, undefined, attachments); });
             await act(async () => { await new Promise(r => setTimeout(r, 250)); });
         };
 
@@ -218,6 +219,20 @@ describe('a message whose answer never came (UA-851)', () => {
             expect(told().sameWordsSentAt).toEqual([sentAt]);
             await followUp('Something else');
             expect(told().sameWordsSentAt).toEqual([]);
+        });
+
+        test('with its files and who sent it; the same words with another file are another message', async () => {
+            send.mockRejectedValue(lost());
+            lookFor.mockResolvedValue(null);
+            open();
+            await sendMessage();
+            await followUp('Hello', 'A');
+            expect(told()).toMatchObject({ customerId: 'user123', attachmentIds: ['A'], sameWordsSentAt: [] });
+            const { sentAt } = conversation.conversationBlockList[1];
+            await followUp('Hello', 'B');
+            expect(told()).toMatchObject({ attachmentIds: ['B'], sameWordsSentAt: [] });
+            await followUp('Hello', 'A');
+            expect(told()).toMatchObject({ attachmentIds: ['A'], sameWordsSentAt: [sentAt] });
         });
 
         test('not when the same words went out before and were answered', async () => {

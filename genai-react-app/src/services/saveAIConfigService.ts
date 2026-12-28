@@ -4,7 +4,7 @@ import { AIConfig } from '../context/AIContext'
 import { fetchWithRetry } from "../utils/apiUtils";
 import { getAiPreferences, mergeAiPreferences } from '../stores/aiPreferencesStore'
 import { serverMessageErrorWith, serverMessageOf } from '../utils/serverMessage'
-import { modelOf, preferenceOf, startChange } from '../utils/changeOrder'
+import { ModelsGaveWayError, isReplaced, modelOf, preferenceOf, startChange } from '../utils/changeOrder'
 
 export interface SaveAIConfigPreferencesRequest {
     aiConfigPreferences: {
@@ -43,25 +43,30 @@ export class EmbeddingModelLockedError extends Error {
     }
 }
 
-/** The preferences a save sets. The models are all set at once, so also those that a provider's own page sets. */
-function thingsOf(update: SaveAIConfigPreferencesRequest['aiConfigPreferences']): string[] {
-    const models = update.preferredModels ? [...update.preferredModels, ...(getAiPreferences()?.preferredModels ?? [])] : []
-    return [...Object.keys(update).map(preferenceOf), ...models.map(({ aiVendor }) => modelOf(aiVendor))]
+/** The providers whose model a save sets. They are all set at once, so also those that a provider's own page sets. */
+function vendorsOf({ preferredModels }: SaveAIConfigPreferencesRequest['aiConfigPreferences']): string[] {
+    return preferredModels ? [...preferredModels, ...(getAiPreferences()?.preferredModels ?? [])].map(({ aiVendor }) => aiVendor) : []
 }
 
 export async function saveAIConfigPreferences(
     token: string,
     payload: SaveAIConfigPreferencesRequest
 ): Promise<void> {
+    const vendors = vendorsOf(payload.aiConfigPreferences)
+    const changes = startChange(...Object.keys(payload.aiConfigPreferences).map(preferenceOf), ...vendors.map(modelOf))
     const response = await fetchWithRetry(endpoints.saveAIConfig, {
         method: HttpMethod.POST,
         safeToRepeat: 'setting',
-        changes: startChange(...thingsOf(payload.aiConfigPreferences)),
+        changes,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
+    }).catch(error => {
+        const replaced = changes.replaced()
+        const vendor = vendors.find(one => replaced.includes(modelOf(one)))
+        throw isReplaced(error) && vendor && !replaced.includes(preferenceOf('preferredModels')) ? new ModelsGaveWayError(vendor) : error
     })
 
     if (!response.ok) {
