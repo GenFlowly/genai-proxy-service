@@ -18,6 +18,7 @@ import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingModelLockedException
 import com.genflowly.models.api.AIConfigPreferences
+import com.genflowly.utils.nameShownToOthers
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,7 +52,8 @@ class CustomerProfileRepository(
 
     private suspend fun generateAndReserveUsername(sub: String, client: String, customerId: String, name: String?): String {
         var attempt = 0
-        val baseUsername = name?.lowercase()?.replace(Regex("[^a-z0-9]"), "")?.takeIf { it.isNotBlank() } ?: "user"
+        // Other people see usernames, so one is never made from a name that is an email address.
+        val baseUsername = nameShownToOthers(name)?.lowercase()?.replace(Regex("[^a-z0-9]"), "")?.takeIf { it.isNotBlank() } ?: "user"
 
         while(attempt < 3) {
             val hash = java.util.UUID.randomUUID().toString().substring(0, 6)
@@ -662,7 +664,7 @@ class CustomerProfileRepository(
                 results.add(
                     com.genflowly.models.api.SearchCustomerResponse(
                         customerId = profileItem["customerId"]?.s() ?: "",
-                        name = profileItem["name"]?.s(),
+                        name = nameShownToOthers(profileItem["name"]?.s()),
                         username = username,
                         picture = shownPicture(profileItem)
                     )
