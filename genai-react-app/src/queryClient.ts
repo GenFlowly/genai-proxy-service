@@ -25,3 +25,8 @@ export const queryClient = new QueryClient({
         },
     },
 })
+
+/** Asks again for what the page shows and couldn't get, once the reason is over: no query repeats itself. */
+export function repeatFailedQueries(): void {
+    void queryClient.refetchQueries({ type: 'active', predicate: ({ state }) => state.status === 'error' })
+}

@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { AuthProvider, useAuth } from '../../context/AuthContext'
 import { installIdentityBridge, removeMacBridge } from '../../pages/SettingsPage/settingsTestUtils'
-import { HOST_TOKEN_MARKER, HostIdentity, LOCAL_IDENTITY } from '../../utils/macBridge'
+import { HOST_TOKEN_MARKER, HostIdentity, LOCAL_IDENTITY, type MacEngineState } from '../../utils/macBridge'
 import { mockOnboardResponse } from '../fixtures/customerProfile'
 
 const mockAuth0 = {
@@ -121,6 +121,31 @@ describe('AuthContext under a host identity', () => {
         renderProbe()
         await waitFor(() => expect(screen.getByTestId('strict')).toHaveTextContent('AUTHED'))
         expect(screen.getByTestId('can-share')).toHaveTextContent(canShare)
+    })
+
+    test('an account call that failed while the engine started is repeated once it is ready, and one that went well is not (UA-823)', async () => {
+        const engine: { say?: (state: MacEngineState) => void } = {}
+        const stop = jest.fn()
+        installIdentityBridge(LOCAL_IDENTITY, {
+            folders: jest.fn(),
+            engineState: jest.fn().mockResolvedValue({ kind: 'starting' }),
+            onEngine: jest.fn((say: (state: MacEngineState) => void) => { engine.say = say; return stop }),
+            exportDiagnostics: jest.fn(),
+        })
+        mockOnboardCustomer.mockRejectedValueOnce(new Error('ENGINE_STARTING'))
+        const { unmount } = renderProbe()
+        await waitFor(() => expect(mockOnboardCustomer).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(screen.getByTestId('loading')).toHaveTextContent('READY'))
+        expect(screen.getByTestId('strict')).toHaveTextContent('ANON')
+
+        await act(async () => engine.say?.({ kind: 'degraded', restarts: 1 }))
+        expect(mockOnboardCustomer).toHaveBeenCalledTimes(1)
+        await act(async () => engine.say?.({ kind: 'ready', version: '1.0.0' }))
+        await waitFor(() => expect(screen.getByTestId('strict')).toHaveTextContent('AUTHED'))
+        await act(async () => engine.say?.({ kind: 'ready', version: '1.0.0' }))
+        expect(mockOnboardCustomer).toHaveBeenCalledTimes(2)
+        unmount()
+        expect(stop).toHaveBeenCalled()
     })
 
     test("the host's name and picture show where the account has none", async () => {

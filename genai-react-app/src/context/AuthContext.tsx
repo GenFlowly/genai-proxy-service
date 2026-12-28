@@ -10,7 +10,7 @@ import React, {
 } from 'react'
 import { useAuth0 } from '@auth0/auth0-react'
 import { AuthContextType, User } from '../types/auth.types'
-import { HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
+import { engineBridge, HOST_TOKEN_MARKER, HostIdentity, HostUser, hostIdentityBridge, isHostIdentity, lacksAccount } from '../utils/macBridge'
 import { config } from '../config/env'
 import { onboardCustomer } from '../services/onboardUserService'
 import { acceptAiDataConsent as acceptAiDataConsentRequest, completeOnboarding as completeOnboardingRequest } from '../services/userService'
@@ -448,6 +448,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         }
     }, [isAuthenticated, auth0User, getAccessTokenSilently, logout, onboardAttempt])
 
+    // A failed background onboard is repeated without waiting out the retry timer as soon as the
+    // user comes back to the tab, or the Mac app's engine is ready to answer it
+    const repeatFailedOnboard = useCallback(() => {
+        if (!onboardFailedRef.current) return
+        onboardFailedRef.current = false
+        setOnboardAttempt(attempt => attempt + 1)
+    }, [])
+    useEffect(() => engineBridge()?.onEngine(({ kind }) => { if (kind === 'ready') repeatFailedOnboard() }), [repeatFailedOnboard])
+
     // Proactive session check: when the user returns to the tab after being idle,
     // verify the refresh token is still valid. If not, logout immediately so the
     // UI shows the Login button instead of appearing to be logged in.
@@ -456,12 +465,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
         const checkSession = async () => {
             if (document.visibilityState !== 'visible') return
-            // A failed background onboard gets re-attempted as soon as the
-            // user comes back to the tab, without waiting out the retry timer
-            if (onboardFailedRef.current) {
-                onboardFailedRef.current = false
-                setOnboardAttempt(attempt => attempt + 1)
-            }
+            repeatFailedOnboard()
             try {
                 await getAccessTokenSilently()
             } catch (error: any) {
@@ -477,7 +481,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
 
         document.addEventListener('visibilitychange', checkSession)
         return () => document.removeEventListener('visibilitychange', checkSession)
-    }, [isAuthenticated, getAccessTokenSilently, logout])
+    }, [isAuthenticated, getAccessTokenSilently, logout, repeatFailedOnboard])
 
 
 
