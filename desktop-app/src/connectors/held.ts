@@ -28,7 +28,7 @@ export class HeldConnectors {
 
   /** The key, read as the call is made: empty when the connector needs none, null when it's gone. */
   async key(connector: Keyed): Promise<HeldKey | null> {
-    if (!connector.credentialRef) return { credentials: {}, unchanged: () => true };
+    if (!connector.credentialRef) return { credentials: {}, unchanged: () => true, same: () => true };
     return this.keys.read(connector.accountId, connector.credentialRef);
   }
 

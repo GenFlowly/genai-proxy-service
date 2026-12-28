@@ -2,12 +2,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { HostIdentity, HostUser } from '../../src/facade/types';
-import { attachConnectors } from '../../src/main/forgetting';
-import { attachableVendorKeys, mcpSecrets, MemoryVault } from '../../src/runner/secrets';
+import { mcpSecrets, MemoryVault } from '../../src/runner/secrets';
 import { BuildStore } from '../../src/store/buildStore';
 import { SyncClient } from '../../src/sync/syncClient';
 import { SyncEngine, SyncEngineDeps, SyncStatus, ThisMac } from '../../src/sync/syncEngine';
-import { attachNotes } from '../helpers/attachNotes';
+import { attachableConnectorKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
 import { connectorKeys } from '../helpers/connectorKeys';
 import { FakeSyncServer } from './fakeSyncServer';
 
@@ -129,8 +128,9 @@ export interface Harness {
 }
 
 /** This Mac's part of the settings sync over a vault in memory. */
-export function thisMac(vault: MemoryVault, device = DEVICE): ThisMac {
+export function thisMac(vault: MemoryVault, store: BuildStore, device = DEVICE): ThisMac {
   const secrets = mcpSecrets(vault);
+  const cloudHas = (partition: string, ref: string) => store.connectors(partition).some((c) => c.credentialRef === ref && c.inCloud);
   return {
     device: () => device,
     holdsSecrets: async (server) => (await Promise.all(server.secretNames.map((name) => secrets.has(server.id, name)))).every(Boolean),
@@ -138,8 +138,10 @@ export function thisMac(vault: MemoryVault, device = DEVICE): ThisMac {
       for (const name of names) await secrets.delete(serverId, name);
     },
     keys: connectorKeys(vault),
-    attachConnectors: attachConnectors(connectorKeys(vault), { movePartition: () => undefined }),
-    vendorKeys: attachableVendorKeys(vault),
+    attachable: {
+      keys: [attachableConnectorKeys(connectorKeys(vault), async (partition) => store.connectors(partition), cloudHas), attachableVendorKeys(vault)],
+      addresses: { prune: async () => undefined, copy: () => [], forget: () => undefined },
+    },
   };
 }
 
@@ -162,7 +164,6 @@ export async function harness(options: { identity?: HostIdentity; version?: stri
   });
   const engine = new SyncEngine({
     store,
-    attachNotes: attachNotes(dir),
     client,
     identity,
     isOnline: () => online.value,
@@ -170,7 +171,7 @@ export async function harness(options: { identity?: HostIdentity; version?: stri
     timers,
     now: () => clock.now,
     yieldTurn: async () => undefined,
-    ...(options.mac && { mac: thisMac(vault) }),
+    ...(options.mac && { mac: thisMac(vault, store) }),
     ...options.deps,
   });
   const statuses: SyncStatus[] = [];

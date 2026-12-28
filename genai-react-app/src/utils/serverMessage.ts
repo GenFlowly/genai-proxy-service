@@ -40,10 +40,20 @@ export function bridgeErrorCode(error: unknown): string | null {
     return match ? match[1] : null
 }
 
+/** The code's params, where the refusal carries them as JSON before it: `Error: {"keys":"Jira"} ATTACH_KEYS_UNREADABLE`. */
+function bridgeErrorParams(error: unknown): Record<string, string> | null {
+    const match = /(\{.*\})\s+[A-Z][A-Z0-9_]{2,}\s*$/s.exec(error instanceof Error ? error.message : '')
+    try {
+        return match ? JSON.parse(match[1]) as Record<string, string> : null
+    } catch {
+        return null
+    }
+}
+
 /** The toast for a Mac app refusal: the app's wording of the code it carries, else `fallback`. */
 export function bridgeErrorText(error: unknown, fallback: string): string {
     const code = bridgeErrorCode(error)
-    return code && i18n.exists(`serverMessages.${code}`) ? serverMessageText({ code }, fallback) : fallback
+    return code && i18n.exists(`serverMessages.${code}`) ? serverMessageText({ code, params: bridgeErrorParams(error) }, fallback) : fallback
 }
 
 /**

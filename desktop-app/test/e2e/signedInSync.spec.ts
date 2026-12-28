@@ -129,12 +129,20 @@ test.describe('Signed-in sync (UA-466), CI mode', () => {
     // Nothing of this Mac's went to the server before the answer.
     expect(sync.conversations.size).toBe(0);
     expect(sync.tools.size + sync.localServers.size + sync.toolCredentials.size).toBe(0);
+    // Not now, and later Sync on the Account page: the same question, which names the key.
+    await page().getByTestId('attach-local-data-keep').click();
+    await expect(dialog).toBeHidden();
+    await page().goto(ACCOUNT_PAGE);
+    await page().getByTestId('mac-account-attach').click();
+    await expect(page().getByTestId('attach-local-data-keys')).toHaveText('The key for E2E remote goes up with it.', { timeout: 15_000 });
+    expect([sync.conversations.size, vaultNames()]).toEqual([0, ['local/E2E_REMOTE']]);
   });
 
   test('2. Attach moves the rows to the account and a push lands them on the server', async () => {
     await page().getByTestId('attach-local-data-attach').click();
     await expect(page().getByTestId('attach-local-data-dialog')).toBeHidden({ timeout: 15_000 });
     expect(await rows(app(), 'select distinct account_id from build_conversations')).toEqual([{ account_id: USER.id }]);
+    expect(vaultNames()).toEqual([`${USER.id}/E2E_REMOTE`]);
     await expect.poll(() => sync.conversations.size, { timeout: 20_000 }).toBe(4);
     const pushed = sync.conversations.get(localConversationId)!;
     expect(pushed).toMatchObject({ id: localConversationId, title: 'Mac notes' });

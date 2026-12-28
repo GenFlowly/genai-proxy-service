@@ -1353,7 +1353,7 @@ describe('ConnectorsSettings', () => {
             })
         })
 
-        describe('keys an earlier Mac app kept that no connector uses (UA-663)', () => {
+        describe('connector keys on this Mac that no connector uses (UA-663)', () => {
             test('one line names them, and Remove hands exactly those to the Mac app, which asks', async () => {
                 const bridge = installMacBridge({
                     localSecrets: jest.fn().mockResolvedValue(secrets(true)),

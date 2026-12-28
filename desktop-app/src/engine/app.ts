@@ -22,7 +22,7 @@ import { AccountSession, EngineHost } from './hostServer';
 import { EnginePartitions, enginePartitions, vendorKeysInCloud, type VendorKeysInCloud } from './partitions';
 import { ENGINE_EMBEDDING_MODEL } from './search';
 import { EnginePackages, EnginePin, readPin } from './package';
-import { AfterLoad, EngineItems, ItemSource } from './items';
+import { AfterLoad, EngineItems, ItemSource, type ListedConnector } from './items';
 import { localCodingPort, localMcpPort, vaultKeysPort } from './ports';
 import { sandboxed } from './sandbox';
 import { EngineState, EngineSupervisor, PowerSave } from './supervisor';
@@ -99,6 +99,8 @@ export interface EngineApp {
   link: EngineLink;
   /** Its item layer as the runs on this Mac read it (UA-613, UA-614): Mac-run servers, connectors, saved levels. */
   items: EngineItems;
+  /** The partition's connectors as they are now; null while that can't be told, as before the engine has the Build store's. */
+  connectorsNow(partition: string): Promise<readonly ListedConnector[] | null>;
   /** Its side of a partition's attach, removal and counts, for the sync engine (UA-630). */
   partitions: EnginePartitions;
   vendorKeysInCloud: VendorKeysInCloud;
@@ -349,6 +351,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     gate: () => gateFor(supervisor.state, supervisor.retryAfterMs()),
     link,
     items,
+    connectorsNow: async (partition) => (buildStoreImported(dataDir) ? items.connectorsNow(partition) : null),
     partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
     vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,

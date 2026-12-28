@@ -2,9 +2,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { ConnectorKeys } from '../../src/connectors/keys';
-import { OldConnectorKeys, oldKeyNames, OldKeysList } from '../../src/connectors/oldKeys';
+import { OldConnectorKeys, oldKeyNames, OldKeysList, UnusedKeys } from '../../src/connectors/oldKeys';
 import { MemoryVault, type SecretNamespace } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
+import { copyKey } from '../helpers/connectorKeys';
 
 /*
  * The one move of the keys that versions before UA-663 kept by name for every account on this Mac.
@@ -235,15 +236,6 @@ describe('the keys of versions before UA-663', () => {
     expect((await t.kept(app)).cus_1).toEqual({ A: ['new', [API]] });
   });
 
-  it("This Mac attached to an account before its connectors were looked at: what waited for it waits for the account, one that signed in later too", async () => {
-    t = mac({ GITHUB: 'gh' }, { local: [connector('GITHUB')], cus_1: [] });
-    const app = t.start(['local']);
-    await app.keys.move('local', 'cus_1', () => false);
-    await app.oldKeys.take('local', []);
-    await app.oldKeys.take('cus_1', [connector('GITHUB')]);
-    expect(await t.kept(app)).toEqual({ old: [], local: {}, cus_1: { GITHUB: ['gh', []] } });
-  });
-
   it('back to the older app and forward again: what was entered there is taken over like any old key; one that was listed as unused stays so', async () => {
     t = mac({ GITHUB: 'gh', GONE: 'x' }, { local: [], cus_1: [connector('GITHUB')] });
     const app = t.start();
@@ -299,16 +291,36 @@ describe('the keys of versions before UA-663', () => {
     expect(await t.kept(again)).toEqual({ old: [], cus_1: { GITHUB: ['typed there', []] }, cus_2: {} });
   });
 
-  it('This Mac attached to an account that waits for an old key: the newer one that moves there, or that it has, stays', async () => {
+  it('This Mac attached to an account that waits for an old key: the newer one copied there, or that it has, stays', async () => {
     for (const has of ['local', 'cus_1']) {
       t = mac({ GITHUB: 'old' }, { local: [connector('GITHUB')], cus_1: [connector('GITHUB')] });
       const app = t.start();
       await app.keys.set(has, 'GITHUB', { token: 'newer' }, [API]);
-      await app.keys.move('local', 'cus_1', () => false);
+      if (has === 'local') expect(await copyKey(app.keys, 'local', 'cus_1', 'GITHUB', 'moved')).toBe(true);
+      await app.keys.delete('local', 'GITHUB');
       await app.oldKeys.take('cus_1', [connector('GITHUB')]);
       expect([has, await t.kept(app), app.oldKeys.unused()]).toEqual([has, { old: ['GITHUB'], local: {}, cus_1: { GITHUB: ['newer', [API]] } }, ['GITHUB']]);
       if (has === 'local') t.cleanup();
     }
+  });
+
+  it("the person's list of unused keys: earlier versions', and This Mac's own that no connector there uses, once that is known; removing one asks again first", async () => {
+    t = mac({ GONE: 'old' }, { local: [], cus_1: [] });
+    const app = t.start();
+    await app.loaded();
+    for (const ref of ['LEFT', 'USED']) await app.keys.set('local', ref, { token: ref }, [API]);
+    await app.keys.set('cus_1', 'ITS', { token: 'its' }, [API]);
+    await app.keys.set('local', 'WEB_SEARCH', { token: 'ws' });
+    let used: Set<string> | null = new Set(['USED']);
+    const unused = new UnusedKeys({ old: app.oldKeys, keys: app.keys, local: 'local', inUse: async () => used });
+    expect(await unused.list()).toEqual(['GONE', 'LEFT']);
+    used = null;
+    expect([await unused.list(), await unused.remove('LEFT'), app.keys.own('local')]).toEqual([['GONE'], false, ['LEFT', 'USED']]);
+    used = new Set(['USED', 'LEFT']);
+    expect([await unused.remove('LEFT'), await unused.remove('ITS'), await unused.remove('WEB_SEARCH')]).toEqual([false, false, false]);
+    used = new Set(['USED']);
+    expect([await unused.remove('LEFT'), await unused.remove('GONE'), await unused.list()]).toEqual([true, true, []]);
+    expect([app.keys.own('local'), app.keys.own('cus_1'), app.keys.has('local', 'WEB_SEARCH')]).toEqual([['USED'], ['ITS'], true]);
   });
 
   it('logs names of steps and keys, never a value', async () => {

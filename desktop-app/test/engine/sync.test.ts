@@ -5,9 +5,8 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { accountBody, EngineSync, type EngineSyncDeps, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
-import { attachableVendorKeys, MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
-import { attachNotes } from '../helpers/attachNotes';
-import type { AttachNote } from '../../src/sync/attach';
+import { MemoryVault, STAGED_KEY_SUFFIX } from '../../src/runner/secrets';
+import { type AttachableKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
 import { SyncError } from '../../src/sync/syncError';
 import { engineRequest, type EngineReply, type EngineRequest } from '../../src/engine/unixHttp';
 import type { HostIdentity } from '../../src/facade/types';
@@ -33,14 +32,14 @@ function fakeEngine(answer: (request: EngineRequest) => { status: number; body?:
 }
 
 function sync(engine: ReturnType<typeof fakeEngine>, identity: HostIdentity, log = jest.fn()) {
-  return new EngineSync({ attachNotes: attachNotes(), request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log });
+  return new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log });
 }
 
 describe('the sync client in the sidecar, as the app drives it (UA-630)', () => {
   it('sends who the app is on every identity change, with the app version, the runner and our API origin', async () => {
     const engine = fakeEngine();
     let identity: HostIdentity = { mode: 'signedIn', user: USER };
-    const client = new EngineSync({ attachNotes: attachNotes(), request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log: jest.fn() });
+    const client = new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log: jest.fn() });
     await client.identityChanged();
     expect(engine.seen.map((r) => [r.method, r.path])).toEqual([['POST', SYNC_ACCOUNT_PATH]]);
     expect(JSON.parse(String(engine.seen[0].body))).toEqual({
@@ -92,7 +91,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
   const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
   const COUNTS = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
 
-  function fakes(identity: HostIdentity, connectorKeys: Partial<EngineSyncDeps> = {}) {
+  function fakes(identity: HostIdentity, more: Partial<EngineSyncDeps> = {}) {
     const calls: string[] = [];
     const accounts = new Map<string, Account>();
     const store = {
@@ -122,12 +121,22 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const log = jest.fn();
     const who = { identity };
     const vault = new MemoryVault();
-    const vendorKeys = attachableVendorKeys(vault);
+    const vendors = attachableVendorKeys(vault);
+    /** One connector of This Mac's that needs no key moved. */
+    const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined };
+    const attachEnded = jest.fn((account: string) => { calls.push(`ended ${account}`); });
     const client = new EngineSync({
-      attachNotes: attachNotes(), request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
-      partitions, store, signOut, attachKeys: async () => [{ name: 'GitHub', replaces: false }],
-      vendorKeys: { list: vendorKeys.list, move: async (from, to, replace) => { calls.push(`vault move ${from} ${to}`); return vendorKeys.move(from, to, replace); } },
-      ...connectorKeys,
+      request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
+      partitions, store, signOut, attachEnded,
+      attachable: {
+        keys: [connectors, {
+          ...vendors,
+          copy: async (from, to, id, ...rest) => { calls.push(`copy ${id}`); return vendors.copy(from, to, id, ...rest); },
+          delete: async (partition, id, only) => { calls.push(`delete ${partition} ${id}`); return vendors.delete(partition, id, only); },
+        }],
+        addresses: { prune: async () => undefined, copy: () => [], forget: () => undefined },
+      },
+      ...more,
     });
     return { client, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; } };
   }
@@ -172,17 +181,31 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await h.client.identityChanged();
     expect(h.client.status().offer).not.toBeNull();
     expect(await h.client.attachLocalData()).toEqual({ rows: 7 });
-    expect(h.calls).toEqual(['engine attach local cus_1', 'vault move local cus_1', 'store attach']);
+    expect(h.calls).toEqual(['engine attach local cus_1', 'store attach', 'ended cus_1']);
     expect(h.store.upsertAccount).toHaveBeenCalledWith({ id: 'local', kind: 'local', displayName: 'This Mac' });
     expect(h.client.status().offer).toBeNull();
     expect(h.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH, SYNC_ACCOUNT_PATH]);
 
+    // Answered: there is no question to say yes to, until the page asks for it.
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
     h.refuseWith('PARTITION_BUSY');
+    await h.client.offerAttach();
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect(h.calls).toEqual(['engine attach local cus_1', 'vault move local cus_1', 'store attach', 'engine attach local cus_1']);
+    expect(h.calls.slice(3)).toEqual(['engine attach local cus_1', 'ended cus_1']);
+    expect(h.client.status().offer).not.toBeNull();
   });
 
-  it("This Mac's vendor keys are named in the offer after the connectors' and move to the account right after the sidecar's rows; a refusal or Not now moves none (UA-666)", async () => {
+  it('a yes counts only for the account the question was about (UA-663)', async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    await h.client.identityChanged();
+    await h.client.offerAttach();
+    h.who.identity = { mode: 'signedIn', user: { ...USER, id: 'cus_2' } };
+    await h.client.identityChanged();
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+    expect(h.calls).toEqual([]);
+  });
+
+  it("This Mac's vendor keys are named in the offer after the connectors', copied before the sidecar's rows move and deleted afterwards; a refusal or Not now moves none (UA-666)", async () => {
     const h = fakes(LOCAL);
     await h.vault.set('llm', 'local/openai', 'sk-local-openai');
     await h.vault.set('llm', `local/openai${STAGED_KEY_SUFFIX}`, 'sk-local-staged');
@@ -207,12 +230,17 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await h.client.identityChanged();
     h.refuseWith('PARTITION_BUSY');
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect(h.calls).toEqual(['engine attach local cus_1']);
-    expect(h.vault.names('vectordb')).toEqual(['local/zilliz']);
+    expect(h.calls).toEqual(['copy vectordb/zilliz', 'engine attach local cus_1', 'delete cus_1 vectordb/zilliz', 'ended cus_1']);
+    expect([h.vault.names('vectordb'), await h.vault.get('llm', 'cus_1/openai')]).toEqual([['local/zilliz'], 'sk-account-openai']);
+    h.calls.length = 0;
 
     h.refuseWith('');
     await h.client.attachLocalData();
-    expect(h.calls).toEqual(['engine attach local cus_1', 'engine attach local cus_1', 'vault move local cus_1', 'store attach']);
+    // The one that replaces the account's is written only once the rows moved.
+    expect(h.calls).toEqual([
+      'copy vectordb/zilliz', 'engine attach local cus_1', 'store attach', 'copy llm/openai', 'delete local llm/openai',
+      `copy llm/openai${STAGED_KEY_SUFFIX}`, `delete local llm/openai${STAGED_KEY_SUFFIX}`, 'copy vectordb/zilliz', 'delete local vectordb/zilliz', 'ended cus_1',
+    ]);
     expect(h.vault.names('llm').sort()).toEqual(['cus_1/openai', `cus_1/openai${STAGED_KEY_SUFFIX}`]);
     // The offer flagged OpenAI as replaced, which the dialog had confirmed before Sync: this Mac's key wins.
     expect(await h.vault.get('llm', 'cus_1/openai')).toBe('sk-local-openai');
@@ -220,61 +248,32 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.log).toHaveBeenCalledWith('local data attached', { account: 'cus_1', rows: 7, keys: 3 });
   });
 
-  it("This Mac's connector keys are looked up for the account that signed in and move with the attach, replacing only what the offer flagged (UA-663)", async () => {
-    const attachKeys = jest.fn(async () => [{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }, { name: 'GitHub', replaces: false, connectorKey: 'GITHUB' }]);
-    const attachConnectors = jest.fn(async () => ({ moved: 1, kept: 1 }));
-    const h = fakes(LOCAL, { attachKeys, attachConnectors });
+  it('a slow sidecar that is still at it holds up nobody who signs out: the sidecar hears of it at once (UA-663)', async () => {
+    const h = fakes({ mode: 'signedIn', user: USER });
+    await h.client.identityChanged();
+    await h.client.offerAttach();
+    let done!: () => void;
+    h.partitions.attach.mockImplementationOnce(() => new Promise((resolve) => { done = () => resolve({ rows: 5 }); }));
+    const sync = h.client.attachLocalData().catch((error: Error) => error.message);
+    await new Promise((resolve) => setImmediate(resolve));
+    h.who.identity = LOCAL;
+    await h.client.identityChanged();
+    expect(h.engine.seen.map((r) => JSON.parse(String(r.body)).mode)).toEqual(['signedIn', 'local']);
+    done();
+    // The rows are the account's all the same, and there was no key to go with them.
+    expect(await sync).toEqual({ rows: 7 });
+    expect([h.calls, h.client.status().offer]).toEqual([['store attach', 'ended cus_1'], null]);
+  });
+
+  it('an account that is gone from the server is offered nothing and gets nothing (UA-663)', async () => {
+    const h = fakes(LOCAL, { detached: () => true });
     await h.client.identityChanged();
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
-    expect(attachKeys.mock.calls).toEqual([['cus_1']]);
-    h.refuseWith('PARTITION_BUSY');
-    await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect(attachConnectors).not.toHaveBeenCalled();
-    h.refuseWith('');
-    await h.client.attachLocalData();
-    const [from, to, replace] = attachConnectors.mock.calls[0] as unknown as [string, string, (credentialRef: string) => boolean];
-    expect([from, to, ['WIKI', 'GITHUB', 'Wiki', 'OTHER'].map(replace)]).toEqual(['local', 'cus_1', [true, false, false, false]]);
-    expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ connectorKeys: 1 }));
-  });
-
-  const NOTE: AttachNote = { version: 1, from: 'local', to: 'cus_1', rowsMoved: true, replacing: { vendorKeys: [], connectorKeys: ['WIKI'] } };
-
-  it('an attach that stopped after the rows is finished at the next launch without the sidecar; one it may not have moved waits for it, and comes before the account is told (UA-663)', async () => {
-    const notes = attachNotes();
-    const attachConnectors = jest.fn(async (_from: string, _to: string, _replace: (credentialRef: string) => boolean) => ({ moved: 1, kept: 0 }));
-    attachConnectors.mockRejectedValueOnce(new Error('the Keychain is locked'));
-    const h = fakes(LOCAL, { attachConnectors, attachNotes: notes, attachKeys: async () => [{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }] });
-    await h.client.identityChanged();
-    h.who.identity = { mode: 'signedIn', user: USER };
-    await h.client.identityChanged();
-    await expect(h.client.attachLocalData()).rejects.toThrow('the Keychain is locked');
-    // It is answered: what is left isn't asked again.
-    expect([notes.read(), h.client.status().offer]).toEqual([NOTE, null]);
-
-    const next = fakes({ mode: 'signedIn', user: USER }, { attachConnectors, attachNotes: notes });
-    await next.client.start();
-    expect([next.calls, notes.read()]).toEqual([['vault move local cus_1', 'store attach'], null]);
-    expect(['WIKI', 'GITHUB'].map(attachConnectors.mock.calls.at(-1)![2])).toEqual([true, false]);
-
-    notes.write({ ...NOTE, rowsMoved: false });
-    const last = fakes({ mode: 'signedIn', user: USER }, { attachConnectors, attachNotes: notes });
-    await last.client.start();
-    expect(last.calls).toEqual([]);
-    let toldAfter: string[] | null = null;
-    last.client.onStatus(() => { toldAfter ??= [...last.calls]; });
-    await last.client.engineReady();
-    expect([toldAfter, notes.read()]).toEqual([['engine attach local cus_1', 'vault move local cus_1', 'store attach'], null]);
-    expect(last.engine.seen.map((r) => r.path)).toEqual([SYNC_ACCOUNT_PATH]);
-  });
-
-  it("the account's data removed, an attach to it that stopped is forgotten with it", async () => {
-    const notes = attachNotes();
-    const h = fakes({ mode: 'signedIn', user: USER }, { attachNotes: notes });
-    await h.client.identityChanged();
-    notes.write(NOTE);
-    await h.client.removeAccountData('cus_1');
-    expect(notes.read()).toBeNull();
+    expect(h.client.status().offer).toBeNull();
+    await h.client.offerAttach();
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+    expect(h.calls).toEqual([]);
   });
 
   it("the accounts with data on this Mac carry the sidecar's counts; Remove goes to the sidecar first, signs the account in use out, then clears the store", async () => {

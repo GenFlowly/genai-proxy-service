@@ -1,9 +1,9 @@
 import crypto from 'crypto';
-import { MemoryVault } from '../runner/secrets';
+import { MemoryVault, vendorKeysOf } from '../runner/secrets';
 import { connectorKeys } from '../../test/helpers/connectorKeys';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, MemoryAppSecrets } from './appSecrets';
-import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys, vendorKeysOf } from './devices';
+import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
 
 const USER = { id: 'cus_1', name: 'Neel K' };
 const DEVICE = { id: '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f', name: 'Studio' };

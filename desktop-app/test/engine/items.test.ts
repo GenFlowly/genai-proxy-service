@@ -180,6 +180,29 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     }
   });
 
+  it("names a partition's connectors as they are now, one that can't be called among them, and says so while it can't tell (UA-663)", async () => {
+    const engine = fakeEngine();
+    const pets = (ANSWERS['/api/v1/connectors'] as { connectors: { id: string }[] }).connectors.find((c) => c.id === 'pets-example')!;
+    const broken = { ...pets, id: 'broken', credentialRef: 'BROKEN_KEY', ref: 'https://broken.example/openapi.json' };
+    const listed = { connectors: [pets] };
+    let reads = 0;
+    const items = new EngineItems(async (request) => {
+      const reply = await engine.request(request);
+      if (request.path !== '/api/v1/connectors') return reply;
+      reads += 1;
+      return { ...reply, body: Buffer.from(JSON.stringify(listed)) };
+    });
+    // A read that runs may have begun before the last change: it is waited for, and another one made.
+    const running = items.load('local');
+    listed.connectors = [pets, broken];
+    expect((await items.connectorsNow('local'))?.map((c) => [c.id, c.credentialRef])).toEqual([['pets-example', ''], ['broken', 'BROKEN_KEY']]);
+    await running;
+    expect([reads, items.connectors('local').map((c) => c.id)]).toEqual([2, ['pets-example']]);
+    engine.down();
+    expect(await items.connectorsNow('local')).toBeNull();
+    expect(items.connector('local', 'pets-example')).not.toBeNull();
+  });
+
   it('keeps what it read last while the sidecar is down, saves a level through it, and switches from the Build store', async () => {
     const engine = fakeEngine();
     const items = new EngineItems(engine.request);

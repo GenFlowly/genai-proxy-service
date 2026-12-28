@@ -126,7 +126,12 @@ export function MacAccountSettings(): React.ReactElement {
         const result = await mac.signOut()
         if (result && result.keysRemoved > 0) showToast(t('settingsPage.macAccount.keysRemovedToast', { account: accountName }))
     })
+    /** The question names the keys that go along, so it is asked here too. */
     const attach = () => run('attach', async mac => {
+        if (mac.offerAttach) {
+            await mac.offerAttach()
+            return
+        }
         await mac.attachLocalData()
         showToast(t('settingsPage.macAccount.attachedToast', { account: accountName }))
     })

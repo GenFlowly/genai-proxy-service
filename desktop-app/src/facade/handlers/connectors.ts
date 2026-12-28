@@ -210,10 +210,10 @@ export interface ConnectorHandlerDeps {
 
 /** Until the app hands in its own: a device with no name, no keys, no local secrets. */
 const NO_DEVICE: Device = { id: '', name: '' };
-type Keys = Pick<ConnectorKeys, 'read' | 'has' | 'refs' | 'revision' | 'set' | 'delete' | 'addressesOf' | 'goesTo'>;
+type Keys = Pick<ConnectorKeys, 'read' | 'has' | 'refs' | 'revision' | 'set' | 'delete' | 'addressesOf' | 'goesTo' | 'uploaded'>;
 const NO_KEYS: Keys = {
   read: async () => null, has: () => false, refs: () => [], revision: () => 0, addressesOf: () => [], goesTo: () => false,
-  set: async () => { throw new Error('No key can be kept here.'); }, delete: async () => undefined,
+  set: async () => { throw new Error('No key can be kept here.'); }, delete: async () => undefined, uploaded: () => undefined,
 };
 const NO_SECRETS: Pick<SecretStore, 'has' | 'delete'> = { has: async () => false, delete: async () => undefined };
 
@@ -539,10 +539,12 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       log('connector key kept', { credentialRef: toolType });
       const waits = !BUILT_IN_TOOL_TYPES.has(toolType) && !mayLeave(keys, partition, toolType, store.connectors(partition).map(keyUser));
       if (hostOnly(request) || waits) return json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
+      const held = await keys.read(partition, toolType);
       const key = await sealingKey();
       if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
       const sealed = seal(credentials, key, request.partition, toolType);
       const cloud = await deps.server?.('POST', '/v1/tool-credentials', { toolType, authType, sealed, ...(body.settings !== undefined && body.settings !== null && { settings }) });
+      if (cloud?.ok && held) keys.uploaded(partition, toolType, held);
       return cloud ?? offline('connectors');
     },
 

@@ -1,12 +1,13 @@
 import { BUILT_IN_TOOL_TYPES, type ConnectorKeys } from '../connectors/keys';
-import type { OldConnectorKeys } from '../connectors/oldKeys';
-import type { AfterLoad, EngineItems } from '../engine/items';
+import type { EngineItems, ItemSource } from '../engine/items';
 import type { SyncKeysPosted } from '../engine/sync';
-import type { ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
+import type { ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import type { LocalServerGate } from '../runner/mcp-bridge/localApproval';
 import type { SecretStore } from '../runner/secrets';
 import type { BuildStore, Partition } from '../store/buildStore';
-import type { AttachConnectors, AttachNotes } from '../sync/attach';
+import type { AttachableAddresses, LocalAttach } from '../sync/attach';
+import type { ConnectorsNow } from '../sync/attachKeys';
+import { SyncError } from '../sync/syncError';
 import type { ThisMac } from '../sync/syncEngine';
 import { type AccountKeys, removeAccountKeys } from './devices';
 
@@ -48,20 +49,30 @@ export async function afterSidecarSync(
   await upload(account);
 }
 
-/** Sync this Mac (UA-663): the connector keys, the addresses each may go to, and the private addresses allowed for the connectors themselves move together. */
-export function attachConnectors(keys: Pick<ConnectorKeys, 'move'>, addresses: Pick<ConnectorAddressGate, 'movePartition'>): AttachConnectors {
-  return async (from, to, replace) => {
-    const moved = await keys.move(from, to, replace);
-    addresses.movePartition(from, to);
-    return moved;
+/** The private addresses allowed for the connectors, as "Sync this Mac" takes them along (UA-801). */
+export function attachableAddresses(approvals: Pick<ConnectorAddressApprovals, 'copy' | 'forget'>, gate: Pick<ConnectorAddressGate, 'prune'>, connectors: ConnectorsNow, items: Pick<ItemSource, 'connector'>): AttachableAddresses {
+  return {
+    prune: async (partition) => {
+      if (!(await connectors(partition))) throw new SyncError('ENGINE_STARTING');
+      gate.prune(partition, (id) => items.connector(partition, id));
+    },
+    copy: (from, to) => approvals.copy(from, to),
+    forget: (partition, connectorIds) => {
+      for (const id of connectorIds) approvals.forget(partition, id);
+    },
   };
 }
 
-/** An earlier version's keys are handed out by the connectors read of a partition; not by those of one whose connectors are on their way to an account. */
-export function handOut(oldKeys: Pick<OldConnectorKeys, 'take'>, attach: Pick<AttachNotes, 'read'>): AfterLoad {
-  return async (partition, connectors) => {
-    if (attach.read()?.from !== partition) await oldKeys.take(partition, connectors);
-  };
+/** The account was signed out: its keys leave this Mac, once no "Sync this Mac" is on its way to it any more. How many went. */
+export async function accountSignedOut(partition: Partition, keys: AccountKeys, attach: Pick<LocalAttach, 'idle'> | null): Promise<{ keysRemoved: number }> {
+  await attach?.idle();
+  return { keysRemoved: await removeAccountKeys(keys, partition) };
+}
+
+/** The account is gone from the server: its keys leave this Mac (`deleted`), once no "Sync this Mac" is on its way to it any more. */
+export async function accountGone<T>(attach: Pick<LocalAttach, 'idle'> | null, deleted: () => Promise<T>): Promise<T> {
+  await attach?.idle();
+  return deleted();
 }
 
 /** The account's data left this Mac: its keys and everything allowed for them go too, also those of an account that isn't signed in. */

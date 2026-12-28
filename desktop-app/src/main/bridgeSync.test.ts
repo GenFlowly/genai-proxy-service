@@ -15,6 +15,7 @@ function setup() {
   const sync = {
     status: jest.fn(() => STATUS),
     syncNow: jest.fn(async () => ({ ...STATUS, pendingCount: 0 })),
+    offerAttach: jest.fn(async () => undefined),
     attachLocalData: jest.fn(async () => ({ rows: 3 })),
     dismissAttachOffer: jest.fn(),
     removeAccountData: jest.fn(async (id: string) => {
@@ -36,11 +37,13 @@ describe('the sync calls of the bridge (UA-461)', () => {
     const { bridge, sync, log } = setup();
     expect(await bridge.syncStatus()).toEqual(STATUS);
     expect(await bridge.syncNow()).toMatchObject({ pendingCount: 0 });
+    await bridge.offerAttach();
+    expect(sync.offerAttach).toHaveBeenCalledTimes(1);
     expect(await bridge.attachLocalData()).toEqual({ rows: 3 });
     await bridge.dismissAttachOffer();
     expect(sync.dismissAttachOffer).toHaveBeenCalledTimes(1);
     expect(await bridge.partitions()).toEqual([expect.objectContaining({ id: 'cus_1', current: true })]);
-    expect(log.mock.calls.map(([event]) => event)).toEqual(['sync now asked', 'attach asked']);
+    expect(log.mock.calls.map(([event]) => event)).toEqual(['sync now asked', 'attach offer asked', 'attach asked']);
   });
 
   it('removes an account’s data by a checked id, and refuses one that is not a string or not held', async () => {
@@ -70,7 +73,7 @@ describe('the sync calls of the bridge (UA-461)', () => {
     expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
     expect(PRELOAD_SYNC_STATUS_EVENT).toBe(SYNC_STATUS_EVENT);
     expect(PRELOAD_ATTACH_OFFER_EVENT).toBe(ATTACH_OFFER_EVENT);
-    for (const call of ['syncStatus', 'syncNow', 'attachLocalData', 'dismissAttachOffer', 'removeAccountData', 'partitions'] as const) {
+    for (const call of ['syncStatus', 'syncNow', 'offerAttach', 'attachLocalData', 'dismissAttachOffer', 'removeAccountData', 'partitions'] as const) {
       expect(BRIDGE_CHANNELS[call]).toMatch(/^unbiase:/);
     }
   });

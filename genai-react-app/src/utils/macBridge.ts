@@ -294,7 +294,7 @@ export interface MacBridge {
     agentDenials?(): Promise<MacAgentDenial[]>
     /** Takes a Deny back, so the Mac app asks again the next time an agent wants it; true when there was one. Settings only. */
     askAgain?(kind: MacAgentDenial['kind'], id: string): Promise<boolean>
-    /** The names of the keys an earlier Mac app kept that no connector on this Mac uses. Absent in a Mac app older than keys per account. */
+    /** The names of the connector keys on this Mac that no connector on it uses. Absent in a Mac app older than keys per account. */
     oldConnectorKeys?(): Promise<string[]>
     /** Asks in the Mac app's own window, then deletes those keys; how many went. Settings only. */
     removeOldConnectorKeys?(names: string[]): Promise<number>
@@ -676,7 +676,9 @@ export interface MacSyncBridge extends HostIdentityBridge {
     syncStatus(): Promise<MacSyncStatus>
     /** Runs a sync now; the status once it is done. */
     syncNow(): Promise<MacSyncStatus>
-    /** Attaches this Mac's own Build data to the account; how many rows moved. */
+    /** Brings the attach offer up again (onAttachOffer). Absent in a Mac app older than keys that sync with the data. */
+    offerAttach?(): Promise<void>
+    /** Attaches this Mac's own Build data to the account, as last offered; how many rows moved. */
     attachLocalData(): Promise<{ rows: number }>
     /** Not now: the offer goes away until the next sign-in. */
     dismissAttachOffer(): Promise<void>

@@ -135,14 +135,13 @@ export class ConnectorAddressApprovals {
     return gone;
   }
 
-  /** `from`'s connectors are `to`'s now. What is kept for one of `to`'s own by the same id stays. */
-  movePartition(from: Partition, to: Partition): void {
+  /** What `from`'s connectors are allowed is allowed to `to`'s by the same ids too, where nothing is yet: to which ones. */
+  copy(from: Partition, to: Partition): string[] {
     const partitions = this.read();
-    const moving = partitions.get(from);
-    if (!moving) return;
-    partitions.set(to, new Map([...moving, ...(partitions.get(to) ?? [])]));
-    partitions.delete(from);
-    this.write(partitions);
+    const held = partitions.get(to) ?? new Map<string, AddressEntry>();
+    const more = [...(partitions.get(from) ?? [])].filter(([id]) => !held.has(id));
+    if (more.length) this.write(partitions.set(to, new Map([...held, ...more])));
+    return more.map(([id]) => id);
   }
 
   /** The origins a connector that uses the key is always allowed to reach, so that the key was allowed there too. */
@@ -193,7 +192,7 @@ export interface AddressGateOptions extends QuestionsOptions {
   approvals: ConnectorAddressApprovals;
   keys: Pick<ConnectorKeys, 'goesTo' | 'addressesOf' | 'allow' | 'takeBack'>;
   ask: Ask<AddressApprovalRequest>;
-  /** Whether the partition's key goes up to the account once it is always allowed to go to `origin` too (CloudCopies.followsLeave). */
+  /** Whether the partition's key goes up to the account once it is always allowed to go to `origin` too (KeyUploader.followsLeave). */
   goesUp(partition: Partition, credentialRef: string, origin: string): boolean;
   log(event: string, fields?: LogFields): void;
 }
@@ -292,12 +291,6 @@ export class ConnectorAddressGate {
   /** The person took a Deny back. */
   askAgain(partition: Partition, connectorId: string): boolean {
     return this.questions.askAgain((subject) => subject.partition === partition && subject.connectorId === connectorId);
-  }
-
-  /** This Mac's connectors became an account's: their addresses stay allowed, and what is open or holds for the session only is asked again. */
-  movePartition(from: Partition, to: Partition): void {
-    this.drop((subject) => subject.partition === from);
-    this.options.approvals.movePartition(from, to);
   }
 
   /** The account's data left this Mac. */

@@ -2,9 +2,9 @@ import type { HostIdentity, HostUser } from '../facade/types';
 import type { LogFields } from '../runner/log';
 import type { Account, Partition } from '../store/buildStore';
 import { LOCAL_PARTITION } from '../store/buildStore';
-import type { AttachableVendorKeys } from '../runner/secrets';
-import { type AttachConnectors, type AttachNotes, LocalAttach } from '../sync/attach';
-import { type AttachKey, type AttachOffer, confirmedReplacing, type PartitionInfo, type SyncStatus, vendorKeysToAttach } from '../sync/syncEngine';
+import { type Attachable, LocalAttach } from '../sync/attach';
+import type { AttachOffer, PartitionInfo, SyncStatus } from '../sync/syncEngine';
+import { KeysRefused } from '../sync/syncError';
 import type { EngineCounts, EnginePartitions } from './partitions';
 import type { EngineReply, EngineRequest } from './unixHttp';
 
@@ -36,6 +36,8 @@ export interface SyncKeysPosted {
 export interface EngineSyncDeps {
   request(request: EngineRequest): Promise<EngineReply>;
   identity(): HostIdentity;
+  /** The account in use is gone from the server: nothing is attached to it. */
+  detached?(): boolean;
   appVersion: string;
   runnerId: string;
   deviceName: string;
@@ -47,14 +49,10 @@ export interface EngineSyncDeps {
   store?: Pick<import('../store/buildStore').BuildStore, 'upsertAccount' | 'account' | 'accounts' | 'attachPartition' | 'removePartition'>;
   /** Signs the account in use out before its data goes. */
   signOut?(): Promise<unknown>;
-  /** The keys this Mac holds for the local partition's connectors, for the attach offer to that account. */
-  attachKeys?(account: Partition): Promise<AttachKey[]>;
-  /** Moves them, with what they and their connectors were allowed (main/forgetting.ts). */
-  attachConnectors?: AttachConnectors;
-  /** The vault's vendor keys, named in the offer after the connectors' and moved with the sidecar's rows (UA-666). */
-  vendorKeys?: AttachableVendorKeys;
-  /** Where an attach is noted until its last step. */
-  attachNotes: AttachNotes;
+  /** The keys an attach takes along, and what its connectors are allowed here. */
+  attachable?: Attachable;
+  /** An attach to the account ended, one way or the other: the keys that waited for that can go up. */
+  attachEnded?(account: Partition): void;
 }
 
 const SIGNED_OUT: SyncStatus = {
@@ -98,17 +96,13 @@ export class EngineSync {
   private readonly listeners: ((status: SyncStatus) => void)[] = [];
   private readonly offerListeners: ((offer: AttachOffer) => void)[] = [];
   private readonly keysListeners: ((posted: SyncKeysPosted) => void)[] = [];
-  private readonly attach: LocalAttach | null;
+  /** "Sync this Mac"; null without the sidecar's partitions and the store. */
+  readonly attach: LocalAttach | null;
 
   constructor(private readonly deps: EngineSyncDeps) {
     this.previousMode = deps.identity().mode;
-    const { partitions, store, vendorKeys, attachConnectors } = deps;
-    this.attach = partitions && store ? new LocalAttach({ notes: deps.attachNotes, engine: () => partitions, store, ...(vendorKeys && { vendorKeys }), ...(attachConnectors && { attachConnectors }), log: deps.log }) : null;
-  }
-
-  /** At launch: what is left of an attach that stopped after the sidecar's rows had moved doesn't wait for the sidecar. */
-  start(): Promise<void> {
-    return this.finishAttach(false);
+    const { partitions, store, attachable, identity, detached, log } = deps;
+    this.attach = partitions && store ? new LocalAttach({ engine: () => partitions, store, identity, ...(detached && { detached }), ...(attachable && { attachable }), log }) : null;
   }
 
   /** The last status the sidecar gave or posted, with the offer Electron holds. */
@@ -124,7 +118,7 @@ export class EngineSync {
     };
   }
 
-  /** Hears the attach offer the moment a sign-in raises it. */
+  /** Hears the attach offer the moment a sign-in raises it, or the person asks for it again. */
   onAttachOffer(listener: (offer: AttachOffer) => void): () => void {
     this.offerListeners.push(listener);
     return () => {
@@ -162,7 +156,6 @@ export class EngineSync {
   async engineReady(): Promise<void> {
     // The sidecar restarted: no transition to read an offer from.
     this.previousMode = this.deps.identity().mode;
-    await this.finishAttach(true);
     return this.identityChanged();
   }
 
@@ -206,28 +199,28 @@ export class EngineSync {
     for (const listener of this.keysListeners) listener(message);
   }
 
-  /** Attaches This Mac's data to the account (sync/attach.ts); the sidecar syncs its rows itself. A refusal leaves the offer; anything else that stops it is finished later. */
+  /** Attaches This Mac's data to the account as the offer said (sync/attach.ts); the sidecar syncs its rows itself. Whatever stops it leaves the offer, and answering it again goes on from there. */
   async attachLocalData(): Promise<{ rows: number }> {
-    const partition = this.accountPartition();
-    if (!partition || !this.attach) throw new Error('Not signed in.');
+    const { offer, attach } = this;
+    const account = this.accountPartition();
+    if (!attach || !account || offer?.account.id !== account) throw new Error('Nothing is offered to this account.');
     try {
-      const moved = await this.attach.run(partition, confirmedReplacing(this.offer));
-      this.attached();
+      const moved = await attach.run(account, offer.keys);
+      if (this.offer === offer) this.offer = null;
+      this.emit();
       return moved;
     } catch (error) {
-      if (this.attach.pending) this.attached();
+      if (error instanceof KeysRefused) await this.offerAttach().catch(() => undefined);
       throw error;
+    } finally {
+      this.deps.attachEnded?.(account);
     }
   }
 
-  private async finishAttach(engineUp: boolean): Promise<void> {
-    if (await this.attach?.finish(engineUp)) this.attached();
-  }
-
-  /** The offer was answered. */
-  private attached(): void {
-    this.offer = null;
-    this.emit();
+  /** Asks again, with what is here now: the Account page's Sync, or an offer that is no longer true. */
+  async offerAttach(): Promise<void> {
+    const identity = this.deps.identity();
+    if (identity.mode === 'signedIn' || identity.mode === 'cached') await this.raiseOffer(identity.user);
   }
 
   /** Keep apart: the question goes away until the next sign-in. */
@@ -261,7 +254,6 @@ export class EngineSync {
     await this.deps.partitions.remove(accountId);
     if (accountId === this.accountPartition()) await this.deps.signOut?.();
     this.deps.store?.removePartition(accountId);
-    this.attach?.forget(accountId);
     this.deps.log('account data removed', { account: accountId });
     this.emit();
   }
@@ -280,15 +272,13 @@ export class EngineSync {
     }
   }
 
-  /** What the first sign-in offers to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. */
+  /** What there is to attach: the sidecar's counts of This Mac's rows, with the keys this Mac holds for them. */
   private async raiseOffer(user: HostUser): Promise<void> {
-    if (!this.deps.partitions) return;
-    const counts = await this.counts(LOCAL_PARTITION);
-    const identity = this.deps.identity();
-    if (identity.mode !== 'signedIn' || identity.user.id !== user.id) return;
-    const { conversations, agents, jobs, instructions, parts, connectors } = counts;
+    if (!this.attach) return;
+    const { conversations, agents, jobs, instructions, parts, connectors } = await this.counts(LOCAL_PARTITION);
     if (conversations + agents + jobs + instructions + parts + connectors === 0) return;
-    const keys = [...await this.deps.attachKeys?.(user.id).catch(() => []) ?? [], ...vendorKeysToAttach(this.deps.vendorKeys, LOCAL_PARTITION, user.id)];
+    const keys = await this.attach.offer(user.id);
+    if (this.accountPartition() !== user.id || this.deps.detached?.()) return;
     this.offer = { account: user, conversations, agents, jobs, instructions, parts, connectors, keys };
     this.deps.log('attach offered', { conversations, agents, jobs, instructions, parts, connectors, from: 'engine' });
     for (const listener of this.offerListeners) listener(this.offer);

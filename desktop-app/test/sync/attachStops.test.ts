@@ -1,225 +1,552 @@
+import { generateKeyPairSync } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { ConnectorKeys } from '../../src/connectors/keys';
-import { OldConnectorKeys, oldKeyNames, OldKeysList } from '../../src/connectors/oldKeys';
-import { attachConnectors, handOut } from '../../src/main/forgetting';
-import { ConnectorAddressApprovals } from '../../src/runner/mcp-bridge/addressApproval';
-import { attachableVendorKeys, MemoryVault } from '../../src/runner/secrets';
+import { ConnectorKeys, keyUser } from '../../src/connectors/keys';
+import { OldConnectorKeys, oldKeyNames, OldKeysList, UnusedKeys } from '../../src/connectors/oldKeys';
+import type { EnginePartitions } from '../../src/engine/partitions';
+import { EngineSync } from '../../src/engine/sync';
+import type { HostIdentity } from '../../src/facade/types';
+import { accountSignedOut, attachableAddresses } from '../../src/main/forgetting';
+import { AskedSignOut, keysLeaving } from '../../src/main/signOut';
+import { ConnectorAddressApprovals, ConnectorAddressGate } from '../../src/runner/mcp-bridge/addressApproval';
+import { JsonFile } from '../../src/runner/jsonFile';
+import { MemoryVault } from '../../src/runner/secrets';
 import type { BuildStore, StoredConnector } from '../../src/store/buildStore';
-import { ATTACH_NOTE_FILE, AttachNotes, LocalAttach, type Replacing } from '../../src/sync/attach';
+import { attachableConnectorKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
+import { KeyUploader } from '../../src/sync/keyUpload';
 import { SyncError, UnsureError } from '../../src/sync/syncError';
 
 /*
- * "Sync this Mac" over one profile: `launch` is the app starting, and what a launch leaves is on the
- * disk (the files and the vault), in the sidecar and in the Build store.
+ * One Mac and its cloud, as people use them: This Mac's connectors and keys, account A that syncs it
+ * and account B that signs in later. `launch` is the app starting: what a launch leaves is on the
+ * disk, in the vault, in the sidecar and in the Build store. A key's value says who typed it.
  */
-const TO = 'cus_1';
-const API = 'https://api.github.com';
-const NAS = 'https://nas.local';
-const CONFIRMED: Replacing = { vendorKeys: [{ namespace: 'llm', vendor: 'openai' }], connectorKeys: ['WIKI'] };
-const connector = (credentialRef: string): StoredConnector => ({ id: credentialRef.toLowerCase(), kind: 'mcp', ref: `${API}/mcp`, credentialRef, operations: [] }) as unknown as StoredConnector;
+const [A, B, L] = ['cus_a', 'cus_b', 'local'] as const;
+const LOCAL: HostIdentity = { mode: 'local', user: { id: L, name: 'This Mac' } };
+const signedIn = (id: string): HostIdentity => ({ mode: 'signedIn', user: { id, name: id } });
+const origin = (ref: string) => `https://${ref.toLowerCase()}.local`;
+const connector = (ref: string): StoredConnector => ({ id: ref.toLowerCase(), kind: 'mcp', label: ref, ref: `${origin(ref)}/mcp`, credentialRef: ref, operations: [] }) as unknown as StoredConnector;
+const publicKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
 
-async function profile() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'attach-stops-'));
-  const file = (name: string) => path.join(dir, name);
-  const vault = new MemoryVault();
-  vault.values.set('connector:NOTION', JSON.stringify({ token: 'old-notion' }));
-  /** Whose the rows are: the sidecar's with their connectors, and the Build store's. */
-  const rows = { sidecar: 'local', store: 'local' };
-  const sidecar = {
-    attach: jest.fn(async (from: string, to: string) => {
-      const moved = rows.sidecar === from;
-      if (moved) rows.sidecar = to;
-      return { rows: moved ? 5 : 0 };
-    }),
-  };
-  const store = {
-    upsertAccount: () => undefined,
-    attachPartition: (from: string, to: string) => {
-      const moved = rows.store === from;
-      if (moved) rows.store = to;
-      return { rows: moved ? 2 : 0 };
-    },
-  };
-  const launch = (known = ['local', TO]) => {
-    const list = new OldKeysList(file('old.json'), oldKeyNames(vault), known);
-    const keys = new ConnectorKeys({ vault, addresses: file('addresses.json'), old: list });
-    const approvals = new ConnectorAddressApprovals(file('approvals.json'));
-    const notes = new AttachNotes(file(ATTACH_NOTE_FILE));
-    const attach = new LocalAttach({
-      notes, engine: () => sidecar, store: store as unknown as BuildStore, vendorKeys: attachableVendorKeys(vault),
-      attachConnectors: attachConnectors(keys, { movePartition: (from, to) => approvals.movePartition(from, to) }), log: () => undefined,
-    });
-    const taken = handOut(new OldConnectorKeys({ vault, keys, list, local: 'local', allowed: () => [], log: () => undefined }), notes);
-    /** Each partition's connectors were read of the sidecar. */
-    const loaded = async () => {
-      for (const partition of ['local', TO]) await taken(partition, rows.sidecar === partition ? ['GITHUB', 'WIKI', 'STRIPE', 'NOTION'].map(connector) : []);
-    };
-    return { list, keys, approvals, notes, attach, loaded };
-  };
-  const app = launch();
-  await app.keys.set('local', 'GITHUB', { token: 'gh' }, [API]);
-  await app.keys.set('local', 'WIKI', { token: 'new' }, [API, NAS]);
-  await app.keys.set('local', 'STRIPE', { token: 'mine' }, [API]);
-  await app.keys.set(TO, 'WIKI', { token: 'older' }, ['https://elsewhere.example']);
-  await app.keys.set(TO, 'STRIPE', { token: 'theirs' }, []);
-  app.approvals.approve('local', 'nas', { origin: NAS, credentialRef: 'WIKI' }, false);
-  for (const [namespace, name, value] of [['llm', 'local/openai', 'sk-new'], ['llm', `${TO}/openai`, 'sk-older'], ['embedding', 'local/voyage', 'pa'], ['vectordb', 'local/zilliz', 'zi-mine'], ['vectordb', `${TO}/zilliz`, 'zi-theirs']] as const) await vault.set(namespace, name, value);
-  /** What is kept, and where the connector keys go. */
-  const kept = () => {
-    const { keys, approvals, notes } = launch();
-    return {
-      vault: Object.fromEntries([...vault.values].map(([name, value]): [string, string] => [name, value.startsWith('{') ? (JSON.parse(value) as { token: string }).token : value]).sort()),
-      addresses: Object.fromEntries(['local', TO].map((p) => [p, Object.fromEntries(keys.own(p).sort().map((ref) => [ref, keys.addressesOf(p, ref)]))])),
-      approvals: ['local', TO].map((p) => approvals.list(p).map((a) => a.connectorId)),
-      rows: { ...rows },
-      noted: notes.read() !== null,
-    };
-  };
-  return { file, vault, rows, sidecar, store, launch, kept, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+class Stopped extends Error {}
+
+interface App {
+  keys: ConnectorKeys;
+  approvals: ConnectorAddressApprovals;
+  client: EngineSync;
+  uploader: KeyUploader;
+  unused: UnusedKeys;
+  signOut: AskedSignOut;
 }
 
-const ATTACHED = {
-  vault: {
-    'connector-key:cus_1/GITHUB': 'gh', 'connector-key:cus_1/WIKI': 'new', 'connector-key:cus_1/STRIPE': 'theirs', 'connector-key:cus_1/NOTION': 'old-notion', 'connector-key:local/STRIPE': 'mine',
-    'llm:cus_1/openai': 'sk-new', 'embedding:cus_1/voyage': 'pa', 'vectordb:cus_1/zilliz': 'zi-theirs',
-  },
-  addresses: { local: { STRIPE: [API] }, cus_1: { GITHUB: [API], NOTION: [], STRIPE: [], WIKI: [API, NAS] } },
-  approvals: [[], ['nas']],
-  rows: { sidecar: TO, store: TO },
-  noted: false,
-};
+/** The Mac whose app writes its files now. */
+let running: Mac | null = null;
+const nowRuns = (mac: Mac): void => { running = mac; };
+const { write, remove } = JsonFile.prototype;
+JsonFile.prototype.write = function written(this: JsonFile<unknown>, value: unknown) { running!.write(() => write.call(this, value)); };
+JsonFile.prototype.remove = function removed(this: JsonFile<unknown>) { running!.write(() => remove.call(this)); };
 
-describe('"Sync this Mac" that stops halfway (UA-663, UA-666)', () => {
-  let t: Awaited<ReturnType<typeof profile>>;
-  beforeEach(async () => { t = await profile(); });
-  afterEach(() => t.cleanup());
+class Mac {
+  private readonly dir = fs.mkdtempSync(path.join(os.tmpdir(), 'attach-stops-'));
+  readonly vault = new MemoryVault();
+  /** The sidecar's connectors by partition, and whose the Build store's rows are. */
+  readonly rows = new Map<string, string[]>([[L, []], [A, []], [B, []]]);
+  storeRows: string = L;
+  /** The keys each account's cloud took, by name. */
+  readonly cloud = new Map<string, Map<string, string>>([[A, new Map()], [B, new Map()]]);
+  /** What happens while the sidecar moves the rows, before it does; and after. */
+  during: { before?(): Promise<unknown> | void; after?(): Promise<unknown> | void } = {};
+  /** What the sidecar answers instead of moving the rows, once; `did` when it moved them all the same. */
+  answer: { error: Error; did: boolean } | null = null;
+  identity: HostIdentity = LOCAL;
+  /** The names a sign-out said it deletes. */
+  named: string[] = [];
+  app!: App;
+  /** Writes left before the app stops; null for one that doesn't. */
+  private left: number | null = null;
+  /** What was written until then, or since. */
+  writes = 0;
 
-  it('moves the rows, the keys with what they were allowed, and the confirmed replacements; nothing is noted afterwards', async () => {
-    const app = t.launch();
-    expect(await app.attach.run(TO, CONFIRMED)).toEqual({ rows: 7 });
-    await app.loaded();
-    expect(t.kept()).toEqual(ATTACHED);
-  });
+  /** A write of the launch that runs: none gets through once it stopped. */
+  write<T>(does: () => T): T {
+    if (this.left === 0) throw new Stopped('stopped');
+    if (this.left !== null) this.left -= 1;
+    this.writes += 1;
+    return does();
+  }
 
-  it('at any step it loses nothing, and the next launch ends the same', async () => {
-    let steps = 0;
-    for (let stopAt = 0; ; stopAt++) {
-      if (stopAt) t = await profile();
-      let step = 0;
-      let stopped = false;
-      // From the step it stops at, nothing more of this launch reaches the disk, the sidecar or the store.
-      const stops = <A extends unknown[], R>(does: (...args: A) => R) => (...args: A): R => {
-        if (stopped || step++ === stopAt) {
-          stopped = true;
-          throw new Error('stopped');
-        }
-        return does(...args);
-      };
-      const { set, delete: remove } = t.vault;
-      const { attach } = t.sidecar;
-      const { attachPartition } = t.store;
-      const answered = stops(() => undefined);
-      t.vault.set = stops(set.bind(t.vault)) as typeof t.vault.set;
-      t.vault.delete = stops(remove.bind(t.vault)) as typeof t.vault.delete;
-      t.sidecar.attach = jest.fn(async (from: string, to: string) => {
-        const reply = await stops(attach)(from, to);
-        // It did it, and the app never heard.
-        answered();
-        return reply;
-      });
-      t.store.attachPartition = stops(attachPartition);
-      const app = t.launch();
-      const { renameSync, rmSync } = fs;
-      const files = [jest.spyOn(fs, 'renameSync').mockImplementation(stops(renameSync)), jest.spyOn(fs, 'rmSync').mockImplementation(stops(rmSync))];
-      try {
-        await app.attach.run(TO, CONFIRMED);
-      } catch {
-        // The launch that stopped.
-      } finally {
-        files.forEach((spy) => spy.mockRestore());
-        Object.assign(t.vault, { set, delete: remove });
-        t.sidecar.attach = attach;
-        t.store.attachPartition = attachPartition;
-      }
-      const values = [...t.vault.values.values()].join('\n');
-      for (const value of ['gh', 'mine', 'theirs', 'old-notion']) expect(values).toContain(JSON.stringify({ token: value }));
-      const next = t.launch();
-      const noted = next.notes.read();
-      // What the sidecar still has to do waits for it; the rest doesn't.
-      expect(await next.attach.finish(false)).toBe(noted?.rowsMoved ?? false);
-      expect(await next.attach.finish(true)).toBe(!!noted && !noted.rowsMoved);
-      // Stopped before it was noted, it never began.
-      if (stopAt === 0) expect(t.rows.sidecar).toBe('local');
-      if (stopAt === 0) await next.attach.run(TO, CONFIRMED);
-      await next.loaded();
-      expect([stopAt, t.kept()]).toEqual([stopAt, ATTACHED]);
-      t.cleanup();
-      if (!stopped) break;
-      steps = stopAt + 1;
-    }
-    expect(steps).toBeGreaterThan(20);
-  });
+  stopAfter(writes: number): void {
+    this.left = writes;
+    this.writes = 0;
+  }
 
-  it("the connectors of This Mac aren't read as gone while they are on their way: an earlier version's key still follows them", async () => {
-    // The account is new on this Mac, so only This Mac could have used that key.
-    fs.rmSync(t.file('old.json'));
-    const app = t.launch(['local']);
-    const { set } = t.vault;
-    t.vault.set = async () => { throw new Error('disk full'); };
-    await expect(app.attach.run(TO, CONFIRMED)).rejects.toThrow('disk full');
-    t.vault.set = set;
-    const next = t.launch();
-    await next.loaded();
-    expect([t.rows.sidecar, next.list.waitingFor('local'), next.list.waitingFor(TO)]).toEqual([TO, ['NOTION'], []]);
-    expect(await next.attach.finish(false)).toBe(true);
-    await next.loaded();
-    expect(t.kept()).toEqual(ATTACHED);
-  });
+  get stopped(): boolean {
+    return this.left === 0;
+  }
 
-  it("a refusal leaves everything as it was, with nothing noted; no answer, or a failure, is finished later", async () => {
-    const before = t.kept();
-    const { attach } = t.sidecar;
-    const app = t.launch();
-    t.sidecar.attach = jest.fn(async (_from: string, _to: string): Promise<{ rows: number }> => { throw new SyncError('PARTITION_BUSY'); });
-    await expect(app.attach.run(TO, CONFIRMED)).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
-    expect([t.kept(), app.attach.pending]).toEqual([before, false]);
-    t.sidecar.attach = jest.fn(async (from: string, to: string) => {
-      await attach(from, to);
-      throw new UnsureError('ENGINE_STARTING');
+  launch(known: string[] = [L, A, B]): void {
+    nowRuns(this);
+    const { vault, rows } = this;
+    this.left = null;
+    const file = (name: string) => path.join(this.dir, name);
+    const written = Object.assign(Object.create(vault) as MemoryVault, {
+      set: async (...args: Parameters<MemoryVault['set']>) => this.write(() => vault.set(...args)),
+      delete: async (...args: Parameters<MemoryVault['delete']>) => this.write(() => vault.delete(...args)),
     });
-    await expect(app.attach.run(TO, CONFIRMED)).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
-    expect(app.attach.pending).toBe(true);
-    // Refused while it is finished, it still waits.
-    t.sidecar.attach = jest.fn(async (_from: string, _to: string): Promise<{ rows: number }> => { throw new SyncError('PARTITION_BUSY'); });
-    expect([await app.attach.finish(true), app.attach.pending]).toEqual([false, true]);
-    t.sidecar.attach = attach;
-    expect([await app.attach.finish(true), app.attach.pending]).toEqual([true, false]);
-    await app.loaded();
-    expect(t.kept()).toEqual(ATTACHED);
+    const list = new OldKeysList(file('old.json'), oldKeyNames(vault), known);
+    const keys = new ConnectorKeys({ vault: written, addresses: file('addresses.json'), old: list });
+    const approvals = new ConnectorAddressApprovals(file('approvals.json'));
+    const gate = new ConnectorAddressGate({ approvals, keys, ask: async () => 'deny', goesUp: () => false, log: () => undefined });
+    const old = new OldConnectorKeys({ vault: written, keys, list, local: L, allowed: () => [], log: () => undefined });
+    const connectors = (partition: string) => (rows.get(partition) ?? []).map(connector);
+    const now = async (partition: string) => {
+      await old.take(partition, connectors(partition));
+      return connectors(partition);
+    };
+    const account = () => (this.identity.mode === 'signedIn' ? this.identity.user.id : null);
+    const uploader: KeyUploader = new KeyUploader({
+      client: {
+        sealingKey: async () => ({ status: 200, body: { keyId: 'k', algorithm: 'RSAES_OAEP_SHA_256', publicKey } }),
+        storeSealed: async ({ toolType }: { toolType: string }) => {
+          this.cloud.get(account()!)!.set(toolType, vault.values.get(`connector-key:${account()}/${toolType}`)!);
+          return { status: 200, body: {} };
+        },
+      } as never,
+      keys, account, load: async (partition) => void (await now(partition)),
+      connectors: (partition) => connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: this.cloud.get(partition)?.has(c.credentialRef) ?? false })),
+      held: (partition, ref) => client.attach!.holds(partition, ref),
+      tokenRejected: async () => undefined, log: () => undefined,
+    });
+    const kind = attachableConnectorKeys(keys, now, (partition, ref) => uploader.cloudHasOne(partition, ref));
+    const client: EngineSync = new EngineSync({
+      request: async () => ({ status: 200, headers: {}, body: Buffer.from('null') }), identity: () => this.identity, appVersion: '1', runnerId: 'r', deviceName: 'Mac', apiOrigin: 'https://api.example', log: () => undefined,
+      partitions: {
+        counts: async (partition: string) => ({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: rows.get(partition)!.length }),
+        attach: async (from: string, to: string) => {
+          const { answer } = this;
+          this.answer = null;
+          await this.during.before?.();
+          const moved = rows.get(from)!;
+          if (!answer || answer.did) this.write(() => rows.set(to, [...rows.get(to)!, ...moved]).set(from, []));
+          // It did it, and the app stopped before it heard.
+          this.write(() => undefined);
+          await this.during.after?.();
+          if (answer) throw answer.error;
+          return { rows: moved.length };
+        },
+      } as unknown as EnginePartitions,
+      store: { upsertAccount: () => undefined, attachPartition: (_from: string, to: string) => this.write(() => { this.storeRows = to; return { rows: 0 }; }) } as unknown as BuildStore,
+      attachable: { keys: [kind, attachableVendorKeys(written)], addresses: attachableAddresses(approvals, gate, now, { connector: (partition, id) => connectors(partition).find((c) => c.id === id) ?? null }) },
+      attachEnded: (partition) => { if (!this.stopped) void uploader.upload(partition); },
+    });
+    const unused = new UnusedKeys({ old, keys, local: L, inUse: () => kind.inUse(L) });
+    const signOut = new AskedSignOut({
+      identity: () => this.identity,
+      apart: (step) => client.attach!.apart(step),
+      keysLeaving: (partition) => keysLeaving({
+        keys: { vault, connectorKeys: keys }, oldKeys: list, vendorKeysInCloud: async () => [],
+        connectorKeysInCloud: async (its) => { await now(its); return (ref) => uploader.cloudHasThis(its, ref); },
+      }, partition),
+      confirm: async ({ details }) => { this.named.push(...details ?? []); return true; },
+      signOut: async () => {
+        const gone = account()!;
+        this.identity = LOCAL;
+        const removed = await accountSignedOut(gone, { vault, connectorKeys: keys }, client.attach);
+        await client.identityChanged();
+        return removed;
+      },
+      log: () => undefined,
+    });
+    this.app = { keys, approvals, client, uploader, unused, signOut };
+  }
+
+  /** The person adds a connector with its key, as whoever the app is. */
+  async add(partition: string, ref: string, token: string): Promise<void> {
+    this.rows.get(partition)!.push(ref);
+    await this.type(partition, ref, token);
+    this.app.approvals.approve(partition, ref.toLowerCase(), { origin: origin(ref), credentialRef: ref }, false);
+  }
+
+  type(partition: string, ref: string, token: string): Promise<void> {
+    return this.app.keys.set(partition, ref, { token }, [origin(ref)]);
+  }
+
+  /** Signs in: the names the "Sync this Mac?" question shows. */
+  async signIn(account: string): Promise<string[]> {
+    this.identity = signedIn(account);
+    await this.app.client.identityChanged();
+    return this.offered();
+  }
+
+  offered(): string[] {
+    return (this.app.client.status().offer?.keys ?? []).map((key) => `${key.name}${key.replaces ? ' (replaces)' : ''}`);
+  }
+
+  /** Presses Sync, with every replacement confirmed. */
+  async sync(): Promise<void> {
+    await this.app.client.attachLocalData();
+    await this.app.uploader.upload((this.identity as { user: { id: string } }).user.id);
+  }
+
+  /** What is kept on this Mac, by place; a connector's key as its token. */
+  kept(): Record<string, string> {
+    return Object.fromEntries([...this.vault.values].map(([place, value]): [string, string] => [place.replace('connector-key:', ''), value.startsWith('{') ? (JSON.parse(value) as { token: string }).token : value]).sort());
+  }
+
+  /** Where the value is, among this Mac's places. */
+  places(value: string): string[] {
+    return Object.entries(this.kept()).filter(([, its]) => its === value).map(([place]) => place);
+  }
+
+  sentTo(account: string): string[] {
+    return [...this.cloud.get(account)!.values()].map((value) => (JSON.parse(value) as { token: string }).token).sort();
+  }
+
+  cleanup(): void {
+    fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+}
+
+/** This Mac before A presses Sync: two new keys, one that replaces A's, and one under both. */
+async function before(): Promise<Mac> {
+  const mac = new Mac();
+  mac.launch();
+  await mac.add(A, 'WIKI', 'a wiki');
+  await mac.add(L, 'GITHUB', 'mac github');
+  await mac.add(L, 'NAS', 'mac nas');
+  await mac.add(L, 'WIKI', 'mac wiki');
+  await mac.vault.set('llm', `${L}/openai`, 'mac openai');
+  expect(await mac.signIn(A)).toEqual(['GITHUB', 'NAS', 'WIKI (replaces)', 'OpenAI']);
+  return mac;
+}
+const MAC_KEYS = ['mac github', 'mac nas', 'mac wiki', 'mac openai'];
+const SYNCED = { [`${A}/GITHUB`]: 'mac github', [`${A}/NAS`]: 'mac nas', [`${A}/WIKI`]: 'mac wiki', [`llm:${A}/openai`]: 'mac openai' };
+
+describe('"Sync this Mac" (UA-663, UA-666)', () => {
+  let mac: Mac;
+  beforeEach(async () => { mac = await before(); });
+  afterEach(() => mac.cleanup());
+
+  it('copies the keys, moves the rows, and deletes the copies of This Mac; what was allowed goes along', async () => {
+    await mac.sync();
+    expect(mac.kept()).toEqual(SYNCED);
+    expect([mac.rows.get(L), mac.rows.get(A), mac.storeRows]).toEqual([[], ['WIKI', 'GITHUB', 'NAS', 'WIKI'], A]);
+    expect(mac.app.keys.addressesOf(A, 'GITHUB')).toEqual([origin('GITHUB')]);
+    expect([mac.app.approvals.list(L), mac.app.approvals.list(A).map((each) => each.connectorId).sort()]).toEqual([[], ['github', 'nas', 'wiki']]);
+    expect(mac.sentTo(A)).toEqual(['mac github', 'mac nas', 'mac wiki']);
+    expect([mac.app.client.status().offer, await mac.app.unused.list()]).toEqual([null, []]);
   });
 
-  it('one that stopped is finished before the next begins, and is dropped with the data of the account it was for', async () => {
-    const app = t.launch();
-    app.notes.write({ version: 1, from: 'local', to: TO, rowsMoved: false, replacing: CONFIRMED });
-    await app.attach.run('cus_2', { vendorKeys: [], connectorKeys: [] });
-    expect([t.sidecar.attach.mock.calls, t.rows]).toEqual([[['local', TO], ['local', 'cus_2']], { sidecar: TO, store: TO }]);
-    app.notes.write({ version: 1, from: 'local', to: TO, rowsMoved: true, replacing: CONFIRMED });
-    app.attach.forget('cus_2');
-    expect(app.attach.pending).toBe(true);
-    app.attach.forget(TO);
-    expect(app.attach.pending).toBe(false);
-  });
-
-  it('the note names keys and holds none, and one that is damaged is none', () => {
-    const { notes, attach } = t.launch();
-    notes.write({ version: 1, from: 'local', to: TO, rowsMoved: true, replacing: CONFIRMED });
-    expect(fs.statSync(t.file(ATTACH_NOTE_FILE)).mode & 0o777).toBe(0o600);
-    expect(notes.read()).toMatchObject({ to: TO, replacing: CONFIRMED });
-    for (const damaged of ['', '{', '[]', '{"version":2}', '{"version":1,"from":"local","to":"cus_1","rowsMoved":true}', '{"version":1,"from":"local","to":7,"rowsMoved":true,"replacing":{"vendorKeys":[],"connectorKeys":[]}}']) {
-      fs.writeFileSync(t.file(ATTACH_NOTE_FILE), damaged);
-      expect([damaged, attach.pending]).toEqual([damaged, false]);
+  /** Runs `then` after a Sync that stopped after each number of writes, in the launch after it: A signed in, the rows A's or still This Mac's. */
+  const atEveryStop = async (then: (its: Mac, movedRows: boolean) => Promise<void>) => {
+    const seen = new Set<boolean>();
+    for (let writes = 0; ; writes += 1) {
+      const its = await before();
+      try {
+        its.stopAfter(writes);
+        const ended = await its.app.client.attachLocalData().then(() => true, () => false);
+        if (ended) {
+          expect(writes).toBeGreaterThan(8);
+          expect([...seen].sort()).toEqual([false, true]);
+          return;
+        }
+        const moved = its.rows.get(L)!.length === 0;
+        seen.add(moved);
+        its.launch();
+        await its.app.client.engineReady();
+        expect(its.sentTo(A)).toEqual([]);
+        try {
+          await then(its, moved);
+        } catch (error) {
+          (error as Error).message = `stopped after ${writes} writes: ${(error as Error).message}`;
+          throw error;
+        }
+      } finally {
+        its.cleanup();
+      }
     }
+  };
+
+  /** Every value the person typed on this Mac is on it still, or in the cloud of the account it became, or a sign-out named it. */
+  const noneLost = (its: Mac, values = MAC_KEYS) => {
+    for (const value of values) {
+      const named = its.named.some((name) => value.toLowerCase().endsWith(name.toLowerCase()));
+      expect([value, its.places(value).length > 0 || its.sentTo(A).includes(value) || named]).toEqual([value, true]);
+    }
+  };
+
+  it('stopped at any step, This Mac is as it was or the rows are the account\'s with their keys; the same account syncs again and it ends the same', async () => {
+    await atEveryStop(async (its, moved) => {
+      const left = its.kept();
+      // Until the rows moved nothing under This Mac changed; afterwards only A's own key may still be the one it was.
+      if (!moved) for (const value of MAC_KEYS) expect(its.places(value).some((place) => place.includes(`${L}/`))).toBe(true);
+      else expect([left[`${A}/GITHUB`], left[`${A}/NAS`], left[`llm:${A}/openai`]]).toEqual(['mac github', 'mac nas', 'mac openai']);
+      expect(['a wiki', 'mac wiki']).toContain(left[`${A}/WIKI`]);
+      noneLost(its);
+      await its.app.client.offerAttach();
+      if (moved) {
+        // Nothing of This Mac's is left to sync; a copy that stayed is listed for the person, and removing it touches none of A's.
+        expect(its.app.client.status().offer).toBeNull();
+        const listed = await its.app.unused.list();
+        expect(listed.sort()).toEqual(its.app.keys.own(L).sort());
+        const accounts = Object.entries(left).filter(([place]) => place.includes(A));
+        for (const ref of listed) expect(await its.app.unused.remove(ref)).toBe(true);
+        expect(its.app.keys.own(L)).toEqual([]);
+        expect(Object.entries(its.kept()).filter(([place]) => place.includes(A))).toEqual(accounts);
+        return;
+      }
+      expect((await its.app.unused.list())).toEqual([]);
+      await its.sync();
+      expect(its.kept()).toEqual(SYNCED);
+    });
+  });
+
+  /** B signs in twice after A left, each time with a connector typed as This Mac, and syncs both times. */
+  const syncsAs = async (its: Mac, times: number, moved: boolean) => {
+    await its.app.signOut.run();
+    expect(Object.keys(its.kept()).filter((place) => place.includes(A))).toEqual([]);
+    noneLost(its);
+    // B has connectors by those names of its own, without a key: a stray one would be used, and go up.
+    its.rows.get(B)!.push('GITHUB', 'NAS');
+    const vendorLeft = its.places('mac openai').length > 0;
+    for (const ref of ['JIRA', 'LINEAR'].slice(0, times)) {
+      await its.add(L, ref, `mac ${ref.toLowerCase()} later`);
+      const offered = await its.signIn(B);
+      if (moved) expect(offered.filter((name) => name !== 'OpenAI')).toEqual([ref]);
+      if (ref === 'LINEAR') expect(offered).toEqual([ref]);
+      else expect(offered.includes('OpenAI')).toBe(vendorLeft);
+      await its.sync();
+      const names = Object.keys(its.kept()).filter((place) => place.startsWith(`${B}/`)).map((place) => place.slice(B.length + 1));
+      if (moved) {
+        for (const value of ['mac github', 'mac nas', 'mac wiki', 'a wiki']) expect([value, its.places(value).filter((place) => place.includes(B))]).toEqual([value, []]);
+        expect(its.sentTo(B).filter((value) => !value.endsWith('later'))).toEqual([]);
+        expect(names.sort()).toEqual(['JIRA', 'LINEAR'].slice(0, ref === 'JIRA' ? 1 : 2));
+      }
+      expect(its.kept()[`${B}/${ref}`]).toBe(`mac ${ref.toLowerCase()} later`);
+      expect([its.app.approvals.list(B).map((each) => each.connectorId).filter((id) => moved && !['jira', 'linear'].includes(id)), its.app.approvals.list(L).filter((each) => !moved || !['github', 'nas', 'wiki'].includes(each.connectorId))]).toEqual([[], []]);
+      its.identity = LOCAL;
+      await its.app.client.identityChanged();
+    }
+  };
+
+  it("another account that syncs afterwards, once or twice, gets no key of the first one's connectors, on this Mac or in its cloud", async () => {
+    await atEveryStop((its, moved) => syncsAs(its, 1, moved));
+    await atEveryStop((its, moved) => syncsAs(its, 2, moved));
+  });
+
+  it('a sign-out afterwards names every key it deletes for good, and leaves no key of the account', async () => {
+    await atEveryStop(async (its) => {
+      const under = Object.keys(its.kept()).filter((place) => place.includes(A)).length;
+      expect(await its.app.signOut.run()).toEqual({ keysRemoved: under });
+      expect(Object.keys(its.kept()).filter((place) => place.includes(A))).toEqual([]);
+      noneLost(its);
+      expect(its.sentTo(A)).toEqual([]);
+    });
+  });
+
+  it('a key typed or changed afterwards stays what the person typed, for whom they typed it', async () => {
+    await atEveryStop(async (its, moved) => {
+      await its.type(A, 'GITHUB', 'a github later');
+      await its.app.client.offerAttach();
+      if (moved) expect(its.app.client.status().offer).toBeNull();
+      else {
+        // This Mac's connector takes its key along, in the place of the one they typed: the question says so.
+        expect(its.offered()).toContain('GITHUB (replaces)');
+        await its.sync();
+        expect(its.kept()).toEqual(SYNCED);
+      }
+      await its.app.uploader.upload(A);
+      expect(its.sentTo(A)).toContain(moved ? 'a github later' : 'mac github');
+      if (!moved) return;
+      // The copy that stayed under This Mac goes in the place of nothing, and a new one typed there is a new one.
+      await its.app.signOut.run();
+      await its.add(L, 'GITHUB', 'mac github later');
+      expect(await its.signIn(B)).toContain('GITHUB');
+      await its.sync();
+      expect([its.kept()[`${B}/GITHUB`], its.places('mac github')]).toEqual(['mac github later', []]);
+    });
+  });
+
+  describe('without a stop', () => {
+    const answers = (error: Error, did = false) => { mac.answer = { error, did }; };
+
+    it("refused, This Mac and the account are as they were, the question stays, and pressing again ends it", async () => {
+      const [was, allowed] = [mac.kept(), mac.app.approvals.list(A)];
+      answers(new SyncError('PARTITION_BUSY'));
+      await expect(mac.sync()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
+      expect([mac.kept(), mac.app.approvals.list(A), mac.sentTo(A)]).toEqual([was, allowed, []]);
+      expect(mac.offered()).toHaveLength(4);
+      await mac.sync();
+      expect(mac.kept()).toEqual(SYNCED);
+    });
+
+    it.each([['moved the rows', true], ["didn't move them", false]])('no answer, and the sidecar %s: no copy goes up before the rows are the account\'s, and pressing again ends it', async (_what, did) => {
+      // The account has a connector by the name of one of This Mac's, without a key: only the copy could go up for it.
+      mac.rows.get(A)!.push('NAS');
+      const copiesSent = () => mac.sentTo(A).filter((value) => value !== 'a wiki');
+      answers(new UnsureError('ENGINE_STARTING'), did);
+      await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+      await mac.app.uploader.upload(A);
+      expect(copiesSent()).toEqual(did ? ['mac github', 'mac nas'] : []);
+      // A refusal now says nothing of what the one before did: the copies stay, and so does what holds them back.
+      answers(new SyncError('PARTITION_BUSY'));
+      await expect(mac.app.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
+      await mac.app.uploader.upload(A);
+      expect([mac.kept()[`${A}/NAS`], copiesSent().includes('mac nas')]).toEqual(['mac nas', did]);
+      await mac.sync();
+      expect(mac.kept()).toEqual(SYNCED);
+      expect(mac.sentTo(A)).toEqual(['mac github', 'mac nas', 'mac wiki']);
+    });
+
+    it("no answer, and a refusal never sent: This Mac's second account doesn't get what the first one's Sync left", async () => {
+      answers(new UnsureError('ENGINE_STARTING'), true);
+      await expect(mac.sync()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
+      await syncsAs(mac, 2, true);
+    });
+
+    it('a key that cannot be read refuses it before anything changes, by its name', async () => {
+      const get = mac.vault.get.bind(mac.vault);
+      const was = mac.kept();
+      mac.vault.get = async (namespace, key) => (key === `${L}/NAS` ? null : get(namespace, key));
+      await expect(mac.sync()).rejects.toMatchObject({ code: 'ATTACH_KEYS_UNREADABLE', message: '{"keys":"NAS"} ATTACH_KEYS_UNREADABLE' });
+      mac.vault.get = get;
+      expect([mac.kept(), mac.rows.get(L)]).toEqual([was, ['GITHUB', 'NAS', 'WIKI']]);
+      await mac.sync();
+      expect(mac.kept()).toEqual(SYNCED);
+    });
+
+    it("a key the account got since the question isn't replaced: it is asked about again, with that said", async () => {
+      await mac.type(A, 'GITHUB', 'a github later');
+      await expect(mac.sync()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED', message: '{"keys":"GITHUB"} ATTACH_KEYS_CHANGED' });
+      expect([mac.kept()[`${A}/GITHUB`], mac.rows.get(A)]).toEqual(['a github later', ['WIKI']]);
+      expect(mac.offered()).toEqual(['GITHUB (replaces)', 'NAS', 'WIKI (replaces)', 'OpenAI']);
+      await mac.sync();
+      expect(mac.kept()).toEqual(SYNCED);
+    });
+
+    it.each([['said so', true, 'mac github'], ["couldn't tell", false, 'cloud github']])("a key goes up in the place of the cloud's where the question %s, and only after the rows moved", async (_what, said, sent) => {
+      mac.rows.get(A)!.push('GITHUB');
+      mac.cloud.get(A)!.set('GITHUB', '{"token":"cloud github"}');
+      if (said) await mac.app.client.offerAttach();
+      expect(mac.offered()[0]).toBe(said ? 'GITHUB (replaces)' : 'GITHUB');
+      let meanwhile: string[] = [];
+      mac.during.before = () => { meanwhile = mac.app.keys.own(A); };
+      await mac.sync();
+      expect([meanwhile.includes('GITHUB'), mac.kept(), mac.sentTo(A)]).toEqual([!said, SYNCED, [sent, 'mac nas', 'mac wiki'].sort()]);
+      // The one that is only here is named as that when it goes.
+      await mac.app.signOut.run();
+      expect(mac.named.includes('GITHUB')).toBe(!said);
+    });
+
+    it('a Keychain that fails halfway is no success: the keys are where they were, and pressing again ends it', async () => {
+      for (const what of ['set', 'delete'] as const) {
+        const its = await before();
+        const does = its.vault[what].bind(its.vault) as (...args: unknown[]) => Promise<void>;
+        let calls = 0;
+        // The second write that fails is one after the rows moved.
+        its.vault[what] = (async (...args: unknown[]) => {
+          if (calls++ === (what === 'set' ? 3 : 0)) throw new Error('the Keychain is locked');
+          return does(...args);
+        }) as never;
+        await expect(its.sync()).rejects.toThrow('the Keychain is locked');
+        noneLost(its);
+        expect(its.app.client.status().offer).not.toBeNull();
+        await its.sync();
+        expect(its.kept()).toEqual(SYNCED);
+        its.cleanup();
+      }
+    });
+
+    it("what the account's own sync deleted meanwhile is written again only for a connector of the account; any other stays with This Mac", async () => {
+      mac.during.after = async () => {
+        await mac.app.keys.delete(A, 'GITHUB');
+        await mac.app.keys.delete(A, 'NAS');
+        mac.rows.set(A, ['WIKI', 'GITHUB', 'WIKI']);
+      };
+      await mac.sync();
+      expect([mac.kept()[`${A}/GITHUB`], mac.kept()[`${A}/NAS`], mac.kept()[`${L}/NAS`]]).toEqual(['mac github', undefined, 'mac nas']);
+      expect(await mac.app.unused.list()).toEqual(['NAS']);
+    });
+
+    it('signed out while the sidecar moves the rows: no key of the account is left, and none of This Mac\'s is gone', async () => {
+      let out: Promise<unknown> = Promise.resolve();
+      mac.during.before = () => {
+        mac.identity = LOCAL;
+        out = accountSignedOut(A, { vault: mac.vault, connectorKeys: mac.app.keys }, mac.app.client.attach);
+      };
+      await expect(mac.sync()).rejects.toThrow('Not signed in.');
+      await out;
+      expect(Object.keys(mac.kept()).filter((place) => place.includes(A))).toEqual([]);
+      noneLost(mac);
+      expect(mac.sentTo(A)).toEqual([]);
+    });
+
+    it.each([['a new one', false], ["one that replaces the account's", true]])('signed out while a key is being copied, %s: the copy goes too', async (_what, replaces) => {
+      if (replaces) {
+        await mac.vault.set('llm', `${A}/openai`, 'a openai');
+        await mac.app.client.offerAttach();
+      }
+      const set = mac.vault.set.bind(mac.vault);
+      let out: Promise<unknown> = Promise.resolve();
+      mac.vault.set = async (namespace, key, value) => {
+        if (key === `${A}/openai`) {
+          mac.identity = LOCAL;
+          out = accountSignedOut(A, { vault: mac.vault, connectorKeys: mac.app.keys }, mac.app.client.attach);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return set(namespace, key, value);
+      };
+      await expect(mac.sync()).rejects.toThrow('Not signed in.');
+      await out;
+      // The rows had moved, in the second case: the keys before it were the account's by then, and went with its sign-out.
+      const here = { [`llm:${L}/openai`]: 'mac openai', ...(!replaces && { [`${L}/GITHUB`]: 'mac github', [`${L}/NAS`]: 'mac nas', [`${L}/WIKI`]: 'mac wiki' }) };
+      expect(mac.kept()).toEqual(here);
+    });
+
+    it('a sign-out asked for while it runs waits for it, and names the keys it brought', async () => {
+      let out: Promise<unknown> = Promise.resolve();
+      mac.during.before = async () => {
+        out = mac.app.signOut.run();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        expect([mac.named, mac.identity.mode]).toEqual([[], 'signedIn']);
+      };
+      await mac.app.client.attachLocalData();
+      await out;
+      expect(mac.named).toEqual(expect.arrayContaining(['GITHUB', 'NAS', 'WIKI', 'OpenAI']));
+      expect(mac.kept()).toEqual({});
+    });
+
+    it('no copy goes up while it runs, though the account has a connector by that name', async () => {
+      mac.rows.get(A)!.push('NAS');
+      let meanwhile: string[] | null = null;
+      mac.during.before = async () => {
+        await mac.app.uploader.upload(A);
+        meanwhile = mac.sentTo(A);
+      };
+      await mac.sync();
+      expect([meanwhile, mac.sentTo(A)]).toEqual([[], ['mac github', 'mac nas', 'mac wiki']]);
+    });
+
+    it('a connector that is still, or again, under This Mac keeps its key there; a key typed there meanwhile stays, and goes nowhere else', async () => {
+      mac.during.after = async () => {
+        mac.rows.set(L, ['GITHUB']);
+        await mac.app.keys.set(L, 'NAS', { token: 'mac nas later' }, ['https://elsewhere.example']);
+      };
+      await mac.sync();
+      expect(mac.kept()).toEqual({ ...SYNCED, [`${L}/GITHUB`]: 'mac github', [`${L}/NAS`]: 'mac nas later' });
+      expect(mac.app.keys.addressesOf(A, 'NAS')).toEqual([origin('NAS')]);
+      expect(await mac.app.unused.list()).toEqual(['NAS']);
+    });
+
+    it('a key that can\'t be read any more once the rows moved is no success, and pressing again ends it', async () => {
+      const get = mac.vault.get.bind(mac.vault);
+      mac.during.after = () => { mac.vault.get = async (namespace, key) => (key === `${L}/NAS` ? null : get(namespace, key)); };
+      await expect(mac.sync()).rejects.toThrow("A key can't be read now.");
+      expect(mac.app.client.status().offer).not.toBeNull();
+      [mac.vault.get, mac.during] = [get, {}];
+      await mac.sync();
+      expect(mac.kept()).toEqual(SYNCED);
+    });
   });
 });

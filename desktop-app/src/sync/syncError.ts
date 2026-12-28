@@ -16,3 +16,17 @@ export class SyncError extends Error {
 
 /** One without an answer that says so: what was asked for may have been done all the same. */
 export class UnsureError extends SyncError {}
+
+/** Why "Sync this Mac" was refused over keys; the page has a text for each. */
+export const KEYS_REFUSED = {
+  ATTACH_KEYS_UNREADABLE: 'ATTACH_KEYS_UNREADABLE',
+  ATTACH_KEYS_CHANGED: 'ATTACH_KEYS_CHANGED',
+} as const;
+
+/** "Sync this Mac" refused over some of This Mac's keys, before anything changed. The page gets no more of an error than its message, so their names are in it, before the code. */
+export class KeysRefused extends SyncError {
+  constructor(code: keyof typeof KEYS_REFUSED, names: readonly string[]) {
+    super(code);
+    this.message = `${JSON.stringify({ keys: names.join(', ') })} ${code}`;
+  }
+}

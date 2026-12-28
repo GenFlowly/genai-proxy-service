@@ -3,7 +3,7 @@ import type { Device } from '../connectors/device';
 import type { HostUser } from '../facade/types';
 import type { ConnectorKeys } from '../connectors/keys';
 import type { LogFields } from '../runner/log';
-import type { Secrets, VendorKeyName, VendorKeyNamespace } from '../runner/secrets';
+import { type Secrets, VENDOR_KEY_NAMESPACES } from '../runner/secrets';
 import { updateRequired } from '../runner/api';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, AppSecretStore } from './appSecrets';
@@ -32,9 +32,6 @@ function isDeviceRefusal(code: unknown): code is DeviceRefusalCode {
 
 /** The page's notice when the signed-in account no longer exists on the server (UA-636). */
 export const ACCOUNT_DELETED_CODE = 'ACCOUNT_DELETED';
-
-/** The vault namespaces an account's vendor keys live in, keyed `<partition>/<vendor>` (I-9 rule 2). */
-const VENDOR_KEY_NAMESPACES: readonly VendorKeyNamespace[] = ['llm', 'embedding', 'vectordb', 'search'];
 
 /** The device key pair: the private half as PEM for the vault, the public half as SPKI base64 for the server. */
 export interface DeviceKeyPair {
@@ -65,13 +62,6 @@ export function publicKeyOf(privateKeyPem: string): string | null {
 export interface AccountKeys {
   vault: Secrets;
   connectorKeys: Pick<ConnectorKeys, 'own' | 'removePartition'>;
-}
-
-/** The vendor keys this Mac holds for the account, one that is only staged among them. */
-export function vendorKeysOf(vault: Pick<Secrets, 'names'>, partition: string): VendorKeyName[] {
-  const prefix = `${partition}/`;
-  return VENDOR_KEY_NAMESPACES.flatMap((namespace) => [...new Set(vault.names(namespace).filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length).replace(STAGED_KEY_SUFFIX, '')))]
-    .filter((vendor) => vendor !== '' && !vendor.includes('/')).map((vendor) => ({ namespace, vendor })));
 }
 
 /**

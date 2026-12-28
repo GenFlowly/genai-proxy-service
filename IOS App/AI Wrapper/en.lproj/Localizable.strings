@@ -3215,6 +3215,8 @@
 "serverMessages.CONNECTOR_LEFT_OUT_KEY_NOT_ALLOWED" = "{{name}} is left out of this run: sending its key to {{address}} wasn't allowed on this Mac. Run it again at this Mac and choose Allow.";
 "serverMessages.CONNECTOR_LEFT_OUT_REFUSED" = "{{name}} is left out of this run: {{address}} leads to an address a connector on this Mac may not use.";
 "serverMessages.PARTITION_BUSY" = "Runs are still going on this Mac. Let them finish or stop them, then try again.";
+"serverMessages.ATTACH_KEYS_UNREADABLE" = "Nothing was synced, because this Mac can't read the key for {{keys}}. Try again. If that doesn't help, sign out, then type the key again or remove it.";
+"serverMessages.ATTACH_KEYS_CHANGED" = "Nothing was synced: the account now has its own key for {{keys}}. Look at the question again, then choose Sync.";
 "serverMessages.ACCOUNT_NOT_SIGNED_IN" = "This Mac isn't signed in to that account.";
 "serverMessages.RUN_PAUSED_FOR_SLEEP" = "Paused while this Mac slept";
 "serverMessages.RUN_RESUMED_AFTER_SLEEP" = "Picking up where it left off.";

@@ -88,17 +88,6 @@ export class OldKeysList implements OldKeysWaiting {
     return this.unknown.has(credentialRef);
   }
 
-  /** `from`'s connectors are `to`'s now: so is what they wait for. */
-  attached(from: Partition, to: Partition): void {
-    let changed = false;
-    for (const partitions of this.waiting.values()) {
-      if (!partitions.delete(from)) continue;
-      partitions.add(to);
-      changed = true;
-    }
-    if (changed) this.write();
-  }
-
   /** The old key is gone. */
   drop(credentialRef: string): void {
     this.unknown.delete(credentialRef);
@@ -228,5 +217,34 @@ export class OldConnectorKeys {
     const next = this.last.then(step);
     this.last = next.catch(() => undefined);
     return next;
+  }
+}
+
+export interface UnusedKeysDeps {
+  old: Pick<OldConnectorKeys, 'unused' | 'remove'>;
+  keys: Pick<ConnectorKeys, 'own' | 'delete'>;
+  /** The names of the keys This Mac's own connectors use now; null when that can't be told. */
+  inUse(): Promise<ReadonlySet<string> | null>;
+  local: Partition;
+}
+
+/** The connector keys on this Mac that nothing uses, by name: earlier versions', and This Mac's own, as a "Sync this Mac" that stopped halfway leaves one. The person removes them in Settings. */
+export class UnusedKeys {
+  constructor(private readonly deps: UnusedKeysDeps) {}
+
+  async list(): Promise<string[]> {
+    return [...new Set([...this.deps.old.unused(), ...(await this.left())])];
+  }
+
+  async remove(credentialRef: string): Promise<boolean> {
+    const removed = await this.deps.old.remove(credentialRef);
+    if (!(await this.left()).includes(credentialRef)) return removed;
+    await this.deps.keys.delete(this.deps.local, credentialRef);
+    return true;
+  }
+
+  private async left(): Promise<string[]> {
+    const used = await this.deps.inUse();
+    return used ? this.deps.keys.own(this.deps.local).filter((ref) => !used.has(ref)) : [];
   }
 }

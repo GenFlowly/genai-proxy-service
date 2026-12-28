@@ -6,6 +6,7 @@ import { ConnectorKeys, type KeyChange, mayLeave, savedOrigins } from '../../src
 import { connectorOrigins, originsOf } from '../../src/connectors/origins';
 import { MemoryVault, SECRETS_FILE, SecretVault } from '../../src/runner/secrets';
 import type { StoredConnector } from '../../src/store/buildStore';
+import { copyKey } from '../helpers/connectorKeys';
 import { plant, scan } from '../helpers/secretScan';
 
 const ME = 'cus_1';
@@ -107,6 +108,26 @@ describe("a connector's key on this Mac (UA-663)", () => {
     expect(keys.addressesOf(ME, 'KEY')).toEqual([NAS]);
   });
 
+  it('keeps over a restart that a key changed here, from before the change on; another file version knows of none', async () => {
+    await keys.set(ME, 'KEY', { token: 'x' }, [API]);
+    expect([open().changedHere(ME, 'KEY'), open().changedHere(OTHER, 'KEY')]).toEqual(['typed', null]);
+    const held = (await keys.read(ME, 'KEY'))!;
+    keys.uploaded(ME, 'KEY', held);
+    expect([open().changedHere(ME, 'KEY'), keys.addressesOf(ME, 'KEY')]).toEqual([null, [API]]);
+    const { set } = vault;
+    vault.set = async (...args) => {
+      expect(open().changedHere(ME, 'KEY')).toBe('typed');
+      return set.apply(vault, args);
+    };
+    await keys.set(ME, 'KEY', { token: 'y' }, [API]);
+    vault.set = set;
+    // The cloud took the one before it: this one is still only here.
+    keys.uploaded(ME, 'KEY', held);
+    expect(keys.changedHere(ME, 'KEY')).toBe('typed');
+    fs.writeFileSync(path.join(dir, 'addresses.json'), JSON.stringify({ version: 1, partitions: { [ME]: { KEY: [API] } }, changed: { [ME]: { KEY: 'odd' }, [OTHER]: null } }));
+    expect([keys.changedHere(ME, 'KEY'), keys.addressesOf(ME, 'KEY')]).toEqual([null, [API]]);
+  });
+
   it('a damaged addresses file is no address for any key', async () => {
     await keys.set(ME, 'KEY', { token: 'x' }, [API]);
     const file = path.join(dir, 'addresses.json');
@@ -128,7 +149,7 @@ describe("a connector's key on this Mac (UA-663)", () => {
     expect(held.unchanged()).toBe(true);
     const changes: [string, () => Promise<unknown> | void][] = [
       ['taken back', () => keys.takeBack(ME, 'KEY', NAS)], ['another value', () => keys.set(ME, 'KEY', { token: 'z' }, [API])], ['removed', () => keys.delete(ME, 'KEY')],
-      ['the partition removed', () => keys.removePartition(ME)], ['moved away', () => keys.move(ME, 'cus_3', () => true)], ['replaced by a moved one', () => keys.move(OTHER, ME, () => true)],
+      ['the partition removed', () => keys.removePartition(ME)], ['replaced by a copy', () => copyKey(keys, OTHER, ME, 'KEY')],
     ];
     for (const [what, change] of changes) {
       if (!keys.has(ME, 'KEY')) await keys.set(ME, 'KEY', { token: 'x' }, [API]);
@@ -136,7 +157,8 @@ describe("a connector's key on this Mac (UA-663)", () => {
       if (!keys.has(OTHER, 'KEY')) await keys.set(OTHER, 'KEY', { token: 'y' });
       held = await read();
       await change();
-      expect([what, held.unchanged()]).toEqual([what, false]);
+      // An address taken back is no other key: what the cloud said about it still holds.
+      expect([what, held.unchanged(), held.same()]).toEqual([what, false, what === 'taken back']);
     }
 
     // While the new value is on its way to the disk already.
@@ -206,28 +228,46 @@ describe("a connector's key on this Mac (UA-663)", () => {
     }
   });
 
-  it("attached to an account, This Mac's keys move with their addresses; one the account has is replaced only where the person said so", async () => {
-    await keys.set('local', 'MOVES', { token: 'a' }, [API]);
-    await keys.set('local', 'KEPT', { token: 'b' }, [API]);
-    await keys.set('local', 'REPLACES', { token: 'c' }, [API]);
-    await keys.set(ME, 'KEPT', { token: 'mine' }, [NAS]);
-    await keys.set(ME, 'REPLACES', { token: 'old' }, [NAS]);
-    expect(await keys.move('local', ME, (ref) => ref === 'REPLACES')).toEqual({ moved: 2, kept: 1 });
-    const at = async (partition: string) => Object.fromEntries(await Promise.all(keys.refs(partition).map(async (ref) => [ref, [(await keys.read(partition, ref))!.credentials.token, keys.addressesOf(partition, ref)]] as const)));
-    expect(await at(ME)).toEqual({ MOVES: ['a', [API]], KEPT: ['mine', [NAS]], REPLACES: ['c', [API]] });
-    expect(await at('local')).toEqual({ KEPT: ['b', [API]] });
-    // The same key on both sides, as after a stop: one is left, with every address it was allowed.
-    await keys.set('local', 'MOVES', { token: 'a' }, [API]);
-    keys.allow(ME, 'MOVES', NAS);
-    expect(await keys.move('local', ME, () => false)).toEqual({ moved: 1, kept: 1 });
-    expect([keys.own('local'), keys.addressesOf(ME, 'MOVES')]).toEqual([['KEPT'], [API, NAS]]);
-    // One that can't be read now stays where it is.
-    await keys.set('local', 'LOCKED', { token: 'd' }, [API]);
+  it('is kept as another partition\'s too with its addresses, in the place of the one it was meant to replace and no other; the first one stays', async () => {
+    const at = async (partition: string) => [(await keys.read(partition, 'KEY'))?.credentials.token, keys.addressesOf(partition, 'KEY'), keys.changedHere(partition, 'KEY')];
+    await keys.set('local', 'KEY', { token: 'a' }, [API]);
+    const text = (await keys.text('local', 'KEY'))!;
+    expect(await keys.copy('local', ME, 'KEY', text, undefined, 'moved')).toBe(true);
+    expect([await at(ME), await at('local')]).toEqual([['a', [API], 'moved'], ['a', [API], 'typed']]);
+    // The same key already: it goes where either went, and what the cloud has of it is as it was.
+    keys.takeBack(ME, 'KEY', API);
+    keys.allow(ME, 'KEY', NAS);
+    keys.uploaded(ME, 'KEY', (await keys.read(ME, 'KEY'))!);
+    expect(await keys.copy('local', ME, 'KEY', text, undefined, 'moved')).toBe(true);
+    expect(await at(ME)).toEqual(['a', [NAS, API], null]);
+    // Another one than it was meant to replace, as typed meanwhile.
+    await keys.set(ME, 'KEY', { token: 'mine' }, [NAS]);
+    expect([await keys.copy('local', ME, 'KEY', text, undefined, 'moved'), await keys.copy('local', ME, 'KEY', text, '{"token":"older"}', 'typed'), await at(ME)]).toEqual([false, false, ['mine', [NAS], 'typed']]);
+    expect(await copyKey(keys, 'local', ME, 'KEY')).toBe(true);
+    expect(await at(ME)).toEqual(['a', [API], 'typed']);
+    // Typed again for other addresses since it was read: those are not where the one that was read goes.
+    await keys.set('local', 'KEY', { token: 'b' }, [NAS]);
+    expect([await keys.copy('local', ME, 'KEY', text, undefined, 'moved'), await keys.copy('local', OTHER, 'KEY', text, undefined, 'moved'), await at(ME), keys.has(OTHER, 'KEY')]).toEqual([false, false, ['a', [API], 'typed'], false]);
+  });
+
+  it('is deleted as the one it was, or not at all; one that is there and can\'t be read is told from none', async () => {
+    await keys.set(ME, 'KEY', { token: 'x' }, [API]);
+    const text = (await keys.text(ME, 'KEY'))!;
+    await keys.set(ME, 'KEY', { token: 'y' }, [API]);
+    await keys.delete(ME, 'KEY', text);
+    expect((await keys.read(ME, 'KEY'))?.credentials).toEqual({ token: 'y' });
+    await keys.delete(ME, 'KEY', (await keys.text(ME, 'KEY'))!);
+    expect([keys.has(ME, 'KEY'), await keys.text(ME, 'KEY')]).toEqual([false, undefined]);
+    await keys.set(ME, 'KEY', { token: 'z' });
     const get = vault.get.bind(vault);
-    vault.get = async (namespace, name) => (name === 'local/LOCKED' ? null : get(namespace, name));
-    expect(await keys.move('local', ME, () => false)).toEqual({ moved: 0, kept: 2 });
+    vault.get = async () => null;
+    expect(await keys.text(ME, 'KEY')).toBeNull();
+    await keys.delete(ME, 'KEY', text);
     vault.get = get;
-    expect(keys.has('local', 'LOCKED')).toBe(true);
+    expect(keys.has(ME, 'KEY')).toBe(true);
+    // One of an earlier version that still waits for the partition is there, too.
+    const waits = new ConnectorKeys({ vault, addresses: path.join(dir, 'other.json'), old: { settled: () => undefined, isWaiting: (ref, partition) => ref === 'OLD' && partition === ME } });
+    expect([await waits.text(ME, 'OLD'), await waits.text(OTHER, 'OLD')]).toEqual([null, undefined]);
   });
 
   it('a key saved on the page goes to the addresses it was typed for, and a new one of a connector only where the one before it was allowed', async () => {

@@ -64,7 +64,7 @@ test.describe('Mac app shell, CI mode', () => {
         'addTerminalSwitchToShell', 'adoptProposalSecrets', 'agentDataSources', 'agentDataSummary', 'agentDataVersion', 'agentDenials', 'askAgain', 'attachLocalData', 'cancelImport', 'cancelModelDownload',
         'changeFolder', 'chooseFolder', 'codingModels', 'connectivity', 'connectorAddressApprovals', 'continueInBuild', 'crashReports', 'deleteNote', 'device', 'dismissAttachOffer', 'downloadModel', 'engineState', 'exportDiagnostics', 'folderNotes', 'folders',
         'forgetConnectorAddressApproval', 'forgetFolder', 'forgetLocalSecret', 'forgetLocalServerApproval', 'identity', 'importAgentData', 'importStatus', 'importedConversation', 'importedConversations', 'indexNow',
-        'localSecrets', 'localServerApprovals', 'mcpProposals', 'models', 'oldConnectorKeys', 'onAttachOffer', 'onConnectivity', 'onEngine', 'onIdentityChange', 'onModelDownload', 'onNotice', 'onSearchStatus', 'onSyncStatus',
+        'localSecrets', 'localServerApprovals', 'mcpProposals', 'models', 'offerAttach', 'oldConnectorKeys', 'onAttachOffer', 'onConnectivity', 'onEngine', 'onIdentityChange', 'onModelDownload', 'onNotice', 'onSearchStatus', 'onSyncStatus',
         'onUpdate', 'partitions', 'pauseIndexing', 'planRemoveOriginals', 'recallSetting', 'removeAccountData', 'removeImported', 'removeModel',
         'removeOldConnectorKeys', 'removeOriginals', 'removeTerminalSwitchFromShell', 'resumeIndexing', 'retryEngine', 'revealAgentData', 'reviewRuns', 'searchStatus', 'sendCrashReport', 'setActiveModel', 'setCrashReports', 'setLocalSecret',
         'setRecallSetting', 'setReviewRuns', 'setTerminalSwitch', 'signIn', 'signOut', 'syncNow', 'syncStatus', 'takeHandoff',

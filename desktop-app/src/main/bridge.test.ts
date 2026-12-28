@@ -48,6 +48,7 @@ function setup(overrides: Partial<SettingsBridgeDeps> = {}) {
     sync: {
       status: jest.fn(() => SYNC_STATUS),
       syncNow: jest.fn(async () => ({ ...SYNC_STATUS, pendingCount: 0 })),
+      offerAttach: jest.fn(async () => undefined),
       attachLocalData: jest.fn(async () => ({ rows: 3 })),
       dismissAttachOffer: jest.fn(),
       removeAccountData: jest.fn(async (id: string) => {

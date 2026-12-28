@@ -1,8 +1,12 @@
 import crypto from 'crypto';
-import { SEALING_ALGORITHM, type Sealed } from '../../src/connectors/sealing';
+import fs from 'fs';
+import path from 'path';
+import { SEALING_ALGORITHM, type Sealed, sealingAad } from '../../src/connectors/sealing';
 import type { ApiReply } from '../../src/runner/api';
-import { KeyUploader, type KeyedConnector } from '../../src/sync/keyUpload';
+import { afterEachRun, KeyUploader, type KeyedConnector } from '../../src/sync/keyUpload';
+import { MemoryVault } from '../../src/runner/secrets';
 import { SyncError } from '../../src/sync/syncError';
+import { connectorKeys, copyKey } from '../helpers/connectorKeys';
 
 /*
  * A connector key's way to the cloud (I-9 rule 9) as one piece, used by the TypeScript engine and,
@@ -15,7 +19,7 @@ const PUBLIC_KEY = crypto.generateKeyPairSync('rsa', { modulusLength: 4096 }).pu
 
 const API = 'https://api.example.com';
 /** A connector whose key is due, at one address. */
-const due = (credentialRef: string, origins: string[] | null = [API]): KeyedConnector => ({ credentialRef, origins, due: true });
+const due = (credentialRef: string, origins: string[] | null = [API]): KeyedConnector => ({ credentialRef, origins, synced: true, inCloud: false });
 
 /** `vault` is the account's own keys, each allowed at API; another account's of the same names are beside them. */
 function harness(connectors: KeyedConnector[], vault: Record<string, Record<string, string>>) {
@@ -42,6 +46,7 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
     },
   };
   const uploaded: string[] = [];
+  const who = { account: P as string | null };
   const looked = { now: (): void => undefined };
   const uploader = new KeyUploader({
     client,
@@ -49,26 +54,27 @@ function harness(connectors: KeyedConnector[], vault: Record<string, Record<stri
       read: async (partition, ref) => {
         const now = changes;
         const credentials = partition === P ? vault[ref] : { token: 'of-another-account' };
-        return credentials ? { credentials, unchanged: () => changes === now } : null;
+        return credentials ? { credentials, unchanged: () => changes === now, same: () => changes === now } : null;
       },
       has: (partition, ref) => partition !== P || ref in vault,
       goesTo: (partition, ref, origin) => partition === P && !!allowed.get(ref)?.includes(origin),
+      changedHere: () => null,
+      uploaded: () => undefined,
     },
-    connectors: async () => {
-      looked.now();
-      return connectors;
-    },
+    account: () => who.account,
+    load: async () => looked.now(),
+    connectors: () => connectors,
     uploaded: (_partition, ref) => void uploaded.push(ref),
     tokenRejected,
     log,
   });
-  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, looked, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
+  return { uploader, stored, calls, log, tokenRejected, uploaded, replies, looked, who, allowed, change: () => { changes++; }, client, rotate: (id: string) => { keyId = id; } };
 }
 
 describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
   it("uploads this Mac's keys of the connectors the cloud holds without one, sealed and bound to the account, once; never a built-in tool's or one the cloud has", async () => {
     const h = harness([
-      due('GITHUB'), due('GITHUB'), { ...due('LINEAR'), due: false },
+      due('GITHUB'), due('GITHUB'), { ...due('LINEAR'), inCloud: true },
       due('WEB_SEARCH'), due('NOT_HERE'), due(''),
     ], { GITHUB: { token: 'gh-key' }, LINEAR: { token: 'li-key' }, WEB_SEARCH: { key: 'ws' } });
     await h.uploader.upload(P);
@@ -126,7 +132,7 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       ['only some of an API connector\'s were', [due('GITHUB', [API, 'https://elsewhere.example'])]],
       ['an address can\'t be told', [due('GITHUB', null)]],
       ['it has none', [due('GITHUB', [])]],
-      ['another connector of the account that names it leads elsewhere', [due('GITHUB'), { ...due('GITHUB', ['https://elsewhere.example']), due: false }]],
+      ['another connector of the account that names it leads elsewhere', [due('GITHUB'), { ...due('GITHUB', ['https://elsewhere.example']), synced: false }]],
     ])('not when %s', async (_case, connectors) => {
       const h = harness(connectors, { GITHUB: { token: 'gh-key' } });
       expect(await h.uploader.due(P)).toEqual([]);
@@ -143,6 +149,17 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       await h.uploader.upload('cus_2');
       await h.uploader.upload('local');
       expect(h.calls).toEqual([]);
+      // Nor the account's own with nobody, or somebody else, signed in by the time it is sent.
+      const { sealingKey } = h.client;
+      for (const account of [null, 'cus_2']) {
+        h.who.account = P;
+        h.client.sealingKey = async () => {
+          h.who.account = account;
+          return sealingKey();
+        };
+        await h.uploader.upload(P);
+      }
+      expect(h.calls).toEqual(['sealing-key', 'sealing-key']);
     });
 
     it('nor when an address was taken back, or the key changed, while the cloud was asked', async () => {
@@ -176,6 +193,199 @@ describe('the connector keys sealed to the cloud (I-9 rule 9)', () => {
       await changed.uploader.upload(P);
       expect(changed.calls).toEqual(['sealing-key', 'store GITHUB', 'sealing-key']);
       expect(changed.stored).toEqual([]);
+    });
+  });
+
+  describe('a key that changed here since the cloud took one (UA-663)', () => {
+    const NEW = 'https://mcp.example.com';
+    /** Real keys of this Mac, the account's connectors as the cloud last described them, and what the cloud was sent. */
+    async function mac(connectors: KeyedConnector[] = [due('GITHUB')]) {
+      const keys = connectorKeys(new MemoryVault());
+      const its = { connectors, account: P as string | null, held: [] as string[] };
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const cloud: { refuse: number | null; before: () => Promise<void> | void; took: string[] } = { refuse: null, before: () => undefined, took: [] };
+      const uploader = new KeyUploader({
+        keys, account: () => its.account, connectors: (partition) => (partition === P ? its.connectors : []), tokenRejected: async () => undefined, log: () => undefined,
+        held: async (partition, ref) => partition === P && its.held.includes(ref),
+        client: {
+          sealingKey: async () => ({ status: 200, body: { keyId: 'k', algorithm: SEALING_ALGORITHM, publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64') } }),
+          storeSealed: async ({ sealed, toolType }) => {
+            await cloud.before();
+            if (cloud.refuse) return { status: cloud.refuse, body: {} };
+            const aes = crypto.privateDecrypt({ key: privateKey, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.from(sealed.wrappedKey, 'base64'));
+            const data = Buffer.from(sealed.ciphertext, 'base64');
+            const decipher = crypto.createDecipheriv('aes-256-gcm', aes, Buffer.from(sealed.iv, 'base64'));
+            decipher.setAAD(sealingAad(P, toolType));
+            decipher.setAuthTag(data.subarray(data.length - 16));
+            cloud.took.push((JSON.parse(Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8')) as { token: string }).token);
+            return { status: 200, body: {} };
+          },
+        },
+      });
+      const type = (token: string, partition = P) => keys.set(partition, 'GITHUB', { token }, [API]);
+      const snapshot = (inCloud: boolean) => {
+        its.connectors = its.connectors.map((c) => ({ ...c, inCloud }));
+        uploader.forget(P);
+      };
+      return { keys, uploader, cloud, its, type, snapshot, has: () => uploader.cloudHasThis(P, 'GITHUB') };
+    }
+
+    it('one typed again goes up in the place of the older one, and until then the cloud has no copy of it', async () => {
+      const t = await mac();
+      await t.type('old');
+      expect(t.has()).toBe(false);
+      await t.uploader.upload(P);
+      expect([t.cloud.took, t.has()]).toEqual([['old'], true]);
+      for (const inCloud of [false, true]) {
+        // The same, whether the cloud's own word of the older one has come back or not.
+        if (inCloud) t.snapshot(true);
+        await t.type(`new ${inCloud}`);
+        expect([t.has(), t.uploader.cloudHasOne(P, 'GITHUB')]).toEqual([false, true]);
+        await t.uploader.upload(P);
+        await t.uploader.upload(P);
+        expect([t.cloud.took.at(-1), t.has()]).toEqual([`new ${inCloud}`, true]);
+      }
+      expect(t.cloud.took).toHaveLength(3);
+    });
+
+    it('one the cloud could not take, or that changed again on its way, still waits; two uploads never cross', async () => {
+      const t = await mac([{ ...due('GITHUB'), inCloud: true }]);
+      await t.type('new');
+      t.cloud.refuse = 503;
+      await t.uploader.upload(P);
+      expect([t.has(), t.keys.changedHere(P, 'GITHUB')]).toEqual([false, 'typed']);
+      t.cloud.refuse = null;
+      let second: Promise<void> | null = null;
+      t.cloud.before = async () => {
+        t.cloud.before = () => undefined;
+        await t.type('newer');
+        second = t.uploader.upload(P);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      };
+      await t.uploader.upload(P);
+      expect(t.cloud.took).toEqual(['new']);
+      expect(t.has()).toBe(false);
+      await second;
+      expect([t.cloud.took, t.has()]).toEqual([['new', 'newer'], true]);
+    });
+
+    it('one typed while the account was away goes up after the next run that went well, once for each run', async () => {
+      const uploads: string[] = [];
+      const heard = afterEachRun((account) => uploads.push(account));
+      const status = (phase: string, lastSyncAt: string | null, account: string | null = P) => heard({ account, phase, lastSyncAt });
+      for (const [phase, at] of [['signedOut', null], ['syncing', null], ['offline', null], ['syncing', '1'], ['idle', '1'], ['idle', '1'], ['syncing', '1'], ['backoff', '1'], ['idle', '2']] as const) status(phase, at);
+      status('idle', '3', null);
+      expect(uploads).toEqual([P, P]);
+      const main = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'main.ts'), 'utf8');
+      expect(main).toContain('sidecarSync.onStatus(afterEachRun((account) => void uploadKeys(account)));');
+    });
+
+    it('one the cloud refused is left alone until it is another key', async () => {
+      const t = await mac();
+      await t.type('bad');
+      t.cloud.refuse = 400;
+      await t.uploader.upload(P);
+      t.cloud.refuse = null;
+      await t.uploader.upload(P);
+      expect(t.cloud.took).toEqual([]);
+      await t.type('good');
+      await t.uploader.upload(P);
+      expect(t.cloud.took).toEqual(['good']);
+    });
+
+    it("one that came with \"Sync this Mac\" takes the place of the cloud's only where the person confirmed that", async () => {
+      for (const confirmed of [false, true]) {
+        const t = await mac([{ ...due('GITHUB'), inCloud: true }]);
+        await t.type('of This Mac', 'local');
+        await copyKey(t.keys, 'local', P, 'GITHUB', confirmed ? 'typed' : 'moved');
+        // Either way the cloud's isn't known to be this one.
+        expect(t.has()).toBe(false);
+        await t.uploader.upload(P);
+        expect([confirmed, t.cloud.took, t.has()]).toEqual([confirmed, confirmed ? ['of This Mac'] : [], confirmed]);
+        // The cloud lost its own: nothing is in the way of this one.
+        t.snapshot(false);
+        await t.uploader.upload(P);
+        expect(t.cloud.took.at(-1)).toBe('of This Mac');
+      }
+    });
+
+    it("an address taken back or allowed changes nothing about it, and a removed one leaves nothing to the next", async () => {
+      const t = await mac();
+      await t.type('x');
+      await t.uploader.upload(P);
+      t.keys.allow(P, 'GITHUB', NEW);
+      t.keys.takeBack(P, 'GITHUB', NEW);
+      expect(t.has()).toBe(true);
+      await t.type('y');
+      await t.keys.delete(P, 'GITHUB');
+      expect(t.keys.changedHere(P, 'GITHUB')).toBeNull();
+      await t.type('z');
+      await t.keys.removePartition(P);
+      await t.keys.adopt(P, 'GITHUB', '{"token":"old version"}', [API], () => true);
+      expect(t.keys.changedHere(P, 'GITHUB')).toBe('old');
+      await t.keys.adopt(P, 'GITHUB', '{"token":"typed in the old version"}', [API], () => true);
+      expect(t.keys.changedHere(P, 'GITHUB')).toBe('typed');
+    });
+
+    it("one an earlier version kept goes up where the cloud has none; where it has one, nobody can tell whether it's this one, as that version never sent up a key typed again", async () => {
+      const t = await mac([{ ...due('GITHUB'), inCloud: true }]);
+      await t.keys.adopt(P, 'GITHUB', '{"token":"old version"}', [API], () => true);
+      expect(t.has()).toBeNull();
+      await t.uploader.upload(P);
+      expect([t.cloud.took, t.has()]).toEqual([[], null]);
+      t.snapshot(false);
+      expect(t.has()).toBe(false);
+      await t.uploader.upload(P);
+      expect([t.cloud.took, t.has()]).toEqual([['old version'], true]);
+    });
+
+    it('one that waits for "Sync this Mac" to end is not sent, and holds up no other', async () => {
+      const t = await mac([due('GITHUB'), due('WIKI')]);
+      await t.type('x');
+      await t.keys.set(P, 'WIKI', { token: 'wiki' }, [API]);
+      t.its.held = ['GITHUB'];
+      await t.uploader.upload(P);
+      expect(t.cloud.took).toEqual(['wiki']);
+      t.its.held = [];
+      await t.uploader.upload(P);
+      expect(t.cloud.took).toEqual(['wiki', 'x']);
+    });
+
+    describe('"Always allow" says that the key goes up exactly when it does', () => {
+      const at = (origin: string, more: Partial<KeyedConnector> = {}): KeyedConnector => ({ ...due('GITHUB', [origin]), ...more });
+      type Mac = Awaited<ReturnType<typeof mac>>;
+      it.each<[string, KeyedConnector[], (t: Mac) => unknown, boolean]>([
+        ['the one that asks is the last without leave', [at(API), at(NEW)], () => undefined, true],
+        ['another connector that uses it is somewhere else', [at(NEW), at('https://third.example.com')], () => undefined, false],
+        ['the cloud has it', [at(NEW)], async (t) => { t.keys.allow(P, 'GITHUB', NEW); await t.uploader.upload(P); t.keys.takeBack(P, 'GITHUB', NEW); }, false],
+        ['the cloud has an older one', [at(NEW, { inCloud: true })], () => undefined, true],
+        ["it came with \"Sync this Mac\", and the cloud has one nobody was asked about", [at(NEW, { inCloud: true })], async (t) => { await t.keys.delete(P, 'GITHUB'); await t.type('m', 'local'); await copyKey(t.keys, 'local', P, 'GITHUB', 'moved'); }, false],
+        ['the cloud refused it', [at(API)], async (t) => { t.cloud.refuse = 400; await t.uploader.upload(P); t.cloud.refuse = null; }, false],
+        ['the cloud refused it when it was allowed before', [at(NEW)], async (t) => { t.keys.allow(P, 'GITHUB', NEW); t.cloud.refuse = 400; await t.uploader.upload(P); t.cloud.refuse = null; t.keys.takeBack(P, 'GITHUB', NEW); }, false],
+        ['the cloud refused another one by its name', [at(NEW)], async (t) => { t.keys.allow(P, 'GITHUB', NEW); t.cloud.refuse = 400; await t.uploader.upload(P); t.cloud.refuse = null; await t.type('y'); }, true],
+        ['there is no such key here', [at(NEW)], (t) => t.keys.delete(P, 'GITHUB'), false],
+        ['nobody is signed in', [at(NEW)], (t) => { t.its.account = null; }, false],
+        ['another account is signed in', [at(NEW)], (t) => { t.its.account = 'cus_2'; }, false],
+      ])('%s', async (_case, connectors, change, goes) => {
+        const t = await mac(connectors);
+        await t.type('x');
+        await change(t);
+        t.cloud.took.length = 0;
+        expect(t.uploader.followsLeave(P, 'GITHUB', NEW)).toBe(goes);
+        t.keys.allow(P, 'GITHUB', NEW);
+        await t.uploader.upload(P);
+        expect(t.cloud.took).toHaveLength(goes ? 1 : 0);
+      });
+
+      it("one that is being added is the account's already; a built-in tool's key, or none, never goes this way", async () => {
+        const t = await mac([]);
+        await t.type('x');
+        expect([t.uploader.followsLeave(P, 'GITHUB', NEW), t.uploader.followsLeave('local', 'GITHUB', NEW), t.uploader.followsLeave(P, 'WEB_SEARCH', NEW), t.uploader.followsLeave(P, '', NEW)]).toEqual([true, false, false, false]);
+        t.its.connectors = [due('GITHUB', [NEW])];
+        t.keys.allow(P, 'GITHUB', NEW);
+        await t.uploader.upload(P);
+        expect(t.cloud.took).toEqual(['x']);
+      });
     });
   });
 });
