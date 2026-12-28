@@ -26,6 +26,7 @@ import {
     Space,
 } from '../../../models/conversationHistory.models'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../../../constants/events'
+import { engineReadyCount, useEngineReadyCount } from '../../../stores/engineStore'
 import { saysOutcome } from '../../../stores/hostRefusalStore'
 import { ServerMessageError } from '../../../utils/serverMessage'
 import { spacePath } from '../../../hooks/useSpace'
@@ -58,6 +59,11 @@ const PAGE_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000]
 // The server pages the pinned list at 50; the Pinned section shows them all,
 // so the fetch follows the cursor, this many pages at most
 const PINNED_MAX_PAGES = 10
+
+/** The lists of the sidebar, as what failed to load is noted by; a project's members by its id. */
+const RECENTS = 'recents'
+const PINNED = 'pinned'
+const PROJECTS = 'projects'
 
 /** A project with its own pinned and recent conversations. */
 export interface ProjectBucket {
@@ -144,6 +150,15 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     const [pageRetries, setPageRetries] = useState(0)
 
+    // The lists that couldn't be loaded, each with the engine's ready count its call was made at:
+    // in the Mac app they are asked for again once the engine is ready
+    const [failures, setFailures] = useState<Record<string, number>>({})
+    const noteLoad = useCallback((list: string, failedAt: number | null) => setFailures(prev => {
+        if (failedAt !== null) return { ...prev, [list]: failedAt }
+        if (!(list in prev)) return prev
+        return Object.fromEntries(Object.entries(prev).filter(([name]) => name !== list))
+    }), [])
+
     // What became of a refused change is said by its own notice (HostRefusalNotice)
     const showFailure = (err: unknown, text: string) => {
         if (!(err instanceof ServerMessageError && saysOutcome(err.code))) showToast(text)
@@ -151,6 +166,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
 
     const fetchPage = useCallback(async (startKey?: string | null) => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         setIsLoading(true)
         setError(false)
         try {
@@ -161,12 +177,14 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             setLastKey(resp.lastEvaluatedKey)
             setHasMore(!!resp.lastEvaluatedKey)
             setPageRetries(0)
+            noteLoad(RECENTS, null)
         } catch {
             setError(true)
+            noteLoad(RECENTS, madeAt)
         } finally {
             setIsLoading(false)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // The whole pinned list, page by page (one page for nearly everyone); the
     // server is the source of truth for which conversations belong in the
@@ -175,6 +193,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // any page was on its way may be missing from the list.
     const fetchPinned = useCallback(async () => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
@@ -189,25 +208,30 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
             }
             const unseen = pinChangesUnseenBy(space, requestedAt)
             setPinned(prev => withUnseenPins(fetched, unseen, prev))
+            noteLoad(PINNED, null)
         } catch {
             // Keep whatever pinned state we already have (cache or optimistic);
             // a failed pinned refresh must not take down the history list
+            noteLoad(PINNED, madeAt)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // The user's projects; they render in the Projects widget even while
     // empty, so a project is visible from the moment it is created
     const fetchProjects = useCallback(async () => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         try {
             const token = await getAccessTokenSilently()
             const resp = await getProjects(token, space)
             setProjects(resp.projects)
+            noteLoad(PROJECTS, null)
         } catch {
             // Keep whatever projects state we already have; a failed projects
             // refresh must not take down the history list
+            noteLoad(PROJECTS, madeAt)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // Ids of the conversations assigned to a project THIS session, keyed by
     // projectId. A members fetch landing right after an assignment can predate
@@ -221,6 +245,7 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
     // expanded project always shows all of them (there is no Load more row)
     const fetchProjectConversations = useCallback(async (projectId: string, startKey?: string | null) => {
         if (!canList) return
+        const madeAt = engineReadyCount()
         const requestedAt = Date.now()
         try {
             const token = await getAccessTokenSilently()
@@ -245,11 +270,13 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
                 if (nextCursor === cursor) break
                 cursor = nextCursor
             } while (cursor)
+            noteLoad(projectId, null)
         } catch {
             // Keep the cached members; a failed project refresh must not take
             // down the sidebar
+            noteLoad(projectId, madeAt)
         }
-    }, [canList, getAccessTokenSilently, space])
+    }, [canList, getAccessTokenSilently, noteLoad, space])
 
     // Fetch a project's members at most once per mount; expanding it again
     // reuses the loaded list (mutations keep it patched locally)
@@ -315,6 +342,18 @@ export function useConversationHistory({ onSelect, space = 'chat' }: { onSelect?
         fetchPinned()
         fetchProjects()
     }, [fetchPage, fetchPinned, fetchProjects])
+
+    const engineReady = useEngineReadyCount()
+    useEffect(() => {
+        for (const [list, failedAt] of Object.entries(failures)) {
+            if (failedAt >= engineReady) continue
+            noteLoad(list, null)
+            if (list === RECENTS) void fetchPage(null)
+            else if (list === PINNED) void fetchPinned()
+            else if (list === PROJECTS) void fetchProjects()
+            else void fetchProjectConversations(list, null)
+        }
+    }, [failures, engineReady, noteLoad, fetchPage, fetchPinned, fetchProjects, fetchProjectConversations])
 
     // The active conversation's project, resolved from whatever list already
     // carries it (recents page, pinned) — members may not be fetched yet, and

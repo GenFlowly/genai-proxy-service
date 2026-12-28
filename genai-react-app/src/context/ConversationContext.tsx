@@ -26,6 +26,7 @@ import { customerKey, StorageSuffix } from '../utils/storageKeys'
 import { AttachmentRef } from '../models/attachment.models'
 import { createConversationTitle } from '../services/createConversationTitleService'
 import { forkConversation as forkConversationApi, markConversationRead } from '../services/conversationHistoryService'
+import { engineReadyCount, useEngineReadyCount } from '../stores/engineStore'
 import { CONVERSATION_FORKED_EVENT, CONVERSATION_LIST_CHANGED_EVENT, ConversationListChange } from '../constants/events'
 import { Space } from '../models/conversationHistory.models'
 import { spaceOf, spacePath } from '../hooks/useSpace'
@@ -42,6 +43,8 @@ import i18n from '../i18n'
 export interface OpenFailure {
     message: string
     canRetry: boolean
+    /** The engine's ready count the call was made at (engineStore.ts). */
+    madeAt: number
 }
 
 /** The refusals that say something about this conversation: too long to open, or no room for it right now. */
@@ -535,6 +538,7 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
 
     const loadConversation = useCallback(async (id: string) => {
         if (id !== conversationIdRef.current) streamSessionRef.current++
+        const madeAt = engineReadyCount()
         try {
             let token = ''
             // Auth0-level check, NOT strict isAuthenticated: right after the
@@ -731,11 +735,20 @@ const ConversationDataProvider = ({ children }: { children: ReactNode }) => {
                     setConversationBlockList([])
                     setConversationTitle(null)
                     setConversationRole('VIEW')
-                    setOpenFailure({ message: err.message, canRetry: err.status === 503 })
+                    setOpenFailure({ message: err.message, canRetry: err.status === 503, madeAt })
                 }
             }
         }
     }, [isSessionAuthenticated, getAccessTokenSilently, showToast, navigate, setSelectedInstructionId, loginWithRedirect, replyEnded])
+
+    // In the Mac app a conversation that didn't open while the engine started opens once it is ready.
+    const engineReady = useEngineReadyCount()
+    const reopenedAtRef = useRef(0)
+    useEffect(() => {
+        if (!openFailure?.canRetry || openFailure.madeAt >= engineReady || reopenedAtRef.current >= engineReady) return
+        reopenedAtRef.current = engineReady
+        void loadConversation(conversationIdRef.current)
+    }, [openFailure, engineReady, loadConversation])
 
     // Deliver the person's answer to the durable run generating [messageId]. The
     // run resumes from its checkpoint; the still-open stream delivers what follows.

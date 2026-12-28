@@ -20,6 +20,7 @@ import {
 } from '../../../../services/conversationHistoryService'
 import { clearHistoryCache, loadHistoryCache, saveHistoryCache, setExpandedProject } from '../../../../components/widgets/ConversationHistoryWidget/historyCache'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../../../constants/events'
+import { noteEngineReady } from '../../../../stores/engineStore'
 import { ServerMessageError } from '../../../../utils/serverMessage'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -291,6 +292,54 @@ describe('ConversationHistoryComponent', () => {
 
         await waitFor(() => {
             expect(screen.getByText('Failed to load history')).toBeInTheDocument()
+        })
+    })
+
+    describe("once the Mac app's engine is ready (UA-823)", () => {
+        const starting = () => new ServerMessageError('Starting the engine…', 503, 'ENGINE_STARTING')
+        const project = { projectId: 'PRJ1', name: 'Kitchen', createdAt: null, updatedAt: null }
+        const asked = () => [mockGetCustomerConversations, mockGetPinnedConversations, mockGetProjects, mockGetProjectConversations].map(call => call.mock.calls.length)
+
+        test('the chats, the pinned ones, the projects and an open project that failed are asked for again, and nothing else', async () => {
+            mockGetCustomerConversations.mockRejectedValueOnce(starting())
+            mockGetPinnedConversations.mockRejectedValueOnce(starting())
+            mockGetProjects.mockRejectedValueOnce(starting()).mockResolvedValue({ projects: [project] })
+            mockGetProjectConversations.mockRejectedValueOnce(starting()).mockResolvedValue({ conversations: [{ conversationId: 'in-1', title: 'Quinces', projectId: 'PRJ1', createdAt: null, updatedAt: null }], lastEvaluatedKey: null })
+            setExpandedProject('PRJ1', true)
+            render(<ConversationHistoryComponent />)
+            expect(await screen.findByText('Failed to load history')).toBeInTheDocument()
+            expect(asked()).toEqual([1, 1, 1, 0])
+
+            await act(async () => noteEngineReady())
+            expect(await screen.findByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            expect(await screen.findByTestId('conv-history-project-PRJ1')).toBeInTheDocument()
+            expect(asked()).toEqual([2, 2, 2, 1])
+
+            await act(async () => noteEngineReady())
+            expect(await screen.findByText('Quinces')).toBeInTheDocument()
+            expect(asked()).toEqual([2, 2, 2, 2])
+
+            await act(async () => noteEngineReady())
+            expect(asked()).toEqual([2, 2, 2, 2])
+        })
+
+        test('a refusal that lands after the engine got ready is asked again too', async () => {
+            const refused = deferred<never>()
+            mockGetCustomerConversations.mockReturnValueOnce(refused.promise)
+            render(<ConversationHistoryComponent />)
+            await waitFor(() => expect(mockGetCustomerConversations).toHaveBeenCalledTimes(1))
+            await act(async () => noteEngineReady())
+            await act(async () => refused.reject(starting()))
+            expect(await screen.findByTestId('conv-history-item-conv-1')).toBeInTheDocument()
+            expect(mockGetCustomerConversations).toHaveBeenCalledTimes(2)
+        })
+
+        test('nothing asks again by itself while it is not', async () => {
+            mockGetCustomerConversations.mockRejectedValue(starting())
+            render(<ConversationHistoryComponent />)
+            await screen.findByText('Failed to load history')
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+            expect(mockGetCustomerConversations).toHaveBeenCalledTimes(1)
         })
     })
 

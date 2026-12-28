@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next'
 import { ToastOptions, useToast } from '../context/ToastContext'
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../constants/events'
 import { repeatFailedQueries, repeatQueries } from '../queryClient'
-import { takeLostChange } from '../stores/engineStore'
+import { noteEngineReady, takeLostChange } from '../stores/engineStore'
 import { engineBridge, MacEngineBridge, MacEngineState } from '../utils/macBridge'
 
 /** Failures only an update mends: Retry would fail the same way. */
@@ -54,6 +54,7 @@ function askAgain(): void {
         repeatQueries()
         window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_CHANGED_EVENT))
     } else repeatFailedQueries()
+    noteEngineReady()
 }
 
 /**

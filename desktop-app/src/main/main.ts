@@ -84,6 +84,7 @@ import { accountDeleted, type AccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar 
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
+import { type CallRecord, recorded } from './callRecord';
 import { Connectivity } from './connectivity';
 import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
 import { readAttachmentOrigins, readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
@@ -194,6 +195,8 @@ let pageLog: ((event: string, fields: LogFields) => void) | null = null;
 // The page's calls under a host identity (UA-610), `METHOD pattern` without ids: answered by the sidecar, by the route table for what
 // the sidecar leaves to the app (not relayed), or by the table after the sidecar didn't serve it (a fallback). `calls` counts the relays.
 const relayRoutes = { engine: new Set<string>(), app: new Set<string>(), table: new Set<string>(), calls: 0 };
+// What each call was answered, query and code included, in an unpackaged app: for the end-to-end suites, never logged.
+const pageCalls: CallRecord[] = [];
 // The attachments the page opened this run, as files handed to the Mac (UA-622).
 const openedAttachments: string[] = [];
 
@@ -1298,6 +1301,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         return { status: response.status, body: await response.text().catch(() => ''), headers };
       },
       relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), app: [...relayRoutes.app].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
+      pageCalls: () => [...pageCalls],
       openedAttachments: () => [...openedAttachments],
       engineCall: async (method: string, apiPath: string, body?: unknown) => {
         if (!engine) throw new Error('This build runs no engine.');
@@ -1488,11 +1492,12 @@ async function start(): Promise<void> {
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
   wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, ...(engine && { engine: relayHandler(engine.link) }) });
+  const forTests = (api: (raw: Request) => Promise<Response>) => (app.isPackaged ? api : recorded(api, pageCalls));
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     attachmentOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     // The same facade answers the main process's own calls as This Mac (localCall).
-    api: pageApi = createFacade({
+    api: pageApi = forTests(createFacade({
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),
       registry,
       identity: () => who.state,
@@ -1504,7 +1509,7 @@ async function start(): Promise<void> {
       accountGone: (account) => who.accountGone(account),
       log: facadeLog,
       ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, items, keysReady: connectors.keysReady, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
-    }),
+    })),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.
   guardAppScheme(session.defaultSession, () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null), config.appOrigins,

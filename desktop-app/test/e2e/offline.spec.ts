@@ -7,10 +7,11 @@ import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { BuildStore } from '../../src/store/buildStore';
 import { FakeServer } from '../fake-server/fakeServer';
+import { unanswered } from '../helpers/unanswered';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshot, screenshotOnFailure, screenshotsDir, windowPresence } from './app';
 import {
-  approveRun, bundledAgent, contractProblems, conversationIdOf, facadeCalls, fakeCliEnv, frames, givenInstructions, hasWebBuild, identityOf, jobRunInput, launchLog, logLines, pageReady,
+  approveRun, bundledAgent, contractProblems, conversationIdOf, facadeCalls, fakeCliEnv, frames, givenInstructions, hasWebBuild, identityOf, jobRunInput, launchLog, logLines, pageCalls, pageReady,
   recordFrames, rows, runningJob, splashGone, startTurn, turnFrames, UNREACHABLE_API, WEB_BUILD, WEB_BUILD_HELP,
   engineRows, facadeJson, pastFirstRun, suiteEngineEnv, WITH_ENGINE,
 } from './webBuild';
@@ -89,19 +90,11 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
     return launched;
   }
 
-  type FacadeCalls = Awaited<ReturnType<typeof facadeCalls>>;
-
-  /** The calls that got no answer. One the engine couldn't answer while it started (503) has to be asked again, and answered. */
-  function unanswered(calls: FacadeCalls): FacadeCalls {
-    const answeredLater = ({ method, path }: FacadeCalls[number], at: number) => calls.slice(at + 1).some((call) => call.method === method && call.path === path && call.status < 400);
-    return calls.filter((call, at) => call.status >= 400 && !(WITH_ENGINE && call.status === 503 && answeredLater(call, at)));
-  }
-
   /** The facade refused nothing and the scheme refused nothing: no call answered 4xx or 5xx, no refused request. */
   async function expectNothingRefused(app: LaunchedApp['app']): Promise<void> {
-    const calls = await facadeCalls(app);
+    const calls = await pageCalls(app);
     expect(calls.length).toBeGreaterThan(0);
-    expect(unanswered(calls)).toEqual([]);
+    expect(unanswered(calls, WITH_ENGINE)).toEqual([]);
     expect((await launchLog(app)).filter((line) => line.event === 'app scheme request refused')).toEqual([]);
   }
 
@@ -446,7 +439,7 @@ test.describe('Offline-first Build (UA-466), CI mode', () => {
       const here = WITH_ENGINE ? ['engine', 'local'] : ['local'];
       const calls = await facadeCalls(app);
       expect(calls.filter((call) => !here.includes(call.class))).toEqual([]);
-      expect(unanswered(calls)).toEqual([]);
+      expect(unanswered(await pageCalls(app), WITH_ENGINE)).toEqual([]);
       expect((await launchLog(app)).filter((line) => line.event === 'app scheme request refused')).toEqual([]);
     } finally {
       await closeApp(launched?.app);

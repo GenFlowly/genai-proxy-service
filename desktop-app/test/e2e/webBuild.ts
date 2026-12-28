@@ -3,6 +3,7 @@ import fs from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import { hostToken, type HostIdentity, type HostUser } from '../../src/facade/types';
+import type { CallRecord } from '../../src/main/callRecord';
 import type { SyncStatus } from '../../src/sync/syncEngine';
 import { CLEAN_SHELL_ENV } from '../cleanShell';
 import { FAKE_CLI_ENV, fixturePath } from '../fake-cli/fakeCli';
@@ -61,8 +62,10 @@ export async function facadeJson<T = unknown>(app: ElectronApplication, method: 
  */
 export async function pastFirstRun(app: ElectronApplication, window: Page, engine = WITH_ENGINE): Promise<void> {
   if (!engine) return;
+  // Waited for with a read: a change is made once, so the suites can tell a refused one.
+  await expect.poll(async () => (await facadeJson(app, 'GET', '/api/v1/profile')).status, { timeout: 120_000, intervals: [500] }).toBe(200);
   for (const route of ['/api/v1/profile/ai-data-consent', '/api/v1/profile/onboarding-completed']) {
-    await expect.poll(async () => (await facadeJson(app, 'POST', route, {})).status, { timeout: 120_000, intervals: [500] }).toBe(200);
+    expect((await facadeJson(app, 'POST', route, {})).status).toBe(200);
   }
   await window.reload();
   await pageReady(window);
@@ -176,6 +179,11 @@ export async function launchLog(app: ElectronApplication): Promise<Record<string
 /** The facade's lines of this launch: one per call the page made. */
 export async function facadeCalls(app: ElectronApplication): Promise<{ method: string; path: string; class: string; status: number }[]> {
   return (await launchLog(app)).filter((line) => line.event === 'facade') as unknown as { method: string; path: string; class: string; status: number }[];
+}
+
+/** Every call of this launch with its query and, of a refusal, its code (callRecord.ts), in the order they were answered. */
+export function pageCalls(app: ElectronApplication): Promise<CallRecord[]> {
+  return app.evaluate(() => (globalThis as unknown as { __unbiaseRunner: { pageCalls(): CallRecord[] } }).__unbiaseRunner.pageCalls());
 }
 
 /**
