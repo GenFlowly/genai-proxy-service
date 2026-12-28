@@ -255,7 +255,7 @@ fun appModule(): Module = module {
     single { com.genflowly.service.ConnectorKeyAddresses(get(), get()) }
     single {
         com.genflowly.service.KeyAddressMigration(
-            get(), get(), get(), get(), com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration),
+            get(), get(), get(), com.genflowly.service.KeyAddressMigration.Mode.of(get<AppConfig>().keyAddressMigration),
         )
     }
     single { com.genflowly.service.VendorAllowlistService(get(), cacheVersionService = get()) }

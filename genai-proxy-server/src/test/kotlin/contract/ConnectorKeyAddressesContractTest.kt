@@ -5,6 +5,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE
 import com.genflowly.di.AppScope
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.KeyMessage
+import com.genflowly.messages.ToolMessage
 import com.genflowly.models.api.ConnectMcpConnectorRequest
 import com.genflowly.models.api.ConnectorOperation
 import com.genflowly.models.api.CustomerTool
@@ -74,7 +75,7 @@ class ConnectorKeyAddressesContractTest {
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
     )
 
-    private fun migration(mode: Mode) = KeyAddressMigration(keys, tools, addresses, appScope, mode)
+    private fun migration(mode: Mode) = KeyAddressMigration(keys, tools, appScope, mode)
 
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(CUSTOMER_TOOL_CREDENTIALS_TABLE, CUSTOMER_TOOLS_TABLE)
@@ -99,9 +100,9 @@ class ConnectorKeyAddressesContractTest {
         keys.getCustomerToolCredentials(customerId, name)?.let { KeyAddressList.read(it) }
 
     /** A row saved without any of the checks, as one from before them. */
-    private suspend fun existing(name: String, address: String, ref: String = "CRM", customerId: String = ME, status: String = "active", provider: String = "mcp", originRef: String = "") =
+    private suspend fun existing(name: String, address: String, ref: String = "CRM", customerId: String = ME, status: String = "active", provider: String = "mcp", originRef: String = "", request: String = """{"method":"GET","url":"$address/mcp"}""") =
         tools.saveCustomerTool(customerId, CustomerTool(
-            name = name, description = "Reads the CRM.", parameters = SCHEMA, provider = provider, request = """{"method":"GET","url":"$address/mcp"}""",
+            name = name, description = "Reads the CRM.", parameters = SCHEMA, provider = provider, request = request,
             credentialRef = ref, responseTransform = """{"mode":"text"}""", discoveredTools = """[{"name":"read"}]""", status = status,
             origin = if (originRef.isEmpty()) "manual" else "openapi", originRef = originRef,
         ))
@@ -180,6 +181,93 @@ class ConnectorKeyAddressesContractTest {
         credentials(required = true).storeToolCredentials(ME, "CRM", "api_key", null, settings = mapOf("x" to "1"))
         assertEquals(listOf(CRM), list())
         assertTrue(ConnectorKeyAddresses.holdsKey(keys.getCustomerToolCredentials(ME, "WEB_SEARCH")!!))
+    }
+
+    @Test
+    fun `once every key has its list one without addresses is refused, wherever the switch stands`() = runTest {
+        storeTyped()
+        keys.markKeyAddressMigrationDone()
+        assertEquals(KeyMessage.KEY_PLAINTEXT_REFUSED, assertFailsWith<InvalidInputException> { storeTyped(value = "newer") }.serverMessage)
+        storeTyped(CRM)
+        storeTyped(name = "WEB_SEARCH")
+        credentials().storeToolCredentials(ME, "CRM", "api_key", null, settings = mapOf("x" to "1"))
+        assertEquals(listOf(CRM), list())
+    }
+
+    @Test
+    fun `a key that goes nowhere counts as none`() = runTest {
+        suspend fun connected() = credentials().listToolCredentialStatuses(ME).toolCredentialStatuses.associate { it.toolType to it.connected }
+        storeOld()
+        storeOld("UNUSED")
+        storeTyped(name = "WEB_SEARCH")
+        existing("crm", CRM)
+        assertEquals(mapOf("CRM" to true, "UNUSED" to true, "WEB_SEARCH" to true), connected())
+        migration(Mode.APPLY).run()
+        assertEquals(mapOf("CRM" to true, "UNUSED" to false, "WEB_SEARCH" to true), connected())
+        assertFalse(credentials().storeToolCredentials(ME, "UNUSED", "api_key", null, settings = mapOf("x" to "1")).toolCredentialStatus.connected)
+        assertTrue(storeTyped(CRM, name = "UNUSED").toolCredentialStatus.connected)
+    }
+
+    // ── A key stands where a server reads it and publishes none ───────────────
+
+    private val inBody = """{"method":"POST","url":"$CRM/v1/notes","body":{"text":"{{credential.token}}"}}"""
+
+    private fun note(request: String = inBody, status: String = "draft") = httpTool("crm_note", CRM, "CRM").copy(request = request, status = status)
+
+    private fun noteOperation(name: String = "crm_note", request: String = inBody) = operation(name, CRM).copy(request = json.parseToJsonElement(request))
+
+    private suspend fun syncNote(updatedAt: String, vararg operations: ConnectorOperation) =
+        connectors.syncOpenApi(ME, "crm", "$CRM/openapi.json", "CRM", operations.toList(), updatedAt)
+
+    @Test
+    fun `a tool that puts its key elsewhere is refused wherever one is saved or tested`() = runTest {
+        storeTyped(CRM)
+        val ways = mapOf<String, suspend () -> Any>(
+            "tool save" to { customerTools.saveTool(ME, note()) },
+            "test" to { customerTools.dryRunTool(ME, "crm_note", DryRunCustomerToolRequest(tool = note())) },
+            "import" to { connectors.importOpenApi(ME, ImportOpenApiConnectorRequest(specUrl = "$CRM/openapi.json", credentialRef = "CRM", operations = listOf(noteOperation()))) },
+            "sync of an API" to { syncNote(now.toString(), noteOperation()) },
+        )
+        for ((way, act) in ways) {
+            val refused = assertFailsWith<InvalidInputException>(way) { act() }
+            assertTrue("{{credential.token}} stands where a key can't go" in refused.message.orEmpty(), "$way: ${refused.message}")
+        }
+        assertEquals(ToolMessage.TOOL_KEY_PLACE_NOT_ALLOWED, assertFailsWith<InvalidInputException> { ways.getValue("tool save")() }.serverMessage)
+        assertEquals(0, asked)
+        assertEquals(emptyList(), tools.listCustomerTools(ME))
+        customerTools.saveTool(ME, note("""{"method":"GET","url":"$CRM/v1/notes?api_key={{credential.token}}","headers":{"Authorization":"Bearer {{credential.token}}"}}"""))
+    }
+
+    @Test
+    fun `one that did so before can be tested, described anew and turned off, not changed`() = runTest {
+        existing("crm_note", CRM, provider = "http", request = inBody)
+        customerTools.dryRunTool(ME, "crm_note", DryRunCustomerToolRequest())
+        customerTools.dryRunTool(ME, "crm_note", DryRunCustomerToolRequest(tool = note()))
+        assertEquals(2, asked)
+        customerTools.saveTool(ME, note(status = "disabled"))
+        assertEquals("disabled", tools.getCustomerTool(ME, "crm_note")!!.status)
+        assertFailsWith<InvalidInputException> { customerTools.saveTool(ME, note(inBody.replace("notes", "posts"))) }
+        assertFailsWith<InvalidInputException> { customerTools.saveTool(ME, note().copy(credentialRef = "WIKI")) }
+        assertFailsWith<InvalidInputException> { customerTools.saveTool(ME, note().copy(name = "crm_note_two")) }
+
+        setUp()
+        existing("crm_note", CRM, provider = "http", request = inBody, originRef = "$CRM/openapi.json")
+        syncNote(now.plusSeconds(60).toString(), noteOperation().copy(description = "Writes one note into the CRM."))
+        assertEquals("Writes one note into the CRM.", tools.getCustomerTool(ME, "crm_note")!!.description)
+        assertFailsWith<InvalidInputException> { syncNote(now.plusSeconds(120).toString(), noteOperation(), noteOperation("crm_other")) }
+        assertEquals(1, tools.listCustomerTools(ME).size)
+    }
+
+    @Test
+    fun `discovery sends no header that isn't a connector's to set`() = runTest {
+        for (name in listOf("Host", "X-Forwarded-Host", "Fly-Replay", "Bad Name")) {
+            assertFailsWith<InvalidInputException>(name) {
+                connectors.discoverMcp(ME, DiscoverMcpConnectorRequest(serverUrl = "$CRM/mcp", headers = mapOf(name to "x")))
+            }
+        }
+        assertEquals(0, asked)
+        connectors.discoverMcp(ME, DiscoverMcpConnectorRequest(serverUrl = "$CRM/mcp", headers = mapOf("Authorization" to "Bearer {{credential.token}}", "X-Team" to "a")))
+        assertEquals(1, asked)
     }
 
     // ── Saving a connector never adds its address ─────────────────────────────
@@ -308,6 +396,15 @@ class ConnectorKeyAddressesContractTest {
         storeOld("UNUSED")
         storeOld("WEB_SEARCH")
         storeTyped("https://wiki.example.com", name = "WIKI")
+        // Where no key goes, or not that way: three connectors at no address, two with their key elsewhere.
+        existing("crm_v6", "https://[2606:2800:220:1::1]")
+        existing("wiki_umlaut", "https://b\u00fccher.example.com", ref = "WIKI")
+        existing("wiki_user", "https://me@wiki.example.com", ref = "WIKI")
+        existing("no_key", "https://[2606:2800:220:1::1]", ref = "NOT_SAVED")
+        existing("crm_note", CRM, provider = "http", request = inBody)
+        for (name in listOf("crm_post", "crm_get")) {
+            existing(name, CRM, provider = "http", originRef = "$CRM/openapi.json", request = """{"method":"GET","url":"$CRM/v1/{{credential.token}}"}""")
+        }
         existing("crm", "https://other.example.com", customerId = OTHER)
         storeOld("CRM", customerId = OTHER)
         credentials().storeToolCredentials(ME, "ONLY_SETTINGS", "api_key", null, settings = mapOf("x" to "1"))
@@ -315,6 +412,7 @@ class ConnectorKeyAddressesContractTest {
 
     private val counts = KeyAddressMigration.Result(
         alreadyDone = false, keys = 4, listed = 1, unlisted = 3, atSeveralAddresses = 1, unused = 1, connectorsWithBuiltInKey = 2,
+        connectorsAtNoAddress = 3, connectorsWithMisplacedKey = 2,
     )
 
     @Test
@@ -372,7 +470,7 @@ class ConnectorKeyAddressesContractTest {
         val broken = mockk<CustomerToolsRepository>()
         coEvery { broken.countConnectorsNaming(any()) } returns 0
         coEvery { broken.listCustomerTools(any()) } throws RuntimeException("DynamoDB is away")
-        assertFailsWith<RuntimeException> { KeyAddressMigration(keys, broken, ConnectorKeyAddresses(keys, broken), appScope, Mode.APPLY).run() }
+        assertFailsWith<RuntimeException> { KeyAddressMigration(keys, broken, appScope, Mode.APPLY).run() }
         assertFalse(keys.isKeyAddressMigrationDone())
     }
 

@@ -16,6 +16,9 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 
+/** The connector a tool belongs to, among its customer's: its spec for one a spec made, else itself. */
+fun CustomerTool.connector(): String = originRef.trim().takeIf { provider != "mcp" && origin == "openapi" && it.isNotEmpty() } ?: name
+
 /**
  * Data access for the CustomerTools table: the per-customer declarative HTTP
  * tools. PK=customerId, SK=name, so a customer's tool names are unique by
@@ -121,8 +124,7 @@ class CustomerToolsRepository(
             val response = dynamoDbClient.scan(request.build())
             response.items().forEach { item ->
                 val tool = itemToTool(item) ?: return@forEach
-                val spec = tool.originRef.trim().takeIf { tool.provider != "mcp" && tool.origin == "openapi" && it.isNotEmpty() }
-                found += item[CUSTOMER_ID_KEY]?.s().orEmpty() to (spec ?: tool.name)
+                found += item[CUSTOMER_ID_KEY]?.s().orEmpty() to tool.connector()
             }
             startKey = response.lastEvaluatedKey().takeIf { response.hasLastEvaluatedKey() && it.isNotEmpty() }
         } while (startKey != null)

@@ -173,9 +173,12 @@ class ConnectorsService(
 
     /**
      * The ticked operations as validated drafts, all or nothing: every one goes through
-     * [CustomerToolValidator], and when any fails none is returned and the message names each.
+     * [CustomerToolValidator] and [KeyPlaces], and when any fails none is returned and the message
+     * names each. [stored] are the connector's rows an operation may be unchanged from.
      */
-    private fun openApiDrafts(specUrl: String, credentialRef: String, operations: List<ConnectorOperation>): List<UpsertCustomerToolRequest> {
+    private fun openApiDrafts(
+        specUrl: String, credentialRef: String, operations: List<ConnectorOperation>, stored: List<CustomerTool> = emptyList(),
+    ): List<UpsertCustomerToolRequest> {
         requireInput(specUrl.isNotBlank(), ConnectorMessage.CONNECTOR_IMPORT_SPEC_URL_MISSING)
         ConnectorKeyAddresses.requireOwnName(credentialRef)
         requireInput(operations.isNotEmpty(), ConnectorMessage.CONNECTOR_IMPORT_NOTHING_SELECTED)
@@ -203,6 +206,7 @@ class ConnectorsService(
         val failures = drafts.mapNotNull { (operation, draft) ->
             try {
                 CustomerToolValidator.validate(draft)
+                KeyPlaces.require(draft, stored.firstOrNull { it.name == draft.name })
                 null
             } catch (e: IllegalArgumentException) {
                 operation.label() to (e.message ?: "The generated tool definition is not valid.")
@@ -233,6 +237,7 @@ class ConnectorsService(
         val serverUrl = request.serverUrl.trim()
         requireInput(serverUrl.isNotBlank(), ConnectorMessage.CONNECTOR_MCP_URL_MISSING)
         requireNoCredentialValues(request.headers)
+        request.headers.forEach { (name, value) -> CustomerToolValidator.validateHeaderShape(name, value) }
         ConnectorKeyAddresses.requireOwnName(request.credentialRef)
 
         val payload = wireJson.encodeToString(
@@ -482,9 +487,9 @@ class ConnectorsService(
         updatedAt: String,
     ): String {
         val url = specUrl.trim()
-        val drafts = openApiDrafts(url, credentialRef.trim(), operations)
         val rows = customerToolsRepository.listCustomerTools(customerId)
         val group = rows.filter { it.isSpecGenerated() && it.originRef.trim() == url }
+        val drafts = openApiDrafts(url, credentialRef.trim(), operations, stored = group)
         val serverId = slugFor(url)
         if (group.isNotEmpty() && !wins(updatedAt, lastChange(group))) return serverId
         val others = (rows - group.toSet()).map { it.name }.toSet()

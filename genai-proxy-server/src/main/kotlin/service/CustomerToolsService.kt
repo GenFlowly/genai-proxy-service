@@ -79,13 +79,14 @@ class CustomerToolsService(
      * definition is unchanged and is cleared when it changes.
      *
      * @throws IllegalArgumentException with a user-facing message when the
-     *   definition violates any rule in [CustomerToolValidator], or is set
-     *   `active` without such a dry run (→ HTTP 400).
+     *   definition violates any rule in [CustomerToolValidator] or [KeyPlaces],
+     *   or is set `active` without such a dry run (→ HTTP 400).
      */
     suspend fun saveTool(customerId: String, request: UpsertCustomerToolRequest): CustomerTool {
         CustomerToolValidator.validate(request)
 
         val existing = customerToolsRepository.getCustomerTool(customerId, request.name)
+        KeyPlaces.require(request, existing)
         val definition = CustomerTool(
             name = request.name,
             description = request.description.trim(),
@@ -173,6 +174,7 @@ class CustomerToolsService(
         }
 
         val stored = customerToolsRepository.getCustomerTool(customerId, name)
+        if (draft != null) KeyPlaces.require(draft, stored)
         val tool = when {
             draft != null -> CustomerTool(
                 name = draft.name,
@@ -311,6 +313,8 @@ private fun CustomerTool.toUpsertRequest() = UpsertCustomerToolRequest(
  *  9. `responseTransform.mode` is text|json|json_path (`path` required for
  *     json_path), `maxChars` in 1..32000.
  * 10. `credentialRef` isn't the name of a built-in tool's key.
+ *
+ * Where `{{credential.<key>}}` may stand depends on the row that is stored, too ([KeyPlaces]).
  *
  * Whether a tool may be `active` depends on the dry runs the server recorded,
  * not on the definition, so [CustomerToolsService.saveTool] checks that.
@@ -688,9 +692,10 @@ object CustomerToolValidator {
     /**
      * A header a tool may send: a valid name that neither the connection nor the platform owns
      * (Host, Cookie, hop-by-hop and proxy headers, forwarding headers, the identity headers the
-     * platform's services trust), and a value with no line breaks or other control characters.
+     * platform's services trust), and a value with no line breaks or other control characters. The
+     * engine drops the same ones: genai-engine/tests/fixtures/tool_headers.json has the cases.
      */
-    private fun validateHeaderShape(name: String, value: String) {
+    fun validateHeaderShape(name: String, value: String) {
         requireInput(
             HEADER_NAME_REGEX.matches(name) && value.none { it.isISOControl() && it != '\t' },
             ToolMessage.TOOL_HEADER_INVALID,

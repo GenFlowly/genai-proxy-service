@@ -3,10 +3,14 @@ package com.genflowly.service
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.BUILT_IN_TOOL_TYPES
 import com.genflowly.di.AppScope
+import com.genflowly.models.api.CustomerTool
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.KeyAddressList
+import com.genflowly.repository.connector
 import java.time.Duration
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -16,7 +20,8 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 /**
  * Gives every connector key without a list of addresses one, once: the addresses of the customer's
  * connectors and tools that use it, whatever their status, and none for a key nothing uses. Then it
- * leaves its marker, and from there on the engine sends a key without a list nowhere.
+ * leaves its marker, and from there on the engine sends a key without a list nowhere, and any key
+ * only in the places [KeyPlaces] allows.
  *
  * [Mode] is KEY_ADDRESS_MIGRATION. APPLY is the one switch: with it the proxy also refuses a
  * connector key that comes without addresses ([CustomerCredentialsService]), and it waits
@@ -31,7 +36,6 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 class KeyAddressMigration(
     private val credentials: CustomerCredentialsRepository,
     private val tools: CustomerToolsRepository,
-    private val addresses: ConnectorKeyAddresses,
     private val appScope: AppScope,
     private val mode: Mode = Mode.DRY_RUN,
 ) {
@@ -66,11 +70,15 @@ class KeyAddressMigration(
         val unused: Int = 0,
         /** The connectors and tools that name a built-in tool's key as theirs. */
         val connectorsWithBuiltInKey: Int = 0,
+        /** The connectors and tools with a key at an address no key goes to ([com.genflowly.utils.KeyAddress]). */
+        val connectorsAtNoAddress: Int = 0,
+        /** The connectors and tools that put their key where no key goes ([KeyPlaces]). */
+        val connectorsWithMisplacedKey: Int = 0,
     )
 
-    fun start(): Job? {
+    fun start(context: CoroutineContext = EmptyCoroutineContext): Job? {
         if (mode == Mode.OFF) return null
-        return appScope.launch {
+        return appScope.launch(context) {
             try {
                 if (mode == Mode.APPLY) delay(START_AFTER.toMillis())
                 run()
@@ -91,18 +99,21 @@ class KeyAddressMigration(
             for ((customerId, rows) in page.rows.groupBy { it[DynamoDBConstants.CUSTOMER_ID_KEY]?.s().orEmpty() }) {
                 val keys = rows.filter { ConnectorKeyAddresses.holdsKey(it) && it[DynamoDBConstants.TOOL_TYPE_KEY]?.s() !in BUILT_IN_TOOL_TYPES }
                 if (customerId.isBlank() || keys.isEmpty()) continue
-                val inUse = addresses.inUse(customerId)
+                val inUse = tools.listCustomerTools(customerId).groupBy { it.credentialRef.trim() }
                 for (row in keys) {
                     val name = row[DynamoDBConstants.TOOL_TYPE_KEY]?.s().orEmpty()
-                    val used = inUse[name]
+                    val users = inUse[name].orEmpty()
+                    val used = ConnectorKeyAddresses.addressesOf(users)
                     val listed = KeyAddressList.read(row) != null
-                    if (!listed && mode == Mode.APPLY) credentials.listToolKeyAddresses(customerId, row, used.orEmpty())
+                    if (!listed && mode == Mode.APPLY) credentials.listToolKeyAddresses(customerId, row, used)
                     result = result.copy(
                         keys = result.keys + 1,
                         listed = result.listed + if (listed) 1 else 0,
                         unlisted = result.unlisted + if (listed) 0 else 1,
-                        atSeveralAddresses = result.atSeveralAddresses + if ((used?.size ?: 0) > 1) 1 else 0,
-                        unused = result.unused + if (used == null) 1 else 0,
+                        atSeveralAddresses = result.atSeveralAddresses + if (used.size > 1) 1 else 0,
+                        unused = result.unused + if (users.isEmpty()) 1 else 0,
+                        connectorsAtNoAddress = result.connectorsAtNoAddress + connectors(users) { ConnectorKeyAddresses.addressOf(it) == null },
+                        connectorsWithMisplacedKey = result.connectorsWithMisplacedKey + connectors(users) { KeyPlaces.misplaced(it.request) != null },
                     )
                 }
             }
@@ -111,12 +122,16 @@ class KeyAddressMigration(
         if (mode == Mode.APPLY) credentials.markKeyAddressMigrationDone()
         logger.warn(
             "Key address migration {}: {} connector keys, {} with their addresses already, {} without; {} used at several addresses, " +
-                "{} used by no connector; {} connectors name a built-in tool's key",
+                "{} used by no connector; {} connectors name a built-in tool's key, {} are at an address no key goes to, " +
+                "{} put their key elsewhere than in a header or a key's query parameter",
             if (mode == Mode.APPLY) "done" else "dry run, nothing written",
             result.keys, result.listed, result.unlisted, result.atSeveralAddresses, result.unused, result.connectorsWithBuiltInKey,
+            result.connectorsAtNoAddress, result.connectorsWithMisplacedKey,
         )
         return result
     }
+
+    private fun connectors(users: List<CustomerTool>, which: (CustomerTool) -> Boolean): Int = users.filter(which).distinctBy { it.connector() }.size
 
     companion object {
         /** Longer than a deploy takes to replace every instance, and any request it still answers. */

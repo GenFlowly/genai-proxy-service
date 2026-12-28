@@ -51,8 +51,7 @@ class ConnectorKeyAddresses(
     /** The addresses each key name is used at now, by every connector and tool of the customer whatever its status. */
     suspend fun inUse(customerId: String): Map<String, List<String>> =
         tools.listCustomerTools(customerId).filter { it.credentialRef.isNotBlank() }
-            .groupBy({ it.credentialRef.trim() }, { addressOf(it) })
-            .mapValues { (_, addresses) -> addresses.filterNotNull().distinct().sorted() }
+            .groupBy { it.credentialRef.trim() }.mapValues { (_, its) -> addressesOf(its) }
 
     /** Which of the customer's keys the engine sends where: `(name, address) -> Boolean`, false for a name without a key. */
     suspend fun goesTo(customerId: String): (String, String?) -> Boolean {
@@ -78,6 +77,9 @@ class ConnectorKeyAddresses(
         val ON_ITS_WAY: Duration = Duration.ofHours(1)
 
         fun holdsKey(row: Map<String, AttributeValue>): Boolean = !row[DynamoDBConstants.TOOL_CREDENTIALS_KEY]?.s().isNullOrBlank()
+
+        /** The addresses the engine sends the requests of [tools] to, without those no key goes to. */
+        fun addressesOf(tools: List<CustomerTool>): List<String> = tools.mapNotNull(::addressOf).distinct().sorted()
 
         /** The address the engine sends [tool]'s requests to; null when it is none a key goes to. */
         fun addressOf(tool: CustomerTool): String? =

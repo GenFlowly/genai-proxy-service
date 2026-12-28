@@ -600,7 +600,7 @@ class CustomerCredentialsService(
             toolCredentialStatus = ToolCredentialStatus(
                 toolType = toolType,
                 authType = item?.get("authType")?.s() ?: authType,
-                connected = !item?.get("credentials")?.s().isNullOrBlank(),
+                connected = item != null && isConnected(toolType, item),
                 connectedAt = item?.get("createdAt")?.s(),
                 settings = parseToolSettings(item?.get(com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY)?.s()),
                 addresses = item?.let { addressesShown(toolType, it) },
@@ -608,7 +608,7 @@ class CustomerCredentialsService(
         )
     }
 
-    private fun requireAddresses(toolType: String, hasKey: Boolean, addresses: List<String>?) {
+    private suspend fun requireAddresses(toolType: String, hasKey: Boolean, addresses: List<String>?) {
         if (addresses != null) {
             requireInput(hasKey, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
             ConnectorKeyAddresses.requireOwnName(toolType)
@@ -617,10 +617,16 @@ class CustomerCredentialsService(
                 requireInput(KeyAddress.isListable(address, hostResolver), KeyMessage.KEY_ADDRESS_INVALID, "address" to address.take(200))
             }
         } else if (hasKey && toolType !in BUILT_IN_TOOL_TYPES) {
-            Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (requireKeyAddresses) "refused" else "accepted")
-            requireInput(!requireKeyAddresses, KeyMessage.KEY_PLAINTEXT_REFUSED)
+            // Once every key has its list the engine sends one without it nowhere, whatever the switch says now.
+            val refused = requireKeyAddresses || customerCredentialsRepository.isKeyAddressMigrationDone()
+            Metrics.count("connector_key_without_addresses_total", 1.0, "result" to if (refused) "refused" else "accepted")
+            requireInput(!refused, KeyMessage.KEY_PLAINTEXT_REFUSED)
         }
     }
+
+    /** Whether a key is stored that goes anywhere: one with an empty list has to be typed again. */
+    private fun isConnected(toolType: String, row: Map<String, AttributeValue>): Boolean =
+        ConnectorKeyAddresses.holdsKey(row) && addressesShown(toolType, row)?.isEmpty() != true
 
     private fun addressesShown(toolType: String, row: Map<String, AttributeValue>): List<String>? =
         if (toolType in BUILT_IN_TOOL_TYPES) null else KeyAddressList.read(row)
@@ -672,7 +678,7 @@ class CustomerCredentialsService(
             ToolCredentialStatus(
                 toolType = item["toolType"]?.s() ?: "",
                 authType = item["authType"]?.s() ?: "api_key",
-                connected = !item["credentials"]?.s().isNullOrBlank(),
+                connected = isConnected(item["toolType"]?.s() ?: "", item),
                 connectedAt = item["createdAt"]?.s(),
                 settings = parseToolSettings(item[com.genflowly.DynamoDBConstants.TOOL_SETTINGS_KEY]?.s()),
                 addresses = addressesShown(item["toolType"]?.s() ?: "", item),
