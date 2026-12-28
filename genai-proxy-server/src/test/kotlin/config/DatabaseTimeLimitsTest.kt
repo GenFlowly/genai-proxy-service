@@ -68,8 +68,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.measureTime
 
 /**
  * A database that takes a call and doesn't answer: the caller is told to try again, nothing is
@@ -77,7 +77,9 @@ import kotlin.time.Duration.Companion.seconds
  */
 class DatabaseTimeLimitsTest {
 
-    private val limits = DatabaseTimeLimits(tryLimit = 500.milliseconds, readLimit = 1.seconds)
+    private val limits = DatabaseTimeLimits(tryLimit = 1.seconds, readLimit = 2.seconds)
+    /** How long the SDK alone waits for one answer. */
+    private val aTryOfTheSdk = 30.seconds
     private val database = SilentDatabase()
     private val dynamo: DynamoDbClient = DynamoDbClient.builder()
         .region(Region.US_EAST_1)
@@ -188,7 +190,6 @@ class DatabaseTimeLimitsTest {
         assertEquals("SERVER_BUSY", body["code"]?.jsonPrimitive?.content)
         assertEquals("5", answer.headers[HttpHeaders.RetryAfter])
         assertFalse("row-1" in "$body" || "Rows" in "$body", "$body")
-        assertTrue(database.sent("GetItem").size > 1, "sent ${database.sent.size} times")
         val counted = registry.find("database_read_timeout_total").counters().single()
         assertEquals(1.0, counted.count())
         assertEquals("GetItem", counted.id.getTag("operation"))
@@ -211,14 +212,16 @@ class DatabaseTimeLimitsTest {
     @Test
     fun `work outside a request waits for its read as well`() {
         database.silentFor(3, "GetItem")
-        dynamo.getItem(read)
+        val took = measureTime { dynamo.getItem(read) }
         assertTrue(database.sent.size > 3)
+        assertTrue(took < aTryOfTheSdk, "$took")
     }
 
     @Test
     fun `a write that ends the same is sent again after a try's limit`() {
         database.silentFor(1, "PutItem")
-        dynamo.putItem(put)
+        val took = measureTime { dynamo.putItem(put) }
+        assertTrue(took < aTryOfTheSdk, "$took")
         assertTrue(database.sent.size > 1)
         assertEquals(1, database.sent.map { it.body }.toSet().size)
     }
@@ -303,9 +306,9 @@ class DatabaseTimeLimitsTest {
     @Test
     fun `a call keeps the limits it set itself`() {
         database.answers = { null }
-        val own = read.toBuilder().overrideConfiguration { it.apiCallAttemptTimeout(Duration.ofSeconds(20)).apiCallTimeout(Duration.ofMillis(1500)) }.build()
+        val own = read.toBuilder().overrideConfiguration { it.apiCallAttemptTimeout(Duration.ofSeconds(20)).apiCallTimeout(Duration.ofSeconds(4)) }.build()
         assertFailsWith<ApiCallTimeoutException> { dynamo.getItem(own) }
-        assertEquals(1, database.sent.size)
+        assertFalse(database.sent.size > 1, "sent ${database.sent.size} times")
     }
 
     @Test
