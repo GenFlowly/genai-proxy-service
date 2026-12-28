@@ -374,8 +374,11 @@ Every table is PAY_PER_REQUEST, so each read is paid for and adds latency. Rules
 | `UsernameLookup` | PK `username` | exists | admin lookup by username (Customer usage) |
 | `CustomerVectorDBConfig` | PK `customerId` | attributes `platformClusterId`, `platformTier`, `platformAssignedAt` on the item | a PAYGO customer's platform vector DB cluster, read with the `GetItem` every vector operation already makes, then cached 60 s (Vector DB clusters) |
 | `SystemApiKeys` |  | VECTOR_DB rows: `encryptedEndpoint`, `endpointHint`, `assignedCustomers` (ADD), `collectionCount`, `rowCount`, `capacityCheckedAt` | platform vector DB clusters, loaded with the pool's `kindIndex` query (Vector DB clusters) |
+| `Message` | PK `conversationId`, SK `messageId` | GSI `conversationSequenceIndex` PK `conversationId`, SK `sequence` (number), projection `role`, `previousMessageId`, `customerId`, `createdAt`, `instructionId`, `instructionVersion`, `aiConfig` and the token and cost attributes, never content | a chat's order, turns and usage in one small query; a page's messages are then read by id (chats in parts, UA-815) |
 
 The table and index names are constants in `constants.kt` (`SYSTEM_API_KEYS_TABLE`, `SYSTEM_API_KEYS_KIND_INDEX`, `SYSTEM_API_KEY_USAGE_TABLE`, `ADMIN_AUDIT_LOG_TABLE`, `ADMIN_AUDIT_LOG_TARGET_INDEX`, `CUSTOMER_PROFILE_EMAIL_GSI`, `CUSTOMER_PROFILE_EMAIL_LOWER_KEY`).
+
+`conversationSequenceIndex` decides what may be written to `Message`: DynamoDB refuses a row whose `sequence` is there but isn't a number (`NULL` included), so every writer (`ConversationRepository.messageItem`, the engine's `turn_semantics/rows.py`) writes one, and `MessageSequenceIndexContractTest` saves a message in each way. A row without `sequence` is stored but not listed. An index's projection can't be changed, only the whole index dropped and built again. CloudFormation doesn't wait until a new index is filled, so code that queries it must cope with its absence.
 
 `emailIndex` keys on `emailLower`, the email trimmed and lowercased (`CustomerProfileRepository.emailLowerOf`, the same comparison the admin allowlist makes), never on `email`:
 

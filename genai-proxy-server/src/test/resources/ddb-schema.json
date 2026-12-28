@@ -1302,6 +1302,10 @@
         {
           "AttributeName": "messageId",
           "AttributeType": "S"
+        },
+        {
+          "AttributeName": "sequence",
+          "AttributeType": "N"
         }
       ],
       "KeySchema": [
@@ -1329,6 +1333,39 @@
           ],
           "Projection": {
             "ProjectionType": "KEYS_ONLY"
+          }
+        },
+        {
+          "IndexName": "conversationSequenceIndex",
+          "KeySchema": [
+            {
+              "AttributeName": "conversationId",
+              "KeyType": "HASH"
+            },
+            {
+              "AttributeName": "sequence",
+              "KeyType": "RANGE"
+            }
+          ],
+          "Projection": {
+            "NonKeyAttributes": [
+              "role",
+              "previousMessageId",
+              "customerId",
+              "createdAt",
+              "instructionId",
+              "instructionVersion",
+              "aiConfig",
+              "inputTokens",
+              "outputTokens",
+              "totalTokens",
+              "tokensReadFromCache",
+              "reasoningTokens",
+              "costUsd",
+              "reasoningCostUsd",
+              "usageByModelJson"
+            ],
+            "ProjectionType": "INCLUDE"
           }
         }
       ]

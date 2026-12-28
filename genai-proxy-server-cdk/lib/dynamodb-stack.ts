@@ -321,6 +321,48 @@ export class DynamoDBStack extends cdk.Stack {
                     },
                     projectionType: dynamodb.ProjectionType.KEYS_ONLY,
                 },
+                // The only Message index change in its deploy (one GSI creation
+                // per stack update, and CloudFormation doesn't wait for the
+                // backfill); the proxy code that queries it tolerates its
+                // absence until it is ACTIVE.
+                {
+                    // A chat's messages in order, without their content: how many
+                    // turns it has, where a page starts, and the usage before it.
+                    // Never a text, attachment, tool, source, prompt, fact, error
+                    // or activity attribute: a read of this index must stay small
+                    // however long the chat. aiConfig is the only place a reply's
+                    // vendor and model are stored ({aiVendor, model, maxTokens?,
+                    // thinkingLevel?} per model asked, no content). A projection
+                    // can't be changed, only dropped and built again. DynamoDB
+                    // refuses a message whose sequence is present but no number.
+                    indexName: 'conversationSequenceIndex',
+                    partitionKey: {
+                        name: 'conversationId',
+                        type: dynamodb.AttributeType.STRING,
+                    },
+                    sortKey: {
+                        name: 'sequence',
+                        type: dynamodb.AttributeType.NUMBER,
+                    },
+                    projectionType: dynamodb.ProjectionType.INCLUDE,
+                    nonKeyAttributes: [
+                        'role',
+                        'previousMessageId',
+                        'customerId',
+                        'createdAt',
+                        'instructionId',
+                        'instructionVersion',
+                        'aiConfig',
+                        'inputTokens',
+                        'outputTokens',
+                        'totalTokens',
+                        'tokensReadFromCache',
+                        'reasoningTokens',
+                        'costUsd',
+                        'reasoningCostUsd',
+                        'usageByModelJson',
+                    ],
+                },
             ],
         };
 

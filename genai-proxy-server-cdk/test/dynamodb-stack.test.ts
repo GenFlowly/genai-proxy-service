@@ -36,3 +36,38 @@ test('content reports expire on their expiresAt, which the proxy sets from CONTE
   assert.ok(reports, 'no ContentReports table');
   assert.deepEqual(reports.Properties.TimeToLiveSpecification, { AttributeName: 'expiresAt', Enabled: true });
 });
+
+// What a chat's order, turns and usage need. The index is read whole for every opened page, so an attribute that
+// holds content (text, attachments, tool data, prompts, facts, errors, activity) or grows with it stays out.
+const MESSAGE_INDEX_ATTRIBUTES = [
+  'aiConfig',
+  'costUsd',
+  'createdAt',
+  'customerId',
+  'inputTokens',
+  'instructionId',
+  'instructionVersion',
+  'outputTokens',
+  'previousMessageId',
+  'reasoningCostUsd',
+  'reasoningTokens',
+  'role',
+  'tokensReadFromCache',
+  'totalTokens',
+  'usageByModelJson',
+];
+
+test("a chat's messages are listed in order by an index that carries none of their content (UA-816)", () => {
+  const messages = table('Message');
+  const index = messages.Properties.GlobalSecondaryIndexes.find((i: any) => i.IndexName === 'conversationSequenceIndex');
+  assert.ok(index, 'no conversationSequenceIndex');
+  assert.deepEqual(index.KeySchema, [
+    { AttributeName: 'conversationId', KeyType: 'HASH' },
+    { AttributeName: 'sequence', KeyType: 'RANGE' },
+  ]);
+  const typeOf = (name: string) => messages.Properties.AttributeDefinitions.find((a: any) => a.AttributeName === name)?.AttributeType;
+  assert.equal(typeOf('conversationId'), 'S');
+  assert.equal(typeOf('sequence'), 'N');
+  assert.equal(index.Projection.ProjectionType, 'INCLUDE');
+  assert.deepEqual([...index.Projection.NonKeyAttributes].sort(), MESSAGE_INDEX_ATTRIBUTES);
+});
