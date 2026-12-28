@@ -516,11 +516,12 @@ class SyncRowTooLargeTest {
     }
 
     @Test
-    fun `an agent stored by a write whose answer was lost keeps its instruction and helper`() {
-        afterAgent = { throw InvocationTargetException(InternalServerErrorException.builder().message("no answer").build()) }
+    fun `an agent stored by a write whose answer was lost keeps its instruction and helper, also while no index shows it`() {
+        afterAgent = { lagging = true; throw InvocationTargetException(InternalServerErrorException.builder().message("no answer").build()) }
         assertFailsWith<InternalServerErrorException> { push("agents" to listOf(agent(a1, 10))) }
         assertEquals(setOf("Careful $a1"), namesOf(INSTRUCTION_TABLE))
         assertEquals(setOf("Checker $a1"), namesOf(CUSTOMER_HELPERS_TABLE))
+        lagging = false
         assertEquals(emptyList(), push("agents" to listOf(agent(a1, 10))).codes())
         assertEquals(1, items(CUSTOMER_GRAPHS_TABLE).count { it["version"]?.n() == "0" })
     }
