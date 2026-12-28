@@ -17,6 +17,7 @@ import com.genflowly.providers.SnsNotifier
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.ContentReportRepository
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.MessageHead
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.PurgeRepository
@@ -70,7 +71,9 @@ class ContentReportServiceTest {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns role
         coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Launch"
-        coEvery { conversations.getExtent(conv) } returns ConversationRepository.ConversationExtent("m2", 2, 100)
+        coEvery { conversations.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("m2"))
+        coEvery { conversations.getNewestMessages(conv, listOf("m2")) } returns
+            listOf(MessageHead("m1", 1, null, "user", owner, null, null, null, null), MessageHead("m2", 2, null, "user", owner, "m1", null, null, null))
         coEvery { conversations.getMessage(conv, "m2") } returns message(2, "assistant", "hi there")
         coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns mapOf("username" to AttributeValue.builder().s("mara").build())
         coEvery { profiles.getCustomerProfileByCustomerId(reporter) } returns mapOf("username" to AttributeValue.builder().s("devon").build())

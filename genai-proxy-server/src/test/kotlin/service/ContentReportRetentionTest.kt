@@ -14,6 +14,7 @@ import com.genflowly.models.api.ResolveContentReportRequest
 import com.genflowly.providers.SnsNotifier
 import com.genflowly.repository.ContentReportRepository
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.MessageHead
 import com.genflowly.repository.CustomerProfileRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -65,7 +66,9 @@ class ContentReportRetentionTest {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns ShareRole.VIEW
         coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Diagnosis for J. Doe"
-        coEvery { conversations.getExtent(conv) } returns ConversationRepository.ConversationExtent("m3", 3, 100)
+        coEvery { conversations.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("m3"))
+        coEvery { conversations.getNewestMessages(conv, listOf("m3")) } returns
+            listOf(MessageHead("m1", 1, null, "user", owner, null, null, null, null), MessageHead("m3", 3, null, "user", owner, "m1", null, null, null))
         val stored = mapOf(
             "m1" to message(1, "user", "Earlier private question about medication", "m1"),
             "m2" to message(2, "assistant", longText, "m2"),

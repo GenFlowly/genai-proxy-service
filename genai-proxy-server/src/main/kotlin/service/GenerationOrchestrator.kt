@@ -211,9 +211,9 @@ class GenerationOrchestrator(
     /**
      * The thread [message] sends to [vendor]'s [model]: whole while it fits
      * the context settings' share of the model's budget, else the latest
-     * turns behind a pinned snapshot. Launches the fold of the branch's
-     * newest turns when one is due. One that takes more than a customer's share of the threads' budget is
-     * refused (CONVERSATION_FULL): waiting would never make it fit.
+     * turns behind a pinned snapshot; without one, the latest turns that fit
+     * the model's budget and a customer's share of the threads' budget.
+     * Launches the fold of the branch's newest turns when one is due.
      */
     private suspend fun turnThread(
         message: Message,
@@ -224,15 +224,15 @@ class GenerationOrchestrator(
         settings: ContextSettings?,
     ): TurnThread {
         val service = contextSnapshots?.takeIf { settings != null && message.conversationId.isNotBlank() }
-        val budget = if (service != null) threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings) else null
+        val budget = threadBudget(vendor, model, maxOutputTokens, systemPrompt, settings)
         val (sent, hold) = reads.readThread(message.customerId, { (_, _, weight) -> weight }) {
-            val window = reads.gather(message.customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
-                val keep: (Message) -> Unit = { gathering.take(HeapWeight.ofThread(listOf(it))) }
-                keep(message)
+            val window = reads.gather(message.customerId, most = reads.largestThread, tooLarge = ConversationRefusedException::tooLarge) { gathering ->
+                gathering.take(HeapWeight.ofThread(listOf(message)))
+                val hasRoom: (Message) -> Boolean = { gathering.takeIfRoom(HeapWeight.ofThread(listOf(it))) }
                 when {
-                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, budget, keep)
+                    service != null -> service.buildWindow(message.conversationId, message.previousMessageId, message, settings!!, budget, hasRoom)
                     message.previousMessageId.isNullOrBlank() -> ContextWindow(listOf(message))
-                    else -> ContextWindow(conversationService.getMessageThread(message.conversationId, message.previousMessageId, keep) + message)
+                    else -> conversationService.getThread(message.conversationId, message.previousMessageId, message, budget, hasRoom)
                 }
             }
             service?.onTurnStarted(message.customerId, message.conversationId, message.previousMessageId, window, settings!!)
@@ -307,7 +307,8 @@ class GenerationOrchestrator(
      * attachments and tool-result images are the caller's own (under `customers/<customerId>/`),
      * within the counts and sizes, and of an accepted kind; the tools fit the vendors; the agent
      * is the caller's or a System one; no field is longer than a message keeps; a PAYGO FREE caller is within the caps; and the conversation
-     * takes another turn. Throws what those flows throw, so the routes answer it the same way.
+     * takes another turn. Throws what those flows throw, so the routes answer it the same way. False for a turn that has to go through
+     * those flows all the same ([ConversationService.mayEngineRunTurn]).
      */
     suspend fun validateCallerInput(
         customerId: String,
@@ -320,14 +321,16 @@ class GenerationOrchestrator(
         conversationId: String?,
         prompt: Prompt? = null,
         selectedResponseId: String? = null,
-    ) {
+        regenerateMessageId: String? = null,
+    ): Boolean {
         requireShortFields(aiConfig, prompt?.instructionId, prompt?.instructionVersion, selectedResponseId)
         requestValidator.validateAttachments(attachments, customerId)
         requestValidator.validateTools(tools, toolResults, aiConfig.map { it.aiVendor }, customerId)
         requireInput(responseSchema == null || tools.isEmpty(), GenerationMessage.GENERATION_SCHEMA_WITH_TOOLS)
         validateAgentAccess(agentId, customerId)
         paygoCaps?.requireWithinCaps(customerId)
-        conversationId?.takeIf { it.isNotBlank() }?.let { conversationService.requireRoomForTurn(it, customerId) }
+        if (conversationId.isNullOrBlank()) return true
+        return conversationService.mayEngineRunTurn(conversationId, customerId, toStoredPrompt = !regenerateMessageId.isNullOrBlank())
     }
 
     private fun requireShortFields(aiConfig: List<AIConfig>, instructionId: String?, instructionVersion: String?, selectedResponseId: String?) =
@@ -470,7 +473,7 @@ class GenerationOrchestrator(
 
         var actualPreviousMessageId = selectedResponseId
         if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
-            actualPreviousMessageId = conversationService.getLatestMessageId(activeConversationId)
+            actualPreviousMessageId = conversationService.getLatestMessageId(activeConversationId, customerId)
         }
 
         // Step 2 - Create message object (retrieval-server handles RAG during generation)
@@ -810,19 +813,20 @@ class GenerationOrchestrator(
             // lands in that turn's response group instead of starting a new one.
             existingUserMessage = conversationService.getMessage(activeConversationId, regenerateMessageId)
                 ?.takeIf { it.role == "user" }
+                ?.also { conversationService.requireRoomForReply(activeConversationId, customerId) }
             actualPreviousMessageId = existingUserMessage?.previousMessageId ?: actualPreviousMessageId
         } else if (actualPreviousMessageId.isNullOrBlank() && !conversationId.isNullOrBlank()) {
             // A parallel per-vendor stream call for the same turn may have already
             // persisted this turn's user message — reuse it instead of chaining a
             // duplicate off it (which fragments history into per-vendor pairs).
             existingUserMessage = conversationService.findActiveTurnUserMessage(
-                activeConversationId, userRequestRawPrompt, attachments.map { it.attachmentId },
+                activeConversationId, customerId, userRequestRawPrompt, attachments.map { it.attachmentId },
                 toolResults.toResultsJson()
             )
             actualPreviousMessageId = if (existingUserMessage != null) {
                 existingUserMessage.previousMessageId
             } else {
-                conversationService.getLatestMessageId(activeConversationId)
+                conversationService.getLatestMessageId(activeConversationId, customerId)
             }
         }
 

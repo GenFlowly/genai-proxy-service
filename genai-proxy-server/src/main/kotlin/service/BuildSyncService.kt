@@ -23,6 +23,7 @@ import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
 import com.genflowly.DynamoDBConstants.PIN_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_NAME_KEY
+import com.genflowly.DynamoDBConstants.RECENT_MESSAGES_KEY
 import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
@@ -66,8 +67,11 @@ import com.genflowly.repository.ItemHead
 import com.genflowly.repository.LocalEventsResult
 import com.genflowly.repository.LowestNumbered
 import com.genflowly.repository.MemoryOp
+import com.genflowly.repository.MessageHead
+import com.genflowly.repository.NEWEST_MESSAGES
 import com.genflowly.repository.NumberedRows
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.RecentMessage
 import com.genflowly.repository.SyncChange
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.repository.UsageSyncRepository
@@ -861,23 +865,32 @@ class BuildSyncService(
         }
     }
 
-    /** A conversation's messages as the push works through it: what the server has, plus what the push inserted; its space is the row's. */
-    private class Thread(val row: Map<String, AttributeValue>?, index: ConversationRepository.MessageIndex?) {
-        val sequences = index?.refs.orEmpty().associate { it.messageId to it.sequence }.toMutableMap()
-        var latest = sequences.values.maxOrNull() ?: 0
-        var storedBytes = index?.storedBytes ?: 0L
-        /** Set by the first message that didn't fit: the later ones, which may answer it, stay out too. */
+    /**
+     * A conversation as the push works through it: which of the push's messages, and of those they answer, the server has or was given
+     * ([known]), and the end of the conversation ([newest], in its order). Its space is the row's.
+     */
+    private class Thread(val row: Map<String, AttributeValue>?, val known: MutableSet<String>, var newest: List<MessageHead>) {
+        /** Set by the first message past the conversation's maximum: the later ones, which may answer it, stay out too. */
         var full = false
+        /** The first message has the number 1. */
+        val nextSequence get() = (newest.lastOrNull()?.sequence ?: 0) + 1
         val live get() = row != null && !row.containsKey(ARCHIVED_AT_KEY)
         val space get() = Space.ofStored(row?.get(SPACE_KEY)?.s())
     }
 
+    /** What a push needs to know of [conversationId]: as much is read however long the conversation is. */
+    private suspend fun threadOf(customerId: String, conversationId: String, rows: List<JsonObject>): Thread {
+        val row = conversations.getConversationRow(customerId, conversationId) ?: return Thread(null, mutableSetOf(), emptyList())
+        val named = rows.filter { it.string("conversationId") == conversationId }
+            .flatMap { listOfNotNull(it.string("id"), it.string("previousMessageId")?.takeIf(String::isNotBlank)) }
+        val known = conversations.getMessageHeads(conversationId, named, usageOf = "").mapTo(mutableSetOf()) { it.messageId }
+        val recent = row[RECENT_MESSAGES_KEY]?.ss().orEmpty().mapNotNull { RecentMessage.decode(it)?.messageId }
+        return Thread(row, known, conversations.getNewestMessages(conversationId, recent))
+    }
+
     private suspend fun applyMessages(context: PushContext, rows: List<JsonObject>) {
         val threads = mutableMapOf<String, Thread>()
-        suspend fun threadOf(conversationId: String): Thread = threads.getOrPut(conversationId) {
-            val row = conversations.getConversationRow(context.customerId, conversationId)
-            Thread(row, if (row == null) null else conversations.getMessageIndex(conversationId))
-        }
+        val turnRoom = TurnRoom(conversations)
         // Parents go before their children, whatever order the push lists them in: a message whose
         // parent is in the push waits for it; one whose parent never comes is refused.
         val pending = rows.toMutableList()
@@ -890,34 +903,32 @@ class BuildSyncService(
                 val id = row.string("id")
                 val conversationId = row.string("conversationId")
                 if (id == null || conversationId == null) { iterator.remove(); continue }
-                val thread = threadOf(conversationId)
+                val thread = threads.getOrPut(conversationId) { threadOf(context.customerId, conversationId, rows) }
                 if (!thread.live) {
                     context.reject(MESSAGES, id, SyncMessage.SYNC_UNKNOWN_CONVERSATION); iterator.remove(); progress = true; continue
                 }
-                if (id in thread.sequences) { iterator.remove(); progress = true; continue }
-                val bytes = row.toString().toByteArray().size
-                if (thread.full || thread.storedBytes + bytes > reads.limits.turnBytes) {
+                if (id in thread.known) { iterator.remove(); progress = true; continue }
+                if (thread.full || !reads.limits.takesAnother(thread.newest.lastOrNull()?.sequence)) {
                     thread.full = true
                     context.reject(MESSAGES, id, SyncMessage.SYNC_CONVERSATION_FULL); iterator.remove(); progress = true; continue
                 }
                 val parentId = row.string("previousMessageId")?.takeIf { it.isNotBlank() }
-                val parentSequence = if (parentId == null) 0 else thread.sequences[parentId]
-                if (parentSequence == null) {
+                if (parentId != null && parentId !in thread.known) {
                     if (pending.none { it.string("id") == parentId && it.string("conversationId") == conversationId && it !== row }) {
                         context.reject(MESSAGES, id, SyncMessage.SYNC_UNKNOWN_PARENT); iterator.remove(); progress = true
                     }
                     continue
                 }
-                val message = messageOf(context, row, id, conversationId, parentId, maxOf(parentSequence + 1, thread.latest + 1), thread.row)
+                val message = messageOf(context, row, id, conversationId, parentId, thread.nextSequence, thread.row)
                 if (message == null) { iterator.remove(); progress = true; continue }
-                if (conversations.insertSyncedMessage(context.customerId, message, thread.space)) {
-                    thread.sequences[id] = message.sequence ?: 0
-                    thread.latest = maxOf(thread.latest, message.sequence ?: 0)
-                    thread.storedBytes += bytes
-                    if (message.role == "user") message.instructionId?.let { instructions?.trackInstructionUsage(context.customerId, conversationId, it) }
-                } else {
-                    thread.sequences[id] = thread.sequences[id] ?: (message.sequence ?: 0)
+                if ((message.role == MessageHead.ASSISTANT || turnRoom.joins(message, thread.newest)) && turnRoom.isFull(conversationId, thread.newest)) {
+                    context.reject(MESSAGES, id, SyncMessage.SYNC_CONVERSATION_FULL); iterator.remove(); progress = true; continue
                 }
+                if (conversations.insertSyncedMessage(context.customerId, message, thread.space)) {
+                    thread.newest = (thread.newest + MessageHead.of(message, usageOf = "")).takeLast(NEWEST_MESSAGES)
+                    if (message.role == "user") message.instructionId?.let { instructions?.trackInstructionUsage(context.customerId, conversationId, it) }
+                }
+                thread.known += id
                 iterator.remove(); progress = true
             }
         }

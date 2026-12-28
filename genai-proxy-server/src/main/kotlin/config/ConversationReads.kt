@@ -49,19 +49,22 @@ data class ConversationLimits(
      */
     val wait: KDuration = DEFAULT_WAIT,
 
-    /** CONVERSATION_MAX_STORED_BYTES: a conversation larger than [turnBytes], which this sets, takes no new turn (413 CONVERSATION_FULL). */
-    val storedBytes: Long = DEFAULT_STORED_BYTES,
+    /** CONVERSATION_MAX_MESSAGES: a conversation with as many messages takes no more (413 CONVERSATION_FULL), whatever they store. */
+    val messages: Int = DEFAULT_MESSAGES,
     /** SYNC_PULL_PAGE_READ_BYTES: a Mac's pull page ends once it has read this much, whatever part of it the page carries. */
     val pullPageReadBytes: Long = DEFAULT_PULL_PAGE_READ_BYTES,
     /** CONVERSATION_FORK_BYTES_PER_HOUR: how much one customer may copy into forks; past it a fork is 429 CONVERSATION_FORK_LIMIT. */
     val forkBytesPerHour: Long = DEFAULT_FORK_BYTES_PER_HOUR,
 ) {
     /**
-     * How large a conversation that takes a turn may be: [storedBytes], and never so much that it might not open
-     * again. The worst content weighs [HeapWeight.OPENED_PER_STORED_BYTE] times what it stores; a quarter
-     * of [readHeapBytes] stays free for the replies still on their way.
+     * How much one turn may store and still take another reply (413 CONVERSATION_TURN_FULL): a page holds whole turns, so nobody could
+     * open one larger than a read may answer. The worst content weighs [HeapWeight.OPENED_PER_STORED_BYTE] times what it stores; a
+     * quarter of [readHeapBytes] stays free for the replies still on their way.
      */
-    val turnBytes: Long get() = minOf(storedBytes, readHeapBytes * 3 / 4 / HeapWeight.OPENED_PER_STORED_BYTE)
+    val turnBytes: Long get() = readHeapBytes * 3 / 4 / HeapWeight.OPENED_PER_STORED_BYTE
+
+    /** Whether a conversation whose newest message has the number [newest] (null: it has none) takes another. The numbers count its messages from 0. */
+    fun takesAnother(newest: Int?): Boolean = newest == null || newest + 1 < messages
 
     companion object {
         private const val MIB = 1024L * 1024
@@ -70,7 +73,7 @@ data class ConversationLimits(
         const val DEFAULT_CLIENT_BUDGET_BYTES = 72 * MIB
         const val DEFAULT_THREAD_BUDGET_BYTES = 48 * MIB
         const val DEFAULT_PULL_PAGE_HEAP_BYTES = 24 * MIB
-        const val DEFAULT_STORED_BYTES = 6 * MIB
+        const val DEFAULT_MESSAGES = 20_000
         const val DEFAULT_PULL_PAGE_READ_BYTES = 32 * MIB
         const val DEFAULT_FORK_BYTES_PER_HOUR = 128 * MIB
         val DEFAULT_WAIT = 3.seconds
@@ -218,11 +221,11 @@ class ConversationReads(val limits: ConversationLimits = ConversationLimits()) {
 
     /**
      * Holds the thread a generation sends to its model, [bytes] of it, until the handle is closed.
-     * One over [largestThread] is refused (CONVERSATION_FULL). The last quarter of the budget is for customers
+     * One over [largestThread] could never run and is refused (CONVERSATION_TOO_LARGE). The last quarter of the budget is for customers
      * whose threads take little together, so a few with many of them never keep everyone else from sending a message.
      */
     suspend fun holdThread(customerId: String, bytes: Long): AutoCloseable {
-        if (bytes > largestThread) throw ConversationRefusedException.full()
+        if (bytes > largestThread) throw ConversationRefusedException.tooLarge()
         reserve(threads, customerId, bytes, "thread") { held -> limits.threadBudgetBytes.let { if (held > SMALL_SHARE_BYTES) it * 3 / 4 else it } }
         val open = AtomicBoolean(true)
         return AutoCloseable { if (open.compareAndSet(true, false)) threads.release(customerId, bytes) }

@@ -10,13 +10,19 @@ import com.genflowly.config.configureRequestErrors
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.Space
+import com.genflowly.repository.BuildSyncSequenceRepository
+import com.genflowly.repository.CodingAuditRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.UsageRollupRepository
+import com.genflowly.service.AgentSpecFixture
+import com.genflowly.service.BuildSyncService
 import com.genflowly.service.ContentFilter
+import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ItemLists
 import com.genflowly.service.orchestratorOver
@@ -35,7 +41,14 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.mockk.mockk
 import java.net.URI
+import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
@@ -43,7 +56,7 @@ import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 
 /**
- * GET /chat, the lists of instructions and parts, and a turn at an engine that takes 1.5 s, over the real services and repositories, as [HeapServer] starts it in a JVM of its own
+ * GET /chat, the lists of instructions and parts, a turn at an engine that takes 1.5 s, learning from a chat, forking it and syncing it to a Mac, over the real services and repositories, as [HeapServer] starts it in a JVM of its own
  * with production's flags. Argument: DynamoDB Local's endpoint. `-Dunlimited` lifts the limits, to
  * measure what a read takes; `/peak` answers the most heap (KB) that survived a collection since it
  * was last asked, and starts the sampling; `/held` what the reads' budget holds.
@@ -65,6 +78,15 @@ fun main(args: Array<String>) {
     val items = ItemLimits()
     val lists = ItemLists(ddb, reads, if (System.getProperty("unlimited") == null) items else items.copy(publicHeapBytes = 1L shl 40))
     val turns = orchestratorOver(service, conversations, reads, runMs = 1_500)
+    val projects = ProjectRepository(ddb, logger)
+    val management = ConversationManagementService(
+        service, conversations, ShareRepository(ddb, logger), projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), mockk(relaxed = true), mockk(),
+        mockk(relaxed = true), ContentFilter(emptyList()), reads = reads,
+    )
+    val agents = AgentSpecFixture()
+    val sync = BuildSyncService(
+        conversations, projects, mockk(), management, agents.graphRepo, agents.graphService, agents.specService, BuildSyncSequenceRepository(ddb, logger), CodingAuditRepository(ddb, logger),
+    )
     val heap = Sampler().apply { isDaemon = true; start() }
     val server = embeddedServer(Netty, port = 0) {
         configureRequestErrors()
@@ -86,6 +108,33 @@ fun main(args: Array<String>) {
                     val (chat, after) = listOf("conversationId", "after").map { call.request.queryParameters[it]!! }
                     turns.processTextGenerateStreamRequest(listOf(AIConfig(AIVendor.OPENAI, "model")), "", "", "And then?", chat, after, "REACT_APP", customer).flow.collect {}
                     call.respondText("answered")
+                }
+                get("/api/v1/learn") {
+                    val (chat, after) = listOf("conversationId", "after").map { call.request.queryParameters[it]!! }
+                    call.respondText(service.getThreadTail(chat, after, call.principal<ApiKeyPrincipal>()!!.customerId, keep = 12, maxChars = 2_000).size.toString())
+                }
+                get("/api/v1/fork") {
+                    val (chat, after) = listOf("conversationId", "after").map { call.request.queryParameters[it]!! }
+                    val customer = call.principal<ApiKeyPrincipal>()!!.customerId
+                    val fork = management.forkConversation(chat, after, customer).conversationId
+                    call.respondText("$fork ${service.getLatestMessageId(fork, customer)}")
+                }
+                // A Mac's push of one message, and its first pull, page by page.
+                get("/api/v1/sync") {
+                    val customer = call.principal<ApiKeyPrincipal>()!!.customerId
+                    val (chat, after) = listOf("conversationId", "after").map { call.request.queryParameters[it]!! }
+                    val pushed = sync.push(customer, Json.parseToJsonElement(
+                        """{"conversations":[],"messages":[{"id":"${UUID.randomUUID()}","conversationId":"$chat","role":"user","text":"From the Mac","previousMessageId":"$after","createdAt":"${Instant.now()}"}]}"""
+                    ).jsonObject)
+                    check(pushed.rejected.isEmpty()) { "${pushed.rejected}" }
+                    val pulled = mutableSetOf<String>()
+                    var cursor: String? = null
+                    do {
+                        val page = reads.leased(customer) { sync.pull(customer, cursor, 200, spaces = setOf(Space.BUILD, Space.CHAT)) }
+                        page.getValue("messages").jsonArray.mapTo(pulled) { it.jsonObject.getValue("id").jsonPrimitive.content }
+                        cursor = page.getValue("cursor").jsonPrimitive.content
+                    } while (page.getValue("hasMore").jsonPrimitive.boolean)
+                    call.respondText(pulled.size.toString())
                 }
             }
         }

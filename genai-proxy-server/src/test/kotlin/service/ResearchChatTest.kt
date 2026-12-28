@@ -144,7 +144,7 @@ class ResearchChatTest {
         return ids
     }
 
-    private suspend fun Instance.stored(id: String) = conversations.getExtent(id).storedBytes
+    private suspend fun Instance.stored(id: String) = conversations.getMessageIndex(id, sizedFor = ada).storedBytes
 
     // ─── Turns ────────────────────────────────────────────────────────────────
 
@@ -176,7 +176,7 @@ class ResearchChatTest {
     fun `a model that finds no room leaves the others their answers, and is told why`() = runBlocking<Unit> {
         val weight = Instance(runMs = 0).let { probe ->
             val last = probe.chat("probe", 10, null).last()
-            HeapWeight.ofThread(probe.service.getMessageThread("probe", last) {} + probe.conversations.getMessage("probe", last)!!.copy(text = "And then?"))
+            HeapWeight.ofThread(probe.service.getThread("probe", last, current = null, budget = null).messages + probe.conversations.getMessage("probe", last)!!.copy(text = "And then?"))
         }
         // A customer's share is two threads.
         val instance = Instance(ConversationLimits(threadBudgetBytes = weight * 9 / 2, wait = 20.milliseconds), runMs = 1_500)
@@ -219,13 +219,19 @@ class ResearchChatTest {
 
     @Test
     fun `a turn on the engine's path passes the same check of the chat's length`() = runBlocking<Unit> {
-        val instance = Instance(ConversationLimits(storedBytes = 100_000))
+        val instance = Instance(ConversationLimits(messages = 80, readHeapBytes = 1_000_000))
         val last = instance.chat("full", 40, null).last()
         instance.chat("short", 2, null)
-        suspend fun check(chat: String, customer: String) = outcome { instance.orchestrator.validateCallerInput(customer, vendors.map { AIConfig(it, "m") }, emptyList(), emptyList(), emptyList(), null, null, chat) }
+        instance.chat("long", 39, null)
+        suspend fun check(chat: String, customer: String): String {
+            var engine = true
+            val outcome = outcome { engine = instance.orchestrator.validateCallerInput(customer, vendors.map { AIConfig(it, "m") }, emptyList(), emptyList(), emptyList(), null, null, chat) }
+            return if (engine) outcome else "not on the engine"
+        }
         assertEquals("CONVERSATION_FULL", check("full", ada))
         assertEquals(listOf("CONVERSATION_FULL"), instance.turn("full", last, vendors.take(1)))
         assertEquals("ok", check("short", ada))
+        assertEquals("not on the engine", check("long", ada), "which would read all of it")
         assertEquals("ok", check("full", "CU-stranger"), "who can't write in it hears nothing of its length")
     }
 
@@ -239,7 +245,7 @@ class ResearchChatTest {
     }
 
     @Test
-    fun `a thread that never fits is refused as full while it is read, not told to try again`() = runBlocking<Unit> {
+    fun `a thread larger than a customer's share is sent without its oldest turns, which aren't read`() = runBlocking<Unit> {
         val plain = ConversationRepository(ddb, logger, mockk(relaxed = true))
         val ids = Instance().chat("long", 40, null)
         for (snapshots in listOf(true, false)) {
@@ -247,10 +253,12 @@ class ResearchChatTest {
             val read = CopyOnWriteArrayList<String>()
             coEvery { instance.conversations.getThreadMessage("long", capture(read)) } coAnswers { plain.getThreadMessage("long", secondArg()) }
 
-            assertEquals(listOf("CONVERSATION_FULL"), instance.turn("long", ids.last(), vendors.take(1)))
+            assertEquals(listOf("ok"), instance.turn("long", ids.last(), vendors.take(1)))
 
             assertTrue(read.distinct().size < 40, "the read ends at the share, ${read.distinct().size} of ${ids.size} read")
-            assertTrue(instance.threads.isEmpty())
+            val thread = instance.threads.single()
+            assertTrue(thread.size in 15..39 && thread.first().role == "user", "${thread.size} messages from a ${thread.first().role}'s")
+            assertEquals("And then?", thread.last().content)
             instance.assertNothingHeld()
         }
     }
@@ -284,40 +292,35 @@ class ResearchChatTest {
 
     // ─── Opening ──────────────────────────────────────────────────────────────
 
-    private suspend fun Instance.takesTurn(id: String) = outcome { service.requireRoomForTurn(id, ada) }
+    private suspend fun Instance.takesTurn(id: String) = outcome { service.resolveWritableConversationId(ada, "REACT_APP", id) }
     private suspend fun Instance.opened(id: String, reader: String = ada) = service.getConversationHistory(id, reader)
 
     @Test
-    fun `a research chat opens for as long as it takes turns`() = runBlocking<Unit> {
+    fun `a research chat takes turns and opens past what one read may hold`() = runBlocking<Unit> {
         val instance = Instance()
+        val past = 8L * 1024 * 1024
         val logs = mapOf(
             "completed_six_searches" to ActivityFixtures.activity("completed_six_searches", 1), "denied_searches" to ActivityFixtures.activity("denied_searches", 4),
         )
         for ((name, activity) in logs) {
             var ids = instance.chat(name, 20, activity, ActivityFixtures[name].webSourcesJson)
-            while (instance.takesTurn(name) == "ok") {
-                if (instance.stored(name) > instance.reads.limits.turnBytes * 95 / 100) assertEquals(listOf("ok"), instance.turn(name, ids.last(), vendors.take(1)), "its last turns are answered")
-                ids = instance.addTurns(name, ids, 10, activity, ActivityFixtures[name].webSourcesJson)
-            }
-            assertEquals("CONVERSATION_FULL", instance.takesTurn(name))
-            assertTrue(instance.stored(name) > instance.reads.limits.turnBytes)
+            while (instance.stored(name) < past) ids = instance.addTurns(name, ids, 20, activity, ActivityFixtures[name].webSourcesJson)
+            assertEquals("ok", instance.takesTurn(name))
+            assertEquals(listOf("ok"), instance.turn(name, ids.last(), vendors.take(1)))
 
             val pairs = instance.opened(name).promptAndResponseList
-            assertTrue(pairs.size >= ids.size / 2, "${pairs.size} of ${ids.size / 2}")
-            assertEquals(activity, pairs.first().responses!!.single().activity.toString(), "the whole log of $name")
-            println("FITS $name: ${ids.size / 2} turns of ${instance.stored(name) / (ids.size / 2)} bytes")
+            assertEquals("And then?", pairs.last().prompt.prompt)
+            assertEquals(activity, pairs[pairs.size - 2].responses!!.single().activity.toString(), "the whole log of $name")
+            assertTrue(pairs.size >= 20, "${pairs.size} of ${ids.size / 2}")
         }
-        instance.chat("plain", 50, null)
-        println("FITS plain: ${instance.reads.limits.turnBytes / (instance.stored("plain") / 50)} turns of ${instance.stored("plain") / 50} bytes")
         instance.assertNothingHeld()
     }
 
     @Test
-    fun `a chat of long texts is answered and opens up to its last turn too`() = runBlocking<Unit> {
+    fun `a chat of long texts is answered and opens whole`() = runBlocking<Unit> {
         val instance = Instance(runMs = 0)
         // Wide characters: held twice as large as Latin ones.
         val ids = instance.chat("texts", 36, null, answer = "Long — answer. ".repeat(10_000))
-        assertTrue(instance.stored("texts") in instance.reads.limits.turnBytes * 95 / 100..instance.reads.limits.turnBytes, "${instance.stored("texts")}")
         assertEquals("ok", instance.takesTurn("texts"))
         assertEquals(listOf("ok"), instance.turn("texts", ids.last(), vendors.take(1)))
         assertEquals(36, instance.opened("texts").promptAndResponseList.count { pair -> pair.responses.orEmpty().any { it.text.orEmpty().startsWith("Long") } })

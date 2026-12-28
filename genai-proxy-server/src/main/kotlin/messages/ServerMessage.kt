@@ -147,6 +147,7 @@ class ConversationRefusedException private constructor(
     companion object {
         fun tooLarge() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TOO_LARGE)
         fun full() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_FULL)
+        fun turnFull() = ConversationRefusedException(HttpStatusCode.PayloadTooLarge, ConversationMessage.CONVERSATION_TURN_FULL)
         fun busy(retryAfterSeconds: Long) =
             ConversationRefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = retryAfterSeconds)
         fun forkLimit(retryAfterSeconds: Long) = ConversationRefusedException(

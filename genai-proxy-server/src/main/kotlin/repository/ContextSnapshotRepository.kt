@@ -30,9 +30,9 @@ data class TurnIds(val user: String, val reply: String)
 
 /**
  * A context snapshot: the branch of [conversationId] up to and including
- * [replyId], folded into [doc]. [turns] maps every T-number it covers to its
- * messages, so a turn can be read back verbatim; [authors] are the customers
- * who wrote those turns.
+ * [replyId], folded into [doc]. [turns] maps the T-numbers it covers, of a
+ * long branch the newest ones, to their messages, so a turn can be read back
+ * verbatim; [authors] are the customers who wrote those turns.
  */
 data class ContextSnapshot(
     val conversationId: String,
@@ -107,29 +107,6 @@ class ContextSnapshotRepository(
                 .build()
         )
         Unit
-    }
-
-    /** Every snapshot of the conversation, on every branch. */
-    suspend fun listForConversation(conversationId: String): List<ContextSnapshot> = withContext(Dispatchers.IO) {
-        val snapshots = mutableListOf<ContextSnapshot>()
-        var startKey: Map<String, AttributeValue>? = null
-        do {
-            val response = dynamoDbClient.query(
-                QueryRequest.builder()
-                    .tableName(CONTEXT_SNAPSHOTS_TABLE)
-                    .keyConditionExpression("#cid = :cid AND begins_with(#key, :prefix)")
-                    .expressionAttributeNames(mapOf("#cid" to CONVERSATION_ID_KEY, "#key" to CONTEXT_SNAPSHOT_ITEM_KEY))
-                    .expressionAttributeValues(mapOf(
-                        ":cid" to s(conversationId),
-                        ":prefix" to s(DynamoDBConstants.CONTEXT_SNAPSHOT_PREFIX),
-                    ))
-                    .apply { startKey?.let { exclusiveStartKey(it) } }
-                    .build()
-            )
-            response.items().mapNotNullTo(snapshots) { decode(it) }
-            startKey = response.lastEvaluatedKey()?.takeIf { it.isNotEmpty() }
-        } while (startKey != null)
-        snapshots
     }
 
     /**

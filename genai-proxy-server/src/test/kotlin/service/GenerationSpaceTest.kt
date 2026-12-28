@@ -138,7 +138,8 @@ class GenerationSpaceTest {
             asked += arg<Space>(5)
             "conv-1"
         }
-        coEvery { conversationService.getLatestMessageId("conv-1") } returns null
+        coEvery { conversationService.getLatestMessageId("conv-1", any()) } returns null
+        coEvery { conversationService.getThread("conv-1", null, null, any(), any()) } returns ContextWindow(messages = emptyList())
 
         for (agentId in agents) {
             assertIs<VoiceSessionService.SessionInitResult.Ready>(voice.initSession(cust, init(agentId)))

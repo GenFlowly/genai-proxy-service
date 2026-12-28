@@ -62,7 +62,7 @@ fun Route.registerBuildSyncRoutes(
                 "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
                 "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
                 "clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
-                "after their parent (SYNC_CONVERSATION_FULL once their conversation has reached its maximum length); tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
+                "after their parent (SYNC_CONVERSATION_FULL once their conversation, or the turn a reply belongs to, has reached its maximum length); tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
                 "audit record. Connectors ({id, kind: mcp|openapi, label, ref, credentialRef, headers, tools | operations, " +
                 "updatedAt}), local MCP servers ({id: lms_…, name, command, args, secretNames, tools, toolsReportedAt, updatedAt}) " +
                 "and coding preferences ({scope, id, level, mcpServers, updatedAt}; tombstone id {scope}#{id}) go last, " +

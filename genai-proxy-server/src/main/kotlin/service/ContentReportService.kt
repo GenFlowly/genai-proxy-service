@@ -216,7 +216,8 @@ class ContentReportService(
         when (entityType) {
             ReportedEntityType.CONVERSATION -> {
                 val reported = messageId?.let { conversationRepository.getMessage(entityId, it) }
-                    ?: conversationRepository.getExtent(entityId).latestMessageId?.let { conversationRepository.getMessage(entityId, it) }
+                    ?: conversationRepository.getNewestMessages(entityId, conversationRepository.getConversationHead(ownerId, entityId).recentMessageIds)
+                        .lastOrNull()?.let { conversationRepository.getMessage(entityId, it.messageId) }
                 Snapshot(
                     conversationRepository.getConversationTitle(entityId, ownerId),
                     reported?.let { excerpt("${it.role}: ${it.text}") }.orEmpty()

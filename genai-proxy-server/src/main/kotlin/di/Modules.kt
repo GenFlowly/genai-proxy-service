@@ -421,7 +421,7 @@ fun appModule(): Module = module {
     single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>()) }
     single { com.genflowly.service.EngineTurnRelay(get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
-    single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get(), reads = get()) }
+    single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get(), reads = get(), modelCatalog = get()) }
     single { AIModelsService(get(), get()) }
     single { com.genflowly.service.NotesService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }

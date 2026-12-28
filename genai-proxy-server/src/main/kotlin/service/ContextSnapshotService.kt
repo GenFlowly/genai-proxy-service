@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.ContextSettings
 import com.genflowly.models.Message
 import com.genflowly.models.RequestType
@@ -80,17 +81,18 @@ class ContextSnapshotService(
         ContextSettings()
     }
 
-    /** The thread one turn of [conversationId] sends, within budget B (see [ContextWindowBuilder]); [keep] hears of each message as it is read. */
+    /** The thread one turn of [conversationId] sends, within budget B and what [hasRoom] lets it hold (see [ContextWindowBuilder]). */
     suspend fun buildWindow(
         conversationId: String,
         previousMessageId: String?,
         current: Message,
         settings: ContextSettings,
         budget: Int?,
-        keep: (Message) -> Unit = {},
+        hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
-        loadMessage = { id -> conversations.getThreadMessage(conversationId, id)?.also(keep) },
+        loadMessage = { id -> conversations.getThreadMessage(conversationId, id) },
         loadSnapshot = { replyId -> snapshots.get(conversationId, replyId) },
+        hasRoom = hasRoom,
     ).build(previousMessageId, current, settings, budget)
 
     /**
@@ -181,8 +183,9 @@ class ContextSnapshotService(
     /**
      * Folds the branch of [conversationId] up to [replyId] into a snapshot:
      * the turns since the newest snapshot on the branch into that one, or
-     * every turn from the transcript when it is a rebuild. [read] holds
-     * messages already read this turn.
+     * the transcript's when it is a rebuild. Of a longer branch than a rebuild
+     * shows ([FoldInput.mostShown]) the older turns are only counted and named,
+     * without reading their content. [read] holds messages already read this turn.
      */
     internal suspend fun fold(customerId: String, conversationId: String, replyId: String, read: Map<String, Message>): FoldStatus {
         val settings = profiles.getContextSettings(customerId)
@@ -191,46 +194,52 @@ class ContextSnapshotService(
             conversations.markContextSnapshot(conversationId, replyId)
             return FoldStatus.EXISTS
         }
-        suspend fun load(id: String) = read[id] ?: conversations.getThreadMessage(conversationId, id)
+        suspend fun load(id: String) = (read[id] ?: conversations.getThreadMessage(conversationId, id))?.let(FoldInput::shown)
 
         val reply = load(replyId) ?: return FoldStatus.GONE
         if (reply.role != "assistant") return FoldStatus.NOT_A_REPLY
 
-        // Back from the reply to the newest earlier snapshot on the branch (or the start).
         val newestFirst = mutableListOf(reply)
-        var found: Message? = null
-        var nextId = reply.previousMessageId
         val seen = mutableSetOf(reply.messageId)
-        while (!nextId.isNullOrBlank() && seen.add(nextId)) {
-            val message = load(nextId) ?: break
-            if (message.role == "assistant" && message.contextSnapshot) {
-                found = message
-                break
+        var nextId = reply.previousMessageId
+        var turnsRead = 1
+        /** The newest reply that isn't read, because as many turns are as a rebuild shows. */
+        var unread: String? = null
+        suspend fun older(): Message? {
+            val id = nextId?.takeIf { it.isNotBlank() && it !in seen && unread == null } ?: return null
+            val message = load(id) ?: return null
+            if (message.role == "assistant" && turnsRead++ == FoldInput.mostShown(settings.turnsPerSnapshot)) {
+                unread = id
+                return null
             }
-            newestFirst.add(message)
+            seen.add(id)
             nextId = message.previousMessageId
+            return message
+        }
+
+        // Back from the reply to the newest earlier snapshot on the branch (or the start).
+        var found: Message? = null
+        while (found == null) {
+            val message = older() ?: break
+            if (message.role == "assistant" && message.contextSnapshot) found = message else newestFirst.add(message)
         }
         val previousReply = found
         val previous = previousReply?.let { snapshots.get(conversationId, it.messageId) }
             ?.takeIf { it.replyId == previousReply.messageId && it.turn > 0 }
         val rebuild = previous == null || previous.foldsSinceRebuild + 1 >= settings.rebuildEvery
         if (rebuild && previousReply != null) {
-            // The whole branch: the previous snapshot's turns too.
+            // The previous snapshot's turns too.
             newestFirst.add(previousReply)
-            var id = previousReply.previousMessageId
-            while (!id.isNullOrBlank() && seen.add(id)) {
-                val message = load(id) ?: break
-                newestFirst.add(message)
-                id = message.previousMessageId
-            }
+            while (true) newestFirst.add(older() ?: break)
         }
+        val unreadTurns = unread?.let { countedTurns(conversationId, it, customerId) }
         val firstTurn = if (rebuild) 1 else previous!!.turn + 1
-        val turns = turnsOf(newestFirst.reversed(), firstTurn)
+        val turns = turnsOf(newestFirst.reversed(), firstTurn + (unreadTurns?.count ?: 0))
         if (turns.isEmpty()) return FoldStatus.NOT_A_REPLY
         val lastTurn = turns.last().number
 
         val caps = SnapshotCaps.of(settings.snapshotSize)
-        val input = FoldInput.render(turns, rebuild, settings.turnsPerSnapshot)
+        val input = FoldInput.render(turns, rebuild, settings.turnsPerSnapshot, firstTurn)
         // A rebuild too long to show whole still has the previous snapshot for the turns it leaves out.
         val previousDoc = previous?.takeIf { !rebuild || input.firstShownTurn > firstTurn }?.doc
         val agent = agentResolutionService.resolve(RequestType.CONTEXT_SNAPSHOT, customerId)
@@ -257,8 +266,7 @@ class ContextSnapshotService(
             answer.value, caps, firstTurn = 1, lastTurn = lastTurn,
             fallbackLines = folded.associate { it.number to fallbackLine(it) },
         )
-        val turnIds = (if (rebuild) emptyMap() else previous!!.turns) +
-            turns.associate { it.number to TurnIds(it.userMessageId, it.reply.messageId) }
+        val turnIds = (if (rebuild) unreadTurns?.ids.orEmpty() else previous!!.turns) + idsOf(turns)
         val snapshot = ContextSnapshot(
             conversationId = conversationId,
             customerId = customerId,
@@ -269,8 +277,8 @@ class ContextSnapshotService(
             foldsFromTurn = input.firstShownTurn,
             rebuiltAtTurn = if (rebuild) lastTurn else previous!!.rebuiltAtTurn,
             foldsSinceRebuild = if (rebuild) 0 else previous!!.foldsSinceRebuild + 1,
-            turns = turnIds,
-            authors = (if (rebuild) emptySet() else previous!!.authors) + turns.flatMap { turn -> turn.messages.map { it.customerId } },
+            turns = turnIds.filterKeys { it > lastTurn - MOST_TURNS_NAMED },
+            authors = (if (rebuild) unreadTurns?.authors.orEmpty() else previous!!.authors) + turns.flatMap { turn -> turn.messages.map { it.customerId } },
             doc = doc,
             tokensEstimate = SnapshotTrimmer.tokensOf(doc),
             vendor = answer.vendor.name,
@@ -294,15 +302,35 @@ class ContextSnapshotService(
         return FoldStatus.OK
     }
 
+    /** Turns of a branch whose content wasn't read: how many, and the ids and authors of the newest [MOST_TURNS_NAMED]. */
+    private class CountedTurns(val count: Int, val ids: Map<Int, TurnIds>, val authors: Set<String>)
+
+    private suspend fun countedTurns(conversationId: String, replyId: String, customerId: String): CountedTurns =
+        conversations.reads.gather(customerId, tooLarge = ConversationRefusedException::tooLarge) { room ->
+            val turns = turnsOf(threadHeads(conversations, conversationId, replyId, room).asReversed().map { head ->
+                Message(
+                    messageId = head.messageId, conversationId = conversationId, role = head.role, customerId = head.author,
+                    previousMessageId = head.previousMessageId, text = "", client = "", systemPrompt = "", aiConfig = emptyList(),
+                )
+            })
+            val named = turns.takeLast(MOST_TURNS_NAMED)
+            CountedTurns(turns.size, idsOf(named), named.flatMapTo(mutableSetOf()) { turn -> turn.messages.map { it.customerId } })
+        }
+
+    private fun idsOf(turns: List<BranchTurn>): Map<Int, TurnIds> = turns.associate { it.number to TurnIds(it.userMessageId, it.reply.messageId) }
+
     /**
-     * A fork's copies of [sourceConversationId]'s snapshots whose turns were
-     * all copied, remapped onto the copies' ids, so the fork's next turns
-     * pin and fold from them instead of rebuilding.
+     * A fork's copies of [sourceConversationId]'s snapshots on [replyIds],
+     * those whose turns were all copied, remapped onto the copies' ids, so
+     * the fork's next turns pin and fold from them instead of rebuilding.
      */
-    suspend fun copyForFork(sourceConversationId: String, forkConversationId: String, forkOwnerId: String, newIdByOldId: Map<String, String>): Int {
+    suspend fun copyForFork(
+        sourceConversationId: String, forkConversationId: String, forkOwnerId: String, newIdByOldId: Map<String, String>, replyIds: List<String>,
+    ): Int {
         var copied = 0
-        for (snapshot in snapshots.listForConversation(sourceConversationId)) {
-            val replyId = newIdByOldId[snapshot.replyId] ?: continue
+        for (sourceReplyId in replyIds) {
+            val replyId = newIdByOldId[sourceReplyId] ?: continue
+            val snapshot = snapshots.get(sourceConversationId, sourceReplyId) ?: continue
             val turns = snapshot.turns.mapValues { (_, ids) ->
                 TurnIds(newIdByOldId[ids.user] ?: return@mapValues null, newIdByOldId[ids.reply] ?: return@mapValues null)
             }
@@ -356,6 +384,8 @@ class ContextSnapshotService(
 
     companion object {
         private const val MAX_FOLDS_AT_ONCE = 2
+        /** The turns of a branch whose ids a snapshot keeps, the newest: all of a long branch's don't fit in one row. */
+        const val MOST_TURNS_NAMED = 1_000
         /** Snapshot output is JSON: keys and quotes cost about twice the rendered text. */
         const val OUTPUT_TOKENS_PER_RENDERED_TOKEN = 2
         private const val FALLBACK_LINE_WORDS = 15
@@ -381,26 +411,35 @@ internal data class FoldInput(val text: String, val firstShownTurn: Int) {
         /** Characters a rebuild's input stays within (about 20k tokens). */
         const val REBUILD_MAX_CHARS = 80_000
 
+        /** The most turns a rebuild shows, the last [recent] in full and the others as short as they get. */
+        fun mostShown(recent: Int): Int = recent + REBUILD_MAX_CHARS / (MIN_BRIEF_CHARS * 2)
+
+        /** What a fold may show of [message]: a long branch's messages are all held while its fold runs. */
+        fun shown(message: Message): Message = message.copy(
+            text = message.text.trim().take(REPLY_CHARS * 2),
+            systemPrompt = "", activityJson = null, toolCallsJson = null, toolResultsJson = message.toolResultsJson?.let { "" },
+            webSourcesJson = message.webSourcesJson?.let { raw -> sourcesOf(raw).takeIf { it.isNotEmpty() }?.let { JsonArray(it).toString() } },
+        )
+
         /**
          * A fold shows every turn in full. A rebuild shows the last [recent]
          * in full and the older ones in brief, shorter the more there are;
-         * when even the shortest don't fit, the oldest are left out and the
-         * first turn shown says so.
+         * when even the shortest don't fit, or [turns] begin after
+         * [firstTurn], the first turn shown says that older ones are left out.
          */
-        fun render(turns: List<BranchTurn>, rebuild: Boolean, recent: Int): FoldInput {
+        fun render(turns: List<BranchTurn>, rebuild: Boolean, recent: Int, firstTurn: Int = turns.first().number): FoldInput {
             if (!rebuild) return FoldInput(turns.joinToString("\n\n") { renderTurn(it, USER_CHARS, REPLY_CHARS) }, turns.first().number)
             val full = turns.takeLast(recent)
             val older = turns.dropLast(recent)
             val fullText = full.map { renderTurn(it, USER_CHARS, REPLY_CHARS) }
             val room = REBUILD_MAX_CHARS - fullText.sumOf { it.length }
-            if (older.isEmpty()) return FoldInput(fullText.joinToString("\n\n"), full.first().number)
-            val perTurn = (room / older.size).coerceIn(MIN_BRIEF_CHARS * 2, BRIEF_USER_CHARS + BRIEF_REPLY_CHARS)
+            val perTurn = (room / maxOf(1, older.size)).coerceIn(MIN_BRIEF_CHARS * 2, BRIEF_USER_CHARS + BRIEF_REPLY_CHARS)
             val shown = older.takeLast(maxOf(0, room / perTurn))
             val userChars = perTurn * BRIEF_USER_CHARS / (BRIEF_USER_CHARS + BRIEF_REPLY_CHARS)
             val olderText = shown.map { renderTurn(it, userChars, perTurn - userChars) }
             val first = (shown.firstOrNull() ?: full.first()).number
-            val leftOut = if (first > turns.first().number) {
-                listOf("(Turns ${turns.first().number}–${first - 1} are not shown: keep what the previous snapshot says about them.)")
+            val leftOut = if (first > firstTurn) {
+                listOf("(Turns $firstTurn–${first - 1} are not shown: keep what the previous snapshot says about them.)")
             } else emptyList()
             return FoldInput((leftOut + olderText + fullText).joinToString("\n\n"), first)
         }
@@ -434,9 +473,7 @@ internal data class FoldInput(val text: String, val firstShownTurn: Int) {
          * attachment source is named by its kind only.
          */
         private fun replySources(reply: Message): String {
-            val raw = reply.webSourcesJson ?: return ""
-            val entries = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return ""
-            return entries.mapNotNull { it as? JsonObject }.take(MAX_SOURCES_PER_TURN).joinToString(" · ") { source ->
+            return sourcesOf(reply.webSourcesJson ?: return "").joinToString(" · ") { source ->
                 fun field(name: String) = (source[name] as? JsonPrimitive)?.content
                 val number = field("index")?.let { "[$it] " }.orEmpty()
                 val origin = field("origin")
@@ -446,7 +483,13 @@ internal data class FoldInput(val text: String, val firstShownTurn: Int) {
             }
         }
 
+        /** The sources of a reply that a fold names, and what it names of them. */
+        private fun sourcesOf(raw: String): List<JsonObject> =
+            (runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: JsonArray(emptyList()))
+                .mapNotNull { it as? JsonObject }.take(MAX_SOURCES_PER_TURN).map { source -> JsonObject(source.filterKeys { it in SOURCE_FIELDS }) }
+
         private const val MAX_SOURCES_PER_TURN = 12
+        private val SOURCE_FIELDS = setOf("index", "origin", "title", "url")
 
         private val PRIVATE_SOURCE_KINDS = mapOf("knowledge" to "knowledge base", "attachment" to "attachment")
 

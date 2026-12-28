@@ -93,6 +93,8 @@ class VoiceSessionService(
     private val webhooks: VoiceWebhookPolicy = VoiceWebhookPolicy.fromEnv(),
     /** What the threads of running generations and voice sessions may take of this instance. */
     private val reads: ConversationReads = ConversationReads(),
+    /** The models' context windows; without it a session opens with as much of the thread as the server may hold. */
+    private val modelCatalog: ModelCatalogService? = null,
 ) {
     private val logger = LoggerFactory.getLogger("VoiceSessionService")
 
@@ -261,13 +263,14 @@ class VoiceSessionService(
         }
 
         // --- Load prior messages as context for the voice model ---
-        val lastMessageId: String? = conversationService.getLatestMessageId(conversationId)
+        val lastMessageId: String? = conversationService.getLatestMessageId(conversationId, customerId)
+        val budget = ContextEstimate.budget(windowOf(vendor, model), maxTokens ?: 0, systemPrompt, snapshotCapTokens = 0)
         val (thread, threadHold) = try {
             reads.readThread(customerId, HeapWeight::ofThread) {
-                reads.gather(customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
-                    lastMessageId?.let { id ->
-                        conversationService.getMessageThread(conversationId, id) { gathering.take(HeapWeight.ofThread(listOf(it))) }
-                    }.orEmpty()
+                reads.gather(customerId, most = reads.largestThread, tooLarge = ConversationRefusedException::tooLarge) { gathering ->
+                    conversationService.getThread(conversationId, lastMessageId, current = null, budget) {
+                        gathering.takeIfRoom(HeapWeight.ofThread(listOf(it)))
+                    }.messages
                 }
             }
         } catch (e: ConversationRefusedException) {
@@ -318,6 +321,15 @@ class VoiceSessionService(
                 threadHold = threadHold
             )
         )
+    }
+
+    /** How many tokens [model] reads at most; null when the catalog doesn't say. */
+    private suspend fun windowOf(vendor: AIVendor, model: String): Int? = try {
+        modelCatalog?.getCatalogEntry(vendor, model)?.maxInputTokens
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     /**

@@ -56,6 +56,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -87,7 +88,7 @@ class ConversationLimitsTest {
 
     private val mib = 1024L * 1024
     private val limits = ConversationLimits(
-        readHeapBytes = 11 * mib, storedBytes = 1 * mib, pullPageHeapBytes = 1 * mib, pullPageReadBytes = 2 * mib, forkBytesPerHour = 3 * mib,
+        readHeapBytes = 11 * mib, messages = 10, pullPageHeapBytes = 1 * mib, pullPageReadBytes = 2 * mib, forkBytesPerHour = 3 * mib,
     )
 
     private val ddb = DynamoDbLocal.client
@@ -233,6 +234,14 @@ class ConversationLimitsTest {
         refusal(ConversationMessage.CONVERSATION_FORK_LIMIT) { limited.management.forkConversation("long", ids.last(), "CU-prober") }
     }
 
+    @Test
+    fun `a chat larger than the hour's quota is too large to copy, however long one waits, and a part of it isn't`() = runBlocking<Unit> {
+        val ids = conversation("long", 9)
+        val instance = Instance(limits.copy(forkBytesPerHour = 3 * mib / 2))
+        assertEquals("CONVERSATION_TOO_LARGE", instance.forks(ids.last(), ada))
+        assertEquals("forked", instance.forks(ids[3], ada))
+    }
+
     private suspend fun Instance.forks(at: String, customer: String): String =
         try { management.forkConversation("long", at, customer); "forked" } catch (e: ConversationRefusedException) { e.serverMessage.name }
 
@@ -319,22 +328,26 @@ class ConversationLimitsTest {
 
     @Test
     fun `a conversation past its maximum takes no new turn, on any path, and a smaller one does`() = runBlocking<Unit> {
-        conversation("full", 6)
-        conversation("room", 4)
+        conversation("full", 10, size = 10)
+        conversation("room", 9, size = 200_000)
 
         refusal(ConversationMessage.CONVERSATION_FULL) { limited.service.resolveWritableConversationId(ada, "REACT_APP", "full", prompt = "hi") }
-        refusal(ConversationMessage.CONVERSATION_FULL) { limited.service.requireRoomForTurn("full", ada) }
-        limited.service.requireRoomForTurn("full", "CU-stranger")
-        assertEquals("room", limited.service.resolveWritableConversationId(ada, "REACT_APP", "room", prompt = "hi"))
-        limited.service.requireRoomForTurn("room", ada)
+        refusal(ConversationMessage.CONVERSATION_FULL) { limited.service.mayEngineRunTurn("full", ada, toStoredPrompt = false) }
+        assertTrue(limited.service.mayEngineRunTurn("full", "CU-stranger", toStoredPrompt = false))
+        assertEquals("room", limited.service.resolveWritableConversationId(ada, "REACT_APP", "room", prompt = "hi"), "whatever it stores")
+        assertFalse(limited.service.mayEngineRunTurn("room", ada, toStoredPrompt = false), "which is more than the engine may read")
+        conversation("small", 9, size = 10)
+        assertTrue(limited.service.mayEngineRunTurn("small", ada, toStoredPrompt = false))
     }
 
     @Test
-    fun `the size, the newest message and the next number are right without reading any text`() = runBlocking<Unit> {
+    fun `the sizes, the newest message and the next number are right without reading any text`() = runBlocking<Unit> {
         val ids = conversation("long", 12)
-        val extent = limited.conversations.getExtent("long")
-        assertEquals(ids.last() to 11, extent.latestMessageId to extent.latestSequence)
-        assertTrue(extent.storedBytes in 12 * 200_000L..12 * 215_000L, "${extent.storedBytes}")
+        assertEquals(ids.last(), limited.service.getLatestMessageId("long", ada))
+        assertEquals(ids.last(), limited.service.getLatestMessageId("long", reader), "for who it was shared with too")
+        assertTrue(limited.conversations.getStoredBytes("long", ids.take(3)) in 3 * 200_000L..3 * 210_000L)
+        assertTrue(limited.conversations.storesMoreThan("long", 12 * 200_000L))
+        assertFalse(limited.conversations.storesMoreThan("long", 12 * 215_000L))
         val index = limited.conversations.getMessageIndex("long", sizedFor = ada)
         assertEquals(ids.toSet(), index.refs.map { it.messageId }.toSet())
         assertTrue(index.refs.sumOf { it.storedBytes } in 12 * 200_000L..12 * 201_000L, "${index.refs.sumOf { it.storedBytes }}")
@@ -344,7 +357,12 @@ class ConversationLimitsTest {
                 systemPrompt = "", aiConfig = emptyList(), previousMessageId = ids[0])
         )
         assertEquals(12, limited.conversations.getMessage("long", "again")?.sequence)
-        assertNull(limited.conversations.getExtent("none").latestMessageId)
+        limited.service.addMessageInConversation(
+            Message(messageId = "lost", conversationId = "long", text = "lost", client = "REACT_APP", role = "user", customerId = ada, sequence = 0,
+                systemPrompt = "", aiConfig = emptyList(), previousMessageId = "gone")
+        )
+        assertEquals(13, limited.conversations.getMessage("long", "lost")?.sequence, "one that answers no message there is comes last all the same")
+        assertNull(limited.service.getLatestMessageId("none", ada))
     }
 
     @Test
@@ -365,7 +383,7 @@ class ConversationLimitsTest {
         assertEquals(emptySet(), limited.conversations.getLearnedFactsNaming("long", "MEM#2", ada).keys)
         assertEquals(listOf("CLAUDE", "OPENAI"), limited.conversations.getConversationsByCustomerPaginated(ada, pageSize = 5).conversations.single().vendors)
 
-        val tail = limited.service.getThreadTail("long", ids.last(), keep = 3, maxChars = 10)
+        val tail = limited.service.getThreadTail("long", ids.last(), ada, keep = 3, maxChars = 10)
         assertEquals(12 to ids.takeLast(3), tail.size to tail.messages.map { it.messageId })
         assertEquals(listOf(9, 10, 11).map { text(it).take(10) }, tail.messages.map { it.text })
         assertEquals(0L, limited.reads.inUse)
@@ -531,29 +549,19 @@ class ConversationLimitsTest {
     @Test
     fun `a push into a full conversation keeps those messages on the Mac with a code, and takes the rest`() = runBlocking<Unit> {
         val (full, other) = List(2) { UUID.randomUUID().toString() }
-        val ids = List(8) { UUID.randomUUID().toString() }
-        fun size(i: Int) = if (i == 7) 10 else 200_000
+        val ids = List(12) { UUID.randomUUID().toString() }
         val alone = UUID.randomUUID().toString()
 
         val result = limited.sync.push(
-            ada, body(listOf(conversationRow(full), conversationRow(other)), ids.mapIndexed { i, id -> push(id, full, ids.getOrNull(i - 1), size(i), i) } + push(alone, other, null, 10))
+            ada, body(listOf(conversationRow(full), conversationRow(other)), ids.mapIndexed { i, id -> push(id, full, ids.getOrNull(i - 1), 200_000, i) } + push(alone, other, null, 10))
         )
 
-        assertEquals(ids.drop(5).map { it to SyncMessage.SYNC_CONVERSATION_FULL }, result.rejected.map { it.id to it.code }, "the last one would fit, but answers one that stayed")
-        assertEquals(ids.take(5).toSet(), unlimited.conversations.storedMessages(full).map { it.messageId }.toSet())
+        // The first has the number 1.
+        assertEquals(ids.drop(9).map { it to SyncMessage.SYNC_CONVERSATION_FULL }, result.rejected.map { it.id to it.code })
+        assertEquals(ids.take(9).toSet(), unlimited.conversations.storedMessages(full).map { it.messageId }.toSet())
         assertEquals(listOf(alone), unlimited.conversations.storedMessages(other).map { it.messageId })
-        assertTrue(unlimited.conversations.getExtent(full).storedBytes <= limits.storedBytes + 8 * 1024)
 
         val again = limited.sync.push(ada, body(emptyList(), listOf(push(UUID.randomUUID().toString(), full, ids[4]))))
         assertEquals(listOf(SyncMessage.SYNC_CONVERSATION_FULL), again.rejected.map { it.code })
-    }
-
-    @Test
-    fun `a pushed message counts the bytes it stores, not its characters`() = runBlocking<Unit> {
-        val c = UUID.randomUUID().toString()
-        val ids = List(6) { UUID.randomUUID().toString() }
-        fun row(id: String, parent: String?) = push(id, c, parent, 0).replace("0 — ", "—".repeat(100_000))
-        val result = limited.sync.push(ada, body(listOf(conversationRow(c)), ids.mapIndexed { i, id -> row(id, ids.getOrNull(i - 1)) }))
-        assertEquals(ids.drop(3).map { it to SyncMessage.SYNC_CONVERSATION_FULL }, result.rejected.map { it.id to it.code }, "three of 300 KB fit 1 MB")
     }
 }

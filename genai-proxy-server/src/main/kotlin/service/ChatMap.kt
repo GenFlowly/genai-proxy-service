@@ -1,12 +1,15 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
 import com.genflowly.models.api.InstructionRef
 import com.genflowly.models.api.VendorUsageTotals
+import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MessageHead
 import com.genflowly.repository.ReplyUsage
 import com.genflowly.repository.chatOrder
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.invalidInput
+import com.genflowly.utils.HeapWeight
 import com.genflowly.utils.PageCursor
 import com.genflowly.utils.SharedMessageView
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -63,6 +66,26 @@ internal fun promptsToCompare(messages: List<MessageHead>): List<MessageHead> {
     // Were every one a copy, a turn would hold every prompt it can hold.
     turnsOf(messages) { prompt, copy -> compared += prompt; compared += copy; true }
     return compared.toList()
+}
+
+/** The thread that ends at [messageId], newest first and without its content, found among the whole conversation's heads, which [room] counts. */
+internal suspend fun threadHeads(
+    conversations: ConversationRepository, conversationId: String, messageId: String, room: ConversationReads.Gathering,
+): List<MessageHead> {
+    val heads = HashMap<String, MessageHead>()
+    conversations.messageHeads(conversationId, usageOf = "").collect {
+        room.take(HeapWeight.ofHead(it))
+        heads[it.messageId] = it
+    }
+    val thread = LinkedHashMap<String, MessageHead>()
+    var next: String? = messageId
+    while (next != null && next !in thread) {
+        // The index may not list a message of the last moment yet.
+        val head = heads[next] ?: conversations.getMessageHeads(conversationId, listOf(next), usageOf = "").firstOrNull() ?: break
+        thread[next] = head
+        next = head.previousMessageId
+    }
+    return thread.values.toList()
 }
 
 /**

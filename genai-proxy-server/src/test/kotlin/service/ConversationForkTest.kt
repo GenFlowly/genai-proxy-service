@@ -6,10 +6,8 @@ import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.repository.ConversationAttributes
 import com.genflowly.repository.ConversationRepository
-import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
@@ -68,7 +66,7 @@ class ConversationForkTest {
     /** user → assistant → user → assistant, chained via previousMessageId. */
     private val messages = listOf(
         msg("u1", "user", 0),
-        msg("a1", "assistant", 1, previousMessageId = "u1"),
+        msg("a1", "assistant", 1, previousMessageId = "u1").copy(contextSnapshot = true),
         msg("u2", "user", 2, previousMessageId = "a1"),
         msg("a2", "assistant", 3, previousMessageId = "u2")
     )
@@ -90,7 +88,7 @@ class ConversationForkTest {
 
     private suspend fun captureCopies(): MutableList<Message> {
         val copies = mutableListOf<Message>()
-        coEvery { conversationRepo.createMessage(capture(copies), any()) } just Runs
+        coEvery { conversationRepo.createCopies(any()) } answers { copies += firstArg<List<Message>>() }
         return copies
     }
 
@@ -130,7 +128,7 @@ class ConversationForkTest {
         assertEquals(copies[2].messageId, copies[3].previousMessageId)
         // Original sequence and timestamps are preserved on write
         assertEquals(listOf(0, 1, 2, 3), copies.map { it.sequence })
-        coVerify(exactly = 4) { conversationRepo.createMessage(any(), preserveCreatedAt = true) }
+        coVerify(exactly = 1) { conversationRepo.createCopies(any()) }
     }
 
     @Test
@@ -142,14 +140,31 @@ class ConversationForkTest {
 
         assertEquals(listOf("u1", "a1", "u2", "a2"), copies.map { it.forkedFromMessageId })
         val newIds = messages.map { it.messageId }.zip(copies.map { it.messageId }).toMap()
-        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, newIds) }
+        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, newIds, listOf("a1")) }
+        assertEquals(listOf(false, true, false, false), copies.map { it.contextSnapshot })
+    }
+
+    @Test
+    fun `a fork leaves out the snapshots no model reads back to`() = runTest {
+        stub()
+        val each = 3L * 1024 * 1024
+        coEvery { conversationRepo.getMessageIndex(conv, any()) } returns ConversationRepository.MessageIndex(
+            messages.map { ConversationRepository.MessageRef(it.messageId, it.sequence!!, it.previousMessageId, it.createdAt, each) }, each * 4
+        )
+        val copies = captureCopies()
+
+        val response = service.forkConversation(conv, "a2", owner)
+
+        coVerify(exactly = 1) { contextSnapshots.copyForFork(conv, response.conversationId, owner, any(), emptyList()) }
+        assertTrue(copies.size == 4 && copies.none { it.contextSnapshot })
+        coVerify(exactly = 4) { conversationRepo.createCopies(any()) }
     }
 
     @Test
     fun `a snapshot copy that fails leaves the fork made`() = runTest {
         stub()
         captureCopies()
-        coEvery { contextSnapshots.copyForFork(any(), any(), any(), any()) } throws IllegalStateException("ddb down")
+        coEvery { contextSnapshots.copyForFork(any(), any(), any(), any(), any()) } throws IllegalStateException("ddb down")
 
         val response = service.forkConversation(conv, "a2", owner)
 
@@ -227,7 +242,7 @@ class ConversationForkTest {
         assertFailsWith<ConversationAccessDeniedException> { service.forkConversation(conv, "a1", other) }
 
         coVerify(exactly = 0) { conversationRepo.createForkedConversation(any(), any(), any(), any()) }
-        coVerify(exactly = 0) { conversationRepo.createMessage(any(), any()) }
+        coVerify(exactly = 0) { conversationRepo.createCopies(any()) }
     }
 
     @Test
@@ -256,12 +271,11 @@ class ConversationForkTest {
 
         val response = service.forkConversation(conv, "a2", owner, bearerToken = "tok")
 
-        val newAssistantIds = copies.filter { it.role == "assistant" }.map { it.messageId }
-        assertEquals(2, newAssistantIds.size)
-        newAssistantIds.forEach { newId ->
-            verify(exactly = 1) {
-                indexingService.indexExchangeAsync(owner, response.conversationId, "REACT_APP", any(), newId, "tok")
-            }
+        assertEquals(4, copies.size)
+        verify(exactly = 1) {
+            indexingService.indexCopiesAsync(
+                owner, response.conversationId, "REACT_APP", listOf(copies[0].messageId to copies[1].messageId, copies[2].messageId to copies[3].messageId), "tok"
+            )
         }
     }
 }

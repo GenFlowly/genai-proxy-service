@@ -93,7 +93,7 @@ class MemoryExtractionLifecycleTest {
             MemoryRepository.ExtractionMark(processed = processed, claimedFrom = null, claimedAt = null)
         coEvery { memoryService.getMemorySettings("CU1") } returns
             MemorySettings(learnFromChats = true, learnFromNotes = true, useInReplies = true)
-        coEvery { conversationService.getLatestMessageId("CONV1") } returns "M-last"
+        coEvery { conversationService.getLatestMessageId("CONV1", any()) } returns "M-last"
         stubThread("M-last", (1..threadSize).map { message(it) })
         coEvery { memoryRepo.claimConversationExtraction("CU1", "CONV1", processed, threadSize) } returns true
         every { memoryRepo.memories("CU1") } returns emptyFlow()
@@ -484,8 +484,8 @@ class MemoryExtractionLifecycleTest {
 
     /** The thread that ends at [head], as the service reads its end back. */
     private fun stubThread(head: String, thread: List<Message>) {
-        coEvery { conversationService.getThreadTail("CONV1", head, any(), any()) } answers {
-            ConversationService.ThreadTail(thread.size, thread.takeLast(thirdArg()).map { it.copy(text = it.text.take(arg(3))) })
+        coEvery { conversationService.getThreadTail("CONV1", head, "CU1", any(), any()) } answers {
+            ConversationService.ThreadTail(thread.size, thread.takeLast(arg(3)).map { it.copy(text = it.text.take(arg(4))) })
         }
     }
 

@@ -62,88 +62,112 @@ class ConversationIndexingService(
         bearerToken: String?
     ) {
         if (bearerToken == null) return
+        appScope.launch { index(customerId, conversationId, client, responseMessageId, bearerToken) { userText } }
+    }
+
+    /**
+     * Indexes the [exchanges] of a conversation that was just copied, each a prompt's id and its reply's: [COPIES_AT_ONCE] at a time and
+     * their texts read back as their turn comes, so a long copy neither fills the memory nor crowds out the exchanges of running chats.
+     */
+    fun indexCopiesAsync(customerId: String, conversationId: String, client: String, exchanges: List<Pair<String, String>>, bearerToken: String?) {
+        if (bearerToken == null || exchanges.isEmpty()) return
         appScope.launch {
-            try {
-                // Only once the customer has turned chat indexing on. A
-                // preference that can't be read counts as off: consent is
-                // never assumed.
-                val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }
-                    .getOrNull()?.takeIf { it.indexChats == true } ?: return@launch
-                val assistantText = conversationRepository
-                    .getMessage(conversationId, responseMessageId)?.text ?: ""
-                if (userText.trim().length + assistantText.trim().length < MIN_EXCHANGE_CHARS) {
-                    return@launch
+            if (runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }.getOrNull()?.indexChats != true) return@launch
+            repeat(minOf(COPIES_AT_ONCE, exchanges.size)) { first ->
+                launch {
+                    for (i in first until exchanges.size step COPIES_AT_ONCE) {
+                        val (promptId, replyId) = exchanges[i]
+                        index(customerId, conversationId, client, replyId, bearerToken) { conversationRepository.getMessage(conversationId, promptId)?.text ?: "" }
+                    }
                 }
-                // Sent only when it can be both embedded and stored. Flags that
-                // can't be read must not drop the exchange.
-                if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) {
-                    return@launch
-                }
-
-                try {
-                    vectorSyncPendingRepository.markPending(
-                        customerId, PendingVectorType.CONVERSATION, responseMessageId,
-                        conversationId = conversationId,
-                        retryAt = Instant.now().plusSeconds(FIRST_RETRY_DELAY_SECONDS)
-                    )
-                } catch (e: Exception) {
-                    // The exchange is still sent; it just isn't keyword-findable
-                    // or retried if the pipeline fails.
-                    logger.warn("Could not record $responseMessageId as pending: ${e.message}")
-                }
-
-                if (!EncodingServerClient.isUserToken(bearerToken)) {
-                    // A developer key never goes to the encoding API (UA-511);
-                    // the next sweep embeds the exchange through the
-                    // retrieval server, which needs no user token.
-                    vectorSyncPendingRepository.markPending(
-                        customerId, PendingVectorType.CONVERSATION, responseMessageId,
-                        conversationId = conversationId,
-                        retryAt = Instant.now()
-                    )
-                    return@launch
-                }
-                val model = prefs.embeddingModel
-                if (collectionsEnsured.add(customerId)) {
-                    // Customers onboarded before the CONVERSATION data type
-                    // existed have no conversation collection yet; creation is
-                    // idempotent.
-                    encodingServerClient.ensureCollections(customerId, "Bearer $bearerToken", model)
-                }
-                val now = Instant.now().toString()
-                val status = encodingServerClient.encodeConversation(
-                    EncodingSaveConversationRequest(
-                        client = client,
-                        modelType = EmbeddingConstants.modelTypeFor(model),
-                        modelName = model ?: EmbeddingConstants.MODEL_NAME,
-                        data = EncodingConversationData(
-                            conversation_key = conversationId,
-                            conversationKey = conversationId,
-                            message_key = responseMessageId,
-                            messageKey = responseMessageId,
-                            text = exchangeText(userText, assistantText),
-                            title = "",
-                            created_at = now,
-                            createdAt = now
-                        )
-                    ),
-                    bearerToken
-                )
-                if (status != null && status in 400..499) {
-                    // Turned away before the pipeline started (e.g. the API's
-                    // JWT authorizer refused the user's token), so nothing will
-                    // store it: the next retry sweep re-embeds it through the
-                    // retrieval server, which needs no user token.
-                    vectorSyncPendingRepository.markPending(
-                        customerId, PendingVectorType.CONVERSATION, responseMessageId,
-                        conversationId = conversationId,
-                        retryAt = Instant.now()
-                    )
-                    logger.info("Exchange $responseMessageId was turned away ($status); retrying it on the next sweep")
-                }
-            } catch (e: Exception) {
-                logger.warn("Conversation indexing for $conversationId/$responseMessageId failed: ${e.message}")
             }
+        }
+    }
+
+    private suspend fun index(
+        customerId: String, conversationId: String, client: String, responseMessageId: String, bearerToken: String, promptText: suspend () -> String,
+    ) {
+        try {
+            // Only once the customer has turned chat indexing on. A
+            // preference that can't be read counts as off: consent is
+            // never assumed.
+            val prefs = runCatching { customerProfileRepository.getAIConfigPreferences(customerId) }
+                .getOrNull()?.takeIf { it.indexChats == true } ?: return
+            val userText = promptText()
+            val assistantText = conversationRepository
+                .getMessage(conversationId, responseMessageId)?.text ?: ""
+            if (userText.trim().length + assistantText.trim().length < MIN_EXCHANGE_CHARS) {
+                return
+            }
+            // Sent only when it can be both embedded and stored. Flags that
+            // can't be read must not drop the exchange.
+            if (customerEntitlementService.getOrNull(customerId)?.canIndex == false) {
+                return
+            }
+
+            try {
+                vectorSyncPendingRepository.markPending(
+                    customerId, PendingVectorType.CONVERSATION, responseMessageId,
+                    conversationId = conversationId,
+                    retryAt = Instant.now().plusSeconds(FIRST_RETRY_DELAY_SECONDS)
+                )
+            } catch (e: Exception) {
+                // The exchange is still sent; it just isn't keyword-findable
+                // or retried if the pipeline fails.
+                logger.warn("Could not record $responseMessageId as pending: ${e.message}")
+            }
+
+            if (!EncodingServerClient.isUserToken(bearerToken)) {
+                // A developer key never goes to the encoding API (UA-511);
+                // the next sweep embeds the exchange through the
+                // retrieval server, which needs no user token.
+                vectorSyncPendingRepository.markPending(
+                    customerId, PendingVectorType.CONVERSATION, responseMessageId,
+                    conversationId = conversationId,
+                    retryAt = Instant.now()
+                )
+                return
+            }
+            val model = prefs.embeddingModel
+            if (collectionsEnsured.add(customerId)) {
+                // Customers onboarded before the CONVERSATION data type
+                // existed have no conversation collection yet; creation is
+                // idempotent.
+                encodingServerClient.ensureCollections(customerId, "Bearer $bearerToken", model)
+            }
+            val now = Instant.now().toString()
+            val status = encodingServerClient.encodeConversation(
+                EncodingSaveConversationRequest(
+                    client = client,
+                    modelType = EmbeddingConstants.modelTypeFor(model),
+                    modelName = model ?: EmbeddingConstants.MODEL_NAME,
+                    data = EncodingConversationData(
+                        conversation_key = conversationId,
+                        conversationKey = conversationId,
+                        message_key = responseMessageId,
+                        messageKey = responseMessageId,
+                        text = exchangeText(userText, assistantText),
+                        title = "",
+                        created_at = now,
+                        createdAt = now
+                    )
+                ),
+                bearerToken
+            )
+            if (status != null && status in 400..499) {
+                // Turned away before the pipeline started (e.g. the API's
+                // JWT authorizer refused the user's token), so nothing will
+                // store it: the next retry sweep re-embeds it through the
+                // retrieval server, which needs no user token.
+                vectorSyncPendingRepository.markPending(
+                    customerId, PendingVectorType.CONVERSATION, responseMessageId,
+                    conversationId = conversationId,
+                    retryAt = Instant.now()
+                )
+                logger.info("Exchange $responseMessageId was turned away ($status); retrying it on the next sweep")
+            }
+        } catch (e: Exception) {
+            logger.warn("Conversation indexing for $conversationId/$responseMessageId failed: ${e.message}")
         }
     }
 
@@ -198,6 +222,8 @@ class ConversationIndexingService(
         // The chunker splits long exchanges downstream; this cap only keeps the
         // ingest payload safely inside SQS/Step Functions message limits.
         private const val MAX_SIDE_CHARS = 30_000
+
+        private const val COPIES_AT_ONCE = 4
 
         // Exchanges like "thanks" / "ok" carry no search signal — skip them.
         private const val MIN_EXCHANGE_CHARS = 20

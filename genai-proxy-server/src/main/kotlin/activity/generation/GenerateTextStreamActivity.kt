@@ -116,14 +116,12 @@ fun Route.registerGenerateTextStreamRoutes(
                     logger.info("GenerateTextStream request payload: {}", request)
                 }
 
-                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE
-                if (onEnginePath) {
+                val onEnginePath = engineRelay != null && enginePath.pathFor(customerId) == GenerationPath.ENGINE &&
                     generationOrchestrator.validateCallerInput(
                         customerId, listOf(request.aiConfig), request.prompt.attachments, request.tools,
                         request.toolResults, request.responseSchema, request.agentId, request.conversationId,
-                        request.prompt, request.selectedResponseId,
+                        request.prompt, request.selectedResponseId, request.regenerateMessageId,
                     )
-                }
 
                 call.response.header(HttpHeaders.CacheControl, "no-cache, no-transform")
                 call.response.header(HttpHeaders.Connection, "keep-alive")

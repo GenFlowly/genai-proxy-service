@@ -4,9 +4,11 @@ import com.genflowly.config.ConversationReads
 import com.genflowly.models.Message
 import com.genflowly.models.retrieval.forThread
 import com.genflowly.repository.ConversationRepository
-import com.genflowly.repository.ConversationRepository.ConversationExtent
+import com.genflowly.repository.ConversationRepository.ConversationHead
 import com.genflowly.repository.ConversationRepository.MessageIndex
 import com.genflowly.repository.ConversationRepository.MessageRef
+import com.genflowly.repository.MessageHead
+import com.genflowly.repository.NEWEST_MESSAGES
 import io.mockk.coEvery
 import io.mockk.every
 import kotlinx.coroutines.flow.asFlow
@@ -20,8 +22,11 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
     coEvery { repository.getMessageIndex(conversationId, any()) } returns MessageIndex(
         messages.map { MessageRef(it.messageId, it.sequence ?: 0, it.previousMessageId, it.createdAt, bytesEach) }, messages.size * bytesEach
     )
-    coEvery { repository.getExtent(conversationId) } returns
-        messages.maxByOrNull { it.sequence ?: 0 }.let { ConversationExtent(it?.messageId, it?.sequence ?: 0, messages.size * bytesEach) }
+    val heads = messages.map { MessageHead.of(it, usageOf = "") }.sortedWith(ChatMap.ORDER)
+    coEvery { repository.getConversationHead(any(), conversationId) } returns ConversationHead(null, emptyList(), emptyList())
+    coEvery { repository.getNewestMessages(conversationId, any()) } returns heads.takeLast(NEWEST_MESSAGES)
+    every { repository.messageHeads(conversationId, any(), any()) } answers { heads.filter { it.sequence >= (thirdArg<Int?>() ?: 0) }.asFlow() }
+    coEvery { repository.getMessageHeads(conversationId, any(), any()) } answers { heads.filter { it.messageId in secondArg<List<String>>() } }
     coEvery { repository.getMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getThreadMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() }?.forThread() }
     coEvery { repository.getMessages(any()) } answers {

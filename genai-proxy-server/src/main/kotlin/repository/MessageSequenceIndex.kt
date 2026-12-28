@@ -64,19 +64,19 @@ class MessageSequenceIndex(
     /**
      * Every head of [conversationId], in no order to rely on, about 1 MB at a time: a Query on the index (PK conversationId), eventually
      * consistent, so a message saved a moment ago may not be there yet; without the index a consistent, projected one on the table
-     * key, which costs as much as the whole chat and is refused (CONVERSATION_TOO_LARGE) past what one read may open.
+     * key, which costs as much as the whole chat and is refused (CONVERSATION_TOO_LARGE) past what one read may open. [from]: only those
+     * with this number or a higher one.
      */
-    fun heads(conversationId: String, usageOf: String): Flow<MessageHead> = flow {
+    fun heads(conversationId: String, usageOf: String, from: Int? = null): Flow<MessageHead> = flow {
         var index = isFilled()
         var start: Map<String, AttributeValue>? = null
         var tableBytes = 0L
         do {
             val page = try {
-                query(conversationId, start, index)
+                query(conversationId, start, index, from)
             } catch (e: DynamoDbException) {
-                // Nothing of the chat was read yet, and a query that is the same for every chat was refused: the index is gone.
-                if (!index || start != null || e.awsErrorDetails()?.errorCode() !in INDEX_GONE) throw e
-                known = Known(false, time.markNow() + ASK_AGAIN_AFTER)
+                // Only while nothing of the chat was read yet.
+                if (!index || start != null || !isGone(e)) throw e
                 index = false
                 query(conversationId, null, index = false)
             }
@@ -86,21 +86,54 @@ class MessageSequenceIndex(
                 // A text weighs at least twice what it stores, so past this the chat couldn't be opened whole either.
                 if (tableBytes > limits.readHeapBytes / 2) throw ConversationRefusedException.tooLarge()
             }
-            for (row in page.items()) MessageHead.of(row, usageOf)?.let { emit(it) }
+            for (row in page.items()) MessageHead.of(row, usageOf)?.takeIf { from == null || it.sequence >= from }?.let { emit(it) }
             start = page.nextKey()
         } while (start != null)
     }
 
-    private suspend fun query(conversationId: String, start: Map<String, AttributeValue>?, index: Boolean): QueryResponse = withContext(Dispatchers.IO) {
+    /**
+     * The newest [count] heads of [conversationId], in no order to rely on: a Query on the end of the index, as large for any chat and
+     * eventually consistent. Without the index the chat is read through on the table key, and no more than [count] of it kept.
+     */
+    suspend fun newest(conversationId: String, count: Int): List<MessageHead> {
+        if (isFilled()) try {
+            return query(conversationId, null, index = true, newest = count).items().mapNotNull { MessageHead.of(it, usageOf = "") }
+        } catch (e: DynamoDbException) {
+            if (!isGone(e)) throw e
+        }
+        Metrics.count("conversation_index_fallback_total")
+        val newestFirst = chatOrder<MessageHead>({ it.sequence }, { it.createdAt }, { it.messageId }).reversed()
+        var newest = emptyList<MessageHead>()
+        var start: Map<String, AttributeValue>? = null
+        do {
+            val page = query(conversationId, start, index = false)
+            newest = (newest + page.items().mapNotNull { MessageHead.of(it, usageOf = "") }).sortedWith(newestFirst).take(count)
+            start = page.nextKey()
+        } while (start != null)
+        return newest
+    }
+
+    /** Whether [e], a query's that is the same for every chat, says that the index is gone; remembered for a while. */
+    private fun isGone(e: DynamoDbException): Boolean = (e.awsErrorDetails()?.errorCode() in INDEX_GONE).also {
+        if (it) known = Known(false, time.markNow() + ASK_AGAIN_AFTER)
+    }
+
+    private suspend fun query(
+        conversationId: String, start: Map<String, AttributeValue>?, index: Boolean, from: Int? = null, newest: Int? = null,
+    ): QueryResponse = withContext(Dispatchers.IO) {
         dynamoDbClient.query(
             QueryRequest.builder()
                 .tableName(MESSAGE_TABLE)
                 .apply { if (index) indexName(MESSAGE_SEQUENCE_GSI_KEY) else consistentRead(true).returnConsumedCapacity(ReturnConsumedCapacity.TOTAL) }
-                .keyConditionExpression("#$CONVERSATION_ID_KEY = :cid")
+                .keyConditionExpression("#$CONVERSATION_ID_KEY = :cid" + if (index && from != null) " AND #sequence >= :from" else "")
                 .projectionExpression(MessageHead.ATTRIBUTES.joinToString { "#$it" })
                 .expressionAttributeNames((MessageHead.ATTRIBUTES + CONVERSATION_ID_KEY).associateBy { "#$it" })
-                .expressionAttributeValues(mapOf(":cid" to AttributeValue.fromS(conversationId)))
-                .limit(PAGE_ROWS)
+                .expressionAttributeValues(buildMap {
+                    put(":cid", AttributeValue.fromS(conversationId))
+                    if (index && from != null) put(":from", AttributeValue.fromN(from.toString()))
+                })
+                .limit(newest ?: PAGE_ROWS)
+                .apply { if (newest != null) scanIndexForward(false) }
                 .apply { start?.let(::exclusiveStartKey) }
                 .build()
         )

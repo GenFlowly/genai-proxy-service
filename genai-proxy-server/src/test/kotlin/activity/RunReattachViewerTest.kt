@@ -65,7 +65,7 @@ class RunReattachViewerTest {
         coEvery { conversationService.pendingRunIdsIfAccessible(conv, any()) } returns
             PendingRunIds(owner, setOf(runId), authors = mapOf(runId to owner))
         // The collaborator wrote the latest message while the owner's run is still going.
-        coEvery { conversationService.getLatestMessageId(conv) } returns "u2"
+        coEvery { conversationService.getLatestMessageId(conv, any()) } returns "u2"
         coEvery { conversationService.getMessage(conv, "u2") } returns Message(
             messageId = "u2", conversationId = conv, text = "and me", client = "REACT_APP", role = "user",
             customerId = collaborator, systemPrompt = "", aiConfig = emptyList(), previousMessageId = "a1"

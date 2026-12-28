@@ -98,8 +98,8 @@ class GenerationContextWindowTest {
 
     init {
         coEvery { conversationService.resolveWritableConversationId(cust, any(), any(), any(), any()) } returns "conv-1"
-        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any()) } returns null
-        coEvery { conversationService.getLatestMessageId("conv-1") } returns "a9"
+        coEvery { conversationService.findActiveTurnUserMessage(any(), any(), any(), any(), any()) } returns null
+        coEvery { conversationService.getLatestMessageId("conv-1", any()) } returns "a9"
         coEvery { credentialsService.hasCustomerApiKey(any(), cust) } returns true
         coEvery { catalog.getCatalogEntry(AIVendor.OPENAI, "gpt-5.4-nano") } returns ModelCatalogEntry("gpt-5.4-nano", 32_000, 40_000)
         coEvery { catalog.resolveMaxTokens(any(), any(), any(), any()) } returns 4_000

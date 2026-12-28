@@ -331,9 +331,9 @@ class MemoryExtractionService(
             val turnResponses = if (turnMessageId != null) {
                 conversationService.getTurnResponses(conversationId, turnMessageId, customerId)
             } else emptyList()
-            val threadHead = turnMessageId ?: conversationService.getLatestMessageId(conversationId)
+            val threadHead = turnMessageId ?: conversationService.getLatestMessageId(conversationId, customerId)
             if (threadHead == null) { terminalSkip("empty"); return }
-            val thread = conversationService.getThreadTail(conversationId, threadHead, MAX_TRANSCRIPT_MESSAGES, MAX_MESSAGE_CHARS)
+            val thread = conversationService.getThreadTail(conversationId, threadHead, customerId, MAX_TRANSCRIPT_MESSAGES, MAX_MESSAGE_CHARS)
             if (thread.size == 0) { terminalSkip("empty"); return }
             val messageCount = thread.size + (if (turnResponses.isEmpty()) 0 else 1)
             val processed = memoryRepository.getExtractionMark(customerId, conversationId)?.processed

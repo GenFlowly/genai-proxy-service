@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.messages.ConversationMessage
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.ContextSettings
@@ -30,11 +32,15 @@ class ContextWindowBuilderTest {
         loadSnapshot = { id -> snapshots[id] },
     )
 
-    private fun message(id: String, role: String, previous: String?, chars: Int = 400, snapshot: Boolean = false, forkedFrom: String? = null) =
+    private fun message(
+        id: String, role: String, previous: String?, chars: Int = 400, snapshot: Boolean = false, forkedFrom: String? = null,
+        calls: String? = null, results: String? = null,
+    ) =
         Message(
             messageId = id, conversationId = conversation, text = "x".repeat(chars), client = "REACT_APP", role = role,
             customerId = "cust-1", systemPrompt = "", aiConfig = listOf(AIConfig(AIVendor.OPENAI, "m")),
-            previousMessageId = previous, contextSnapshot = snapshot, forkedFromMessageId = forkedFrom,
+            previousMessageId = previous, contextSnapshot = snapshot, forkedFromMessageId = forkedFrom, sequence = messages.size,
+            toolCallsJson = calls, toolResultsJson = results,
         ).also { messages[id] = it }
 
     /** Turns 1..[count] on one branch (u1, a1, u2, a2, …), each about 200 tokens; snapshots at [snapshotTurns]. */
@@ -81,11 +87,83 @@ class ContextWindowBuilderTest {
     }
 
     @Test
-    fun `turned off, nothing is pinned however long the thread`() = runTest {
+    fun `turned off, nothing is pinned, and a thread too long for the model leaves out its oldest turns`() = runTest {
         val last = branch(12, snapshotTurns = setOf(3, 6, 9))
-        val window = builder.build(last, current(last), c3.copy(enabled = false), budget = 1_000)
+        val off = c3.copy(enabled = false)
+        val whole = builder.build(last, current(last), off, budget = 100_000)
+        assertNull(whole.pinned)
+        assertEquals(25 to 12, whole.messages.size to whole.lastTurn)
+
+        // 216 tokens a turn: four fit, and the half of another.
+        messageReads = 0
+        val window = builder.build(last, current(last), off, budget = 1_000)
         assertNull(window.pinned)
-        assertEquals(25, window.messages.size)
+        assertEquals((9..12).flatMap { listOf("u$it", "a$it") } + "now", window.messages.map { it.messageId })
+        assertNull(window.lastTurn, "how many are left out isn't counted")
+        assertEquals(10, messageReads, "nor are they read")
+        assertEquals(listOf("a9", "a10", "a11", "a12"), window.payload("conv-1")!!.exclude_message_ids.sortedBy { it.drop(1).toInt() }, "so searching the chat still finds the others")
+    }
+
+    @Test
+    fun `without a snapshot a thread too long for the model leaves out its oldest turns, and one is made`() = runTest {
+        val last = branch(12)
+        val window = builder.build(last, current(last), c3, budget = 1_000)
+        assertEquals("u9", window.messages.first().messageId)
+        assertTrue(window.turnsSinceSnapshot >= 3, "due after ${window.turnsSinceSnapshot}")
+    }
+
+    @Test
+    fun `a thread that is cut begins at the same prompt for many turns`() = runTest {
+        var previous: String? = null
+        val starts = mutableListOf<Int>()
+        for (t in 1..100) {
+            message("u$t", "user", previous)
+            message("a$t", "assistant", "u$t")
+            previous = "a$t"
+            val window = builder.build(previous, message("now", "user", previous, chars = 40).also { messages.remove("now") }, c3.copy(enabled = false), budget = 8_000)
+            starts += window.messages.first().messageId.drop(1).toInt()
+            assertEquals("user", window.messages.first().role)
+            // 37 turns fit; no more than a quarter of them is given up to stay in one place.
+            assertTrue(t - starts.last() + 1 >= minOf(t, 27), "$t turns, from ${starts.last()} on")
+        }
+        assertEquals(starts.sorted(), starts, "it never goes back")
+        val moves = starts.zipWithNext().count { (a, b) -> a != b }
+        assertTrue(moves in 5..13, "moved $moves times in 63 turns: $starts")
+    }
+
+    @Test
+    fun `tool results are never sent without the calls they answer`() = runTest {
+        val before = branch(5)
+        message("ask", "user", before)
+        message("call-1", "assistant", "ask", calls = "[1]")
+        message("result-1", "user", "call-1", chars = 4_000, results = "[1]")
+        message("call-2", "assistant", "result-1", calls = "[2]")
+        val now = message("now", "user", "call-2", results = "[2]")
+        // Fits two messages, and the turn has five.
+        val window = builder.build("call-2", now, c3.copy(enabled = false), budget = 300)
+        assertEquals(listOf("ask", "call-1", "result-1", "call-2", "now"), window.messages.map { it.messageId })
+
+        // A cut that would fall between a call and its results goes to the next whole turn.
+        message("done", "assistant", "call-2")
+        val later = builder.build("done", current("done"), c3.copy(enabled = false), budget = 1_000)
+        assertEquals(listOf("now"), later.messages.map { it.messageId })
+    }
+
+    @Test
+    fun `a thread ends where there is no room to hold it, whole turns only`() = runTest {
+        val last = branch(12)
+        fun roomFor(count: Int): ContextWindowBuilder {
+            var held = 0
+            return ContextWindowBuilder({ messages[it] }) { ++held <= count }
+        }
+        val window = roomFor(7).build(last, current(last), c3, budget = null)
+        assertEquals(listOf("u10", "a10", "u11", "a11", "u12", "a12", "now"), window.messages.map { it.messageId })
+        assertEquals(listOf("now"), roomFor(1).build(last, current(last), c3, budget = null).messages.map { it.messageId })
+        assertEquals(listOf("u12", "a12"), roomFor(3).build(last, null, c3, budget = null).messages.map { it.messageId }, "a thread that no message was written for yet")
+        val refused = kotlin.test.assertFailsWith<ConversationRefusedException> {
+            roomFor(0).build(last, message("now", "user", last, results = "[1]"), c3, budget = null)
+        }
+        assertEquals(ConversationMessage.CONVERSATION_TOO_LARGE, refused.serverMessage)
     }
 
     @Test
@@ -115,7 +193,7 @@ class ContextWindowBuilderTest {
     @Test
     fun `a snapshot fewer than C turns back is never pinned`() = runTest {
         val last = branch(9, snapshotTurns = setOf(8))
-        val window = builder.build(last, current(last), c3, budget = 1_000)
+        val window = builder.build(last, current(last), c3, budget = 2_200)
         assertNull(window.pinned)
         assertEquals(19, window.messages.size)
     }
@@ -161,8 +239,12 @@ class ContextWindowBuilderTest {
     @Test
     fun `when no candidate fits, the newest one is pinned`() = runTest {
         val last = branch(12, snapshotTurns = setOf(3, 6, 9))
-        val window = builder.build(last, current(last), c3, budget = 600)
+        val window = builder.build(last, current(last), c3, budget = 700)
         assertEquals(9, window.pinned?.turn)
+        // The turns after it are more than the model takes: the newest ones that it takes, and no snapshot.
+        val cut = builder.build(last, current(last), c3, budget = 600)
+        assertNull(cut.pinned)
+        assertEquals(listOf("u11", "a11", "u12", "a12", "now"), cut.messages.map { it.messageId })
     }
 
     @Test

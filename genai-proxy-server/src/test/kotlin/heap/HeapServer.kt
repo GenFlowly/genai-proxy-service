@@ -1,8 +1,16 @@
 package com.genflowly.heap
 
+import com.genflowly.DynamoDBConstants.CODING_JOBS_TABLE
+import com.genflowly.DynamoDBConstants.CODING_JOB_EVENTS_TABLE
+import com.genflowly.DynamoDBConstants.CONTEXT_SNAPSHOTS_TABLE
 import com.genflowly.DynamoDBConstants.CONVERSATION_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_BLOCKS_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_MEMORY_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PROFILE_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
+import com.genflowly.DynamoDBConstants.CUSTOMER_USAGE_TABLE
+import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
 import com.genflowly.contract.DynamoDbLocal
@@ -123,6 +131,13 @@ class HeapServer(vararg options: String) : AutoCloseable {
     /** A turn of [customerId] in [conversationId] after [after]: its status once it ran. */
     fun turn(conversationId: String, after: String, customerId: String): Int = get("turn?conversationId=$conversationId&after=$after", 0, customerId)
 
+    /** [path] over a chat of [customerId]'s with [after] as its end: the answer's status and body. */
+    fun ask(path: String, conversationId: String, after: String, customerId: String): Pair<Int, String> =
+        http.send(
+            HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/v1/$path?conversationId=$conversationId&after=$after")).header("Authorization", "Bearer $customerId").build(),
+            HttpResponse.BodyHandlers.ofString(),
+        ).let { it.statusCode() to it.body() }
+
     /** How many of [readers] customers' reads at once ended in each status. */
     fun readAtOnce(conversationId: String, readers: Int, holdMs: Long = 0): Map<Int, Int> = atOnce(readers) { read(conversationId, holdMs, "CU-$it") }
 
@@ -142,7 +157,7 @@ class HeapServer(vararg options: String) : AutoCloseable {
 
     companion object {
         /** A chat of [messages] of 200 KB in one line, that CU-0 up to CU-[editors] may write in. */
-        fun storeThread(id: String, messages: Int, editors: Int) = runBlocking {
+        fun storeThread(id: String, messages: Int, editors: Int, idOf: (Int) -> String = { "m%05d".format(it) }) = runBlocking {
             val logger = KotlinLogging.logger("HeapServer")
             val conversations = ConversationRepository(DynamoDbLocal.client, logger, mockk(relaxed = true))
             conversations.createConversation(Conversation(conversationId = id, customerId = "CU-ada", client = "REACT_APP"))
@@ -150,8 +165,8 @@ class HeapServer(vararg options: String) : AutoCloseable {
             repeat(messages) { i ->
                 conversations.createMessage(
                     Message(
-                        messageId = "m%05d".format(i), conversationId = id, text = Content.LATIN.make(200_000), client = "REACT_APP", role = if (i % 2 == 0) "user" else "assistant",
-                        customerId = "CU-ada", sequence = i, systemPrompt = "", aiConfig = emptyList(), previousMessageId = if (i == 0) null else "m%05d".format(i - 1),
+                        messageId = idOf(i), conversationId = id, text = Content.LATIN.make(200_000), client = "REACT_APP", role = if (i % 2 == 0) "user" else "assistant",
+                        customerId = "CU-ada", sequence = i, systemPrompt = "", aiConfig = emptyList(), previousMessageId = if (i == 0) null else idOf(i - 1),
                         createdAt = Instant.now().toString(),
                     ),
                     preserveCreatedAt = true,
@@ -159,7 +174,9 @@ class HeapServer(vararg options: String) : AutoCloseable {
             }
         }
 
-        fun recreateTables() =
-            DynamoDbLocal.recreate(CONVERSATION_TABLE, MESSAGE_TABLE, SHARED_CONVERSATIONS_TABLE, CUSTOMER_PROFILE_TABLE, CUSTOMER_BLOCKS_TABLE)
+        fun recreateTables() = DynamoDbLocal.recreate(
+            CONVERSATION_TABLE, MESSAGE_TABLE, SHARED_CONVERSATIONS_TABLE, CUSTOMER_PROFILE_TABLE, CUSTOMER_BLOCKS_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE,
+            CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE, CONTEXT_SNAPSHOTS_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_USAGE_TABLE,
+        )
     }
 }
