@@ -352,6 +352,24 @@ class InTimeTests(_Case):
                 await _ask()
             self.assertEqual(refused.exception.status_code, 504)
 
+    async def test_a_leg_of_the_search_bar_that_runs_out_of_time_is_no_failed_leg(self):
+        for where in ("query", "search"):
+            def refused_late(*args, **kwargs):
+                self.release.wait(5)
+                raise RuntimeError("the vector DB gave up")
+
+            self.release.clear()
+            with self.subTest(where), _collections(**{where: refused_late}), \
+                    patch.object(search_route, "_SEARCH_SECONDS", 0.1), patch.object(search_route, "count") as count, \
+                    self.assertNoLogs(search_route.logger, "ERROR"):
+                with self.assertRaises(HTTPException) as refused:
+                    await _ask()
+                self.release.set()
+                while off_loop._running:
+                    await asyncio.sleep(0.005)
+                self.assertEqual(refused.exception.status_code, 504)
+                count.assert_not_called()
+
     async def test_the_search_bar_makes_no_further_call_out_of_time(self):
         for where in ("describe_collection", "query"):
             waited = MagicMock(side_effect=lambda *_, **__: self.release.wait(5))

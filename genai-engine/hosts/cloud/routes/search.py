@@ -284,6 +284,13 @@ def _found(req: SearchRequest, wanted_types: set[str] | None) -> dict:
                         and data_type in req.allowed_keys:
                     continue
                 raise
+            except off_loop.SearchOutOfTime:
+                raise
+            except Exception as e:
+                count("vector_search_failure_total", source="search")
+                logger.error("Vector search over '%s' failed: %s", collection_name, describe_error(e))
+                failed = True
+                continue
             for hits in search_res:
                 for hit in hits:
                     distance = hit.get("distance", 0.0)
