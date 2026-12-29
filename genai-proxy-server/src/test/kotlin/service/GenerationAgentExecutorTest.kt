@@ -6,6 +6,7 @@ import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
 import com.genflowly.models.AgentOutputFormat
 import com.genflowly.models.CustomerAccount
+import com.genflowly.models.ModelCatalogEntry
 import com.genflowly.models.PrimaryAIProvider
 import com.genflowly.models.RequestType
 import com.genflowly.models.ResolvedAgent
@@ -55,8 +56,19 @@ class GenerationAgentExecutorTest {
     }
     private val accounts = CustomerAccountCache(profiles, paygoEnabled = true)
     private val retrievalClient = mockk<com.genflowly.providers.RetrievalServerClient>()
+    private val holds = BackgroundRunHolds()
+
+    /** The catalog's input prices per million tokens. */
+    private val prices = mapOf("gpt-5-nano" to 0.05, "gpt-5.4-nano" to 0.2, "gpt-4o" to 2.5, "gpt-5.6-sol" to 4.0, "gpt-4" to 30.0)
+    private val catalog = mockk<ModelCatalogService> {
+        coEvery { getCatalogEntry(any(), any()) } answers {
+            prices[secondArg<String>()]?.let { ModelCatalogEntry(secondArg(), null, null, inputCostPerMTok = it) }
+        }
+    }
     private val executor =
-        GenerationAgentExecutor(credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage)
+        GenerationAgentExecutor(
+            credentials, RequestAgentSeeds(), pool, accounts, retrievalClient, keyUsage = keyUsage, holds = holds, catalog = catalog,
+        )
 
     private fun agent(
         modelPreference: AIConfig? = AIConfig(AIVendor.OPENAI, "gpt-5"),
@@ -184,6 +196,115 @@ class GenerationAgentExecutorTest {
         )
 
         assertEquals("ok", out.text)
+    }
+
+    /** The vendor has none of [gone]; every other model answers. Gives the models asked for, in order. */
+    private fun vendorWithout(vararg gone: String): List<String> {
+        val asked = mutableListOf<String>()
+        coEvery { graphCalls() } coAnswers {
+            val model = arg<String>(4).also(asked::add)
+            if (model in gone) RetrievalResult(null, null, null, null, null, failure = "404", modelGone = true) else graphResult(model)
+        }
+        return asked
+    }
+
+    private suspend fun run(agent: ResolvedAgent, customerId: String = "CU1") = executor.executeWithCustomerKey(
+        agent = agent, variables = emptyMap(), customerId = customerId, conversationId = "conv"
+    ).text
+
+    @Test
+    fun `an own agent whose model the vendor retired runs on that vendor's default, and the retired one is asked for once`() = runTest {
+        primary(AIVendor.OPENAI)
+        val asked = vendorWithout("gpt-4")
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+
+        assertEquals("gpt-5.6-sol", run(forked))
+        assertEquals("gpt-5.6-sol", run(forked))
+
+        assertEquals(listOf("gpt-4", "gpt-5.6-sol", "gpt-5.6-sol"), asked)
+    }
+
+    @Test
+    fun `when the default is gone too the customer's chat model answers, and with none left no vendor is asked again`() = runTest {
+        primary(AIVendor.OPENAI, chatModel = "gpt-6-sol")
+        assertEquals("gpt-6-sol", vendorWithout("gpt-5.6-sol").let { run(agent()) })
+
+        val asked = vendorWithout("gpt-5.6-sol", "gpt-6-sol")
+        assertEquals("", run(agent()))
+        assertEquals("", run(agent()))
+        assertEquals(listOf("gpt-6-sol"), asked)
+    }
+
+    @Test
+    fun `a missing model is replaced by the vendor's model nearer to it in price`() = runTest {
+        primary(AIVendor.OPENAI)
+        fun forked(model: String) = agent(AIConfig(AIVendor.OPENAI, model), customerOverride = true)
+        vendorWithout("gpt-5-nano", "gpt-4o", "gpt-4", "no-price")
+
+        assertEquals("gpt-5.4-nano", run(forked("gpt-5-nano")))
+        assertEquals("gpt-5.4-nano", run(forked("gpt-5-nano")), "also when it's known to be missing")
+        assertEquals("gpt-5.6-sol", run(forked("gpt-4o")))
+        assertEquals("gpt-5.6-sol", run(forked("gpt-4")))
+        assertEquals("gpt-5.6-sol", run(forked("no-price")))
+    }
+
+    @Test
+    fun `without the low-cost model too, the default answers`() = runTest {
+        primary(AIVendor.OPENAI)
+        val asked = vendorWithout("gpt-5-nano", "gpt-5.4-nano")
+
+        assertEquals("gpt-5.6-sol", run(agent(AIConfig(AIVendor.OPENAI, "gpt-5-nano"), customerOverride = true)))
+        assertEquals(listOf("gpt-5-nano", "gpt-5.4-nano", "gpt-5.6-sol"), asked)
+    }
+
+    @Test
+    fun `a missing model is asked for again once the customer saved a key, by that customer only`() = runTest {
+        primary(AIVendor.OPENAI)
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+        vendorWithout("gpt-4")
+        run(forked)
+
+        vendorWithout()
+        holds.forget("CU2")
+        assertEquals("gpt-5.6-sol", run(forked))
+        holds.forget("CU1")
+        assertEquals("gpt-4", run(forked))
+    }
+
+    @Test
+    fun `a model one account doesn't have is still asked for by another`() = runTest {
+        primary(AIVendor.OPENAI)
+        coEvery { credentials.getPrimaryProvider("CU2") } returns PrimaryAIProvider(AIVendor.OPENAI, null)
+        val forked = agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)
+        vendorWithout("gpt-4")
+        run(forked)
+
+        vendorWithout()
+        assertEquals("gpt-4", run(forked, "CU2"))
+        assertEquals("gpt-5.6-sol", run(forked))
+    }
+
+    @Test
+    fun `an own agent's model that fails for another reason isn't replaced`() = runTest {
+        primary(AIVendor.OPENAI)
+        coEvery { graphCalls() } returns RetrievalResult(null, null, null, null, null, failure = "429 rate limit")
+
+        assertEquals("", run(agent(AIConfig(AIVendor.OPENAI, "gpt-4"), customerOverride = true)))
+        coVerify(exactly = 1) { graphCalls() }
+    }
+
+    @Test
+    fun `a chosen model that is gone gives way to its own vendor's low-cost model, never to another vendor`() = runTest {
+        coEvery { credentials.hasCustomerApiKey(AIVendor.OPENAI, "CU1") } returns true
+        val asked = vendorWithout("gpt-4")
+
+        val out = executor.executeDetailedOnModel(
+            agent = agent(), variables = emptyMap(), customerId = "CU1", operationName = "op", responseSchema = null,
+            model = AIConfig(AIVendor.OPENAI, "gpt-4"), maxTokens = 100,
+        ) { it }
+
+        assertEquals(AIVendor.OPENAI to "gpt-5.4-nano", out.vendor to out.model)
+        assertEquals(listOf("gpt-4", "gpt-5.4-nano"), asked)
     }
 
     @Test

@@ -45,6 +45,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -90,6 +91,7 @@ class PartService(
     limits: ItemLimits = ItemLimits(),
 ) {
     private val publicItems = PublicItems(shares, ID_PREFIX, limits)
+    private val readers = ItemReaders(shares, cacheVersions, syncChanges)
 
     /** A part [customerId] can see, with their role on it and who else can. */
     data class Access(val role: ShareRole, val visibility: PartVisibility)
@@ -295,9 +297,7 @@ class PartService(
         reads.gather(customerId, minOf(reads.limits.readHeapBytes, (reads.current()?.held ?: 0) + most), ::tooLarge) { gathering ->
             val rows = mutableListOf<Pair<Part, ShareRole>>()
             var read = 0
-            fun add(part: Part, role: ShareRole): Boolean = gathering.takeIfRoom(HeapWeight.ofPart(part)).also {
-                if (it) rows += part to role else if (rows.isEmpty()) throw tooLarge()
-            }
+            fun add(part: Part, role: ShareRole): Boolean = rows.addIfRoom(part, role, gathering)
             // Drafts and published parts are read apart, so each run of published ones is read together.
             for (run in listed.runs { it.head.version == 0 }) {
                 if (run.first().head.version == 0) {
@@ -322,6 +322,10 @@ class PartService(
             Page(rows, read)
         }
 
+    /** Whether [part] still fits the answer, and is in it then; an answer not even the first fits is refused. */
+    private fun MutableList<Pair<Part, ShareRole>>.addIfRoom(part: Part, role: ShareRole, gathering: ConversationReads.Gathering): Boolean =
+        gathering.takeIfRoom(HeapWeight.ofPart(part)).also { if (it) this += part to role else if (isEmpty()) throw tooLarge() }
+
     /** This list cut where [kind] changes. */
     private fun <T> List<T>.runs(kind: (T) -> Boolean): List<List<T>> =
         fold(mutableListOf<MutableList<T>>()) { runs, item ->
@@ -338,25 +342,13 @@ class PartService(
     }
 
     /**
-     * [partId] has a new version, a new share or is gone: its owner
+     * [partId] has a new version, a new share or lost one: its owner
      * ([creator], read when not given), everyone it's shared with and [also]
      * read their parts again (the System counter for the Library), their
      * Macs on their next sync pull.
      */
-    suspend fun changed(partId: String, creator: String? = null, also: Collection<String> = emptyList()) {
-        if (cacheVersions == null && syncChanges == null) return
-        val sharedWith = try {
-            shares.getSharesForEntity(partId).map { it.first }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.error(e) { "Couldn't read who $partId is shared with; their parts may stay stale" }
-            emptyList()
-        }
-        val everyone = listOfNotNull(creator ?: parts.getLatest(partId)?.creator) + sharedWith + also
-        cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, null, everyone)
-        syncChanges?.mark(everyone.filter { it != PUBLIC_CUSTOMER_ID }, BuildSyncService.PARTS, partId)
-    }
+    suspend fun changed(partId: String, creator: String? = null, also: Collection<String> = emptyList()) =
+        readers.changed(partId, listOfNotNull(creator) + also) { creator ?: parts.getLatest(partId)?.creator }
 
     /** [customerId] started or ended a draft: their list (which shows it) reads again. */
     suspend fun draftsChanged(customerId: String) {
@@ -418,17 +410,23 @@ class PartService(
 
     /**
      * Deletes every version of [partId], its drafts and its shares; only its
-     * creator may. While instructions place it, refused with PART_IN_USE
+     * creator may, and for whom it is gone already nothing is left to do. While instructions place it, refused with PART_IN_USE
      * (params: the names the creator can see, the count, and how many they
      * can't edit), unless [freezeOwn] and they may edit every one: each then
      * gets a version with the part's box turned into the text it had.
      */
     suspend fun deletePart(customerId: String, partId: String, freezeOwn: Boolean = false) {
         val latest = parts.getLatest(partId, consistent = true)
-            ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+        if (latest == null) {
+            // What is left of a deletion that stopped after the part was gone: nobody loses anything by it.
+            if (!readers.toldOf(partId, customerId)) notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+            return remove(partId, customerId)
+        }
         if (latest.creator != customerId) {
-            accessOf(customerId, latest) ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
-            forbidden(PartMessage.PART_DELETE_FORBIDDEN)
+            if (accessOf(customerId, latest) != null) forbidden(PartMessage.PART_DELETE_FORBIDDEN)
+            // Someone it was shared with once hears the same as when it is gone, so not whether it still is.
+            if (!readers.toldOf(partId, customerId)) notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+            return
         }
         val placed = followers?.followersOf(partId).orEmpty()
         if (placed.isNotEmpty()) {
@@ -446,13 +444,19 @@ class PartService(
         }
         // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
         purge?.scrubReportsOn(partId)
-        changed(partId, latest.creator)
-        parts.delete(partId)
-        versions.deleteItem(VersionedType.PART, partId)
-        followers?.deleteForPart(partId)
-        shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
-        logger.info { "Deleted part $partId for $customerId" }
-        deleteVectorsAsync(latest.creator, partId)
+        remove(partId, customerId)
+    }
+
+    /** Deletes [creator]'s part [partId] with all that is stored of it, its shares last: they say who is to be told of it. */
+    private suspend fun remove(partId: String, creator: String) {
+        readers.removing(partId, creator) {
+            parts.delete(partId)
+            versions.deleteItem(VersionedType.PART, partId)
+            followers?.deleteForPart(partId)
+            shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
+        }
+        logger.info { "Deleted part $partId for $creator" }
+        deleteVectorsAsync(creator, partId)
     }
 
     /** Hard-deletes [partId]'s chunks, kept under its creator [creator]; a failure leaves them orphaned, never fails the delete. */
@@ -477,7 +481,8 @@ class PartService(
      * the allow-list of the scope's part ids, so sharing takes effect with
      * no index writes. The index's search is hybrid (UA-637): words and
      * vectors over the same chunks, fused, so a customer without an embedding
-     * key still searches by words. Content always comes from the Parts rows.
+     * key still searches by words. Content always comes from the Parts rows,
+     * and only a part whose current text answers [query] is a result ([IndexHits]).
      * A customer without a vector DB gets
      * [com.genflowly.providers.SearchNotConfiguredException] before anything
      * is searched; other index failures propagate.
@@ -485,20 +490,30 @@ class PartService(
     suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse = reads.leased(customerId) {
         val size = limit.coerceIn(1, MAX_PAGE)
         val inScope = listed(customerId, scope).sortedWith(NEWEST_FIRST)
-        suspend fun answer(found: List<Listed>) = PartSearchResponse(responsesOf(pageOf(customerId, found, reads.limits.readHeapBytes).rows))
         val q = query.trim()
-        if (q.isEmpty()) return@leased answer(inScope.take(size))
+        if (q.isEmpty()) return@leased PartSearchResponse(responsesOf(pageOf(customerId, inScope.take(size), reads.limits.readHeapBytes).rows))
 
         entitlements?.requireSearchable(customerId)
-        if (inScope.isEmpty()) return@leased answer(emptyList())
+        if (inScope.isEmpty()) return@leased PartSearchResponse(emptyList())
         val byId = inScope.associateBy { it.head.id }
         val vectors = retrieval ?: error("No retrieval server to search parts with")
-        val found = vectors.search(
-            customerId, q, topN = size,
+        val found = vectors.found(
+            customerId, q, limit = size,
             types = listOf(VECTOR_TYPE),
             allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.head.id }),
-        ).mapNotNull { byId[it.key] }.distinctBy { it.head.id }.take(size)
-        answer(found)
+        )
+        val answering = found.shown(size) { hits ->
+            val hitOf = hits.associateBy { it.key }
+            parts.rowsOf(hits.mapNotNull { byId[it.key]?.head }).mapNotNull { part ->
+                hitOf.getValue(part.id).answeredBy(part.currentText()) { part }
+            }
+        }
+        val rows = reads.gather(customerId, tooLarge = ::tooLarge) { gathering ->
+            mutableListOf<Pair<Part, ShareRole>>().also { rows ->
+                answering.takeWhile { rows.addIfRoom(it, byId.getValue(it.id).role, gathering) }.collect()
+            }
+        }
+        PartSearchResponse(responsesOf(rows))
     }
 
     /**

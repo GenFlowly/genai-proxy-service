@@ -603,6 +603,11 @@ class RetrievalServerClient(
         return SearchNotConfiguredException(reason, message)
     }
 
+    /** The engine's `model_gone` of a failed agent-graph run; false when it says nothing. */
+    private fun saysModelGone(answer: kotlinx.serialization.json.JsonElement?): Boolean =
+        ((answer as? kotlinx.serialization.json.JsonObject)?.get("model_gone") as? kotlinx.serialization.json.JsonPrimitive)
+            ?.contentOrNull == "true"
+
     /**
      * Executes a specific agent graph (request agents) through the LangGraph
      * runtime. Returns the final state's generated_response + usage; text is
@@ -649,11 +654,17 @@ class RetrievalServerClient(
             val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
                 logger.error { "Agent graph execution error ${response.status}: ${loggable(body)}" }
-                return RetrievalResult(null, null, null, null, null, failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT))
+                val detail = runCatching { json.parseToJsonElement(body).jsonObject["detail"] }.getOrNull()
+                return RetrievalResult(
+                    null, null, null, null, null,
+                    failure = "${response.status.value} $body".take(FAILURE_TEXT_LIMIT),
+                    modelGone = saysModelGone(detail),
+                )
             }
             val root = json.parseToJsonElement(body).jsonObject
             val usageObj = root["usage"]?.jsonObject
             RetrievalResult(
+                modelGone = saysModelGone(root),
                 failure = (root["error"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.take(FAILURE_TEXT_LIMIT),
                 // A run that ended in error answers 200 with generated_response null and the
                 // error as data (UA-500); JsonNull.content would read as the word "null".
@@ -1215,6 +1226,7 @@ class RetrievalServerClient(
      * search needs, [SearchUnavailableException] on any other error response,
      * and propagates transport errors.
      */
+    @UncheckedHits
     suspend fun search(
         customerId: String,
         query: String,

@@ -68,7 +68,7 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true).also { client ->
         coEvery { client.search(any(), any(), any(), any(), any()) } answers {
             val allowed = arg<Map<String, List<String>>?>(4)?.values?.flatten().orEmpty()
-            allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, "", 1, "") }
+            allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, IN_EVERY_TEXT, 1, "") }
         }
     }
     private val blocks = mockk<BlockService>(relaxed = true).also {
@@ -119,6 +119,9 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
 
     companion object {
         const val SEMANTIC_HITS = 10
+
+        /** A chunk every part of the lane still has, so each hit is a result. */
+        const val IN_EVERY_TEXT = "."
 
         /** Empties every table the stack reads or writes. */
         fun recreateTables() = DynamoDbLocal.recreate(

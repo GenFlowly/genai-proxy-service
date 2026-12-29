@@ -200,6 +200,19 @@ class ExecuteAgentGraphRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed.exception.detail["code"], "ENGINE_GRAPH_FAILED")
         self.assertNotIn("sk-proj", json.dumps(failed.exception.detail))
         self.assertNotIn("Jane Doe", json.dumps(failed.exception.detail))
+        self.assertIs(failed.exception.detail["model_gone"], False)
+
+    async def test_a_failed_graph_says_when_the_vendor_has_no_such_model(self):
+        graph = _FakeGraph()
+        graph.ainvoke = AsyncMock(side_effect=RuntimeError("404: The model `gpt-5` does not exist"))
+        with (
+            patch.object(retrieve_module, "get_graph_and_nodes_by_id", return_value=_GRAPH_DATA),
+            patch.object(retrieve_module.durable_runtime, "is_ready", return_value=False),
+            patch.object(retrieve_module, "get_or_build_graph", return_value=(graph, 25)),
+        ):
+            with self.assertRaises(HTTPException) as failed:
+                await signed_call(execute_agent_graph, _request(durable=False))
+        self.assertIs(failed.exception.detail["model_gone"], True)
 
     async def test_the_plain_path_resolves_instructions_for_the_signed_customer(self):
         graph = _FakeGraph()

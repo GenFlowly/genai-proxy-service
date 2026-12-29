@@ -675,7 +675,7 @@ class MemoryExtractionService(
             truncated = recorded.size > MAX_RUN_OPERATIONS,
         )
         try {
-            memoryRepository.putRun(customerId, run)
+            memoryRepository.putRun(customerId, run.copy(operations = withoutDeleted(customerId, run.operations)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -684,6 +684,12 @@ class MemoryExtractionService(
             logger.warn("Failed to record memory run $runId for $source $sourceId: ${e.message}")
         }
         return ExtractionOutcome(addedMemories, runId)
+    }
+
+    /** A memory the person deleted while the model worked leaves no words in the run: nothing of its own names this run. */
+    private suspend fun withoutDeleted(customerId: String, operations: List<MemoryRunOperation>): List<MemoryRunOperation> {
+        val gone = operations.filter { it.op != "DELETE" }.mapNotNull { it.memoryId }.distinct().filterNot { memoryRepository.exists(customerId, it) }.toSet()
+        return operations.map { if (it.op != "DELETE" && it.memoryId in gone) it.copy(text = null, reason = null) else it }
     }
 
     /**

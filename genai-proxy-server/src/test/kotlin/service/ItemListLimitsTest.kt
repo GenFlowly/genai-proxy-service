@@ -365,5 +365,6 @@ class ItemListLimitsTest {
         assertEquals("INS-gone2 v1", writer.instructionRepository.getInstruction("INS-gone2", 1)!!.instructions)
     }
 
-    private fun hit(id: String) = SearchVectorHit(type = "instructions", key = id, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
+    /** A hit by a text that each of these instructions has. */
+    private fun hit(id: String) = SearchVectorHit(type = "instructions", key = id, title = "", score = 0.5, snippet = "v1", matchedChunks = 1, createdAt = "")
 }

@@ -14,6 +14,7 @@ import com.genflowly.models.api.MemoryChangeType
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemoryPlacement
 import com.genflowly.models.api.MemoryRun
+import com.genflowly.models.api.MemoryRunOperation
 import com.genflowly.models.api.MemorySourceType
 import com.genflowly.models.api.MemoryUsage
 import com.genflowly.models.api.effectivePlacements
@@ -408,6 +409,8 @@ class MemoryRepository(
      * wanted. With an operation log, the DELETE operation ([cause]: the
      * person's unless said otherwise) is the memory's tombstone for the Macs.
      * False when the memory is gone, or changed since it was read as [seen].
+     * The job that takes it out of everywhere else ([com.genflowly.service.MemoryCleanup]) is stored
+     * in the same transaction: no memory goes without it.
      */
     suspend fun deleteMemory(
         customerId: String,
@@ -429,25 +432,12 @@ class MemoryRepository(
                 .expressionAttributeValues(values.ifEmpty { null })
                 .build()
         ).build()
-        val deleted = if (ops == null) {
-            try {
-                dynamoDbClient.deleteItem(
-                    DeleteItemRequest.builder()
-                        .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
-                        .key(memoryKey(customerId, memoryId))
-                        .conditionExpression(condition)
-                        .expressionAttributeNames(names)
-                        .expressionAttributeValues(values.ifEmpty { null })
-                        .build()
-                )
-                true
-            } catch (e: ConditionalCheckFailedException) {
-                false
-            }
-        } else {
+        val now = Instant.now()
+        val cleanup = PurgeJobRepository.put(PurgeJob(PurgeJobType.MEMORY, customerId, memoryId, now), dueAt = now)
+        val deleted = if (ops == null) transact(listOf(delete, cleanup), "delete $memoryId") else {
             val memory = getMemory(customerId, memoryId) ?: return@withContext false
             val gone = memory.copy(version = memory.version + 1)
-            ops.record(customerId, MemoryOp.of(opId, MemoryOpKind.DELETE, gone, cause, at ?: Instant.now().toString()), listOf(delete))
+            ops.record(customerId, MemoryOp.of(opId, MemoryOpKind.DELETE, gone, cause, at ?: now.toString()), listOf(delete, cleanup))
         }
         if (deleted) logger.info { "Deleted memory $memoryId for customer $customerId" }
         deleted
@@ -461,6 +451,18 @@ class MemoryRepository(
                 .build()
         )
         if (response.hasItem() && response.item().isNotEmpty()) itemToMemory(response.item()) else null
+    }
+
+    /** Whether the memory is there now, whatever was read before. */
+    suspend fun exists(customerId: String, memoryId: String): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                .key(memoryKey(customerId, memoryId))
+                .projectionExpression(MEMORY_ID_KEY)
+                .consistentRead(true)
+                .build()
+        ).item().orEmpty().isNotEmpty()
     }
 
     /**
@@ -873,6 +875,43 @@ class MemoryRepository(
         runCatching { runJson.decodeFromString(MemoryRun.serializer(), raw) }.getOrNull()
     }
 
+    /**
+     * Stores the operations [change] makes of the run's, if they differ. A run that is gone isn't written
+     * again, and what another writer changed meanwhile is read again, so neither undoes the other.
+     */
+    suspend fun changeRunOperations(
+        customerId: String,
+        runId: String,
+        change: (List<MemoryRunOperation>) -> List<MemoryRunOperation>,
+    ): Unit = withContext(Dispatchers.IO) {
+        val key = memoryKey(customerId, "${DynamoDBConstants.MEMORY_RUN_PREFIX}$runId")
+        repeat(RUN_ATTEMPTS) {
+            val raw = dynamoDbClient.getItem(
+                GetItemRequest.builder().tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE).key(key).consistentRead(true).build()
+            ).item()?.get("runJson")?.s() ?: return@withContext
+            val run = runCatching { runJson.decodeFromString(MemoryRun.serializer(), raw) }.getOrNull() ?: return@withContext
+            val changed = change(run.operations)
+            if (changed == run.operations) return@withContext
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder()
+                        .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
+                        .key(key)
+                        .updateExpression("SET runJson = :run")
+                        .conditionExpression("runJson = :read")
+                        .expressionAttributeValues(
+                            mapOf(":run" to s(runJson.encodeToString(MemoryRun.serializer(), run.copy(operations = changed))), ":read" to s(raw))
+                        )
+                        .build()
+                )
+                return@withContext
+            } catch (e: ConditionalCheckFailedException) {
+                logger.info { "Run $runId changed while it was read; reading it again" }
+            }
+        }
+        error("Run $runId kept changing")
+    }
+
     private fun memoryKey(customerId: String, memoryId: String) = mapOf(
         CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
         MEMORY_ID_KEY to AttributeValue.builder().s(memoryId).build()
@@ -994,6 +1033,7 @@ class MemoryRepository(
         const val HISTORY = "history"
         const val HISTORY_IN_VERSIONS = "VERSIONS"
         const val MIGRATION_ATTEMPTS = 3
+        const val RUN_ATTEMPTS = 5
 
         fun uuidOf(memoryId: String) = memoryId.removePrefix(MEMORY_ITEM_PREFIX)
 

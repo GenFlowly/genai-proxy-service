@@ -7,6 +7,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_MEMORY_TABLE
 import com.genflowly.DynamoDBConstants.CUSTOMER_PREFERENCES_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.MEMORY_ID_KEY
+import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.di.AppScope
 import com.genflowly.models.AIGenerateResult
 import com.genflowly.models.AIVendor
@@ -30,6 +31,7 @@ import com.genflowly.repository.EntityVersionRepository
 import com.genflowly.repository.MemoryChangeCause
 import com.genflowly.repository.MemoryOpLog
 import com.genflowly.repository.MemoryRepository
+import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.StoredMemoryPreferences
 import com.genflowly.service.AgentResolutionService
@@ -38,7 +40,9 @@ import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.GenerationAgentExecutor
 import com.genflowly.service.MemoryExtractionService
+import com.genflowly.service.MemoryCleanup
 import com.genflowly.service.MemoryService
+import com.genflowly.service.PurgeJobRunner
 import com.genflowly.service.entitlementServiceWith
 import io.mockk.coEvery
 import io.mockk.mockk
@@ -87,7 +91,7 @@ class ChangedWhileGeneratingContractTest {
     }
 
     @BeforeTest
-    fun setUp() = DynamoDbLocal.recreate(CONVERSATION_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_PREFERENCES_TABLE)
+    fun setUp() = DynamoDbLocal.recreate(CONVERSATION_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_PREFERENCES_TABLE, PURGE_JOBS_TABLE)
 
     /** Waits for what the services left running, and for what that starts. */
     private suspend fun backgroundWorkDone() {
@@ -169,8 +173,10 @@ class ChangedWhileGeneratingContractTest {
     /** One account's memories, with the operation log the Macs pull from or without it. */
     private inner class Learning(withLog: Boolean) {
         val memories = MemoryRepository(ddb, logger, versions, if (withLog) MemoryOpLog(ddb, sequence) else null)
+        private val jobs = PurgeJobRepository(ddb)
+        private val cleanup = MemoryCleanup(jobs, PurgeJobRunner(jobs), memories, mockk(relaxed = true), purge, mockk(relaxed = true), scope)
         val service = MemoryService(
-            memories, mockk { coEvery { getMemoryPreferences(any()) } returns StoredMemoryPreferences() }, mockk(relaxed = true), purge,
+            memories, mockk { coEvery { getMemoryPreferences(any()) } returns StoredMemoryPreferences() }, mockk(relaxed = true), cleanup,
             mockk(relaxed = true), mockk(relaxed = true), scope,
         )
         private val chat = listOf("user" to "I stopped eating meat last month, only fish now.", "assistant" to "Noted.").mapIndexed { i, (role, text) ->
