@@ -533,7 +533,7 @@ private struct StepTavilyApiKey: View {
         defer { busy = false }
         do {
             guard let saved = await auth.ask({
-                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]))
+                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]), name: L("settingsPage.toolsSettings.builtInWebSearchLabel"))
             }) else { return }
             _ = try saved.get()
             onNext()

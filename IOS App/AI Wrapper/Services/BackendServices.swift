@@ -823,11 +823,12 @@ enum StoreConfigService {
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
             let response = try await ToolsService.storeSealed(
-                StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), to: Endpoints.storeCustomerVendorApiKey, token: token, safeToRepeat: .providerKey, change: change, as: StoreCustomerVendorApiKeyResponse.self
+                StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), to: Endpoints.storeCustomerVendorApiKey, token: token, safeToRepeat: .providerKey, change: change,
+                name: ProviderCatalog.shared.displayName(for: aiVendor), as: StoreCustomerVendorApiKeyResponse.self
             )
             if response.apiKeyStatus.updateSuccessful == true { change.isStored(response.apiKeyStatus) }
             return response
-        } catch let error as APIError where !error.isKeyChangedMeanwhile {
+        } catch let error as APIError {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
         }
@@ -840,7 +841,8 @@ enum StoreConfigService {
         let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
         do {
             let response = try await ToolsService.storeSealed(
-                StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), to: Endpoints.storeCustomerVectorDBConfig, token: token, safeToRepeat: .providerKey, change: change, as: StoreCustomerVectorDBConfigResponse.self
+                StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), to: Endpoints.storeCustomerVectorDBConfig, token: token, safeToRepeat: .providerKey, change: change,
+                name: L("dbSettings.databaseConnectionsSettingsWidget.milvusCloud"), as: StoreCustomerVectorDBConfigResponse.self
             )
             if response.configStatus.updateSuccessful == true { change.isStored(response.configStatus) }
             return response

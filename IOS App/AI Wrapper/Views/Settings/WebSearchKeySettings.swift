@@ -148,7 +148,7 @@ final class WebSearchKeyModel: ObservableObject {
         defer { busy = false }
         do {
             guard let saved = await auth.ask({
-                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: request)
+                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: request, name: L("settingsPage.toolsSettings.builtInWebSearchLabel"))
             }) else { return false }
             show(try saved.get())
             toasts.showToast(done)

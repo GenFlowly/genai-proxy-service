@@ -101,7 +101,7 @@ enum KeyChange: String, CaseIterable, CustomTestStringConvertible {
     }
 
     @MainActor private func save(_ request: StoreToolCredentialsRequest, _ customerId: String) async throws {
-        try await ToolsService.storeCredentials(token: "t", customerId: customerId, request: request)
+        try await ToolsService.storeCredentials(token: "t", customerId: customerId, request: request, name: Self.connector.label)
     }
 }
 
@@ -614,14 +614,22 @@ extension RepeatedChangesTests {
         }
 
         @Test(arguments: stored.map(\.0)) func aSaveIsRefusedOnceAnotherKeyWasSavedElsewhere(save: KeyChange) async throws {
-            let text = "Another key for it was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again."
-            let refusal = StubServer.Answer.status(409, #"{"code":"KEY_CHANGED_MEANWHILE","params":{"name":"it"},"error":"\#(text)"}"#)
+            // The server names it by its id.
+            let provider = [KeyChange.saveProvider: "CLAUDE", .saveOtherProvider: "OPENAI", .saveRareProvider: "MISTRAL"][save].map(ProviderCatalog.shared.displayName)
+            let name = provider ?? [KeyChange.saveEmbedding: "Hugging Face token", .saveVectorDb: "Milvus Cloud"][save] ?? "Tool"
+            let text = "The key for \(name) was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again."
+            let refusal = StubServer.Answer.status(409, #"{"code":"KEY_CHANGED_MEANWHILE","params":{"name":"RAW_ID"},"error":"Another key for RAW_ID"}"#)
             let tries = try await sent([1: Self.tooMany, 2: refusal, 3: Self.tooMany]) {
                 #expect(await failure { try await save.make() }?.localizedDescription == text)
                 #expect(await failure { try await save.make() } == nil)
             }
             #expect(tries.count == 4)
             #expect(tries[3].knownSavedAt == nil, "nobody knows which one is stored now")
+        }
+
+        @Test(arguments: [("TOOL", "typed", "Tool"), ("NEW", " typed ", "typed"), ("NEW", "", "api.example.com")])
+        func aConnectorsKeyIsCalledByWhatThePageShows(ref: String, typed: String, name: String) {
+            #expect(ConnectorsService.keyName(of: ref, typed: typed, address: "https://api.example.com/v1", in: [KeyChange.connector]) == name)
         }
 
         @Test func aSavedKeyIsTheOneThatTheNextSaveMayReplace() async throws {

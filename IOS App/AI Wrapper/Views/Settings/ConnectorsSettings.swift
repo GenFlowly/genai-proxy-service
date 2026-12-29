@@ -662,7 +662,7 @@ struct ConnectorsSettingsView: View {
                         authType: "api_key",
                         credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
                         addresses: [keyUrl]
-                    ))
+                    ), name: ConnectorsService.keyName(of: ref, typed: credentialRef, address: keyUrl, in: connectors))
                     secret = ""
                 }
                 return try await ConnectorsService.importSpec(token: token, specUrl: trimmedUrl, credentialRef: ref, operations: operations)
@@ -691,7 +691,7 @@ struct ConnectorsSettingsView: View {
                 if !key.isEmpty {
                     try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
                         toolType: ref, authType: "api_key", credentials: [ConnectorsService.mcpCredentialKey: key], addresses: [trimmedUrl]
-                    ))
+                    ), name: ConnectorsService.keyName(of: ref, typed: credentialRef, address: trimmedUrl, in: connectors))
                     secret = ""
                 }
                 return try await ConnectorsService.discoverMcp(token: token, serverUrl: trimmedUrl, credentialRef: ref, headers: Self.mcpAuthHeaders)

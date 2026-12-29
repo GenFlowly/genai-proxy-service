@@ -654,7 +654,7 @@ struct VectorDBSettingsView: View {
             token = ""
             toasts.showToast(L("dbSettings.databaseConnectionsSettingsWidget.zillizSavedSuccessfully"))
         } catch {
-            toasts.showToast((error as? APIError)?.message ?? (error as? ChangeReplaced)?.errorDescription ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
+            toasts.showToast((error as? APIError)?.message ?? (error as? ChangeReplaced)?.errorDescription ?? (error as? UserFacingError)?.message ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
         }
     }
 }

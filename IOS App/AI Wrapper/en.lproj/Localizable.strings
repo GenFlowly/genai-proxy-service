@@ -717,6 +717,7 @@
 "editor.toolbar.examplesAlt" = "Examples";
 "editor.toolbar.stepsAlt" = "Steps";
 "errors.ai.generateTextFailed" = "Error generating text.";
+"common.keyChangedElsewhere" = "The key for {{name}} was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.";
 "common.changeReplaced" = "A newer change took the place of this one.";
 "errors.answerLost" = "Something went wrong. This may have been done, so check before you try again.";
 "errors.ai.generateTextStreamFailed" = "Error generating text stream.";

@@ -351,6 +351,15 @@ enum EmbeddingVendor {
     static let openAI = "OPENAI"
     static let voyage = "VOYAGE"
     static let huggingFace = "HUGGINGFACE"
+
+    /// What the pages call its key.
+    @MainActor static func keyLabel(_ vendor: String) -> String {
+        switch vendor {
+        case voyage: L("settingsPage.embeddingKeysSettings.voyageLabel")
+        case huggingFace: L("settingsPage.embeddingKeysSettings.huggingFaceLabel")
+        default: ProviderCatalog.shared.displayName(for: vendor)
+        }
+    }
 }
 
 struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {

@@ -1148,7 +1148,8 @@ struct ToolsSettingsView: View {
 
     private func saveCredential() async {
         let typedRef = draft.credentialRef.trimmingCharacters(in: .whitespaces)
-        let ref = typedRef.isEmpty ? draft.name.trimmingCharacters(in: .whitespaces) : typedRef
+        let name = draft.name.trimmingCharacters(in: .whitespaces)
+        let ref = typedRef.isEmpty ? name : typedRef
         let values = credentialKeys.reduce(into: [String: String]()) { result, key in
             if let value = credentialValues[key], !value.isEmpty { result[key] = value }
         }
@@ -1162,7 +1163,7 @@ struct ToolsSettingsView: View {
             guard let saved = await auth.ask({
                 try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: StoreToolCredentialsRequest(
                     toolType: ref, authType: "api_key", credentials: values, addresses: [draft.url.trimmingCharacters(in: .whitespaces)]
-                ))
+                ), name: name.isEmpty ? ref : name)
             }) else { return }
             _ = try saved.get()
             draft.credentialRef = ref

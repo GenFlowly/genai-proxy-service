@@ -120,9 +120,9 @@ enum ToolsService {
 
     /// Sends a key that was sealed here. The first try replaces whatever is stored, as it was typed just now. By the time of
     /// a later one another key may have been saved elsewhere: it replaces only the key that was stored before, where the
-    /// cloud takes that, or the very same sealed key.
+    /// cloud takes that, or the very same sealed key. `name` is what the page calls the key, for the person to read.
     static func storeSealed<Answer: Decodable>(
-        _ body: some SealedKeyBody, to url: URL, token: String, safeToRepeat: RepeatRule.SafeChange, change: Change, as type: Answer.Type
+        _ body: some SealedKeyBody, to url: URL, token: String, safeToRepeat: RepeatRule.SafeChange, change: Change, name: String, as type: Answer.Type
     ) async throws -> Answer {
         var repeated = body
         let takesKnownSavedAt = sealingKey?.takesKnownSavedAt == true
@@ -135,6 +135,7 @@ enum ToolsService {
             return answer
         } catch {
             if !error.isReplaced { leavesKeyUnknown() }
+            if error.isKeyChangedMeanwhile { throw UserFacingError(message: L("common.keyChangedElsewhere", ["name": name])) }
             throw error
         }
     }
@@ -149,7 +150,7 @@ enum ToolsService {
     /// The credentials are sealed here for this account and tool, and only the sealed value is
     /// sent. A settings-only request sends no credentials at all. `change` is the save when it began earlier.
     @discardableResult
-    static func storeCredentials(token: String, customerId: String?, request: StoreToolCredentialsRequest, change: Change? = nil) async throws -> ToolCredentialStatus {
+    static func storeCredentials(token: String, customerId: String?, request: StoreToolCredentialsRequest, name: String, change: Change? = nil) async throws -> ToolCredentialStatus {
         let change = change ?? .ofKeys(request.sets)
         do {
             var sealed: SealedCredential?
@@ -161,7 +162,7 @@ enum ToolsService {
                 takesAddresses = key.takesAddresses == true
             }
             let body = StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: takesAddresses)
-            let status = try await storeSealed(body, to: Endpoints.toolCredentials, token: token, safeToRepeat: .providerKey, change: change, as: StoreToolCredentialsResponse.self).toolCredentialStatus
+            let status = try await storeSealed(body, to: Endpoints.toolCredentials, token: token, safeToRepeat: .providerKey, change: change, name: name, as: StoreToolCredentialsResponse.self).toolCredentialStatus
             change.isStored(status)
             return status
         } catch let error where error is UserFacingError || error.isReplaced {
@@ -226,7 +227,14 @@ enum ConnectorsService {
             authType: "api_key",
             credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
             addresses: connector.addresses.isEmpty ? nil : connector.addresses + others.flatMap(\.addresses)
-        ), change: change)
+        ), name: connector.label, change: change)
+    }
+
+    /// What a page calls the key that is filed under `ref`: the connector that has it, the name typed for it, or where it goes.
+    static func keyName(of ref: String, typed: String, address: String, in connectors: [Connector]) -> String {
+        if let label = connectors.first(where: { $0.credentialRef == ref })?.label, !label.isEmpty { return label }
+        let typed = typed.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? Spoken.host(address) : typed
     }
 
     static func listConnectors(token: String) async throws -> [Connector] {
@@ -303,11 +311,12 @@ enum EmbeddingService {
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: vendor) }
             let status = try await ToolsService.storeSealed(
-                StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), to: Endpoints.storeEmbeddingKey, token: token, safeToRepeat: .providerKey, change: change, as: StoreEmbeddingKeyResponse.self
+                StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), to: Endpoints.storeEmbeddingKey, token: token, safeToRepeat: .providerKey, change: change,
+                name: EmbeddingVendor.keyLabel(vendor), as: StoreEmbeddingKeyResponse.self
             ).keyStatus
             if status.updateSuccessful == true { change.isStored(status) }
             return status
-        } catch let error as APIError where !error.isKeyChangedMeanwhile {
+        } catch let error as APIError {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText]))
         }
