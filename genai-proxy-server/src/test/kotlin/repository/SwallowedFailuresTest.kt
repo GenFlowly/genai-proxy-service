@@ -122,8 +122,8 @@ class SwallowedFailuresTest {
         val RETURN = Regex("""\breturn\b""")
         val FUN = Regex("""\bfun (?:<[^>]*> )?(?:[\w.<>?]+\.)?(\w+)\(""")
 
-        /** Not justified: it takes a failure for "no vector database". Goes with its catch. */
-        val UNDUE = setOf("CustomerCredentialsRepository.getCustomerVectorDBConfigStatusList")
+        /** Without a reason, and to go. */
+        val UNDUE = emptySet<String>()
 
         val KEPT = mapOf(
             "BuildSyncSequenceRepository.numbered" to Kept("the item is stored; its number is given again later (LATER_MS)"),
