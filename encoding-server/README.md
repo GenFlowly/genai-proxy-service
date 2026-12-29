@@ -142,7 +142,11 @@ run in the Lambda), gets 400 `EMBEDDING_MODEL_NOT_ALLOWED`.
 
 ### POST /create-collections
 
-Creates the customer's collections for the given model (skips existing ones).
+Creates the customer's collections for the given model (skips existing ones):
+one for memories, one for conversations and one for instructions, which holds
+the parts too (a part's rows have an empty `instruction_key` and a `part_key`).
+A database without room for all of them keeps and gets those that fit; the
+answer is then 409 `VECTOR_DB_FULL` with the kinds in `no_room`.
 
 ```json
 { "modelType": "voyage", "modelName": "voyage-4-large" }

@@ -6,13 +6,13 @@ from botocore.exceptions import ClientError
 
 from encoding_library.processors.processor_factory import ProcessorFactory
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.observability import count, set_request_id, setup_logging, track
+from encoding_library.observability import count, describe_error, set_request_id, setup_logging, track
 from encoding_library.utils.model_registry import build_collection_description, resolve_model
 from encoding_library.utils.vector_db import ensure_collection, get_milvus_client
 
-from handlers.keyed_items import delete_prior_chunks, mark_synced
+from handlers.keyed_items import delete_from_parts_collections, delete_prior_chunks, delete_stored_batch, mark_synced
 from handlers.vector_sync_pending import clear_pending
-from services.content_logging import default_log_level
+from services.content_logging import StepFailed, default_log_level
 from services import vector_db_endpoints
 
 setup_logging("encoding-server", level=default_log_level())
@@ -65,6 +65,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             logger.info(f"Created missing collection '{collection_name}' (dim={dim})")
 
         delete_prior_chunks(milvus_client, collection_name, memory_request_internal_state)
+        delete_stored_batch(milvus_client, collection_name, customer_id, records)
 
         result = milvus_client.insert(collection_name=collection_name, data=records)
         # No flush: Zilliz serverless auto-seals segments and reads see growing
@@ -78,6 +79,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         count("vector_store_chunks_total", result.get("insert_count", 0),
               data_type=memory_request_internal_state.data_type)
         logger.info(f"Inserted {result.get('insert_count', 0)} records into '{collection_name}'.")
+        delete_from_parts_collections(milvus_client, collection_name, memory_request_internal_state)
         clear_pending(customer_id, memory_request_internal_state.data_type, memory_request_internal_state.raw_data)
 
         if memory_request_internal_state.data_type == "NOTE":
@@ -121,13 +123,13 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     logger.info(f"Note {note_key} was deleted while it was being stored; not marking it synced")
                 else:
                     count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
-                    logger.error(f"Failed to update DDB for NOTE: {str(e)}")
+                    logger.error(f"Failed to update DDB for NOTE: {describe_error(e)}")
             except Exception as e:
                 # Swallowed by design (the vectors ARE stored), but counted:
                 # the note is never marked synced, so unalarmed failures here
                 # cause silent re-processing drift.
                 count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
-                logger.error(f"Failed to update DDB for NOTE: {str(e)}")
+                logger.error(f"Failed to update DDB for NOTE: {describe_error(e)}")
 
         mark_synced(memory_request_internal_state, milvus_ids)
 
@@ -136,6 +138,6 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return memory_request_internal_state.to_dict()
 
     except Exception as e:
-        logger.error(f"Error in store_embeddings handler: {str(e)}", exc_info=True)
-        raise
+        logger.error(f"Error in store_embeddings handler: {describe_error(e)}", exc_info=True)
+        raise StepFailed(describe_error(e)) from None
 
