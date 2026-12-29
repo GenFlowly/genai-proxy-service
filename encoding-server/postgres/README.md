@@ -25,9 +25,13 @@ stage. Until step 1 is done nothing of the index is deployed; until the rest is,
    password; a statement `ALTER ROLE ... PASSWORD` would. Use letters and digits only: they go into an
    address.
 4. **The CA.** Download the project's certificate (Database settings, SSL configuration). Also turn on
-   "Enforce SSL on incoming connections" there.
+   "Enforce SSL on incoming connections" there. That cuts the connections open at that moment and refuses
+   clients without TLS from then on, so check first that everything else that uses this project connects
+   with TLS, and choose a quiet time.
 5. **The secrets.** The deploy of step 1 made two secrets without a
-   value. Put one into each, from files that you delete afterwards, never on a command line:
+   value. Each gets one from a file that you delete afterwards, never on a command line. Fill the
+   owner's now and the writer's in step 6: the scheduled Lambdas start with the writer's, and fail with
+   an alarm while there are no tables.
 
    | Secret | Role |
    | -- | -- |
@@ -54,6 +58,8 @@ stage. Until step 1 is done nothing of the index is deployed; until the rest is,
    ```sh
    aws lambda invoke --function-name encoding-service-<stage>-index-schema-lambda /dev/stdout
    ```
+
+   Once it says `ready`, fill the writer's secret as in step 5.
 7. **The Data API.** Check in the API settings that `rag` is not an exposed schema. The Mac app and the
    browser never read these tables.
 
