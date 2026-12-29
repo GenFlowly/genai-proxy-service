@@ -33,6 +33,7 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.service.BlockService
 import com.genflowly.service.ContentFilter
 import com.genflowly.service.InstructionService
+import com.genflowly.service.OwnItems
 import com.genflowly.service.PartService
 import com.genflowly.service.ReadableInstructions
 import com.genflowly.service.SharedUsersResolver
@@ -55,7 +56,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Search on DynamoDB Local: whatever the index still holds, an instruction or a part is shown only
- * to who may open it now, by the name it has now; a hit whose item is gone is no result of any kind.
+ * to who may open it now, by the name and with the text it has now; a hit whose item is gone is no result of any kind.
  */
 @Tag("contract")
 class SearchAccessContractTest {
@@ -84,8 +85,9 @@ class SearchAccessContractTest {
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(INSTRUCTION_TABLE, PART_TABLE, ENTITY_VERSIONS_TABLE, SHARED_INSTRUCTIONS_TABLE, CUSTOMER_BLOCKS_TABLE)
 
-    private fun hit(kind: String, key: String) = SearchVectorHit(
-        type = kind, key = key, title = "indexed title", score = 0.9, snippet = "indexed text", matchedChunks = 1, createdAt = "2026-11-05T10:00:00Z",
+    private fun hit(kind: String, key: String, indexed: String = "text", match: String = SearchResultItem.MATCH_SEMANTIC) = SearchVectorHit(
+        type = kind, key = key, title = "indexed title", score = 0.9, snippet = indexed, matchedChunks = 1, createdAt = "2026-11-05T10:00:00Z",
+        match = match,
     )
 
     /** What [who] is shown when the index answers every kind with a hit on [keys]. */
@@ -96,9 +98,9 @@ class SearchAccessContractTest {
 
     private suspend fun titles(who: String, id: String) = shownTo(who, "instructions" to "INS-$id", "parts" to "PRT-$id").map { it.type to it.title }
 
-    private suspend fun store(id: String, owner: String, name: String, version: Int = 1) {
-        instructionRows.saveInstruction(Instruction(id = "INS-$id", creator = owner, name = name, instructions = "text", version = version))
-        versions.transact(listOf(partRows.versionPut(Part("PRT-$id", owner, name, "text", version))), "part $id")
+    private suspend fun store(id: String, owner: String, name: String, version: Int = 1, text: String = "text") {
+        instructionRows.saveInstruction(Instruction(id = "INS-$id", creator = owner, name = name, instructions = text, version = version))
+        versions.transact(listOf(partRows.versionPut(Part("PRT-$id", owner, name, text, version))), "part $id")
     }
 
     private suspend fun share(id: String, with: String) =
@@ -114,11 +116,56 @@ class SearchAccessContractTest {
         store("1", "CU-owner", "New name", version = 2)
 
         assertEquals(both("New name"), titles("CU-owner", "1"))
-        assertEquals(listOf("indexed text", "indexed text"), shownTo("CU-owner", "instructions" to "INS-1", "parts" to "PRT-1").map { it.snippet })
+        assertEquals(listOf("text", "text"), shownTo("CU-owner", "instructions" to "INS-1", "parts" to "PRT-1").map { it.snippet })
 
         instructionRows.deleteInstruction("INS-1")
         partRows.delete("PRT-1")
         assertEquals(emptyList(), titles("CU-owner", "1"))
+    }
+
+    /** What [who] is shown of the text of item [id], an instruction and a part, for a search for [query] that found [indexed]. */
+    private suspend fun textShown(who: String, id: String, indexed: String, query: String = "holiday", match: String = SearchResultItem.MATCH_SEMANTIC): List<String> {
+        found = listOf(hit("instructions", "INS-$id", indexed, match), hit("parts", "PRT-$id", indexed, match))
+        return search.search(who, query, 50, null, Space.CHAT).map { it.snippet }
+    }
+
+    @Test
+    fun `an edited item shows its text of now, and isn't found by what was taken out`(): Unit = runBlocking {
+        val before = "The key is under the blue pot. Water the plants on Mondays."
+        store("1", "CU-owner", "House", text = before)
+        share("1", "CU-reader")
+        for (who in listOf("CU-owner", "CU-reader")) assertEquals(List(2) { before }, textShown(who, "1", before))
+
+        store("1", "CU-owner", "House", version = 2, text = "Water the plants on Mondays.")
+        for (who in listOf("CU-owner", "CU-reader")) {
+            assertEquals(List(2) { "Water the plants on Mondays." }, textShown(who, "1", before), who)
+            assertEquals(emptyList(), textShown(who, "1", "The key is under the blue pot."), who)
+            assertEquals(emptyList(), textShown(who, "1", before, query = "blue pot", match = SearchResultItem.MATCH_KEYWORD), who)
+            assertEquals(List(2) { "Water the plants on Mondays." }, textShown(who, "1", before, query = "plants", match = SearchResultItem.MATCH_KEYWORD), who)
+        }
+
+        unshare("1", "CU-reader")
+        assertEquals(emptyList(), textShown("CU-reader", "1", before))
+        assertEquals(emptyList(), textShown("CU-reader", "1", "Water the plants on Mondays."))
+        assertEquals(emptyList(), textShown("CU-else", "1", "Water the plants on Mondays."))
+    }
+
+    @Test
+    fun `an account's own items are those it created, not those shared with it or with everyone`(): Unit = runBlocking {
+        val own = OwnItems.storedIn(instructionRows, partRows)
+        store("1", "CU-owner", "Mine")
+        store("2", "CU-else", "Theirs")
+        share("2", "CU-owner")
+        store("3", "CU-else", "Everyone's")
+        share("3", "PUBLIC")
+
+        for ((kind, prefix) in listOf(OwnItems.INSTRUCTIONS to "INS", OwnItems.PARTS to "PRT")) {
+            val ids = listOf("$prefix-1", "$prefix-2", "$prefix-3", "$prefix-gone", "")
+            assertEquals(setOf("$prefix-1"), own.of("CU-owner", kind, ids), kind)
+            assertEquals(setOf("$prefix-2", "$prefix-3"), own.of("CU-else", kind, ids), kind)
+            assertEquals(emptySet(), own.of("CU-reader", kind, ids), kind)
+        }
+        assertEquals(emptySet(), own.of("CU-owner", OwnItems.PARTS, listOf("INS-1")))
     }
 
     @Test

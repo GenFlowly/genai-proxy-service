@@ -8,6 +8,7 @@ import com.genflowly.providers.EngineVectorsClient
 import com.genflowly.service.AccountEmbeddingModel
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerProfileService
+import com.genflowly.service.OwnItems
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -47,14 +48,14 @@ class VectorSyncRoutesTest {
     private val profiles = mockk<CustomerProfileService>(relaxed = true)
     private val voyage = AccountEmbeddingModel(EmbeddingVendor.VOYAGE, "voyage-4-large")
 
-    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean = true) {
+    private fun ApplicationTestBuilder.setUp(maxRows: Int = 200, indexChats: Boolean = true, ownItems: OwnItems = OwnItems { _, _, ids -> ids.toSet() }) {
         coEvery { profiles.indexesChats("CU-A") } returns indexChats
         install(ContentNegotiation) { json() }
         install(Authentication) {
             bearer("auth0") { authenticate { ApiKeyPrincipal(it.token) } }
             bearer("apiKey") { authenticate { ApiKeyPrincipal(it.token) } }
         }
-        routing { registerVectorSyncRoutes(engine, accountModel, profiles, maxRows) }
+        routing { registerVectorSyncRoutes(engine, accountModel, profiles, ownItems, maxRows) }
     }
 
     private suspend fun HttpResponse.json() = Json.parseToJsonElement(bodyAsText()).jsonObject
@@ -163,6 +164,57 @@ class VectorSyncRoutesTest {
         coVerify(exactly = 0) { engine.upsert(any(), any()) }
 
         assertEquals(HttpStatusCode.OK, post("/api/v1/sync/vectors", pushOf(row("memory", "MEM1"))).status, "a push without chats needs no preference")
+    }
+
+    /** The items of CU-A, per kind, for a push of CU-A's alone. */
+    private val ofA = OwnItems { customerId, kind, ids ->
+        ids.filter { it in mapOf("CU-A" to mapOf("instructions" to setOf("I1"), "parts" to setOf("P1")))[customerId].orEmpty()[kind].orEmpty() }.toSet()
+    }
+
+    @Test
+    fun `an instruction or a part somebody else made is left out, the rest of the push goes`() = testApplication {
+        setUp(ownItems = ofA)
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        val body = slot<String>()
+        coEvery { engine.upsert("CU-A", capture(body)) } returns EngineReply(200, """{"upserted":4}""")
+
+        val response = post("/api/v1/sync/vectors", pushOf(row("instructions", "I1"), row("instructions", "I2"), row("conversation", "M1"),
+            row("parts", "P1"), row("parts", "P2"), row("parts", "I1"), row("memory", "I2")))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("""{"upserted":4}""", response.bodyAsText())
+        val sent = Json.parseToJsonElement(body.captured).jsonObject
+        assertEquals(listOf("instructions" to "I1", "conversation" to "M1", "parts" to "P1", "memory" to "I2"),
+            sent["rows"]!!.jsonArray.map { it.jsonObject }.map { it["dataType"]!!.jsonPrimitive.content to it["itemId"]!!.jsonPrimitive.content })
+        assertEquals(Json.parseToJsonElement(pushOf()).jsonObject - "rows", sent - "rows")
+    }
+
+    @Test
+    fun `a push of nothing but others' items is a 200 that stored none, which a released Mac app doesn't send again`() = testApplication {
+        setUp(ownItems = ofA)
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+
+        for (rows in listOf(arrayOf(row("instructions", "I2"), row("parts", "P2")), arrayOf("""{"id":"x","dataType":"parts"}"""))) {
+            val response = post("/api/v1/sync/vectors", pushOf(*rows))
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("""{"upserted":0}""", response.bodyAsText())
+        }
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+    }
+
+    @Test
+    fun `who made an item can't be read is 503, so the Mac keeps the rows, and nothing leaves`() = testApplication {
+        setUp(ownItems = { _, _, _ -> throw IllegalStateException("throttled") })
+        coEvery { accountModel.resolve("CU-A") } returns voyage
+        coEvery { engine.upsert("CU-A", any()) } returns EngineReply(200, """{"upserted":1}""")
+
+        val refused = post("/api/v1/sync/vectors", pushOf(row("memory", "MEM1"), row("parts", "P1")))
+        assertEquals(HttpStatusCode.ServiceUnavailable, refused.status)
+        assertEquals("DESKTOP_UNAVAILABLE", refused.code())
+        assertTrue("throttled" !in refused.bodyAsText())
+        coVerify(exactly = 0) { engine.upsert(any(), any()) }
+
+        assertEquals(HttpStatusCode.OK, post("/api/v1/sync/vectors", pushOf(row("memory", "MEM1"))).status, "a push without items needs no look-up")
     }
 
     @Test

@@ -612,10 +612,13 @@ class PartService(
         return Access(role, visibility)
     }
 
-    /** The latest version of each of [partIds] that [customerId] can see, without its text, by id. */
-    suspend fun seenBy(customerId: String, partIds: Collection<String>): Map<String, ItemHead> {
+    /** What [show] makes of the latest version of each of [partIds] that [customerId] can see, by id; about 1 MB of them is held at a time. */
+    suspend fun <T : Any> newest(customerId: String, partIds: Collection<String>, show: (Part) -> T?): Map<String, T> {
         val reader = readerFor(customerId).also { it.load(partIds) }
-        return partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }.associateBy { it.id }
+        val heads = partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }
+        val shown = HashMap<String, T>()
+        parts.rowsOf(heads).collect { part -> show(part)?.let { shown[part.id] = it } }
+        return shown
     }
 
     /** One reader's view of parts within a request (see [Reader]). */

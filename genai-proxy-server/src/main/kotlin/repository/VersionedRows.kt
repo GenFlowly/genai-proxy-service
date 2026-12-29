@@ -66,6 +66,10 @@ internal class VersionedRows(
     /** The newest version of each of [ids] that exists, in their order. */
     suspend fun heads(ids: Collection<String>): List<ItemHead> = ids.distinct().mapConcurrently(PARALLEL_READS) { head(it) }.filterNotNull()
 
+    /** Who made each of [ids] that exists, by id, one made a moment ago included. */
+    suspend fun creatorsOf(ids: Collection<String>): Map<String, String> =
+        ids.distinct().mapConcurrently(PARALLEL_READS) { head(it, consistent = true) }.filterNotNull().associate { it.id to it.creator }
+
     /**
      * The newest version of every item [creator] made: a Query on [creatorIndex], folded a page at a
      * time. [found] hears how many more items each page adds, so a caller can stop at too many.

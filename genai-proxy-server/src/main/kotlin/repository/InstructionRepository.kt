@@ -69,6 +69,9 @@ class InstructionRepository(
     /** The newest version of each of [ids] that exists, without its text, in their order. */
     suspend fun heads(ids: Collection<String>): List<ItemHead> = versions.heads(ids)
 
+    /** Who made each of [ids] that exists, by id. */
+    suspend fun creatorsOf(ids: Collection<String>): Map<String, String> = versions.creatorsOf(ids)
+
     /** The newest version of every instruction [creatorId] owns, without its text; [found] as [VersionedRows.headsBy] calls it. */
     suspend fun headsBy(creatorId: String, found: (Int) -> Unit = {}): List<ItemHead> = versions.headsBy(creatorId, found)
 
