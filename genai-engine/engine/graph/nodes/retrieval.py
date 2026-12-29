@@ -9,6 +9,7 @@ from encoding_library.utils.embedding_utils import (
 )
 from encoding_library.utils.model_registry import parse_collection_description, resolve_model
 
+from graph import off_loop
 from graph.visibility import visible_results
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,8 @@ def customer_embedding_model(customer_id: str, model_type: str | None, model_nam
     return get_embedding_model_for_customer(customer_id, *key)
 
 
+_SEARCH_SECONDS = 20.0
+
 # Extra hits a conversation collection is asked for, at most, to make up for
 # the exchanges already in the prompt that are dropped from its hits.
 _EXCLUDED_OVERFETCH_CAP = 40
@@ -103,6 +106,8 @@ def _discover_collections(
             meta = parse_collection_description(client.describe_collection(name).get("description"))
             if meta:
                 model = resolve_model(meta.get("model_type"), meta.get("model_name"))
+        except off_loop.SearchOutOfTime:
+            raise
         except Exception as e:
             logger.warning("Could not read metadata for collection '%s': %s", name, e)
         grouped.setdefault(model, []).append(name)
@@ -127,8 +132,8 @@ async def search_knowledge(
     (graph.knowledge_tool). Previously also backed the RETRIEVAL graph node;
     that node is gone — knowledge search is model-triggered through the tool.
     Returns result dicts ({id, distance, entity, source_collection}), sorted
-    by score, at most top_n. Raises on infrastructure failure; callers own
-    their degradation story.
+    by score, at most top_n. Raises on infrastructure failure, after
+    _SEARCH_SECONDS at the latest; callers own their degradation story.
 
     exclude_message_ids drops the conversation exchanges with those
     message_keys (the turns already in the prompt), fetching that many more
@@ -141,21 +146,35 @@ async def search_knowledge(
     import ports
 
     if (local := ports.installed("search")) is not None:
-        import asyncio
+        return await off_loop.search(customer_id, _SEARCH_SECONDS, local.knowledge, customer_id, query, top_n=top_n,
+                                     min_score=similarity_threshold, exclude_message_ids=exclude_message_ids,
+                                     conversation_keys=conversation_keys)
+    return await off_loop.search(customer_id, _SEARCH_SECONDS, _search_collections, customer_id, query, top_n,
+                                 similarity_threshold, search_params, (model_type, model_name), exclude_message_ids,
+                                 conversation_keys)
 
-        return await asyncio.to_thread(local.knowledge, customer_id, query, top_n=top_n,
-                                       min_score=similarity_threshold, exclude_message_ids=exclude_message_ids,
-                                       conversation_keys=conversation_keys)
+
+def _search_collections(
+    customer_id: str,
+    query: str,
+    top_n: int,
+    similarity_threshold: float,
+    search_params: dict,
+    fallback_model: tuple[str | None, str | None],
+    exclude_message_ids: set[str],
+    conversation_keys: list[str] | None,
+) -> list[dict]:
+    """search_knowledge in the customer's own vector DB."""
     conversation_filter = (
         "conversation_key in [" + ", ".join(f'"{escape_filter_value(key)}"' for key in conversation_keys) + "]"
         if conversation_keys else None
     )
     logger.info("Node retrieval: connecting to Zilliz for customer=%s", customer_id)
     # get_milvus_client returns a retry-wrapped client (backoff on every call)
-    client = get_milvus_client(customer_id)
+    client = off_loop.limited(get_milvus_client(customer_id))
     logger.info("Node retrieval: connected to Zilliz")
 
-    grouped = _discover_collections(client, (model_type, model_name))
+    grouped = _discover_collections(client, fallback_model)
     if not grouped:
         logger.warning("Node retrieval: no knowledge collections exist yet (customer=%s)", customer_id)
         return []
@@ -176,6 +195,7 @@ async def search_knowledge(
     for (group_model_type, group_model_name), collection_names in grouped.items():
         logger.info("Node retrieval: embedding query with model_type=%s model_name=%s for %d collection(s)", group_model_type, group_model_name, len(collection_names))
         encoder = customer_embedding_model(customer_id, group_model_type, group_model_name)
+        off_loop.check()
         query_embeddings = create_embeddings([query], encoder, customer_id=customer_id)
         if not query_embeddings:
             count("embedding_failure_total", source="retrieve", model=group_model_name)

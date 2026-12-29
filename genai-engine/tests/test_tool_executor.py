@@ -13,8 +13,9 @@ counts, and both are pinned here:
     state (which the durable runtime checkpoints to Postgres).
 """
 import asyncio
+import threading
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import graph.nodes.tool_executor as tool_executor_module
 from graph.lookup_pool import LookupPool
@@ -61,13 +62,9 @@ async def _run(state, tools, resolved=None, resolve_error=None, settings=None):
     """Execute the node with `tools` as the request's enabled set. `settings`
     maps credential_ref -> plain per-customer tool settings, riding the same
     resolution call as the credentials."""
-    resolver = AsyncMock(return_value=(stored(resolved or {}), settings or {}))
-    if resolve_error:
-        resolver = AsyncMock(side_effect=resolve_error)
+    resolver = MagicMock(return_value=(stored(resolved or {}), settings or {}), side_effect=resolve_error)
     with patch.object(tool_executor_module, "tools_for", return_value=tools), \
-            patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as sync_resolver, \
-            patch.object(tool_executor_module.asyncio, "to_thread", resolver):
-        sync_resolver.return_value = (stored(resolved or {}), settings or {})
+            patch.object(tool_executor_module, "resolve_tool_credentials_and_settings", resolver):
         return await tool_executor("node-1")(state)
 
 
@@ -130,31 +127,32 @@ class CredentialTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_resolution_is_skipped_when_no_tool_needs_credentials(self):
         tool = _Recorder("generate_pdf")
-        resolver = AsyncMock(return_value={})
         with patch.object(tool_executor_module, "tools_for", return_value=[tool]), \
-                patch.object(tool_executor_module.asyncio, "to_thread", resolver):
+                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as resolver:
             await tool_executor("node-1")(
                 _state([{"id": "1", "name": "generate_pdf"}], ["generate_pdf"])
             )
 
-        resolver.assert_not_awaited()
+        resolver.assert_not_called()
 
-    async def test_resolution_happens_off_the_event_loop(self):
-        # boto3 + KMS are blocking and this process serves every tenant on one
-        # loop, so the fetch must go through asyncio.to_thread.
+    async def test_the_reads_happen_off_the_event_loop(self):
+        # boto3 + KMS are blocking and this process serves every tenant on one loop.
         tool = _Recorder("web_search", credential_ref="WEB_SEARCH")
-        resolver = AsyncMock(return_value=({"WEB_SEARCH": {"api_key": "k"}}, {}))
-        with patch.object(tool_executor_module, "tools_for", return_value=[tool]), \
-                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings") as sync_resolver, \
-                patch.object(tool_executor_module.asyncio, "to_thread", resolver):
+        threads = []
+
+        def read(result):
+            return lambda *_: (threads.append(threading.current_thread()), result)[1]
+
+        resolver = MagicMock(side_effect=read(({"WEB_SEARCH": {"api_key": "k"}}, {})))
+        with patch.object(tool_executor_module, "tools_for", side_effect=read([tool])), \
+                patch.object(tool_executor_module, "resolve_tool_credentials_and_settings", resolver):
             await tool_executor("node-1")(
                 _state([{"id": "1", "name": "web_search"}], ["web_search"])
             )
 
-        resolver.assert_awaited_once()
-        self.assertIs(resolver.await_args.args[0], sync_resolver)
-        self.assertEqual(resolver.await_args.args[1], "cust-1")
-        self.assertEqual(resolver.await_args.args[2], {"WEB_SEARCH"})
+        resolver.assert_called_once_with("cust-1", {"WEB_SEARCH"})
+        self.assertEqual(len(threads), 2)
+        self.assertNotIn(threading.current_thread(), threads)
 
     async def test_resolution_failure_does_not_abort_the_turn(self):
         # The tool still runs and degrades on an empty credential map, so the
@@ -743,10 +741,8 @@ class SpillTests(unittest.IsolatedAsyncioTestCase):
             context.store = store
             return context
 
-        resolver = AsyncMock(return_value={})
         with patch.object(tool_executor_module, "tools_for", return_value=tools), \
-                patch.object(tool_executor_module, "make_tool_context", _context_with_store), \
-                patch.object(tool_executor_module.asyncio, "to_thread", resolver):
+                patch.object(tool_executor_module, "make_tool_context", _context_with_store):
             return await tool_executor("node-1")(state)
 
     def _big_tool(self):
