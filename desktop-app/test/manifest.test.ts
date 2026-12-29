@@ -430,6 +430,9 @@ describe('notesFromCommits', () => {
     expect(manifest.notesFromCommits(messages)).toBe('A. B. C.');
     expect(manifest.notesFromCommits(messages, 1)).toBe('A.');
     expect(manifest.notesFromCommits([message('fix: x', 'Release-note:   (UA-1)')])).toBe('');
+    for (const none of ['none', 'None.', 'n/a', 'none (UA-1)']) {
+      expect(manifest.notesFromCommits([message('fix: x', `Release-note: ${none}`), message('fix: y', 'Release-note: None of the chats is lost')])).toBe('None of the chats is lost.');
+    }
   });
 });
 

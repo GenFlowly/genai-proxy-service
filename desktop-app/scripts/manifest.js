@@ -371,6 +371,8 @@ function unreachedNotes(notesFile, version) {
 
 /** The line of a commit message that gives the update toast a sentence: "Release-note: …". */
 const RELEASE_NOTE = /^release-note:[ \t]*(.*)$/i;
+/** What a commit writes there when the person updating notices nothing. */
+const NO_NOTE = /^(none|no|n\/a|-)\.?$/i;
 /** A trailer line, such as "Co-Authored-By: …", which ends a release note wrapped over lines. */
 const TRAILER = /^[A-Za-z][A-Za-z0-9-]*:\s/;
 /** A list of Linear issue ids in parentheses: " (UA-404)", " (UA-409, UA-411)". */
@@ -380,7 +382,7 @@ const ISSUE_IDS = /\s*\((?:[A-Z][A-Z0-9]*-\d+)(?:\s*,\s*[A-Z][A-Z0-9]*-\d+)*\)/g
  * Release notes from commit messages, newest first: each `Release-note:` line, written for the
  * person updating, as a sentence without issue ids; at most `max`, once each. A note may wrap onto
  * the lines after it, up to a blank line or the next trailer. Subjects are never used: they are
- * written for whoever reads the code. Empty when no message has a note.
+ * written for whoever reads the code, and a line that only says "none" is no note. Empty when no message has a note.
  */
 function notesFromCommits(messages, max = 3) {
   const lines = [];
@@ -395,7 +397,7 @@ function notesFromCommits(messages, max = 3) {
         text = `${text} ${rows[i].trim()}`;
       }
       text = text.replace(ISSUE_IDS, '').replace(/\s+/g, ' ').trim();
-      if (!text) continue;
+      if (!text || NO_NOTE.test(text)) continue;
       const line = `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
       if (!lines.includes(line)) lines.push(line);
     }
