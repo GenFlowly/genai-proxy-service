@@ -487,6 +487,14 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 
 To cover a repository: call `DynamoDbLocal.recreate(<tables it touches>)` in `@BeforeTest` and pass `DynamoDbLocal.client` to the repository. The container starts once per test JVM.
 
+`src/test/kotlin/heap/` runs the real routes in a second JVM with production's heap (`HeapServer`) and many clients at once.
+
+- **Its own database.** A class extends `HeapTests` and gets a `HeapDatabase`: tables on disk, 1.5 GB of memory on every machine, closed after the class. The shared one keeps everything in memory until the suite ends, so no test stores tens of megabytes there.
+- **Nothing rests on timing.** `heldAtOnce` leaves every admitted answer with the server until all requests have their status, and `turnsHeldAtOnce` the turns with the engine. "Never out of memory, only the allowed statuses, at least one 200" is asserted for every wave (`assertNeverOutOfMemory`); that somebody is refused only where what is held can't fit.
+- **Every wait ends.** The server's start, each answer and each wave have a limit, and a failure prints the last lines the server wrote.
+- **The database is the clock.** DynamoDB Local reads about 13 MB/s on one thread, and an index query reads the whole items: count the megabytes a new wave reads.
+- `./gradlew test --tests '*HeapTest' -PheapServerOptions=-Dunlimited=true` runs them without the limits and must fail. Do it after a change to these tests.
+
 ### Tests that run on request
 
 Two tags are left out of `./gradlew test` and run by their own tasks, both over `src/test/kotlin/lane/InstructionsStack.kt` (parts and instructions on DynamoDB Local, wired as `di/Modules.kt` wires them, only the encoding server, retrieval search and persona model stubbed):
