@@ -80,7 +80,7 @@ from typing import Callable, Collection, Hashable, Mapping, Optional, Sequence
 from encoding_library.core import metrics
 from encoding_library.core.config import POLICY_RECALL
 from encoding_library.core.embed.protocol import EmbeddingError
-from encoding_library.core.registry import ModelSpec, UnknownModel
+from encoding_library.core.registry import LOCAL_VENDOR, ModelSpec, UnknownModel, split_model_id
 from encoding_library.core.search import terms as search_terms
 from encoding_library.core.search.fusion import reciprocal_rank_fusion
 from encoding_library.core.search.policy import GRANULARITY_CHUNK, GRANULARITY_PARENT, Policy, search_policy
@@ -108,7 +108,7 @@ Grants = Mapping[str, Collection[tuple[str, str]]]
 # (a partition of the searcher's own, a model it still has vectors of) -> what the query is embedded with in that model,
 # None when there is no key for it.
 EarlierTargets = Callable[[str, ModelSpec], Optional[EmbedTarget]]
-NO_KEY, UNKNOWN_MODEL = "no_key", "unknown_model"
+NO_KEY, NOT_INSTALLED, UNKNOWN_MODEL = "no_key", "not_installed", "unknown_model"
 
 
 def _allowed(value, wanted) -> bool:
@@ -312,7 +312,8 @@ def _with_earlier(rag, groups: list[_Group], reach: _Reach, targets: Mapping[str
     """The groups with every other model the partitions still have vectors of.
     One whose space a group of the same payer already asks is asked with that
     vector; for another the query is embedded once more, with the key `earlier`
-    has for it. Without one its items are found by words only."""
+    has for it. Without one its items are found by words only, and so are
+    those of a local model that is not installed any more."""
     groups = list(groups)
     if not groups:
         return groups
@@ -343,11 +344,19 @@ def _with_earlier(rag, groups: list[_Group], reach: _Reach, targets: Mapping[str
                 group.add(model_id, partition, own=own)
             except UnknownModel:
                 # Without its name, which is whatever the store was told.
-                metrics.count(metrics.SEARCH_MODELS_SKIPPED, model="", code=UNKNOWN_MODEL)
-                failures.any = True
+                gone = _is_local(model_id)
+                metrics.count(metrics.SEARCH_MODELS_SKIPPED, model="", code=NOT_INSTALLED if gone else UNKNOWN_MODEL)
+                failures.any = failures.any or not gone
             except Exception as e:
                 failures.add("earlier_target", e)
     return groups
+
+
+def _is_local(model_id: str) -> bool:
+    try:
+        return split_model_id(model_id)[0] == LOCAL_VENDOR
+    except UnknownModel:
+        return False
 
 
 def _own_targets(partitions: Sequence[str], grants: Optional[Grants], targets: Optional[Mapping[str, EmbedTarget]],

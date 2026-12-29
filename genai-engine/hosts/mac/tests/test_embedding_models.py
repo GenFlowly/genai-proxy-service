@@ -436,6 +436,51 @@ class FailedPartTest(ModelsCase):
         self.assertEqual(self.index.waiting_in_all(), 1)
         self.assertEqual(self.answers(self.NOWHERE), self.NOTHING)
 
+    def without(self, model_id):
+        """The model removed and the engine started again: its registry has no such model."""
+        self.SPECS = [spec for spec in self.SPECS if spec.id != model_id]
+        self.restart()
+        self.index.warm()
+
+    def test_a_local_model_removed_before_the_rebuild_was_done_is_no_failure(self):
+        self.use_key(ACCOUNT, None)
+        self.choose(SECOND)
+        self.settle()
+        self.indexer.pause(["battery"])
+        self.choose(GRANITE)
+        with mock.patch.object(self.index.models, "installed", side_effect=lambda model_id: model_id != SECOND):
+            self.assertEqual(self.answers(self.NOWHERE), self.NOTHING, "removed, not started again yet")
+        self.without(SECOND)
+        self.assertEqual(self.models_of(ACCOUNT), [SECOND])
+        self.assertEqual(self.answers(self.NOWHERE), self.NOTHING)
+        self.assertEqual((self.answers("budget")["search"], self.index.semantic()), (200, "rebuilding"))
+        self.settle()
+        self.assertEqual((self.models_of(ACCOUNT), self.index.semantic()), ([GRANITE], "ready"))
+
+    def test_the_vectors_of_a_removed_model_go_though_the_present_one_gave_up_on_an_item(self):
+        self.note("a.md", "the parser drops the last token")
+        self.use_key(ACCOUNT, None)
+        self.choose(SECOND)
+        self.settle()
+        self.choose(GRANITE)
+        self.without(SECOND)
+        with mock.patch.object(self.vendor, "embed", side_effect=lambda texts, input_type="document", **kw:
+                               HashVendor().embed(texts, input_type=input_type, **kw) if input_type == "query" else 1 / 0):
+            self.settle()
+            self.assertEqual(self.models_of(ACCOUNT), [SECOND], "it may be downloaded again while items wait")
+            for _ in range(self.rag.config.max_attempts):
+                self.database.conn().execute("UPDATE rag_pending SET retry_at = 0")
+                self.settle()
+        for partition in (ACCOUNT, AGENT_DATA):
+            self.assertTrue(self.index.unfinished(partition), "given up on")
+            self.assertEqual(self.models_of(partition), [])
+        self.assertEqual((self.answers(self.NOWHERE), self.index.semantic()), (self.NOTHING, "ready"))
+        self.assertEqual(self.answers("budget")["search"], 200)
+
+    def test_an_unknown_model_of_a_vendor_stays_a_failure(self):
+        with mock.patch.object(self.rag.vectors, "models", return_value=["voyage/one-of-tomorrow"]):
+            self.assertEqual(self.answers(self.NOWHERE), self.FAILED)
+
     def test_the_agents_folder_answers_an_error_when_its_vectors_cannot_be_read(self):
         self.note("a.md", "the parser drops the last token")
         self.settle()

@@ -95,7 +95,7 @@ class Index:
         """What a question is embedded with: the partition's model, or while that can't be asked an earlier one."""
         if target := self.target(partition):
             return target
-        found = (self.models.target(partition, model) for model in self.earlier_models(partition) if self.models.spec(model))
+        found = (self.models.target(partition, model) for model in self.earlier_models(partition) if self.models.installed(model))
         return next(filter(None, found), None)
 
     def semantic(self) -> str:

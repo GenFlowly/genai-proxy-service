@@ -135,6 +135,14 @@ class EarlierModelsTest(unittest.TestCase):
         self.assertEqual([dict(labels) for (name, labels) in self.sink.counts if name == metrics.SEARCH_MODELS_SKIPPED],
                          [{"model": "", "code": "unknown_model"}])
 
+    def test_a_local_model_that_was_removed_cannot_be_asked_which_is_no_failure(self):
+        gone = ModelSpec(id="a-removed-model", vendor="onnx", name="a-removed-model", dims=4, max_tokens=1)
+        self.vectors.upsert(ME, "memory", gone, [VectorRow("odd", 0, at(1.0))])
+        result = self.search()
+        self.assertEqual((self.found(result), result.part_failed), ([], False))
+        self.assertEqual([dict(labels) for (name, labels) in self.sink.counts if name == metrics.SEARCH_MODELS_SKIPPED],
+                         [{"model": "", "code": "not_installed"}])
+
     def test_a_failure_of_the_earlier_model_takes_nothing_from_the_present_one(self):
         self.add("new", now=0.9)
         self.add("old", before=0.8)

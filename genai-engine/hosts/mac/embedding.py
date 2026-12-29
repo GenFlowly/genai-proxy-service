@@ -45,13 +45,17 @@ class Models:
         except UnknownModel:
             return None
 
+    def installed(self, model_id: str) -> bool:
+        """Whether the model can embed on this Mac: a local one's files are here, a vendor's is one the engine knows."""
+        spec = self.spec(model_id)
+        return spec is not None and self._rag.vendor(spec).available(spec, THIS_MAC)
+
     def _usable(self, model_id: str) -> str:
         """The code of why the model can't embed here, or "". The word index is cut once, for every model: one that
         needs other chunks would need every text cut again, and the agents' folder is not here to cut."""
-        spec = self.spec(model_id)
-        if spec is None or not self._rag.vendor(spec).available(spec, THIS_MAC):
+        if not self.installed(model_id):
             return "EMBEDDING_MODEL_NOT_INSTALLED"
-        return "" if spec.chunk_params == ChunkParams() else "EMBEDDING_MODEL_CHUNKS_DIFFER"
+        return "" if self.spec(model_id).chunk_params == ChunkParams() else "EMBEDDING_MODEL_CHUNKS_DIFFER"
 
     # --- the local model ---------------------------------------------------------
     def local(self) -> str:
@@ -108,6 +112,10 @@ class Models:
 
     def is_local(self, model_id: str) -> bool:
         return split_model_id(model_id)[0] == LOCAL_VENDOR
+
+    def is_out_of_use(self, partition: str, model_id: str) -> bool:
+        """Whether the person ended the use of the model here: a local one was removed, or the account's switch is off."""
+        return not (self.installed(model_id) if self.is_local(model_id) else self.uses_account_key(partition))
 
     def target(self, partition: str, model_id: str) -> Optional[EmbedTarget]:
         """None while the model can't be asked. An account whose switch is off asks no vendor, not even for a question to

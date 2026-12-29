@@ -477,8 +477,9 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
   | nothing | `True` | answers with an error, never with "nothing found" |
 
   A partition without a target or a key, a model that cannot be asked here (`can_embed` is `False`), and items
-  that still wait to be embedded are no failure. Vectors of an earlier model the registry does not know are one: they
-  are there and were not searched. An error of the text index or of the record store is raised, also
+  that still wait to be embedded are no failure. Nor are the vectors of a local model that is not installed any more:
+  it can be asked no more than one without a key. Vectors of a vendor's model the registry does not know are a failure:
+  they are there and were not searched. An error of the text index or of the record store is raised, also
   when the search by meaning would have found something: without them it is not known what the searcher may see.
 - **Only a customer's own key embeds.** The index and the search never use a platform key. An account without an
   embedding key of its own has no target: its texts are written without vectors and are found by their words. A host
@@ -631,7 +632,7 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | `rag_text_index_lag_seconds` | the time from the save to being found by words. Only for saves that came with `saved_at` |
 | `rag_vector_index_lag_seconds` | the time from being queued to having vectors |
 | `rag_search_requests_total` (`policy`, `mode`) | how many searches ran without meaning (`mode="keyword_only"`) |
-| `rag_search_models_skipped_total` (`model`, `code`) | a search left out vectors of an earlier model. `code="no_key"`: the account has no key for it any more. `code="unknown_model"`: the registry does not have it |
+| `rag_search_models_skipped_total` (`model`, `code`) | a search left out vectors of an earlier model. `code="no_key"`: the account has no key for it any more. `code="not_installed"`: it is a local model that was removed. `code="unknown_model"`: the registry does not have it |
 | `rag_collection_param_mismatch_total` | a collection holds chunks cut in two ways |
 
 ### The adapters of the cloud and of the Mac

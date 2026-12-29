@@ -13,7 +13,7 @@ from encoding_library.core.types import ChunkRef, EmbedTarget
 
 from hosts.mac import legacy_index
 from hosts.mac.db import index_due
-from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS
+from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS, KINDS
 from hosts.mac.threads import in_thread
 
 logger = logging.getLogger(__name__)
@@ -284,7 +284,7 @@ class Indexer:
         for partition in self._partitions():
             earlier = self.index.earlier_models(partition)
             if earlier and not self._stopped and self.index.unfinished(partition):
-                self._drop_unasked(partition, earlier)
+                self._drop_out_of_use(partition, earlier)
             if not earlier or self._stopped or self.index.unfinished(partition) or self._queue_missing(partition):
                 continue
             model = self.index.models.of(partition)
@@ -294,15 +294,13 @@ class Indexer:
                 self.rag.vectors.delete(partition, model=old)
             logger.info("The vectors of %d earlier model(s) were dropped", len(earlier))
 
-    def _drop_unasked(self, partition: str, earlier: list[str]) -> None:
-        """A vendor's vectors after the account's switch went off find nothing any more, also of an item that the local
-        model gave up on. They stay only while others still wait: the switch can be turned on again."""
-        models = self.index.models
-        if models.uses_account_key(partition) or any(
-                self.index.waiting(partition, kind) for kind in ACCOUNT_KINDS):
+    def _drop_out_of_use(self, partition: str, earlier: list[str]) -> None:
+        """The vectors of a model that isn't asked any more find nothing, also of an item that the present model gave up
+        on. They stay only while others still wait: the switch can be turned on again, the model downloaded again."""
+        if any(self.index.waiting(partition, kind) for kind in KINDS):
             return
         for old in earlier:
-            if not models.is_local(old):
+            if self.index.models.is_out_of_use(partition, old):
                 self.rag.vectors.delete(partition, model=old)
 
     def embed_step(self) -> int:
