@@ -223,7 +223,7 @@ class PollerTest(unittest.TestCase):
         calls = {c.args[0]: c for c in record.call_args_list}
         self.assertEqual(set(calls), {"P1", "P2"})
         self.assertEqual(calls["P1"].args[3], 150)
-        self.assertAlmostEqual(calls["P1"].args[4], 150 / 1_000_000 * 2.0 * 0.5)
+        self.assertAlmostEqual(calls["P1"].args[4], 150 / 1_000_000 * 2.0 * 0.67)
         self.assertEqual(calls["P1"].kwargs, {"request_count": 2, "platform_key_id": "key-free"})
         self.assertEqual(calls["P2"].args[3], 300)
 

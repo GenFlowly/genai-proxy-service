@@ -19,7 +19,7 @@ from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 from encoding_library.utils.usage_tracking import record_embedding_usage
 from handlers.voyage_batch_store import store_batch_results
 
-from encoding_library.observability import setup_logging, track
+from encoding_library.observability import describe_error, setup_logging, track
 
 from services.content_logging import default_log_level
 
@@ -30,6 +30,10 @@ DOCUMENTS_BUCKET = os.environ.get("DOCUMENTS_BUCKET")
 VOYAGE_BATCH_TABLE = os.environ.get("VOYAGE_BATCH_TABLE", "VoyageBatchJobs")
 STATUS_INDEX = os.environ.get("VOYAGE_BATCH_STATUS_INDEX", "status-index")
 CUSTOMER_NOTES_TABLE = os.environ.get("CUSTOMER_NOTES_TABLE", "CustomerNotes")
+
+# What Voyage asks for tokens embedded in a batch job, of its normal price: "33% discount"
+# (docs.voyageai.com/docs/batch-inference).
+BATCH_PRICE = 0.67
 
 TERMINAL_FAILED = {"failed", "cancelled", "expired"}
 
@@ -149,7 +153,7 @@ def _reset_notes_to_pending(batches: List[Dict[str, Any]]) -> None:
                 ConditionExpression="attribute_exists(noteKey)",
             )
         except Exception as e:
-            logger.error(f"Failed to reset note {note_key} to pending: {e}")
+            logger.error(f"Failed to reset note {note_key} to pending: {describe_error(e)}")
 
 
 def _job_api_key(job: Dict[str, Any]) -> Optional[str]:
@@ -192,9 +196,7 @@ def _record_usage(
         if not tokens:
             continue
         try:
-            # Voyage Batch API runs at ~50% of the realtime per-token
-            # rate — see project notes on the accumulator/poller pair.
-            cost_usd = (tokens / 1_000_000) * realtime_rate * 0.5 if realtime_rate is not None else None
+            cost_usd = (tokens / 1_000_000) * realtime_rate * BATCH_PRICE if realtime_rate is not None else None
             record_embedding_usage(
                 customer_id, "VOYAGE", model_name, tokens, cost_usd,
                 request_count=requests, platform_key_id=platform_key_id,
@@ -289,7 +291,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 try:
                     _reset_notes_to_pending(_load_batches(job))
                 except Exception as re:
-                    logger.error(f"Could not reset notes for failed batch {batch_id}: {re}")
+                    logger.error(f"Could not reset notes for failed batch {batch_id}: {describe_error(re)}")
                 _set_status(batch_id, "failed", {"error": {"S": status}})
                 logger.warning(f"Batch {batch_id} ended as '{status}'.")
                 failed += 1
@@ -300,7 +302,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
         except Exception as e:
             # Leave the row as-is (in_progress/processing); retried next tick.
-            logger.error(f"Poller error on batch {batch_id}: {str(e)}", exc_info=True)
+            logger.error(f"Poller error on batch {batch_id}: {describe_error(e)}", exc_info=True)
 
     result = {
         "open": len(open_jobs),

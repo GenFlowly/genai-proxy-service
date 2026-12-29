@@ -36,7 +36,7 @@ internal class CurrentText(name: String, text: String, category: String? = null,
         telling.firstNotNullOfOrNull(::placeInBody)?.let { return it }
         // An old name, category or tag tells nothing about the text beside it.
         if (!telling.all { it in texts && it.isLikeAHeading() }) return null
-        return short.filter { telling.isEmpty() || !it.endsWith(':') }.firstNotNullOfOrNull(::placeInBody)
+        return short.filter { telling.isEmpty() || it.last() !in COLONS }.firstNotNullOfOrNull(::placeInBody)
     }
 
     private fun placeInBody(piece: String): Int? = body.indexOf(piece).takeIf { it >= 0 }
@@ -70,6 +70,7 @@ internal class CurrentText(name: String, text: String, category: String? = null,
         /** The category's and the tags'. */
         const val LINES_AFTER_NAME = 2
         const val MAX_HEADING_CHARS = 80
+        const val COLONS = ":\uFF1A"
         const val WORDS_BEFORE = 60
         const val MIN_WORD_CHARS = 2
         const val MAX_WORD_CHARS = 100

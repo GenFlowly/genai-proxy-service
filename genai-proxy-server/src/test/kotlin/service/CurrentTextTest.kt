@@ -97,6 +97,7 @@ class CurrentTextTest {
             assertNull(text.passage("fridge", "n\n\nRules:\n$old", byWords = false), old)
         }
         assertEquals("Rules: be kind to everybody", text.passage("fridge", "Rules:", byWords = false))
+        assertNull(CurrentText("n", "规则：\n对人友善").passage("zzz", "规则：\n卡号写在厨房冰箱门上的便条里面", byWords = false))
     }
 
     @Test

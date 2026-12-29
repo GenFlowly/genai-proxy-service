@@ -11,6 +11,7 @@ import {
     storeToolCredentials,
     ToolCredentialStatus,
 } from '../../../services/customerToolsService'
+import { isKeyChangedMeanwhile, keyChangeErrorText } from '../../../services/keyChanges'
 import { SettingsFrame } from './SettingsFrame'
 import { useSettingsShell } from '../SettingsShellContext'
 import styles from './WebSearchToolSettings.module.scss'
@@ -64,9 +65,10 @@ export function WebSearchToolSettings(): React.ReactElement {
 
     useEffect(() => { void load() }, [load])
 
-    const errorMessage = (error: unknown): string => (
-        error instanceof Error && error.message ? error.message : t('settingsPage.toolsSettings.builtInGenericError')
-    )
+    const showFailure = (error: unknown): void => {
+        showToast(keyChangeErrorText(error, t('settingsPage.toolsSettings.builtInWebSearchLabel'), t('settingsPage.toolsSettings.builtInGenericError')))
+        if (isKeyChangedMeanwhile(error)) void load()
+    }
 
     const store = async (request: Parameters<typeof storeToolCredentials>[1], doneKey: string) => {
         setBusy(true)
@@ -76,7 +78,7 @@ export function WebSearchToolSettings(): React.ReactElement {
             await load()
             return true
         } catch (error) {
-            showToast(errorMessage(error))
+            showFailure(error)
             return false
         } finally {
             setBusy(false)
@@ -118,7 +120,7 @@ export function WebSearchToolSettings(): React.ReactElement {
             setConfirmRemove(false)
             await load()
         } catch (error) {
-            showToast(errorMessage(error))
+            showFailure(error)
         } finally {
             setBusy(false)
         }

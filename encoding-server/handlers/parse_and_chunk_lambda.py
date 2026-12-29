@@ -6,13 +6,13 @@ from typing import Dict, Any
 from encoding_library.chunkers.enums import ChunkingType
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
 from encoding_library.processors.processor_factory import ProcessorFactory
-from encoding_library.observability import count, set_request_id, setup_logging, track
+from encoding_library.observability import count, describe_error, set_request_id, setup_logging, track
 from encoding_library.utils.embedding_utils import create_chunks, get_embedding_model_for_customer
 from encoding_library.utils.model_registry import get_chunking_params
 from encoding_library.utils.paygo import PaygoRefusal, require_within_caps
 from encoding_library.utils.vendor_keys import effective_embedding_model
 
-from services.content_logging import default_log_level
+from services.content_logging import StepFailed, default_log_level
 from services.content_source import content_sha256, is_source_backed, load_raw_data, to_pointer_state
 from services.embedding_models import require_accepted_model
 from services.server_messages import DATA_TYPE_NOT_ACCEPTED, Refused
@@ -142,5 +142,5 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         return {"batches": batches}
 
     except Exception as e:
-        logger.error(f"Error in parse_and_chunk_lambda: {str(e)}")
-        raise
+        logger.error(f"Error in parse_and_chunk_lambda: {describe_error(e)}")
+        raise StepFailed(describe_error(e)) from None

@@ -28,6 +28,7 @@ from typing import Awaitable, Callable, Optional
 from psycopg.types.json import Json
 
 from graph.coding_preferences import LEVELS, capped_preference  # noqa: F401
+from storable import storable
 
 logger = logging.getLogger(__name__)
 
@@ -530,7 +531,7 @@ async def ask_question(customer_id: str, runner_id: str, job_id: str, request: d
     """The coding agent asked the person something: keeps the question open on the job and
     returns the job and the question, for the caller to put in front of the person."""
     row = await _running_job(customer_id, runner_id, job_id)
-    request = without_nul(request)
+    request = storable(request)
     question_id = f"cq_{uuid.uuid4().hex[:24]}"
     async with _pool.connection() as conn:
         cur = await conn.execute(
@@ -569,7 +570,7 @@ async def answer_question(run_id: str, request_id: Optional[str], reply: str,
             )
             RETURNING question_id
             """,
-            (ANSWERED, without_nul(reply), Json(without_nul(selections)) if selections is not None else None,
+            (ANSWERED, storable(reply), Json(storable(selections)) if selections is not None else None,
              run_id, QUEUED, request_id, request_id),
         )
         return await cur.fetchone() is not None
@@ -610,18 +611,6 @@ async def _withdraw_questions(where: str, params: tuple) -> int:
         return cur.rowcount
 
 
-def without_nul(value):
-    """The value with every NUL character in its text replaced by U+FFFD. Postgres can't store
-    NUL in text or jsonb, and a CLI's output (a binary file, a command's bytes) may carry one."""
-    if isinstance(value, str):
-        return value.replace("\x00", "\ufffd")
-    if isinstance(value, dict):
-        return {without_nul(k): without_nul(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [without_nul(v) for v in value]
-    return value
-
-
 async def _end(customer_id: str, job_id: str, target: str, runner_id: Optional[str],
                result: Optional[dict] = None, code: Optional[str] = None,
                params: Optional[dict] = None) -> dict:
@@ -650,7 +639,7 @@ async def _end(customer_id: str, job_id: str, target: str, runner_id: Optional[s
 
 async def finish_job(customer_id: str, runner_id: str, job_id: str, result: dict) -> dict:
     """The CLI finished: keep the result and resume the run with it."""
-    result = without_nul(result)
+    result = storable(result)
     row = await _end(customer_id, job_id, FINISHED, runner_id, result=result)
     await _notify(row, {"coding_job": job_id, "status": FINISHED, "result": result})
     return job_view(row)
@@ -659,7 +648,7 @@ async def finish_job(customer_id: str, runner_id: str, job_id: str, result: dict
 async def fail_job(customer_id: str, job_id: str, code: str, params: Optional[dict] = None,
                    runner_id: Optional[str] = None) -> dict:
     """The job could not run or broke off: resume the run with the failure."""
-    params = without_nul(params)
+    params = storable(params)
     row = await _end(customer_id, job_id, FAILED, runner_id, code=code, params=params)
     await _notify(row, {"coding_job": job_id, "status": FAILED, "code": code, "params": params or {}})
     return job_view(row)

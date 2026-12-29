@@ -1,13 +1,22 @@
+# Built from the repository's root: docker build -f encoding-server/Dockerfile.create_and_store .
+# (.dockerignore there keeps the context to what these images copy.)
 # Build stage
-FROM public.ecr.aws/lambda/python:3.12 AS builder
+# The base is pinned by its multi-arch index digest, in both stages; bump it with
+# docker buildx imagetools inspect public.ecr.aws/lambda/python:3.12.
+FROM public.ecr.aws/lambda/python:3.12@sha256:ac81fb445707cc12a7779355c6665683dbe1b52df528b67d87965cce11726fc1 AS builder
 
-# Install from the exact-pin lock (scripts/compile-python-locks.sh); the lock
-# is flat, so the base requirements file is no longer copied.
-COPY requirements-create-and-store.lock.txt /tmp/
-RUN pip install --only-binary=:all: --no-cache-dir -r /tmp/requirements-create-and-store.lock.txt --target /tmp/python
+# Third-party packages, from the hash-pinned lock (its header has the command that compiles it).
+COPY encoding-server/requirements-create-and-store.lock.txt /tmp/
+RUN pip install --require-hashes --no-deps --only-binary=:all: --no-cache-dir -r /tmp/requirements-create-and-store.lock.txt --target /tmp/python
+
+# The repository's library, built from the checkout with its own hash-pinned
+# backend: nothing here comes from an index unchecked.
+COPY encoding-library/ /tmp/encoding-library/
+RUN pip install --require-hashes --no-deps --only-binary=:all: --no-cache-dir -r /tmp/encoding-library/requirements-build.lock.txt \
+    && pip install --no-index --no-build-isolation --no-deps --no-cache-dir /tmp/encoding-library --target /tmp/python
 
 # Runtime stage
-FROM public.ecr.aws/lambda/python:3.12
+FROM public.ecr.aws/lambda/python:3.12@sha256:ac81fb445707cc12a7779355c6665683dbe1b52df528b67d87965cce11726fc1
 
 # Redirect HuggingFace cache to /tmp (the only writable dir in Lambda)
 ENV HF_HOME=/tmp/hf_cache
@@ -17,13 +26,18 @@ ENV SENTENCE_TRANSFORMERS_HOME=/tmp/hf_cache
 # Copy installed dependencies (including baked-in model) to Lambda task directory
 COPY --from=builder /tmp/python ${LAMBDA_TASK_ROOT}
 
+# The encoding the library's chunker counts tokens with, for RAG_TIKTOKEN_CACHE_DIR.
+# It must load here, checked against its manifest, with no network.
+COPY encoding-library/tiktoken_cache/ /opt/tiktoken_cache/
+RUN --network=none PYTHONDONTWRITEBYTECODE=1 python -c "from encoding_library.core.chunk.recursive import encoding; assert encoding(cache_dir='/opt/tiktoken_cache').encode_ordinary('hello world') == [31373, 995]"
+
 # Copy application code
-COPY handlers/create_and_store_lambda.py ${LAMBDA_TASK_ROOT}/handlers/create_and_store_lambda.py
-COPY handlers/keyed_items.py ${LAMBDA_TASK_ROOT}/handlers/keyed_items.py
-COPY handlers/vector_sync_pending.py ${LAMBDA_TASK_ROOT}/handlers/vector_sync_pending.py
-COPY services/content_logging.py ${LAMBDA_TASK_ROOT}/services/content_logging.py
-COPY services/content_source.py ${LAMBDA_TASK_ROOT}/services/content_source.py
-COPY services/vector_db_endpoints.py ${LAMBDA_TASK_ROOT}/services/vector_db_endpoints.py
+COPY encoding-server/handlers/create_and_store_lambda.py ${LAMBDA_TASK_ROOT}/handlers/create_and_store_lambda.py
+COPY encoding-server/handlers/keyed_items.py ${LAMBDA_TASK_ROOT}/handlers/keyed_items.py
+COPY encoding-server/handlers/vector_sync_pending.py ${LAMBDA_TASK_ROOT}/handlers/vector_sync_pending.py
+COPY encoding-server/services/content_logging.py ${LAMBDA_TASK_ROOT}/services/content_logging.py
+COPY encoding-server/services/content_source.py ${LAMBDA_TASK_ROOT}/services/content_source.py
+COPY encoding-server/services/vector_db_endpoints.py ${LAMBDA_TASK_ROOT}/services/vector_db_endpoints.py
 
 # Set the handler
 CMD [ "handlers.create_and_store_lambda.handler" ]

@@ -5,7 +5,7 @@ from typing import Dict, Any, List, Optional
 from botocore.exceptions import ClientError
 from encoding_library.chunkers.enums import ChunkingType
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.observability import count, set_request_id, setup_logging, track
+from encoding_library.observability import count, describe_error, set_request_id, setup_logging, track
 from encoding_library.processors.processor_factory import ProcessorFactory
 from encoding_library.utils.embedding_utils import (
     EmbeddingKeyMissing,
@@ -16,15 +16,14 @@ from encoding_library.utils.embedding_utils import (
 from encoding_library.utils.model_registry import build_collection_description, get_chunking_params, resolve_model
 from encoding_library.utils.vector_db import (
     VectorDBNotConfigured,
-    customer_filter,
     ensure_collection,
-    escape_filter_value,
     get_milvus_client,
+    renumbered_row_id,
 )
 
-from handlers.keyed_items import delete_prior_chunks, mark_synced
+from handlers.keyed_items import delete_from_parts_collections, delete_prior_chunks, delete_stored_batch, mark_synced
 from handlers.vector_sync_pending import clear_pending
-from services.content_logging import default_log_level
+from services.content_logging import StepFailed, default_log_level
 from services import vector_db_endpoints
 from services.content_source import content_sha256, load_raw_data
 
@@ -159,7 +158,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 data_type=memory_request_internal_state.data_type,
                 status=_skip_status(e),
             )
-            logger.warning(f"Not storing {memory_request_internal_state.data_type}: {e}")
+            logger.warning(f"Not storing {memory_request_internal_state.data_type}: {describe_error(e)}")
             return _summary(memory_request_internal_state, collection="", inserted=0, code=getattr(e, "code", None))
 
         if not memory_request_internal_state.data_chunks and expected_digest:
@@ -189,11 +188,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             # Processors number chunk ids within the batch, so sibling batches
             # of one payload would collide on _0.._N. Shift by the global
             # offset. EMAIL is excluded: its ids are "{customer}:{message_id}"
-            # with no positional suffix. The endswith guard is a backstop for
-            # any id shape that doesn't carry the enumerate index.
+            # with no positional suffix.
             for j, record in enumerate(records):
-                if record["id"].endswith(f"_{j}"):
-                    record["id"] = f"{record['id'][: -len(str(j))]}{chunk_offset + j}"
+                record["id"] = renumbered_row_id(customer_id, record["id"], chunk_offset + j)
 
         # Shared collections are created on first write (the onboarding
         # /create-collections lambda also warms them). Dim comes from the
@@ -212,15 +209,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
         delete_prior_chunks(milvus_client, collection_name, memory_request_internal_state)
 
-        # Replace, don't append: delete this batch's ids first so a DLQ
-        # redrive or sweep resend overwrites rows instead of duplicating them.
-        # Deleting ids that don't exist is a no-op, so the common path pays
-        # one cheap extra call.
-        ids_expr = ", ".join(f'"{escape_filter_value(r["id"])}"' for r in records)
-        milvus_client.delete(
-            collection_name=collection_name,
-            filter=customer_filter(customer_id, f"id in [{ids_expr}]"),
-        )
+        # Replace, don't append: a DLQ redrive or sweep resend overwrites its
+        # rows instead of duplicating them.
+        delete_stored_batch(milvus_client, collection_name, customer_id, records)
 
         result = milvus_client.insert(collection_name=collection_name, data=records)
         # No flush: Zilliz serverless auto-seals segments and reads see growing
@@ -231,6 +222,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         count("vector_store_chunks_total", result.get("insert_count", 0),
               data_type=memory_request_internal_state.data_type)
         logger.info(f"Inserted {result.get('insert_count', 0)} records into '{collection_name}'.")
+        delete_from_parts_collections(milvus_client, collection_name, memory_request_internal_state)
         clear_pending(customer_id, memory_request_internal_state.data_type, memory_request_internal_state.raw_data)
 
         if memory_request_internal_state.data_type == "NOTE":
@@ -274,13 +266,13 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     logger.info(f"Note {note_key} was deleted while it was being stored; not marking it synced")
                 else:
                     count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
-                    logger.error(f"Failed to update DDB for NOTE: {str(e)}")
+                    logger.error(f"Failed to update DDB for NOTE: {describe_error(e)}")
             except Exception as e:
                 # Swallowed by design (the vectors ARE stored), but counted:
                 # the note is never marked synced, so unalarmed failures here
                 # cause silent re-processing drift.
                 count("vector_store_ddb_writeback_failure_total", data_type="NOTE")
-                logger.error(f"Failed to update DDB for NOTE: {str(e)}")
+                logger.error(f"Failed to update DDB for NOTE: {describe_error(e)}")
 
         mark_synced(memory_request_internal_state, milvus_ids)
 
@@ -291,5 +283,5 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         )
 
     except Exception as e:
-        logger.error(f"Error in create_and_store handler: {str(e)}", exc_info=True)
-        raise
+        logger.error(f"Error in create_and_store handler: {describe_error(e)}", exc_info=True)
+        raise StepFailed(describe_error(e)) from None

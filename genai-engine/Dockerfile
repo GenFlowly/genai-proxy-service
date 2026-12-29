@@ -46,6 +46,7 @@ COPY genai-engine/hosts/cloud/replies_due.py .
 COPY genai-engine/hosts/cloud/run_cleanup.py .
 COPY genai-engine/hosts/cloud/run_events.py .
 COPY genai-engine/hosts/cloud/service_auth.py .
+COPY genai-engine/hosts/cloud/storable.py .
 COPY genai-engine/hosts/cloud/turn_store.py .
 COPY genai-engine/hosts/cloud/routes/ ./routes/
 COPY genai-engine/engine/content_logging.py .
@@ -54,6 +55,7 @@ COPY genai-engine/engine/price_map.py .
 COPY genai-engine/engine/runs.py .
 COPY genai-engine/engine/streaming.py .
 COPY genai-engine/engine/turn_setup.py .
+COPY genai-engine/engine/event_writer.py .
 COPY genai-engine/engine/turn_semantics/ ./turn_semantics/
 COPY genai-engine/engine/activity/ ./activity/
 COPY genai-engine/engine/graph/ ./graph/

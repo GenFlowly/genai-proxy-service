@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import DatabaseConnectionsSettingsWidget from '../../../../components/widgets/DatabaseConnectionsSettingsWidget/DatabaseConnectionsSettingsWidget';
+import { ServerMessageError } from '../../../../utils/serverMessage';
 import { storeCustomerVectorDBConfig } from '../../../../services/storeCustomerVectorDBConfigService';
 import { useAuth } from '../../../../context/AuthContext';
 import { useToast } from '../../../../context/ToastContext';
@@ -16,6 +17,7 @@ jest.mock('../../../../components/common/CustomerVectorDBConfigStatus/CustomerVe
 
 describe('DatabaseConnectionsSettingsWidget', () => {
     const mockUpdateVectorDBConfigStatus = jest.fn();
+    const mockReloadKeys = jest.fn();
     const mockGetAccessTokenSilently = jest.fn();
     const mockShowToast = jest.fn();
 
@@ -25,7 +27,8 @@ describe('DatabaseConnectionsSettingsWidget', () => {
             customerId: '123',
             isAuthenticated: true,
             getAccessTokenSilently: mockGetAccessTokenSilently,
-            updateVectorDBConfigStatus: mockUpdateVectorDBConfigStatus
+            updateVectorDBConfigStatus: mockUpdateVectorDBConfigStatus,
+            reloadKeys: mockReloadKeys
         });
         (useToast as jest.Mock).mockReturnValue({
             showToast: mockShowToast
@@ -114,5 +117,18 @@ describe('DatabaseConnectionsSettingsWidget', () => {
             expect(mockUpdateVectorDBConfigStatus).toHaveBeenCalled();
             expect(mockShowToast).toHaveBeenCalledWith('Zilliz settings saved successfully.');
         });
+    });
+
+    test('a connection that was changed elsewhere stays, and the list is loaded again', async () => {
+        (storeCustomerVectorDBConfig as jest.Mock).mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }));
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        render(<DatabaseConnectionsSettingsWidget />);
+        fireEvent.change(screen.getByPlaceholderText('https://in03-....zillizcloud.com'), { target: { value: 'https://in03-123.serverless.us-west-2.cloud.zilliz.com' } });
+        fireEvent.change(screen.getByPlaceholderText('Paste the cluster token'), { target: { value: 'a'.repeat(64) } });
+        fireEvent.click(screen.getByText('Save'));
+
+        await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('The key for Milvus Cloud was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.'));
+        expect(mockReloadKeys).toHaveBeenCalledTimes(1);
+        expect(screen.getByPlaceholderText('Paste the cluster token')).toHaveValue('a'.repeat(64));
     });
 });

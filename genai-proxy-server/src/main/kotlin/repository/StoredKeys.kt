@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.Delete
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
@@ -139,6 +140,41 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
         }
         // Every try was overtaken by a write of somebody else's.
         KeySave.AnotherKey
+    }
+
+    /**
+     * Removes the row [name] of [customerId] with its key of version [known]: one DeleteItem by the table key, on condition that the row
+     * still holds what was read. False, and nothing removed, when it holds another key; a row without one goes.
+     */
+    suspend fun remove(place: KeyPlace, customerId: String, name: String?, known: String): Boolean = withContext(Dispatchers.IO) {
+        val id = idOf(place, customerId, name)
+        var row = read(place, id)
+        repeat(TRIES) {
+            if (place.holdsKey(row) && place.savedAt(row) != known) return@withContext false
+            val asRead = Unchanged((place.key + KEY_SAVED_AT).associateWith { row[it] })
+            try {
+                dynamoDbClient.deleteItem(
+                    DeleteItemRequest.builder().tableName(place.table).key(id)
+                        .conditionExpression(asRead.condition).expressionAttributeNames(asRead.names)
+                        .expressionAttributeValues(asRead.values.ifEmpty { null })
+                        .returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
+                        .overrideConfiguration { it.apiCallTimeout(WRITTEN_WITHIN) }.build()
+                )
+                return@withContext true
+            } catch (e: ConditionalCheckFailedException) {
+                row = e.item().orEmpty()
+            }
+        }
+        // Every try was overtaken by a write of somebody else's.
+        false
+    }
+
+    /** The condition that a row still holds these attributes as they were read (null: isn't there). */
+    private class Unchanged(asRead: Map<String, AttributeValue?>) {
+        private val numbered = asRead.entries.withIndex()
+        val names = numbered.associate { (i, entry) -> "#r$i" to entry.key }
+        val values = numbered.mapNotNull { (i, entry) -> entry.value?.let { ":r$i" to it } }.toMap()
+        val condition = numbered.joinToString(" AND ") { (i, entry) -> if (entry.value == null) "attribute_not_exists(#r$i)" else "#r$i = :r$i" }
     }
 
     /** The version of [key], the values of [KeyPlace.key], if that is the key stored in the row [name] of [customerId]; null otherwise. */

@@ -30,6 +30,7 @@ from fastapi.responses import StreamingResponse
 
 import coding_jobs
 import durable_runtime
+import event_writer
 import run_events
 import runs as runs_module
 import service_auth
@@ -303,6 +304,11 @@ async def cancel_run(run_id: str, request: Request):
             logger.info("Stopped coding job(s) %s of cancelled run %s", ", ".join(stopped), run_id)
     except Exception:
         logger.exception("Could not stop the coding jobs of run %s", run_id)
+    # The events go once no more come and the reply that this process saves has all of them.
+    await event_writer.stop(run_id)
+    from turn_semantics import turn as turns
+
+    await turns.read_to_its_end(run_id)
     await run_events.delete_run(run_id)
     logger.info("Cancelled durable run %s", run_id)
     return {"run_id": run_id, "status": "cancelled"}

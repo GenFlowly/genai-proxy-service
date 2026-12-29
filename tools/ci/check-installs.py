@@ -82,17 +82,8 @@ _NO_HASH = re.compile(r" has no --hash:")
 _WAITS_FOR_A_RELEASE = re.compile(r'^\s*if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "\$RUNNER_TEMP/encoding-library-probe" \\$')
 _PROBE = r'pip install --no-deps "\$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-\*\.whl$'
 PENDING = [
-    (re.compile(r"^\.github/workflows/(dev|prod)-encoding-server\.yml$|^encoding-server/requirements[^/]*\.txt$"),
-     _NAMED_YET, None, "the Lambdas install the library from this checkout"),
-    (re.compile(r"^\.github/workflows/((dev|prod)-encoding-server|mac-engine-tests)\.yml$"),
+    (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$"),
      _NO_REQUIRE_HASHES, _WAITS_FOR_A_RELEASE, "no job waits for a release of the library: each installs it from the checkout"),
-    (re.compile(r"^\.github/workflows/(dev|prod)-encoding-server\.yml$"),
-     _NO_REQUIRE_HASHES, re.compile(rf"^\s*(?:{_PROBE}|pip install -r requirements\.lock\.txt$)"), "the Lambdas' locks get hashes"),
-    (re.compile(r"^encoding-server/Dockerfile\.\w+$"),
-     _NO_REQUIRE_HASHES, re.compile(r"^RUN pip install .*-r /tmp/requirements[\w-]*\.lock\.txt\b"), "the Lambdas' locks get hashes"),
-    (re.compile(r"^encoding-server/requirements[^/]*\.lock\.txt$"), _NO_HASH, None, "the Lambdas' locks get hashes"),
-    (re.compile(r"^encoding-server/Dockerfile\.\w+$"),
-     re.compile(r"^public\.ecr\.aws/lambda/python:[\d.]+ has no digest"), None, "the Lambdas' images name their base by digest"),
     (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$|^genai-engine/hosts/mac/requirements(\.lock)?\.txt$"),
      _NAMED_YET, None, "the Mac's engine is built with the library from this checkout"),
     (re.compile(r"^\.github/workflows/mac-engine-tests\.yml$"), _NO_REQUIRE_HASHES,

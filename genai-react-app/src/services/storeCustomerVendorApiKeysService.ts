@@ -16,6 +16,7 @@ import { queryClient } from '../queryClient'
 import { TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
 import { modelOf, startChange } from '../utils/changeOrder'
+import { changeKey, KEEPS_KEY, vendorKey } from './keyChanges'
 import { vendorKeyAad } from '../utils/credentialSealing'
 import { forgetSealingKey, sealForAccount } from './keySealing'
 
@@ -27,25 +28,28 @@ export async function storeCustomerVendorApiKey(
     token: string,
     payload: StoreCustomerVendorApiKeyRequest
 ): Promise<StoreCustomerVendorApiKeyResponse> {
-    const changes = startChange(`provider-key:${payload.aiVendor}`)
-    const sealed = await sealForAccount(token, payload.apiKey, customerId => vendorKeyAad(customerId, payload.aiVendor), 'keys')
-    const response = await fetchWithRetry(endpoints.storeCustomerVendorApiKey, {
-        method: HttpMethod.POST,
-        safeToRepeat: 'provider-key',
-        changes,
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(sealed ? { aiVendor: payload.aiVendor, sealed } : payload),
-    })
+    const row = vendorKey(payload.aiVendor)
+    const result = await changeKey(token, row, [row], async ({ changes, replaces }) => {
+        const sealed = await sealForAccount(token, payload.apiKey, customerId => vendorKeyAad(customerId, payload.aiVendor), 'keys')
+        const body = sealed ? { aiVendor: payload.aiVendor, sealed } : payload
+        const response = await fetchWithRetry(endpoints.storeCustomerVendorApiKey, {
+            method: HttpMethod.POST,
+            safeToRepeat: 'provider-key',
+            changes,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ ...body, ...await replaces() }),
+        })
 
-    if (!response.ok) {
-        forgetSealingKey()
-        throw await serverMessageErrorFrom(response, `Failed to save key for ${payload.aiVendor}`)
-    }
+        if (!response.ok) {
+            forgetSealingKey()
+            throw await serverMessageErrorFrom(response, `Failed to save key for ${payload.aiVendor}`)
+        }
 
-    const result: StoreCustomerVendorApiKeyResponse = await response.json()
+        return await response.json() as StoreCustomerVendorApiKeyResponse
+    }, ({ apiKeyStatus }) => apiKeyStatus?.updateSuccessful ? apiKeyStatus.savedAt ?? null : KEEPS_KEY)
     // The model lists are key-scoped, so a new key makes them stale. Invalidated
     // here, never at the call site.
     if (result.apiKeyStatus?.updateSuccessful) {

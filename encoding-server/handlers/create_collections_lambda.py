@@ -11,13 +11,13 @@ from encoding_library.utils.model_registry import (
     build_collection_description,
 )
 from services.authorization_service import AuthorizationService
-from encoding_library.observability import request_id_from_lambda_event, set_request_id, setup_logging, track
+from encoding_library.observability import describe_error, request_id_from_lambda_event, set_request_id, setup_logging, track
 from handlers.http_metrics import track_http_status
 
 from services.content_logging import LOG_USER_CONTENT, default_log_level
 from services import vector_db_endpoints
 from services.embedding_models import require_accepted_model, require_registry_model
-from services.server_messages import Refused
+from services.server_messages import VECTOR_DB_FULL, Refused
 
 setup_logging("encoding-server", level=default_log_level())
 logger = logging.getLogger()
@@ -25,6 +25,14 @@ logger = logging.getLogger()
 vector_db_endpoints.install()
 
 auth_service = None
+
+# The kinds of text that get a collection; parts are stored in the
+# instructions' one. A database without room for all of them gets the first ones.
+COLLECTION_DATA_TYPES = ('MEMORY', 'CONVERSATION', 'INSTRUCTION')
+
+# The code of pymilvus's MilvusException for "exceeded the limit number of
+# collections": the database's plan or setting allows no more of them.
+MILVUS_COLLECTION_LIMIT_REACHED = 102
 
 @track("create_collections")
 @track_http_status("create_collections")
@@ -35,6 +43,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     genai-proxy-server); the first caller creates them, everyone after gets
     already_existed. Tenancy lives in each row's customer_id partition key,
     not in per-customer collections.
+
+    A customer's own database without room for every kind keeps and gets those
+    that fit; the answer is then 409 VECTOR_DB_FULL, which a repeat can't mend.
     """
     try:
         set_request_id(request_id_from_lambda_event(event))
@@ -95,11 +106,9 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
         created_collections = []
         already_existed = []
+        no_room = []
 
-        # 2. Define target types to create (no route stores email)
-        data_types = ['NOTE', 'MEMORY', 'CONVERSATION', 'INSTRUCTION']
-
-        for data_type in data_types:
+        for data_type in COLLECTION_DATA_TYPES:
             # Create a dummy state just to resolve the correct processor and schema
             dummy_state = MemoryRequestInternalState(
                 data_type=data_type,
@@ -114,12 +123,36 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             collection_name = processor.get_collection_name(dummy_state)
 
             schema, index_params = processor.get_collection_schema(dim=dim, description=description)
-            if ensure_collection(milvus_client, collection_name, schema, index_params):
+            try:
+                is_new = ensure_collection(milvus_client, collection_name, schema, index_params)
+            except Exception as e:
+                # A full platform cluster is ours to enlarge: an error, not the customer's 409.
+                if getattr(e, 'code', None) != MILVUS_COLLECTION_LIMIT_REACHED or is_platform_client(milvus_client):
+                    raise
+                logger.warning(f"No room in the vector database for the {data_type} collection")
+                no_room.append(data_type)
+                continue
+            if is_new:
                 logger.info(f"Successfully created '{collection_name}'.")
                 created_collections.append(collection_name)
             else:
                 logger.info(f"Collection '{collection_name}' already exists.")
                 already_existed.append(collection_name)
+
+        if no_room:
+            return {
+                'statusCode': 409,
+                'headers': {
+                    'Content-Type': 'application/json'
+                },
+                'body': json.dumps({
+                    'error': 'The vector database has no room for more collections',
+                    'code': VECTOR_DB_FULL,
+                    'created': created_collections,
+                    'already_existed': already_existed,
+                    'no_room': no_room
+                })
+            }
 
         return {
             'statusCode': 200,
@@ -146,7 +179,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             'body': json.dumps({'error': str(e), 'code': e.code}),
         }
     except VectorDBNotConfigured as e:
-        logger.warning(f"Cannot create collections: {e}")
+        logger.warning(f"Cannot create collections: {describe_error(e)}")
         return {
             'statusCode': 409,
             'headers': {
@@ -155,7 +188,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             'body': json.dumps({'error': str(e)}),
         }
     except Exception as e:
-        logger.error(f"Error creating collections: {str(e)}", exc_info=True)
+        logger.error(f"Error creating collections: {describe_error(e)}", exc_info=True)
         return {
             'statusCode': 500,
             'headers': {

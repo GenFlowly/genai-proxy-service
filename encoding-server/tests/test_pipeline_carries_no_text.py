@@ -12,6 +12,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 os.environ.setdefault("STATE_MACHINE_ARN", "arn:aws:states:us-east-1:000000000000:stateMachine:test")
 
 from encoding_library.processors.note_processor import NoteProcessor  # noqa: E402
+from encoding_library.utils.vector_db import row_id  # noqa: E402
 
 from handlers import create_and_store_lambda, ingest_notes_lambda, parse_and_chunk_lambda, trigger_lambda  # noqa: E402
 from services import content_source  # noqa: E402
@@ -136,7 +137,7 @@ class PipelineTest(unittest.TestCase):
 
         self.assertNoText(summary)
         self.assertEqual(summary["inserted"], 25)
-        self.assertEqual([r["id"] for r in inserted], [f"nk-1_{i}" for i in range(25, 50)])
+        self.assertEqual([r["id"] for r in inserted], [row_id("CU1", "nk-1", i) for i in range(25, 50)])
         self.assertEqual(inserted[0]["note_value"], f"{SECRET}-24")  # word 25 follows the title
 
     def test_store_skips_a_batch_whose_note_changed_after_planning(self):
@@ -183,7 +184,7 @@ class PipelineTest(unittest.TestCase):
         with mock.patch.object(content_source, "_get_item") as no_reads:
             summary, inserted = self._store(legacy_batch)
         no_reads.assert_not_called()
-        self.assertEqual([r["id"] for r in inserted], ["nk-1_25", "nk-1_26"])
+        self.assertEqual([r["id"] for r in inserted], [row_id("CU1", "nk-1", i) for i in (25, 26)])
         self.assertEqual(summary["inserted"], 2)
 
 

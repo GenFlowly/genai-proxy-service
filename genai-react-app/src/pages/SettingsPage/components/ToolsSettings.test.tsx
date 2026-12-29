@@ -13,6 +13,7 @@ import {
     saveCustomerTool,
     storeToolCredentials,
 } from '../../../services/customerToolsService'
+import { ServerMessageError } from '../../../utils/serverMessage'
 
 jest.mock('../../../context/AuthContext')
 jest.mock('../../../context/ToastContext')
@@ -284,6 +285,19 @@ describe('ToolsSettings', () => {
         await waitFor(() => expect(mockStoreCredentials).toHaveBeenCalledWith('test-token', {
             toolType: 'create_issue', authType: 'api_key', credentials: { api_key: SECRET }, addresses: ['https://api.example.com/v1/issues'],
         }, 'cust-123'))
+    })
+
+    test("a tool's key that was changed elsewhere stays, and the list is loaded again", async () => {
+        mockList.mockResolvedValue({ tools: [CREATE_ISSUE] })
+        mockStoreCredentials.mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }))
+        render(<ToolsSettings />)
+        await userEvent.click(await screen.findByTestId('edit-tool-create_issue'))
+        await userEvent.type(screen.getByTestId('credential-value-api_key'), SECRET)
+        await userEvent.click(screen.getByTestId('save-credential'))
+
+        await waitFor(() => expect(mockCredentialStatuses).toHaveBeenCalledTimes(2))
+        expect(mockShowToast).toHaveBeenLastCalledWith('The key for create_issue was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.')
+        expect(screen.getByTestId('credential-value-api_key')).toHaveValue(SECRET)
     })
 
     test('the address beside the key follows the call as it is typed, and is none for one no key goes to', async () => {

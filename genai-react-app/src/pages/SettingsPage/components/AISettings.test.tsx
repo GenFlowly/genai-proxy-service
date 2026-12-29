@@ -9,6 +9,7 @@ import { getTextGenerationModels } from '../../../services/getTextGenerationMode
 import { fetchProviderCatalog } from '../../../services/providerCatalogService';
 import { withQueryClient } from '../../../test/utils/queryWrapper';
 import { AIVendor } from '../../../constants/vendors';
+import { ServerMessageError } from '../../../utils/serverMessage';
 import { APIKeyStatus } from '../../../models/storeCustomerVendorAPIKeys.models';
 
 // Mock contexts and services
@@ -317,5 +318,19 @@ describe('AISettings', () => {
         await waitFor(() => {
             expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-model`)).toHaveValue('gpt-5');
         });
+    });
+
+    test('a key that was changed elsewhere stays, and the list is loaded again', async () => {
+        const reloadKeys = jest.fn();
+        mockUseAuth.mockReturnValue(authValue({ reloadKeys }));
+        mockStoreCustomerVendorApiKey.mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }));
+        render(withQueryClient(<AISettings />));
+        await catalogLoaded();
+        await userEvent.selectOptions(screen.getByTestId('add-vendor-select'), AIVendor.OPENAI);
+        await userEvent.type(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-key-input`), 'sk-new');
+        await userEvent.click(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-save-key`));
+        await waitFor(() => expect(screen.getByTestId(`ai-settings-vendors-${AIVendor.OPENAI}-message`))
+            .toHaveTextContent('The key for OpenAI was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.'));
+        expect(reloadKeys).toHaveBeenCalledTimes(1);
     });
 });
