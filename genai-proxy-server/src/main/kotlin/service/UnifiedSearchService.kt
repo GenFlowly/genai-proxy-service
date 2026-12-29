@@ -4,9 +4,10 @@ import com.genflowly.config.ConversationReads
 import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
-import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import org.slf4j.LoggerFactory
 
 /**
@@ -18,8 +19,8 @@ import org.slf4j.LoggerFactory
  * key it answers by words alone. Its failures propagate — a search that
  * couldn't run is never reported as an empty one.
  *
- * A chunk can outlive what it was made of, so a hit is shown only by its kind's
- * [rules] entry, which asks DynamoDB what the customer may open now and takes the
+ * A chunk can outlive what it was made of ([IndexHits]), so a hit is shown only by its
+ * kind's [rules] entry, which asks DynamoDB what the customer may open now and takes the
  * title from there, and what it shows of an instruction's or a part's text
  * ([CurrentText]). A kind without an entry is neither searched nor shown: one
  * the engine learns to index needs its rule here first. Two have none, though old
@@ -37,45 +38,45 @@ class UnifiedSearchService(
 ) {
     private val logger = LoggerFactory.getLogger(UnifiedSearchService::class.java)
 
-    /** What a hit shows of its item; without a [snippet] of its own, the text that was found. */
-    private class Shown(val title: String?, val snippet: String? = null)
-
     /** What the hits of one kind show, by key: those the customer may open, and no other. */
     private fun interface Rule {
-        suspend fun shown(asked: Asked, hits: List<SearchVectorHit>): Map<String, Shown>
+        suspend fun shown(asked: Asked, hits: List<IndexHits.Hit>): Map<String, IndexHits.Answer<SearchResultItem>>
     }
 
-    private class Asked(val customerId: String, val query: String, val space: Space)
+    private class Asked(val customerId: String, val space: Space)
 
     private val rules: Map<String, Rule> = mapOf(
-        "conversation" to Rule { asked, hits -> hits.shownEach { visibleConversation(asked.customerId, it.key, asked.space) } },
+        "conversation" to Rule { asked, hits -> hits.shownEach { visibleConversation(asked.customerId, it, asked.space) } },
         // A memory's title is its current text (the vector may hold an older version); the snippet is its category.
         "memory" to Rule { asked, hits ->
             hits.shownEach { hit ->
-                memoryRepository.getMemory(asked.customerId, hit.key)?.let { Shown(it.text, it.category ?: it.kind.name.lowercase()) }
+                memoryRepository.getMemory(asked.customerId, hit.key)?.let { memory ->
+                    hit.ofTheirOwn { toResult(hit, memory.text, memory.category ?: memory.kind.name.lowercase()) }
+                }
             }
         },
         "instructions" to Rule { asked, hits ->
             val hitOf = hits.associateBy { it.key }
             instructions.newest(asked.customerId, hitOf.keys) { row ->
-                CurrentText(row.name, row.instructions, row.category, row.tags.orEmpty()).shownFor(asked, hitOf.getValue(row.id), row.name.take(MAX_TITLE_CHARS))
+                val hit = hitOf.getValue(row.id)
+                hit.answeredBy(row.currentText()) { toResult(hit, row.name.take(MAX_TITLE_CHARS), it) }
             }
         },
         "parts" to Rule { asked, hits ->
             val hitOf = hits.associateBy { it.key }
-            parts.newest(asked.customerId, hitOf.keys) { row -> CurrentText(row.name, row.text).shownFor(asked, hitOf.getValue(row.id), row.name) }
+            parts.newest(asked.customerId, hitOf.keys) { row ->
+                val hit = hitOf.getValue(row.id)
+                hit.answeredBy(row.currentText()) { toResult(hit, row.name, it) }
+            }
         },
     )
-
-    private fun CurrentText.shownFor(asked: Asked, hit: SearchVectorHit, title: String): Shown? =
-        passage(asked.query, hit.snippet, byWords = hit.isKeyword)?.let { Shown(title, it) }
-
-    private val SearchVectorHit.isKeyword get() = match == SearchResultItem.MATCH_KEYWORD
 
     /** The kinds a search finds. */
     val kinds: Set<String> get() = rules.keys
 
-    private suspend fun List<SearchVectorHit>.shownEach(shown: suspend (SearchVectorHit) -> Shown?): Map<String, Shown> =
+    private suspend fun List<IndexHits.Hit>.shownEach(
+        shown: suspend (IndexHits.Hit) -> IndexHits.Answer<SearchResultItem>?
+    ): Map<String, IndexHits.Answer<SearchResultItem>> =
         mapNotNull { hit -> shown(hit)?.let { hit.key to it } }.toMap()
 
     /**
@@ -94,36 +95,30 @@ class UnifiedSearchService(
         val searched = types?.filter { it in kinds } ?: kinds.toList()
         if (searched.isEmpty()) return emptyList()
         customerEntitlementService.requireSearchable(customerId)
-        val hits = retrievalServerClient.search(customerId, query, limit + SPARE_HITS, searched)
-        val asked = Asked(customerId, query, space)
+        val found = retrievalServerClient.found(customerId, query, limit, searched)
+        val asked = Asked(customerId, space)
         return reads.leased(customerId) {
-            val results = mutableListOf<SearchResultItem>()
-            // The spare hits are looked up only when others before them can't be shown.
-            for (next in hits.chunked(maxOf(limit, LOOKED_UP_AT_ONCE))) {
-                if (results.size >= limit) break
-                val shown = next.groupBy { it.type }.mapValues { (kind, found) -> rules[kind]?.shown(asked, found).orEmpty() }
-                next.mapNotNullTo(results) { hit -> shown.getValue(hit.type)[hit.key]?.let { toResult(hit, it) } }
-            }
-            results.take(limit)
+            found.shown(limit) { next ->
+                val shown = next.groupBy { it.type }.mapValues { (kind, hits) -> rules[kind]?.shown(asked, hits).orEmpty() }
+                flow { for (hit in next) shown.getValue(hit.type)[hit.key]?.let { emit(it) } }
+            }.toList()
         }
     }
 
-    private fun toResult(hit: SearchVectorHit, shown: Shown): SearchResultItem {
-        val keyword = hit.isKeyword
-        return SearchResultItem(
-            type = hit.type,
-            key = hit.key,
-            title = shown.title?.takeIf { it.isNotBlank() },
-            snippet = shown.snippet ?: hit.snippet,
-            score = if (keyword) null else hit.score,
-            matchedChunks = hit.matchedChunks,
-            createdAt = hit.createdAt.takeIf { it.isNotBlank() },
-            match = if (keyword) SearchResultItem.MATCH_KEYWORD else SearchResultItem.MATCH_SEMANTIC
-        )
-    }
+    private fun toResult(hit: IndexHits.Hit, title: String?, snippet: String) = SearchResultItem(
+        type = hit.type,
+        key = hit.key,
+        title = title?.takeIf { it.isNotBlank() },
+        snippet = snippet,
+        score = hit.score,
+        matchedChunks = hit.matchedChunks,
+        createdAt = hit.createdAt.takeIf { it.isNotBlank() },
+        match = if (hit.byWords) SearchResultItem.MATCH_KEYWORD else SearchResultItem.MATCH_SEMANTIC
+    )
 
     /** The conversation when this customer may see it in a search of [space], else null. */
-    private suspend fun visibleConversation(customerId: String, conversationId: String, space: Space): Shown? {
+    private suspend fun visibleConversation(customerId: String, hit: IndexHits.Hit, space: Space): IndexHits.Answer<SearchResultItem>? {
+        val conversationId = hit.key
         val conversation = conversationRepository.getConversationById(conversationId, customerId)
         if (conversation == null || conversation.customerId != customerId) {
             // The collection is per-customer, but never trust the index for
@@ -138,13 +133,11 @@ class UnifiedSearchService(
         // Conversations archived before deletes became permanent keep their
         // vectors until they are purged (scratch/purge_archived_items.py).
         if (conversationRepository.isConversationArchived(conversationId, customerId)) return null
-        return Shown(conversationRepository.getConversationTitle(conversationId, customerId))
+        val title = conversationRepository.getConversationTitle(conversationId, customerId)
+        return hit.ofTheirOwn { toResult(hit, title, it) }
     }
 
     private companion object {
-        /** As many hits as one kind's index gives at once (_CHUNK_SEARCH_LIMIT in genai-engine/hosts/cloud/routes/search.py). */
-        const val SPARE_HITS = 50
-        const val LOOKED_UP_AT_ONCE = 10
         /** An instruction's name can be as long as its text; the index keeps this much of a title. */
         const val MAX_TITLE_CHARS = 512
     }

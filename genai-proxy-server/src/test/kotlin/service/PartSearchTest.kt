@@ -21,7 +21,8 @@ import org.junit.jupiter.api.assertThrows
 
 /**
  * The picker's part search: a blank query lists the scope; otherwise the
- * index's hybrid hits over the scope's allow-list, in their order; a search
+ * index's hybrid hits over the scope's allow-list, in their order (which of them
+ * are results: [ItemSearchTest]); a search
  * that couldn't run is passed on; blocked creators' parts are in no scope.
  */
 class PartSearchTest {
@@ -57,10 +58,13 @@ class PartSearchTest {
         store.rows[id to version] = Part(id, creator, name, text, version, createdAt = updatedAt, updatedAt = updatedAt, syncedWithVectorDb = synced)
     }
 
+    /** A hit on part [id] by the text it has now. */
+    private fun hit(id: String) = SearchVectorHit(
+        type = "parts", key = id, title = "", score = 0.5, snippet = store.rows.values.lastOrNull { it.id == id }?.text.orEmpty(), matchedChunks = 1, createdAt = "",
+    )
+
     private fun vectorHits(vararg ids: String) {
-        coEvery { retrieval.search(any(), any(), any(), any(), any()) } returns ids.map {
-            SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(any(), any(), any(), any(), any()) } returns ids.map(::hit)
     }
 
     private suspend fun ids(scope: PartScope, query: String, limit: Int = 50) =
@@ -122,9 +126,7 @@ class PartSearchTest {
     fun `the vector search runs over the scope's part ids and keeps its order`() = runTest {
         everyScope()
         val allowed = slot<Map<String, List<String>>>()
-        coEvery { retrieval.search(me, "sources", 50, listOf("parts"), capture(allowed)) } returns listOf("PRT-shared", "PRT-mine", "PRT-public").map {
-            SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(me, "sources", 50 + 50, listOf("parts"), capture(allowed)) } returns listOf("PRT-shared", "PRT-mine", "PRT-public").map(::hit)
 
         assertEquals(listOf("PRT-shared", "PRT-mine", "PRT-public"), ids(PartScope.ALL, " sources "))
         assertEquals(setOf("PRT-public", "PRT-shared", "PRT-mine", "PRT-old"), allowed.captured.getValue("parts").toSet())
@@ -162,9 +164,7 @@ class PartSearchTest {
         part("PRT-blocked-new", blocked, "Sources draft", "Link the source.", "2026-12-23T00:00:00Z", synced = false)
         store.share("PRT-blocked-new", me, ShareRole.VIEW)
         val allowed = mutableListOf<Map<String, List<String>>>()
-        coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns listOf("PRT-blocked", "PRT-public").map {
-            SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns listOf("PRT-blocked", "PRT-public").map(::hit)
 
         for (scope in PartScope.entries) {
             val listed = ids(scope, "")
@@ -213,9 +213,7 @@ class PartSearchTest {
     @Test
     fun `the limit bounds the answer and the vector search`() = runTest {
         (1..5).forEach { part("PRT-$it", me, "Visa $it", "visa", "2026-12-0${it}T00:00:00Z", synced = false) }
-        coEvery { retrieval.search(me, "visa", 3, any(), any()) } returns (5 downTo 1).map {
-            SearchVectorHit(type = "parts", key = "PRT-$it", title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(me, "visa", 3 + 50, any(), any()) } returns (5 downTo 1).map { hit("PRT-$it") }
 
         assertEquals(listOf("PRT-5", "PRT-4", "PRT-3"), ids(PartScope.MINE, "visa", limit = 3))
         assertEquals(1, ids(PartScope.MINE, "", limit = 0).size)

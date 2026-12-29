@@ -47,9 +47,9 @@ class InstructionSearchErrorTest {
         every { shareRepository.itemsSharedWith(any(), "INS-") } returns emptyFlow()
     }
 
-    private fun vectorHits(vararg ids: String) {
+    private fun vectorHits(vararg ids: String, indexed: String) {
         coEvery { retrievalServerClient.search(any(), any(), any(), any(), any()) } returns ids.map {
-            SearchVectorHit(type = "instructions", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
+            SearchVectorHit(type = "instructions", key = it, title = "", score = 0.5, snippet = indexed, matchedChunks = 1, createdAt = "")
         }
     }
 
@@ -74,7 +74,7 @@ class InstructionSearchErrorTest {
         coVerify(exactly = 0) { retrievalServerClient.search(any(), any(), any(), any(), any()) }
 
         entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        vectorHits("INS-1")
+        vectorHits("INS-1", indexed = "taxes")
         assertEquals(listOf("INS-1"), service.searchInstructions("CU-1", "taxes").instructions.map { it.id })
     }
 
@@ -93,7 +93,7 @@ class InstructionSearchErrorTest {
             instruction("INS-new", 1, "Old draft", "unrelated", synced = true),
             instruction("INS-old", 1, "Visa expert", "visa", synced = true),
         )
-        vectorHits("INS-old", "INS-new", "INS-gone")
+        vectorHits("INS-old", "INS-new", "INS-gone", indexed = "visa")
 
         val found = service.searchInstructions("CU-1", "h1b visa").instructions
 
