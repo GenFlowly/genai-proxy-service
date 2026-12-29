@@ -71,6 +71,13 @@ repos:
         pass_filenames: false
         files: '^genai-proxy-server/(src/main/.*\.kt|AGENTS\.md)$'
 
+      - id: python-version
+        name: one Python version (tools/ci/check-python-version.py)
+        entry: python3 tools/ci/check-python-version.py --staged
+        language: system
+        pass_filenames: false
+        always_run: true
+
       - id: suppressions
         name: suppression comments the change adds (warnings)
         entry: python3 tools/security/diff-findings.py suppressions --staged

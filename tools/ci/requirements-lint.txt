@@ -1,0 +1,8 @@
+# The lint the deploy workflows run on genai-engine/ and encoding-server/, in a
+# virtual environment of its own. Compile, from the repository's root, with a
+# release at least a week old (dependabot.yml's cooldown):
+#   uv pip compile tools/ci/requirements-lint.txt --generate-hashes --universal \
+#     --python-version 3.12 --exclude-newer <a week ago> -o tools/ci/requirements-lint.lock.txt
+flake8
+# B019: functools caches on methods keep their instances alive.
+flake8-bugbear

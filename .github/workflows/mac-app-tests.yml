@@ -10,6 +10,7 @@ on:
     branches: [development]
     paths:
       - 'desktop-app/**'
+      - 'tools/ci/npm/sandbox-probe/**'
       # desktop-app/test/connectors/addresses.golden.test.ts holds the Mac's refused networks equal to this file's.
       - 'genai-engine/engine/graph_tools/providers/safe_client.py'
       - '.github/workflows/mac-app-tests.yml'
@@ -85,8 +86,8 @@ jobs:
         env:
           SANDBOX_PROBE: '1'
         run: |
-          npm install -g --no-fund --no-audit @openai/codex@0.177.4 @anthropic-ai/sandbox-runtime@0.0.84
-          npx jest test/security/sandboxProbe.test.ts
+          npm ci --prefix ../tools/ci/npm/sandbox-probe
+          PATH="$GITHUB_WORKSPACE/tools/ci/npm/sandbox-probe/node_modules/.bin:$PATH" node_modules/.bin/jest test/security/sandboxProbe.test.ts
 
       # The bundled embedding model (UA-469): only its manifest.json is committed, and a production
       # build refuses to package without the weights (~54 MB). They are fetched once per manifest

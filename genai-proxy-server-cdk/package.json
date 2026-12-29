@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.5.4",
-    "aws-cdk": "^2.1134.0",
+    "aws-cdk": "2.1152.0",
     "husky": "^9.1.6",
     "prettier": "^3.3.3",
     "ts-node": "^10.9.2",
