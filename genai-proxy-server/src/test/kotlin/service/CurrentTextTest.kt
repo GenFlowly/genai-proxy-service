@@ -48,6 +48,16 @@ class CurrentTextTest {
     }
 
     @Test
+    fun `a hit of the unified index needs one of the words now, whatever is written around it`() {
+        fun shown(query: String, text: CurrentText = now) = text.passage(query, "x", byWords = true, anyWord = true) != null
+        for (query in listOf("lisbon fridge", "(LISBON)?", "fridge, travel!", "Lisbon-fridge")) assertTrue(shown(query), query)
+        for (query in listOf("fridge", "", "a", "?!")) assertTrue(!shown(query), query)
+        val japanese = CurrentText("n", "リスボンへの列車を予約する")
+        assertTrue(shown("列車予約", japanese) && shown("車", japanese) && !shown("飛行機", japanese))
+        assertTrue(shown("cafe\u0301", CurrentText("n", "The café opens late")))
+    }
+
+    @Test
     fun `a chunk of the name and the labels alone shows the beginning, an old name's doesn't`() {
         assertEquals("Ask for the dates first. - Book the train to Lisbon. - Never book flights.", now.passage("holiday", "Trip planner\nTravel", byWords = false))
         assertNull(now.passage("holiday", "Old secret name", byWords = false))

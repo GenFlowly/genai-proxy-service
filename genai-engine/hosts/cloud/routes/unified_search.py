@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 # The request's data types and the index's kinds.
 KINDS = {"conversation": rag.CONVERSATION, "memory": rag.MEMORY, "instructions": rag.INSTRUCTION, "parts": rag.PART}
 _TYPES = {kind: data_type for data_type, kind in KINDS.items()}
+_WHOLE_CHUNK = frozenset({rag.INSTRUCTION, rag.PART})
 # Types an app may still ask for, of which the index holds nothing.
 NOT_INDEXED = frozenset({"notes", "email"})
 
@@ -47,7 +48,8 @@ def _result(found: rag.Found) -> dict:
         "type": _TYPES[found.kind],
         "key": found.parent if found.kind == rag.CONVERSATION and found.parent else found.key,
         "score": found.cosine,
-        "snippet": found.snippet or found.text,
+        # The proxy looks for an instruction's or a part's chunk in its current text: a window of it is found nowhere.
+        "snippet": found.text if found.kind in _WHOLE_CHUNK else found.snippet or found.text,
         "title": found.title,
         "created_at": found.created_at,
         "client": str(found.meta.get("client") or ""),

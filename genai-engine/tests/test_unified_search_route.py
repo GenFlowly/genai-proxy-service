@@ -100,6 +100,13 @@ class RouteTest(unittest.TestCase):
                          ("hybrid", "conversation", "CON-1", "keyword", None, 1))
         self.assertEqual(set(first), set(ask_today_shape()))
 
+    def test_an_instruction_and_a_part_come_with_their_chunk_as_it_was_indexed(self):
+        body = "Sail to Lisbon and " + "then on along the coast " * 30 + "home."
+        for kind, key in (("instruction", "INS-LONG"), ("part", "PRT-LONG")):
+            self.index.add(ME, kind, key, f"Route\n\n{body}")
+        found = {r["key"]: r["snippet"] for r in ask("Lisbon coast", top_n=20)["results"]}
+        self.assertEqual((found["INS-LONG"], found["PRT-LONG"]), (f"Route\n\n{body}",) * 2)
+
     def test_a_conversation_comes_once(self):
         found = keys(ask("blood pressure"))
         self.assertEqual(found.count(("conversation", "CON-1")), 1)

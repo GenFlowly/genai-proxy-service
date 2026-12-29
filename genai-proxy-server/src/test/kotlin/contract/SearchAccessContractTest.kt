@@ -84,8 +84,9 @@ class SearchAccessContractTest {
     private val readableInstructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) }
     private val parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions)
     private val readableItems = ReadableItems.by(readableInstructions, parts)
+    private var answeredBy: String? = null
     private val search = UnifiedSearchService(
-        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found) } }, conversations, memories,
+        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found, answeredBy) } }, conversations, memories,
         mockk(relaxed = true),
         instructions = readableInstructions, parts = parts,
     )
@@ -132,7 +133,9 @@ class SearchAccessContractTest {
     }
 
     /** What [who] is shown of the text of item [id], an instruction and a part, for a search for [query] that found [indexed]. */
-    private suspend fun textShown(who: String, id: String, indexed: String, query: String = "holiday", match: String = SearchResultItem.MATCH_SEMANTIC): List<String> {
+    private suspend fun textShown(who: String, id: String, indexed: String, query: String = "holiday", match: String = SearchResultItem.MATCH_SEMANTIC,
+                                  mode: String? = null): List<String> {
+        answeredBy = mode
         found = listOf(hit("instructions", "INS-$id", indexed, match), hit("parts", "PRT-$id", indexed, match))
         return search.search(who, query, 50, null, Space.CHAT).results.map { it.snippet }
     }
@@ -156,6 +159,18 @@ class SearchAccessContractTest {
         assertEquals(emptyList(), textShown("CU-reader", "1", before))
         assertEquals(emptyList(), textShown("CU-reader", "1", "Water the plants on Mondays."))
         assertEquals(emptyList(), textShown("CU-else", "1", "Water the plants on Mondays."))
+    }
+
+    @Test
+    fun `the unified index's hit by one word is shown while that word is still here, and only to who may open it`(): Unit = runBlocking {
+        store("1", "CU-owner", "House", text = "Water the plants on Mondays.")
+        suspend fun shown(who: String, query: String, mode: String?) =
+            textShown(who, "1", "Water the plants on Mondays.", query = query, match = SearchResultItem.MATCH_KEYWORD, mode = mode)
+
+        assertEquals(List(2) { "Water the plants on Mondays." }, shown("CU-owner", "plants holiday", "hybrid"))
+        assertEquals(emptyList(), shown("CU-owner", "plants holiday", null))
+        assertEquals(emptyList(), shown("CU-owner", "blue pot", "keyword_only"))
+        assertEquals(emptyList(), shown("CU-else", "plants holiday", "hybrid"))
     }
 
     @Test

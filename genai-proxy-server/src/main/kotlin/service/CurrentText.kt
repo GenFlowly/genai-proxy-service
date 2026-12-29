@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import java.text.Normalizer
+
 /**
  * What an instruction or a part says now, for a search: the index can still hold what it said before. Nothing of the
  * index's text comes from here; it only tells which place of the current text answers the search.
@@ -19,9 +21,10 @@ internal class CurrentText(name: String, text: String, category: String? = null,
      * The current text from the place where a search for [query] found it, or null when it is found by nothing it still
      * says. [indexed] is the chunk that was found: by the query's words ([byWords]), or by what it means, which holds as
      * long as a line or a sentence of it is still here. An item found by its name or a label shows its beginning.
+     * With [anyWord] one of the query's words is enough, as for the unified index; without it all of them are needed.
      */
-    fun passage(query: String, indexed: String, byWords: Boolean): String? =
-        ((if (byWords) null else placeOf(indexed)) ?: placeOfWords(query))?.let(::from)
+    fun passage(query: String, indexed: String, byWords: Boolean, anyWord: Boolean = false): String? =
+        ((if (byWords) null else placeOf(indexed)) ?: placeOfWords(query, anyWord))?.let(::from)
 
     private fun placeOf(indexed: String): Int? {
         val lines = indexed.lines().map { it.onOneLine() }.dropWhile { it.isEmpty() }
@@ -47,15 +50,26 @@ internal class CurrentText(name: String, text: String, category: String? = null,
 
     private fun String.isLikeAHeading() = length <= MAX_HEADING_CHARS && first().isLetterOrDigit() && last().isLetterOrDigit()
 
-    /** Where the first of the query's words is that the engine asks for (`query_words` in genai-engine/engine/graph/fusion.py), when all of them are here. */
-    private fun placeOfWords(query: String): Int? {
-        val words = query.onOneLine().split(' ').map { it.replace(QUOTE_OR_STAR, "").take(MAX_WORD_CHARS).trimEnd('%') }
-            .filter { it.length >= MIN_WORD_CHARS }.distinctBy { it.lowercase() }.sortedByDescending { it.length }.take(MAX_WORDS)
+    /** Where the first of the query's words is that the engine asks for, when all of them are here, or with [anyWord] one of them. */
+    private fun placeOfWords(query: String, anyWord: Boolean): Int? {
+        val words = if (anyWord) termsOf(query) else wordsOf(query)
         val said = labels + body
-        if (words.isEmpty() || !words.all { word -> said.any { it.contains(word, ignoreCase = true) } }) return null
-        val at = words.map { body.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull() ?: return 0
+        val here = words.filter { word -> said.any { it.contains(word, ignoreCase = true) } }
+        if (here.isEmpty() || !anyWord && here.size < words.size) return null
+        val at = here.map { body.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull() ?: return 0
         return if (at <= WORDS_BEFORE) 0 else (body.indexOf(' ', at - WORDS_BEFORE) + 1).takeIf { it in 1..at } ?: at
     }
+
+    /** `query_words` in genai-engine/engine/graph/fusion.py. */
+    private fun wordsOf(query: String): List<String> =
+        query.onOneLine().split(' ').map { it.replace(QUOTE_OR_STAR, "").take(MAX_WORD_CHARS).trimEnd('%') }
+            .filter { it.length >= MIN_WORD_CHARS }.distinctBy { it.lowercase() }.sortedByDescending { it.length }.take(MAX_WORDS)
+
+    /** `query_terms` in encoding-library's core/search/terms.py: no punctuation, and pairs of characters where a script has no spaces. */
+    private fun termsOf(query: String): List<String> =
+        WORD.findAll(Normalizer.normalize(query, Normalizer.Form.NFC)).map { it.value }.flatMap { word ->
+            if (word.length > 1 && UNSPACED.containsMatchIn(word)) word.windowed(2) else listOf(word)
+        }.filter { it.length >= MIN_WORD_CHARS || UNSPACED.containsMatchIn(it) }.distinctBy { it.lowercase() }.toList()
 
     private fun from(at: Int): String = body.substring(at).take(MAX_CHARS).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
 
@@ -73,6 +87,8 @@ internal class CurrentText(name: String, text: String, category: String? = null,
         const val MAX_WORDS = 8
         val SENTENCE_END = Regex("""(?<=[.!?])\s+|(?<=[。！？])""")
         val QUOTE_OR_STAR = Regex("""["*]""")
+        val WORD = Regex("""[\p{L}\p{N}\p{M}_]+""")
+        val UNSPACED = Regex("""[\p{IsHan}\p{IsHiragana}\p{IsKatakana}\p{IsHangul}\p{IsThai}\p{IsLao}\p{IsKhmer}\p{IsMyanmar}]""")
         val SPACES = Regex("""[\s\p{Z}\uFEFF]+""")
 
         fun String.onOneLine(): String = replace(SPACES, " ").trim()
