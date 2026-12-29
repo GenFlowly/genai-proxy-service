@@ -71,7 +71,7 @@ import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
 import { ModelDownloader } from '../models/modelDownloader';
 import { installedModels } from '../models/registry';
-import { ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from '../engine/search';
+import { accountEmbedding, ENGINE_EMBEDDING_MODEL, EngineCaller, EngineSearch, PauseReason } from '../engine/search';
 import { AgentDataFeed } from '../agent-data/searchFeed';
 import type { Attachable, LocalAttach } from '../sync/attach';
 import { attachableConnectorKeys, attachableVendorKeys, type ConnectorsNow } from '../sync/attachKeys';
@@ -736,10 +736,6 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields ?? {}),
     removable: (id) => id !== ENGINE_EMBEDDING_MODEL && id !== search.activeModel,
   });
-  const signedInAccount = (): string | null => {
-    const partition = partitionOf(identityService.state);
-    return partition === LOCAL_PARTITION ? null : partition;
-  };
   // The recall tools' searcher (UA-477, UA-620, UA-619): the sidecar's hybrid search over the agent data folder, and the partition's learned memories from the item layer.
   const recallSearcher = (partition: string) => engineSearcher(agentDataStore, search, undefined, memoryRecall(items, partition));
   const jobPartition = (jobId: string): string => localJobs.partitionFor(jobId) ?? partitionOf(identityService.state) ?? LOCAL_PARTITION;
@@ -1100,15 +1096,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       pause: (reason: PauseReason) => search.pause(reason),
       resume: (reason: PauseReason) => search.resume(reason),
       setActiveModel: (id: string) => search.setActiveModel(id),
-      embeddingSetting: async () => {
-        const account = signedInAccount();
-        return account ? search.embeddingSetting(account) : null;
-      },
-      setEmbeddingSetting: async (useAccountKey: boolean) => {
-        const account = signedInAccount();
-        if (!account) throw new Error('Not signed in.');
-        return search.setEmbeddingSetting(account, useAccountKey);
-      },
+      ...accountEmbedding(() => identityService.state, search),
     },
     models: {
       installed: () => modelsOnThisMac(),

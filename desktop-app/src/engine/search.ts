@@ -1,3 +1,4 @@
+import { type HostIdentity, LOCAL_PARTITION, partitionOf } from '../facade/types';
 import type { InstalledModel } from '../models/types';
 import type { LogFields } from '../runner/log';
 import type { EngineReply, EngineRequest } from './unixHttp';
@@ -314,4 +315,23 @@ export class EngineSearch {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
+}
+
+/** The switch of the account signed in now, by the app's own session: a page never says whose it is, and This Mac has none. */
+export function accountEmbedding(identity: () => HostIdentity, search: Pick<EngineSearch, 'embeddingSetting' | 'setEmbeddingSetting'>) {
+  const account = (): string | null => {
+    const partition = partitionOf(identity());
+    return partition === LOCAL_PARTITION ? null : partition;
+  };
+  return {
+    embeddingSetting: async (): Promise<EmbeddingSetting | null> => {
+      const id = account();
+      return id ? search.embeddingSetting(id) : null;
+    },
+    setEmbeddingSetting: async (useAccountKey: boolean): Promise<EmbeddingSetting> => {
+      const id = account();
+      if (!id) throw new Error('Not signed in.');
+      return search.setEmbeddingSetting(id, useAccountKey);
+    },
+  };
 }
