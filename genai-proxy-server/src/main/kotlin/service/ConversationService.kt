@@ -511,8 +511,12 @@ class ConversationService(
         // multi-vendor turn fans out to one run per vendor, so there can be several.
         // Anyone signed in who may read the conversation may watch them live: the
         // reattach stream gives whoever isn't the turn's author the redacted frames
-        // (RunActivity). An anonymous reader can't reattach, so gets no ids.
-        val runIdsVisible = reader.customerId != PUBLIC_CUSTOMER_ID
+        // (RunActivity). An anonymous reader can't reattach, so gets no ids; nor does
+        // anyone get another account's engine run, which streams for that account
+        // only and whose id names it.
+        fun idFor(run: PendingRun) = run.runId.takeIf {
+            reader.customerId != PUBLIC_CUSTOMER_ID && (!EngineRuns.isEngineRun(it) || EngineRuns.belongsTo(it, reader.customerId))
+        }
         if (!pendingRuns.isNullOrEmpty() && pairs.isNotEmpty()) {
             // Those assistant messages aren't persisted yet. Add one in-flight
             // placeholder per run, each carrying the real responseMessageId + runId
@@ -531,7 +535,7 @@ class ConversationService(
                         conversationId = reader.conversationId,
                         messageId = it.responseMessageId,
                         inFlight = true,
-                        runId = it.runId.takeIf { runIdsVisible },
+                        runId = idFor(it),
                     )
                 }
             if (placeholders.isNotEmpty()) {
@@ -546,7 +550,7 @@ class ConversationService(
             // totals instead of only per-turn numbers: the viewer's own replies only
             vendorTotals = if (pendingRuns != null) map.vendorTotals() else emptyList(),
             // Backward-compatible single pointer (first pending run) for older clients.
-            pendingRunId = pendingRuns?.firstOrNull()?.runId?.takeIf { runIdsVisible },
+            pendingRunId = pendingRuns?.firstOrNull()?.let(::idFor),
             space = reader.conversation.space,
             older = if (from == 0) null else OlderTurns(
                 cursor = ChatCursor.before(map.turns[from], reader.conversationId),
