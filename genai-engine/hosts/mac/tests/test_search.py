@@ -2,14 +2,18 @@
 encoding_library, the indexer fed by the storage port, the routes' shapes and
 the engine's search port. test_search_live runs a real sidecar with granite."""
 import asyncio
+import json
 import unittest
 from unittest import mock
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import ports
 from encoding_library.core.embed.protocol import EmbedderUnavailable
 from hosts.mac import awake, cleanup, search
 from hosts.mac.db import ERASE_DUE, index_due
-from hosts.mac.rag import AGENT_DATA, GRANITE
+from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, GRANITE
 from hosts.mac.routes import search as routes
 from hosts.mac.tests.search_case import SearchCase
 
@@ -154,7 +158,7 @@ class IndexTest(SearchCase):
         conn.execute("DELETE FROM items WHERE pk = 'GONE'")
         conn.execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'Message', 'M7', ?)",
                      ('{"messageId": "M7", "conversationId": "C1", "role": "user", "text": "written around the port"}',))
-        self.assertEqual(self.indexer.reconcile(), {"changed": 1, "removed": 1})
+        self.assertEqual(self.indexer.reconcile(), {"changed": 1, "removed": 1, "failed": 0})
         self.assertEqual((self.found("written"), self.found("crash")), (["M7"], []))
 
     def test_only_the_latest_version_of_an_instruction_is_found(self):
@@ -220,6 +224,52 @@ class LoopTest(SearchCase):
         asyncio.run(run())
         self.assertEqual((self.found("design"), self.index.waiting_in_all()), (["R1"], 0))
 
+    def test_a_row_that_raises_holds_up_no_other(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch today", "lunch is with the design team")
+        self.exchange("local", "C1", 2, "and dinner", "dinner is at eight")
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "Prefers window seats"})
+        for pk, body in (("BAD", {"messageId": "\ud83d", "conversationId": "C1", "role": "user", "text": "half an id"}),
+                         ("LIST", {"messageId": [1], "conversationId": "C1", "role": "assistant", "text": "a list"})):
+            self.database.conn().execute("INSERT INTO items (account_id, tbl, pk, body) VALUES ('local', 'Message', ?, ?)",
+                                         (pk, json.dumps(body)))
+        load = self.rag.records.load
+
+        def failing(partition, kind, key):
+            if key == "R2":
+                raise RuntimeError("quittenmus")
+            return load(partition, kind, key)
+
+        self.indexer._queue.clear()
+        with mock.patch.object(self.rag.records, "load", failing), self.assertLogs("hosts.mac.indexer", "INFO") as log:
+            self.settle()
+            self.assertEqual((self.found("design"), self.found("window", kinds=["memory"]), self.index.waiting_in_all()), (["R1"], ["MEM#1"], 0))
+            status = self.indexer.status()
+            self.assertEqual((status["lastError"], status["failed"] >= 2), ("SEARCH_INDEX_FAILED", True))
+        self.assertNotIn("quittenmus", "".join(log.output))
+        self.assertFalse(self.indexer._complete(), "what failed keeps the earlier index")
+
+    def test_the_wait_after_a_failure_grows_and_a_good_pass_ends_it(self):
+        now = [1000.0]
+        failing = mock.Mock(return_value={"changed": 0, "removed": 0, "failed": 1})
+        with mock.patch("hosts.mac.indexer.time.monotonic", lambda: now[0]):
+            waits = []
+            with mock.patch.object(self.indexer, "reconcile", failing):
+                for _ in range(12):
+                    self.settle()
+                    self.settle()
+                    waits.append(self.indexer._compare_at - now[0])
+                    now[0] = self.indexer._compare_at
+            self.assertEqual((waits[:4], waits[-1], failing.call_count), ([5, 10, 20, 40], 3600, 12))
+            self.settle()
+            self.assertEqual((self.indexer._compare_at, self.indexer.failed, self.indexer.last_error), (None, 0, None))
+
+    def test_half_an_emoji_at_the_end_of_a_text_is_indexed(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch \ud83d", "lunch is with the design team \ud83d")
+        self.settle()
+        self.assertEqual((self.found("design"), self.indexer.failed, self.index.waiting_in_all()), (["R1"], 0, 0))
+
     def test_a_failed_pass_is_tried_again(self):
         reconcile, failures = self.indexer.reconcile, [RuntimeError("x")]
 
@@ -238,7 +288,7 @@ class LoopTest(SearchCase):
         self.question("local", "C1", "Q1", "lunch with the team")
         self.indexer._queue.clear()
         asyncio.run(run())
-        self.assertEqual((self.found("lunch"), self.indexer.last_error), (["Q1"], "SEARCH_INDEX_FAILED"))
+        self.assertEqual((self.found("lunch"), self.indexer.last_error), (["Q1"], None))
 
 
 class PartitionTest(SearchCase):
@@ -300,6 +350,30 @@ class PartitionTest(SearchCase):
                     self.settle()
                 self.assertEqual(self.held("local"), {})
         self.assertEqual(self.found("checklist", "cust-2"), ["R1"])
+
+
+class AgentKindsTest(SearchCase):
+    """Electron's routes reach the agents' folder, never an account's own kinds."""
+
+    def test_an_accounts_kind_is_refused_and_nothing_is_touched(self):
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "where is lunch today", "lunch is with the design team")
+        self.settle()
+        app = FastAPI()
+        app.include_router(routes.router)
+        client = TestClient(app)
+        index = mock.Mock()
+        for kind in (*ACCOUNT_KINDS, "message", "", None):
+            calls = [("post", "query", {"json": {"q": "lunch", "kinds": [kind]}}),
+                     ("post", "query", {"json": {"q": "lunch", "kinds": ["turn", kind]}}),
+                     ("post", "documents", {"json": {"kind": kind, "documents": []}}),
+                     ("post", "keep", {"json": {"kind": kind, "ids": []}}),
+                     ("get", "revs", {"params": {"kind": kind or ""}})]
+            for method, path, sent in calls:
+                with self.subTest(kind=kind, path=path), mock.patch.object(search, "index", index):
+                    answer = getattr(client, method)(f"/engine/search/{path}", **sent)
+                    self.assertEqual((answer.status_code, "INVALID_BODY" in answer.text), (400, True))
+        self.assertEqual(index.mock_calls, [])
 
 
 class RoutesTest(SearchCase):

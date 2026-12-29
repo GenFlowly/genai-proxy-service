@@ -25,7 +25,9 @@ STEP_CHUNKS = 16
 STEP_SECONDS = 30.0
 IDLE_WAIT_SECONDS = 30
 RUN_WAIT_SECONDS = 2
+# After a pass in which something failed: twice as long after each further one.
 FAILED_WAIT_SECONDS = 5
+MOST_FAILED_WAIT_SECONDS = 3600
 PAGE = 500
 
 _KIND_OF_TABLE = {"Message": "conversation", "CustomerMemory": "memory", "Instructions": "instruction",
@@ -39,6 +41,10 @@ def _now_iso() -> str:
 def error_code(error: BaseException) -> str:
     """What a log line may say of an error: never its message, which can quote a text."""
     return getattr(error, "code", None) or type(error).__name__
+
+
+def replies_to(db, account_id: str, message_id: str) -> list[str]:
+    return [r[0] for r in db.conn().execute(legacy_index.REPLIES, (account_id, message_id)).fetchall()]
 
 
 class Indexer:
@@ -60,6 +66,10 @@ class Indexer:
         self._looked_for_missing = False
         self.phase = "idle"
         self.last_error: Optional[str] = None
+        # What the last comparison could not index, and how many passes in a row something failed.
+        self.failed = 0
+        self._failed_passes = 0
+        self._compare_at: Optional[float] = None
         self.last_indexed_at: Optional[str] = None
         self.progress: Optional[dict] = None
         self._items_embedded = 0
@@ -119,12 +129,9 @@ class Indexer:
             if held and held[0].parent:
                 self._sync_conversation(account_id, held[0].parent)
             return
-        for key in [*self._replies(account_id, message_id), message_id, row.get("previousMessageId")]:
+        for key in [*replies_to(self.index.db, account_id, message_id), message_id, row.get("previousMessageId")]:
             if key:
                 self.index.sync_item(account_id, "conversation", key)
-
-    def _replies(self, account_id: str, message_id: str) -> list[str]:
-        return [r[0] for r in self.index.db.conn().execute(legacy_index.REPLIES, (account_id, message_id)).fetchall()]
 
     def _sync_conversation(self, account_id: str, conversation_id: str) -> None:
         """The exchanges of a conversation that was changed, moved, archived or removed."""
@@ -145,24 +152,42 @@ class Indexer:
         """`sync_item` for an item that is most likely in the index as it is."""
         doc = self.rag.records.load(partition, kind, key)
         held = self.rag.text.get([ChunkRef(partition, kind, key, 0)])
-        if (doc is None and not held) or (doc and held and (held[0].version, held[0].scope) == (doc.version, doc.scope)):
+        if doc is None and not held:
+            self.index.sync_item(partition, kind, key)
+            return False
+        if (doc and held and (held[0].version, held[0].scope) == (doc.version, doc.scope)):
             return False
         return self.index.sync_item(partition, kind, key)
 
     def reconcile(self) -> dict:
         """Every row of the store against the index: what differs is indexed, what has no row any more goes. It goes
         on where it was cut off, since what is done is found equal."""
-        totals = {"changed": 0, "removed": 0}
+        totals = {"changed": 0, "removed": 0, "failed": 0}
         for account_id in self.index.accounts():
             # The chats last: they take the longest, and until then the earlier index answers for them.
             for kind in sorted(ACCOUNT_KINDS, key=lambda kind: kind == "conversation"):
-                self._reconcile_kind(account_id, kind, totals)
+                try:
+                    self._reconcile_kind(account_id, kind, totals)
+                except Exception as e:
+                    self._count_failure(totals, e)
         return totals
+
+    def _count_failure(self, totals: dict, error: BaseException) -> None:
+        self.last_error = "SEARCH_INDEX_FAILED"
+        totals["failed"] += 1
+        if totals["failed"] == 1:
+            logger.warning("An item could not be indexed, the others go on code=%s", error_code(error))
+
+    def _sync(self, account_id: str, kind: str, key: str, totals: dict, count: str) -> None:
+        try:
+            totals[count] += self.index.sync_item(account_id, kind, key)
+        except Exception as e:
+            self._count_failure(totals, e)
 
     def _reconcile_kind(self, account_id: str, kind: str, totals: dict) -> None:
         held = self.index.versions(account_id, kind)
         present, differing = set(), []
-        for doc in self.rag.records.iter_docs(account_id, kind):
+        for doc in self.rag.records.iter_docs(account_id, kind, failed=lambda e: self._count_failure(totals, e)):
             present.add(doc.key)
             if held.get(doc.key) != doc.version:
                 differing.append((doc.created_at or "", doc.key))
@@ -170,14 +195,15 @@ class Indexer:
             self._apply_queued()
             if self._stopped:
                 return
-            totals["changed"] += self.index.sync_item(account_id, kind, key)
-        for key in set(held) - present:
-            totals["removed"] += self.index.sync_item(account_id, kind, key)
+            self._sync(account_id, kind, key, totals, "changed")
+        for key in (set(held) | legacy_index.keys(self.index.db, account_id, kind)) - present:
+            self._sync(account_id, kind, key, totals, "removed")
 
     def _complete(self) -> bool:
         """Whether the word index holds every item of every account."""
-        return all({doc.key for doc in self.rag.records.iter_docs(account_id, kind)} <= set(self.index.versions(account_id, kind))
-                   for account_id in self.index.accounts() for kind in ACCOUNT_KINDS)
+        return not self.failed and all(
+            {doc.key for doc in self.rag.records.iter_docs(account_id, kind)} <= set(self.index.versions(account_id, kind))
+            for account_id in self.index.accounts() for kind in ACCOUNT_KINDS)
 
     # --- the loop --------------------------------------------------------------
     def start(self) -> None:
@@ -206,7 +232,16 @@ class Indexer:
             except Exception as e:
                 self.last_error = "SEARCH_INDEX_FAILED"
                 logger.warning("A row could not be indexed table=%s code=%s", table, error_code(e))
+                self._compare_later()
         return len(rows)
+
+    def _compare_later(self) -> None:
+        """Another comparison finds what failed. It reads every row, so each one that is in vain makes the wait longer."""
+        if self._compare_at is not None:
+            return
+        wait = min(FAILED_WAIT_SECONDS * 2 ** min(self._failed_passes, 20), MOST_FAILED_WAIT_SECONDS)
+        self._failed_passes += 1
+        self._compare_at = time.monotonic() + wait
 
     def compare_soon(self) -> None:
         self._compare_all = True
@@ -248,6 +283,8 @@ class Indexer:
         embed keeps them: they are what finds it by its meaning."""
         for partition in self._partitions():
             earlier = self.index.earlier_models(partition)
+            if earlier and not self._stopped and self.index.unfinished(partition):
+                self._drop_unasked(partition, earlier)
             if not earlier or self._stopped or self.index.unfinished(partition) or self._queue_missing(partition):
                 continue
             model = self.index.models.of(partition)
@@ -256,6 +293,17 @@ class Indexer:
             for old in earlier:
                 self.rag.vectors.delete(partition, model=old)
             logger.info("The vectors of %d earlier model(s) were dropped", len(earlier))
+
+    def _drop_unasked(self, partition: str, earlier: list[str]) -> None:
+        """A vendor's vectors after the account's switch went off find nothing any more, also of an item that the local
+        model gave up on. They stay only while others still wait: the switch can be turned on again."""
+        models = self.index.models
+        if models.uses_account_key(partition) or any(
+                self.index.waiting(partition, kind) for kind in ACCOUNT_KINDS):
+            return
+        for old in earlier:
+            if not models.is_local(old):
+                self.rag.vectors.delete(partition, model=old)
 
     def embed_step(self) -> int:
         """How much one step did, 0 when another one now would do no more. It ends early for the time it takes; what it
@@ -301,15 +349,18 @@ class Indexer:
         """Everything there is to do now."""
         if not self.index.ready:
             self.index.warm()
+        if self._compare_at is not None and time.monotonic() >= self._compare_at:
+            self._compare_all, self._compare_at = True, None
         if self._compare_all or self._queue:
             self.phase = "indexing"
         if self._compare_all:
             self._compare_all = False
             try:
                 self._compare_everything()
-            except Exception:
-                self._compare_all = True
-                raise
+            except Exception as e:
+                self.last_error = "SEARCH_INDEX_FAILED"
+                logger.warning("The search index could not be compared code=%s", error_code(e))
+                self._compare_later()
         self._apply_queued()
         self._embed_some()
         self.phase = "paused" if self.held() and self.index.waiting_in_all() else "idle"
@@ -318,33 +369,46 @@ class Indexer:
         for partition in index_due(self.index.db):
             self.index.drop_partition(partition)
         totals = self.reconcile()
-        logger.info("Search index compared with the store: %d changed, %d removed", totals["changed"], totals["removed"])
+        logger.info("Search index compared with the store: %d changed, %d removed, %d failed",
+                    totals["changed"], totals["removed"], totals["failed"])
+        self.failed = totals["failed"]
+        if self.failed:
+            self._compare_later()
+        elif not self._stopped and self._compare_at is None:
+            self._failed_passes, self.last_error = 0, None
         if not self._stopped and legacy_index.present(self.index.db) and self._complete():
             legacy_index.complete(self.index.db, ACCOUNT_KINDS)
 
     async def _run(self) -> None:
+        in_vain = 0
         while not self._stopped:
             try:
                 await in_thread(self.work)
+                in_vain = 0
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.last_error = "SEARCH_INDEX_FAILED"
                 logger.warning("A pass of the search index failed code=%s", error_code(e))
-                await asyncio.sleep(FAILED_WAIT_SECONDS)
+                await asyncio.sleep(min(FAILED_WAIT_SECONDS * 2 ** min(in_vain, 20), IDLE_WAIT_SECONDS))
+                in_vain += 1
             self._wake.clear()
             if self._queue or self._compare_all or self._stopped:
                 continue
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=RUN_WAIT_SECONDS if self._runs_active() else IDLE_WAIT_SECONDS)
+                await asyncio.wait_for(self._wake.wait(), timeout=self._wait())
             except asyncio.TimeoutError:
                 pass
+
+    def _wait(self) -> float:
+        wait = RUN_WAIT_SECONDS if self._runs_active() else IDLE_WAIT_SECONDS
+        return wait if self._compare_at is None else max(0.0, min(wait, self._compare_at - time.monotonic()))
 
     async def idle(self, timeout: float = 30.0) -> bool:
         """True once nothing is queued and nothing is left to embed (tests)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if not self._queue and not self._compare_all and self.phase in ("idle", "paused") and (self.paused or not await in_thread(self.index.waiting_in_all)):
+            if not self._queue and not self._compare_all and self._compare_at is None and self.phase in ("idle", "paused") and (self.paused or not await in_thread(self.index.waiting_in_all)):
                 return True
             await asyncio.sleep(0.05)
         return False
@@ -368,6 +432,7 @@ class Indexer:
             "progress": progress,
             "lastIndexedAt": self.last_indexed_at,
             "lastError": self.last_error,
+            "failed": self.failed,
             "semantic": self.index.semantic(),
             "offline": self.index.models.offline,
         }

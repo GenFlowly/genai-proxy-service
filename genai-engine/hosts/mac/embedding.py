@@ -110,10 +110,11 @@ class Models:
         return split_model_id(model_id)[0] == LOCAL_VENDOR
 
     def target(self, partition: str, model_id: str) -> Optional[EmbedTarget]:
-        """None while the model can't be asked. A vendor's target has the partition where a key would be: whose key the
+        """None while the model can't be asked. An account whose switch is off asks no vendor, not even for a question to
+        the vectors that vendor made before. A vendor's target has the partition where a key would be: whose key the
         gateway adds. The library never embeds two keys' texts in one call."""
         if self.is_local(model_id):
             return EmbedTarget(model_id)
-        if self.offline or partition in (AGENT_DATA, THIS_MAC):
+        if self.offline or partition in (AGENT_DATA, THIS_MAC) or not self.uses_account_key(partition):
             return None
         return EmbedTarget(model_id, partition)

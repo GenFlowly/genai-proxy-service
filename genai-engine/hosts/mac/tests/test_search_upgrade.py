@@ -1,6 +1,7 @@
 """An update starts the engine on a file that has the search index of 0.1.2
 (fixtures/search_index_0.1.2.sql): the new one is built beside it, a search
 answers all the while, and nothing is paid for."""
+import asyncio
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from encoding_library.adapters.dynamo_registry import HOSTED_MODELS, hosted_spec
-from hosts.mac import db, hostclient, legacy_index, search
+from hosts.mac import cleanup, db, hostclient, legacy_index
 from hosts.mac.embed_gateway import account_vendors
 from hosts.mac.rag import AGENT_DATA, AGENT_DATA_KINDS, GRANITE
 from hosts.mac.routes import search as routes
@@ -104,6 +105,67 @@ class UpgradeTest(SearchCase):
         self.settle()
         self.assertEqual(self.items_of("tomatoes"), ["R-garden-2"])
 
+    def everywhere(self, query, conversation):
+        """The items that each way to search finds: the page, the index, the model's recall and its knowledge tool."""
+        found = {hit.ref.key for hit in self.index.find(query, fx.ACCOUNT, kinds=["conversation", "memory"], top_n=50)[0]}
+        page = routes.unified(fx.ACCOUNT, query, ["conversation", "memory"], "chat", 50)[0]
+        told = self.port.knowledge(fx.ACCOUNT, query, top_n=50, min_score=0.0, conversation_keys=[conversation])
+        return found | {row["key"] for row in page} | {key for key, _ in self.port.memories(fx.ACCOUNT, query, top_k=50, min_score=0.0)} \
+            | {row["entity"]["message_key"] for row in told}
+
+    def old_rows(self, *doc_ids):
+        return [r[0] for r in self.database.conn().execute(
+            "SELECT doc_id FROM search_docs WHERE doc_id IN (SELECT value FROM json_each(?)) UNION ALL"
+            " SELECT doc_id FROM search_chunks WHERE doc_id IN (SELECT value FROM json_each(?))", (json.dumps(doc_ids),) * 2)]
+
+    def delete(self, table, key, *ids, gone):
+        for item_id in ids:
+            if gone:
+                self.store.delete_item(fx.ACCOUNT, table, {key: item_id})
+            else:
+                self.store.update_item(fx.ACCOUNT, table, {key: item_id}, {"is_delete": True})
+
+    def test_what_is_deleted_during_the_rebuild_is_found_nowhere(self):
+        """Its conversation is still there: a deleted message in a live chat must not reach the model."""
+        self.assertTrue({"Q-garden-1", "R-garden-1", "C-garden"} <= self.everywhere("garlic", "C-garden"))
+        self.assertIn("MEM#jazz", self.everywhere("jazz", "C-garden"))
+        self.delete("Message", "messageId", "Q-garden-1", "R-garden-1", gone=False)
+        self.delete("CustomerMemory", "memoryId", "MEM#jazz", gone=True)
+        for step in ("before the indexer has seen it", "after it", "after a restart"):
+            with self.subTest(step):
+                self.assertEqual((self.everywhere("garlic", "C-garden"), self.everywhere("jazz", "C-garden")), (set(), set()))
+                self.assertIn("C-garden", self.everywhere("tomatoes", "C-garden"))
+                if step.startswith("before"):
+                    self.indexer._apply_queued()
+                    self.assertEqual(self.old_rows("message:Q-garden-1", "message:R-garden-1", "memory:MEM#jazz"), [])
+                else:
+                    self.restart()
+
+    def test_a_deletion_the_indexer_never_heard_of_leaves_the_old_tables_with_the_comparison(self):
+        self.delete("Message", "messageId", "Q-garden-1", "R-garden-1", gone=False)
+        self.indexer._queue.clear()
+        self.assertEqual(self.everywhere("garlic", "C-garden"), set())
+        self.assertTrue(self.old_rows("message:Q-garden-1"))
+        self.indexer.pause(["user"])
+        self.settle()
+        self.assertEqual(self.old_rows("message:Q-garden-1", "message:R-garden-1"), [])
+
+    def test_the_words_of_what_was_deleted_leave_the_old_tables_when_the_file_is_erased(self):
+        def holds(word):
+            return any(word in bytes(block).lower() for table in ("search_fts_data", "search_trigram_data")
+                       for (block,) in self.database.conn().execute(f"SELECT block FROM {table}"))
+
+        self.assertTrue(holds(b"garlic"))
+        for item_id in ("Q-garden-1", "R-garden-1"):
+            self.delete("Message", "messageId", item_id, gone=False)
+        self.store.remove_partition(fx.OTHER, delete_workflows=lambda ids: None)
+        self.indexer._apply_queued()
+        self.assertTrue(holds(b"garlic"), "a deletion alone only marks them")
+        with mock.patch.object(cleanup, "_database", lambda: self.database):
+            self.assertTrue(asyncio.run(cleanup.erase()))
+        self.assertTrue(self.earlier())
+        self.assertFalse(holds(b"garlic"))
+
     def test_an_interrupted_rebuild_goes_on_where_it_was(self):
         everything = sum(len(list(self.rag.records.iter_docs(account, kind))) for account in (fx.ACCOUNT, fx.OTHER)
                          for kind in ("conversation", "memory", "instruction", "part"))
@@ -141,8 +203,8 @@ class UpgradeTest(SearchCase):
         self.assertEqual(self.found("jazz", fx.ACCOUNT, ["memory"]), ["MEM#jazz"])
 
     def test_an_account_whose_vectors_a_vendor_made_starts_on_the_local_model_and_calls_no_vendor(self):
-        [model] = self.database.conn().execute("SELECT model FROM vector_collections WHERE model != ?", (GRANITE,)).fetchone()
-        self.assertEqual(model, VENDOR_MODEL)
+        self.assertIn(VENDOR_MODEL, INDEX.read_text())
+        self.assertEqual([name for name in self.earlier() if name.startswith("vec_")], [], "a vendor's vectors ask for its question")
         host = mock.Mock()
         with no_network(), mock.patch.object(hostclient, "_host", host), mock.patch("httpx.Client.send") as sent:
             self.settle()

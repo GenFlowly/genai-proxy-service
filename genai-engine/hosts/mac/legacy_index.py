@@ -56,17 +56,21 @@ REPLIES = ("SELECT pk FROM items WHERE account_id = ? AND tbl = 'Message'"
            " AND json_extract(body, '$.previousMessageId') = ?")
 
 
+def _vector_tables(conn) -> list[str]:
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (COLLECTIONS,)).fetchone() is None:
+        return []
+    return [r[0] for r in conn.execute("SELECT table_name FROM vector_collections").fetchall()]
+
+
 def account_tables(conn) -> list[str]:
     """The tables with account rows that are still in the file."""
-    names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?)",
-                                        (DOCS, CHUNKS, COLLECTIONS)).fetchall()]
-    vectors = [r[0] for r in conn.execute("SELECT table_name FROM vector_collections").fetchall()] if COLLECTIONS in names else []
-    return [name for name in names if name != COLLECTIONS] + vectors
+    return [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)",
+                                       (DOCS, CHUNKS)).fetchall()]
 
 
 def key_of(table: str) -> Optional[str]:
     """The key column below the account of one of these tables, None of any other."""
-    return "id" if table.startswith("vec_") else ACCOUNT_TABLES.get(table)
+    return ACCOUNT_TABLES.get(table)
 
 
 def present(db) -> bool:
@@ -81,11 +85,45 @@ def open_index(db) -> None:
     """At the engine's start, before the first search."""
     if not present(db):
         drop(db)
-    elif set(ACCOUNT_KINDS) <= _done(db):
+        return
+    _drop_vectors(db)
+    if set(ACCOUNT_KINDS) <= _done(db):
         drop(db)
     elif shutil.disk_usage(os.path.dirname(db.path)).free < ROOM * os.path.getsize(db.path):
         logger.warning("The disk has no room for two search indexes: the earlier one goes first")
         drop(db)
+
+
+def _drop_vectors(db) -> None:
+    """Its vectors answer nothing any more: it is read by its words."""
+    def remove(conn):
+        for name in _vector_tables(conn):
+            conn.execute(f'DROP TABLE IF EXISTS "{name}"')
+        conn.execute(f"DROP TABLE IF EXISTS {COLLECTIONS}")
+
+    db.write(remove)
+
+
+def forget(db, partition: str, kind: str, key: str) -> None:
+    """An item that was deleted: its text leaves these tables too."""
+    if not present(db):
+        return
+    asked = (partition, f"{_KINDS.get(kind, kind)}:{key}")
+
+    def remove(conn):
+        # Their trigger takes the words out of both word tables.
+        conn.execute("DELETE FROM search_chunks WHERE account_id = ? AND doc_id = ?", asked)
+        conn.execute("DELETE FROM search_docs WHERE account_id = ? AND doc_id = ?", asked)
+
+    db.write(remove)
+
+
+def keys(db, partition: str, kind: str) -> set[str]:
+    if not present(db):
+        return set()
+    rows = db.conn().execute("SELECT doc_id FROM search_docs WHERE account_id = ? AND kind = ?",
+                             (partition, _KINDS.get(kind, kind))).fetchall()
+    return {doc_id.split(":", 1)[1] for (doc_id,) in rows}
 
 
 def complete(db, kinds: Iterable[str]) -> None:
@@ -107,7 +145,7 @@ def drop(db) -> None:
         return
 
     def remove(conn):
-        for name in dict.fromkeys([*account_tables(conn), *names]):
+        for name in dict.fromkeys([*_vector_tables(conn), *names]):
             conn.execute(f'DROP TABLE IF EXISTS "{name}"')
         conn.execute("DELETE FROM engine_meta WHERE key IN (?, 'search_schema')", (META_COMPLETE,))
         if DOCS in names:

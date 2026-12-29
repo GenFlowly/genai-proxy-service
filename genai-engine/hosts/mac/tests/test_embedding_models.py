@@ -18,10 +18,11 @@ from fastapi.testclient import TestClient
 from encoding_library.adapters.dynamo_registry import HOSTED_MODELS, hosted_spec
 from encoding_library.adapters.memory import HashVendor
 from encoding_library.adapters.onnx_vendor import OnnxVendor
+from encoding_library.core.embed.protocol import EmbeddingError
 from encoding_library.core.registry import spec_from_manifest
 from encoding_library.core.search.policy import GRANULARITY_CHUNK, search_policy
 from hosts.mac import hostclient, indexer, keys, rag, search
-from hosts.mac.embed_gateway import account_vendors
+from hosts.mac.embed_gateway import GatewayTransport, account_vendors
 from hosts.mac.embedding import ACCOUNT_KEY, ModelRefused
 from hosts.mac.rag import AGENT_DATA, GRANITE
 from hosts.mac.routes import search as routes
@@ -296,6 +297,75 @@ class AccountKeyTest(ModelsCase):
         self.settle()
         self.assertFalse(self.index.models.uses_account_key(ACCOUNT))
         self.assertEqual((self.index.models.of(ACCOUNT), self.held(ACCOUNT)), (GRANITE, {}))
+
+
+class SwitchedOffTest(ModelsCase):
+    """After the switch went off no text goes to the vendor, not even a question to the vectors it made before."""
+
+    def setUp(self):
+        super().setUp()
+        self.some_chats(ACCOUNT)
+        self.use_key(ACCOUNT, LARGE)
+        self.settle()
+        self.assertEqual(self.models_of(ACCOUNT), [LARGE])
+        self.use_key(ACCOUNT, None)
+        self.gateway.calls.clear()
+
+    def assert_words_alone(self):
+        hits, mode = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+        self.assertEqual((mode, sorted(h.ref.key for h in hits)), ("keyword_only", ["R1", "R2", "R3"]))
+        self.assertIsNone(self.index.models.target(ACCOUNT, LARGE))
+
+    def test_before_the_rebuild_and_after_a_restart_in_the_middle_of_it(self):
+        self.indexer.pause(["battery"])
+        self.settle()
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                if restarted:
+                    self.restart()
+                self.assertEqual(self.models_of(ACCOUNT), [LARGE])
+                self.index._answered.clear()
+                self.assert_words_alone()
+                self.index.warm()
+                self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+                self.port.knowledge(ACCOUNT, "budget review", top_n=5, min_score=0.1)
+                self.assertEqual(self.gateway.calls, [])
+        self.settle()
+        self.assertEqual((self.models_of(ACCOUNT), self.gateway.calls), ([GRANITE], []))
+
+    def test_with_an_item_that_is_never_embedded(self):
+        embed = self.vendor.embed
+
+        def fails_on_the_second(texts, **kw):
+            if any("number 2" in text for text in texts):
+                raise ZeroDivisionError
+            return embed(texts, **kw)
+
+        with mock.patch.object(self.vendor, "embed", fails_on_the_second):
+            self.settle()
+            self.assertEqual((self.models_of(ACCOUNT), self.index.semantic()), ([GRANITE, LARGE], "rebuilding"))
+            for _ in range(self.rag.config.max_attempts):
+                self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+                self.database.conn().execute("UPDATE rag_pending SET retry_at = 0")
+                self.settle()
+            self.assertEqual((self.index.unfinished(ACCOUNT), self.index.waiting_in_all()), (True, 0))
+            self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+            self.assertEqual((self.gateway.calls, self.models_of(ACCOUNT), self.index.semantic()), ([], [GRANITE], "ready"))
+        self.assertIn("R2", self.found("budget review", ACCOUNT))
+
+    def test_on_again_the_vendor_is_asked(self):
+        self.use_key(ACCOUNT, LARGE)
+        self.assertEqual(sorted(self.by_meaning("budget review", ACCOUNT)), ["R1", "R2", "R3"])
+        self.assertEqual({call["partition"] for call in self.gateway.calls}, {ACCOUNT})
+
+
+class GatewayTransportTest(ModelsCase):
+    def test_a_call_that_names_no_partition_never_leaves(self):
+        for headers in (None, {}, {"Authorization": "Bearer "}, {"Authorization": ""}):
+            with self.subTest(headers=headers), self.assertRaises(EmbeddingError) as refused:
+                GatewayTransport().request("voyage", "POST", "/v1/embeddings", headers=headers, json={"input": ["x"], "model": "m"})
+            self.assertEqual(refused.exception.code, "key_missing")
+        self.assertEqual(self.gateway.calls, [])
 
 
 class OfflineTest(ModelsCase):

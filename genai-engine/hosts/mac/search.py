@@ -16,7 +16,11 @@ The vectors are made in the background, newest first, a few chunks at a time,
 and stand still while Electron says the Mac is on battery or a run works. Until
 an item has them it is found by its words, and by the vectors another model
 made of it before: those go when the new model's are complete.
+
+What was deleted is found no more from that moment on: every hit is compared
+with its row, whether or not the indexer has got to it.
 """
+import json
 import logging
 import time
 from dataclasses import replace
@@ -31,7 +35,7 @@ from encoding_library.core.types import ChunkRef, Doc, EmbedTarget, Hit
 from hosts.mac import legacy_index
 from hosts.mac.db import INDEX_DUE
 from hosts.mac.embedding import Models
-from hosts.mac.indexer import PAGE, Indexer, error_code
+from hosts.mac.indexer import PAGE, Indexer, error_code, replies_to
 from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS, KINDS
 
 logger = logging.getLogger(__name__)
@@ -99,6 +103,8 @@ class Index:
         most = self.rag.config.max_document_chars
         if len(doc.text) > most:
             doc = replace(doc, text=doc.text[:most])
+        # A text cut in the middle of an emoji ends in half a character, which neither SQLite nor a tokenizer takes.
+        doc = replace(doc, text=doc.text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
         self.rag.ingest(doc, target=EmbedTarget(self.models.of(doc.partition)))
 
     def sync_item(self, partition: str, kind: str, key: str) -> bool:
@@ -108,6 +114,8 @@ class Index:
         if doc is None:
             if held:
                 self.rag.delete(partition, kind, key)
+            if not self.shows(ChunkRef(partition, kind, key, 0)):
+                legacy_index.forget(self.db, partition, kind, key)
             return bool(held)
         # A sync can bring a row back to an earlier version, and a chat can move between Chat and Build without a new
         # one: over either the library would keep what it has.
@@ -115,6 +123,31 @@ class Index:
             self.rag.delete(partition, kind, key)
         self.put(doc)
         return True
+
+    def shows(self, ref: ChunkRef) -> bool:
+        """Whether the store still has the item, not deleted. A question that has its reply is shown by it."""
+        if ref.kind not in ACCOUNT_KINDS:
+            return True
+        if self.rag.records.load(ref.partition, ref.kind, ref.key) is not None:
+            return True
+        if ref.kind != "conversation" or not (replies := replies_to(self.db, ref.partition, ref.key)):
+            return False
+        row = self.db.conn().execute("SELECT body FROM items WHERE account_id = ? AND tbl = 'Message' AND pk = ?",
+                                     (ref.partition, ref.key)).fetchone()
+        return (row is not None and not is_deleted(json.loads(row[0]))
+                and any(self.rag.records.load(ref.partition, ref.kind, reply) is not None for reply in replies))
+
+    def _shown(self, hits: list[Hit]) -> list[Hit]:
+        """Without what was deleted and hasn't left the index yet."""
+        known: dict[tuple, bool] = {}
+        for ref in (hit.ref for hit in hits):
+            if ref.item not in known:
+                try:
+                    known[ref.item] = self.shows(ref)
+                except Exception as e:
+                    logger.warning("A hit's row could not be read code=%s", error_code(e))
+                    known[ref.item] = False
+        return [hit for hit in hits if known[hit.ref.item]]
 
     def versions(self, partition: str, kind: str) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -162,10 +195,10 @@ class Index:
                                     searcher=partition, **asked)
         else:
             found = self.rag.search([partition], query, kinds=kinds, scopes=scopes, parents=parents, **asked)
-        hits = list(found.hits)
+        hits = self._shown(list(found.hits))
         if among is None and len(hits) < top_n:
-            hits += legacy_index.find(self, query, partition, kinds=kinds, scopes=scopes, parents=parents,
-                                      limit=top_n - len(hits))
+            hits += self._shown(legacy_index.find(self, query, partition, kinds=kinds, scopes=scopes, parents=parents,
+                                                  limit=top_n - len(hits)))
         return hits, found.mode
 
     def floor(self, partition: str, least: float) -> float:
