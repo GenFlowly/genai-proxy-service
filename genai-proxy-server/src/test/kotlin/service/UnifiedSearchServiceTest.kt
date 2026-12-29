@@ -12,6 +12,7 @@ import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -141,8 +142,10 @@ class UnifiedSearchServiceTest {
         assertEquals((1..10).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).map { it.key })
         coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
 
+        // Ten looked up at once, also for fewer results.
+        clearMocks(conversations, answers = false)
         assertEquals(listOf("C1", "C2"), service.search("CU1", "taxes", 2, listOf("conversation")).map { it.key })
-        coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
+        coVerify(exactly = 10) { conversations.getConversationById(any(), any()) }
 
         (1..12).forEach { ownConversation("C$it", "Gone", archived = true) }
         assertEquals((13..22).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).map { it.key })
