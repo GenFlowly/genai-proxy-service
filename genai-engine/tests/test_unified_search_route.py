@@ -1,7 +1,6 @@
 """POST /search from the unified index: the same answer to the proxy as today's
 collections give, beside them and against them (tests/search_fixture.py)."""
 import asyncio
-import datetime
 import json
 import logging
 import threading
@@ -10,7 +9,6 @@ from unittest.mock import patch
 
 from encoding_library.core import RagConfig
 from encoding_library.core.net.time_limit import seconds_left
-from encoding_library.utils.embedding_utils import EmbeddingLimitReached
 from fastapi import HTTPException
 from ports.cloud import rag as unified_index
 from routes.search import SearchRequest, search
@@ -143,12 +141,6 @@ class RouteTest(unittest.TestCase):
         self.index.targets.clear()
         answer = ask("Biscuit")
         self.assertEqual((keys(answer), answer["mode"]), ([("memory", "MEM#04")], "keyword_only"))
-
-    def test_a_paygo_refusal_stays_its_coded_answer(self):
-        until = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
-        with patch.object(unified_index, "_target", side_effect=EmbeddingLimitReached("voyage", "daily_requests", until)):
-            response = ask()
-        self.assertEqual((response.status_code, json.loads(response.body)["code"]), (429, "LIMIT_REACHED"))
 
     def test_a_failure_is_a_500_and_says_nothing_of_the_question(self):
         Index(text=FailingText()).installed(self, answers="search")

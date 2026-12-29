@@ -28,13 +28,11 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Collection, Mapping, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
 from encoding_library.observability import count
-from encoding_library.utils.paygo import PaygoRefusal
 from ports.cloud.lazy import cloud_module
 
 logger = logging.getLogger(__name__)
@@ -93,10 +91,6 @@ class Before(NamedTuple):
     key: str
     cosine: Optional[float]
     model: str = ""
-
-
-# The platform key each vendor is asked with in this search, for its usage and its failures.
-_platform_keys: ContextVar[Optional[dict[str, str]]] = ContextVar("rag_platform_keys", default=None)
 
 
 # --- the switch ----------------------------------------------------------------
@@ -332,8 +326,8 @@ def _build(compare: bool):
         config, text=_open_text(config, compare),
         vectors=ZillizVectors(_client_for, timeout_seconds=config.vector_timeout_seconds, undescribed_model=UNDESCRIBED_MODEL),
         records=DynamoRecords(_tables(), client=dynamodb, kinds=KINDS),
-        vendors={} if compare else {voyage.NAME: _Vendor(voyage.VoyageVendor(transport)),
-                                    openai.NAME: _Vendor(openai.OpenAIVendor(transport))},
+        vendors={} if compare else {voyage.NAME: voyage.VoyageVendor(transport),
+                                    openai.NAME: openai.OpenAIVendor(transport)},
         registry=DynamoRegistry(os.environ.get("EMBEDDING_MODEL_REGISTRY_TABLE", "EmbeddingModelRegistry"), client=dynamodb),
         may_embed=lambda partition, kind: False, on_usage=_record_usage)
     for kind in KINDS:
@@ -383,88 +377,32 @@ def _models(customer_id: str) -> list[tuple[str, str]]:
 
 
 def _embed_target(customer_id: str, vendor: str, model: str):
-    """What a question is embedded with in the model; None without a key for it."""
+    """What a question is embedded with in the model: the customer's own key,
+    never a platform key. None without one."""
     from encoding_library.core.types import EmbedTarget
-    from encoding_library.utils.vendor_keys import resolve_embedding_key
+    from encoding_library.utils.vendor_keys import get_customer_embedding_key
 
-    key = resolve_embedding_key(customer_id, vendor, model)
-    if key is None:
-        return None
-    platform_keys = _platform_keys.get()
-    if key.platform_key_id and platform_keys is not None:
-        platform_keys[vendor] = key.platform_key_id
-    return EmbedTarget(f"{vendor}/{model}", key.api_key)
+    key = get_customer_embedding_key(customer_id, vendor)
+    return EmbedTarget(f"{vendor}/{model}", key) if key else None
 
 
 def _target(customer_id: str):
-    """The model the customer's items are embedded with now, and their key;
-    None without one, or without a cluster. A PAYGO refusal is raised when no
-    vendor serves them."""
-    from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, EmbeddingNoPlatformKey
-    from encoding_library.utils.vendor_keys import effective_embedding_model
-
+    """The model the customer's items are embedded with now, and their own key
+    for it; None without a key of their own, or without a cluster."""
     if not _has_cluster(customer_id):
         return None
-    refused = None
     for vendor, model in _models(customer_id):
-        try:
-            target = _embed_target(customer_id, *effective_embedding_model(customer_id, vendor, model))
-        except EmbeddingNoPlatformKey as e:
-            refused = refused or e
-            continue
-        except PaygoRefusal:
-            raise
-        except EmbeddingKeyMissing:
-            continue
+        target = _embed_target(customer_id, vendor, model)
         if target is not None:
             return target
-    if refused is not None:
-        raise refused
     return None
 
 
 def _earlier(customer_id: str, spec):
     """core.search.hybrid.EarlierTargets: the key for a model the customer still has vectors of."""
     from encoding_library.core.account_model import VENDORS
-    from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 
-    if spec.vendor not in VENDORS:
-        return None
-    try:
-        return _embed_target(customer_id, spec.vendor, spec.name)
-    except EmbeddingKeyMissing:
-        return None
-
-
-class _Vendor:
-    """A vendor that tells the pool of platform keys when one of them is refused."""
-
-    def __init__(self, vendor):
-        self._vendor = vendor
-
-    def __getattr__(self, name: str):
-        return getattr(self._vendor, name)
-
-    def embed(self, *args, **kwargs):
-        try:
-            return self._vendor.embed(*args, **kwargs)
-        except Exception as e:
-            key_id = (_platform_keys.get() or {}).get(self._vendor.name)
-            if key_id:
-                self._report(key_id, code_of(e))
-            raise
-
-    @staticmethod
-    def _report(key_id: str, code: str) -> None:
-        from encoding_library.utils.platform_keys import default_pool
-
-        try:
-            if code == "key_rejected":
-                default_pool().report_rejected(key_id, "Rejected by the vendor during a search")
-            elif code in ("rate_limited", "quota_exhausted"):
-                default_pool().cool_down(key_id)
-        except Exception as e:
-            logger.warning("rag_platform_key_not_reported code=%s", code_of(e))
+    return _embed_target(customer_id, spec.vendor, spec.name) if spec.vendor in VENDORS else None
 
 
 def _record_usage(customer_id: str, spec, tokens: Optional[int], calls: int, input_type: str) -> None:
@@ -473,14 +411,12 @@ def _record_usage(customer_id: str, spec, tokens: Optional[int], calls: int, inp
     from encoding_library.utils.embedding_pricing import get_embedding_cost_per_mtok
 
     vendor, model = spec.vendor.upper(), spec.name
-    key_id = (_platform_keys.get() or {}).get(spec.vendor)
 
     def record() -> None:
         try:
             rate = get_embedding_cost_per_mtok(vendor, model)
             cost = rate * tokens / 1_000_000 if rate is not None and tokens is not None else None
-            usage_tracking.record_embedding_usage(customer_id, vendor, model, tokens, cost, request_count=calls,
-                                                  platform_key_id=key_id)
+            usage_tracking.record_embedding_usage(customer_id, vendor, model, tokens, cost, request_count=calls)
         except Exception as e:
             logger.warning("rag_usage_not_recorded code=%s", code_of(e))
 
@@ -495,7 +431,7 @@ def search(customer_id: str, query: str, *, use: str, kinds: Sequence[str], top_
     """The best `top_n` of the customer's items of `kinds`, and of those of
     others that `shared` names. With `only`, nothing but the items it names,
     the customer's own among them. Blocks: call it through graph.off_loop.search. Raises
-    a PaygoRefusal, or SearchFailed.
+    SearchFailed.
 
     `floor` is the least cosine of this call; `default_floor` the use's, where
     RAG_FLOORS sets none for it. `per_conversation` answers a conversation once,
@@ -512,18 +448,15 @@ def search(customer_id: str, query: str, *, use: str, kinds: Sequence[str], top_
     rag = _ready(ANSWERS)
     if rag is None:
         raise SearchFailed("not_ready")
-    token = _platform_keys.set({})
     try:
         target, unreadable = _readable_target(customer_id, use)
         answer = _ask(rag, customer_id, query, use=use, kinds=kinds, top_n=top_n, parents=parents, shared=shared, only=only,
                       floor=floor, default_floor=default_floor, per_conversation=per_conversation, keep=keep, spare=spare,
                       target=target, earlier=_earlier)
-    except (PaygoRefusal, off_loop.SearchOutOfTime):
+    except off_loop.SearchOutOfTime:
         raise
     except Exception as e:
         raise SearchFailed(code_of(e)) from None
-    finally:
-        _platform_keys.reset(token)
     if unreadable:
         answer = replace(answer, part_failed=True)
     if answer.part_failed and not answer.found:
@@ -537,7 +470,7 @@ def _readable_target(customer_id: str, use: str) -> tuple[Any, bool]:
 
     try:
         return _target(customer_id), False
-    except (PaygoRefusal, off_loop.SearchOutOfTime):
+    except off_loop.SearchOutOfTime:
         raise
     except Exception as e:
         count("rag_target_unreadable_total", policy=use, code=code_of(e))

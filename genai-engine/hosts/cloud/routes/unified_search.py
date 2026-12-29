@@ -7,10 +7,8 @@ from fastapi import HTTPException
 
 from content_logging import redact
 from encoding_library.observability import count
-from encoding_library.utils.paygo import PaygoRefusal
 from graph import off_loop
 from ports.cloud import rag
-from routes.paygo_refusals import refusal_response
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +68,6 @@ async def answer(req, asked: Mapping[str, Any], seconds: float):
                 redact(req.query, 100))
     try:
         found = await off_loop.search(req.customer_id, seconds, rag.search, req.customer_id, req.query, use=rag.SEARCH, **asked)
-    except PaygoRefusal as e:
-        return refusal_response(e, req.customer_id, "Search")
     except off_loop.SearchOutOfTime:
         count("unified_search_failure_total", source=rag.SEARCH, code="out_of_time")
         logger.warning("Unified search out of time for customer=%s", req.customer_id)

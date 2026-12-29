@@ -9,16 +9,12 @@ import sys
 import threading
 import time
 import unittest
-from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from encoding_library.adapters.text_common import TextIndexError
 from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
-from encoding_library.core.embed.protocol import EmbeddingError
-from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, EmbeddingLimitReached, EmbeddingNoPlatformKey
 from encoding_library.utils.vector_db import VectorDBNotConfigured
-from encoding_library.utils.vendor_keys import EmbeddingKey
 from ports.cloud import rag as unified_search
 from ports.cloud.rag import COMPARES, RECALL, SEARCH, TOOL, ANSWERS, Before
 from tests.unified_index import LARGE, SMALL, FailingText, Index, at
@@ -226,17 +222,13 @@ class TargetTest(_Environment):
     """What a question is embedded with."""
 
     def target(self, keys, stored=None, cluster=True):
-        def resolve(customer_id, vendor, model):
+        def own(customer_id, vendor):
             self.assertEqual(customer_id, ME)
-            answer = keys.get(vendor)
-            if isinstance(answer, Exception):
-                raise answer
-            return EmbeddingKey(answer, None, model) if answer else None
+            return keys.get(vendor)
 
         with patch.object(unified_search, "_has_cluster", return_value=cluster), \
                 patch.object(unified_search, "_preferences", return_value=stored or {}), \
-                patch("encoding_library.utils.vendor_keys.resolve_embedding_key", resolve), \
-                patch("encoding_library.utils.vendor_keys.effective_embedding_model", lambda customer, *model: model):
+                patch("encoding_library.utils.vendor_keys.get_customer_embedding_key", own):
             return unified_search._target(ME)
 
     def test_the_chosen_model_when_there_is_a_key_for_it_else_the_default_of_a_vendor_with_one(self):
@@ -251,19 +243,11 @@ class TargetTest(_Environment):
         self.assertIsNone(self.target({}))
         self.assertIsNone(self.target({"voyage": "v"}, cluster=False))
 
-    def test_a_paygo_refusal_is_raised_unless_another_vendor_serves(self):
-        refused = EmbeddingNoPlatformKey("voyage")
-        self.assertEqual(self.target({"voyage": refused, "openai": "o"}).key, "o")
-        with self.assertRaises(EmbeddingNoPlatformKey):
-            self.target({"voyage": refused})
-        with self.assertRaises(EmbeddingLimitReached):
-            self.target({"voyage": EmbeddingLimitReached("voyage", "day", datetime(2026, 12, 29)),
-                         "openai": "o"})
-
-    def test_an_earlier_model_without_a_key_is_none(self):
-        for answer in ({"side_effect": EmbeddingNoPlatformKey("openai")}, {"return_value": None}):
-            with patch("encoding_library.utils.vendor_keys.resolve_embedding_key", **answer):
-                self.assertIsNone(unified_search._earlier(ME, SMALL))
+    def test_an_earlier_model_is_asked_with_their_own_key_for_its_vendor_or_not_at_all(self):
+        for key, target in (("o", EmbedTarget(SMALL.id, "o")), (None, None)):
+            with patch("encoding_library.utils.vendor_keys.get_customer_embedding_key", return_value=key) as own:
+                self.assertEqual(unified_search._earlier(ME, SMALL), target)
+            own.assert_called_once_with(ME, "openai")
 
     def test_a_cluster_is_their_own_or_the_platforms_they_were_given_and_none_is_assigned(self):
         with patch("encoding_library.utils.platform_vector_db.cached_cluster", return_value=None), \
@@ -277,26 +261,13 @@ class TargetTest(_Environment):
         client.assert_called_once_with(ME, assign=False)
 
 
-class PlatformKeyTest(_Environment):
-    def test_its_usage_and_its_refusal_are_the_keys(self):
-        class Refusing:
-            name = "voyage"
-
-            def embed(self, *args, **kwargs):
-                raise EmbeddingError("key_rejected")
-
-        pool, token = MagicMock(), unified_search._platform_keys.set({})
-        self.addCleanup(unified_search._platform_keys.reset, token)
-        with patch("encoding_library.utils.vendor_keys.resolve_embedding_key", return_value=EmbeddingKey("k", "PK-1")):
-            self.assertEqual(unified_search._embed_target(ME, "voyage", "voyage-4-large"), EmbedTarget(LARGE.id, "k"))
-        with patch("encoding_library.utils.platform_keys.default_pool", return_value=pool), self.assertRaises(EmbeddingError):
-            unified_search._Vendor(Refusing()).embed(["q"])
-        self.assertEqual(pool.report_rejected.call_args.args[0], "PK-1")
+class UsageTest(unittest.TestCase):
+    def test_a_question_is_on_the_customers_usage_at_the_list_price(self):
         with patch("encoding_library.utils.usage_tracking.submit_usage_write", lambda write: write()), \
                 patch("encoding_library.utils.usage_tracking.record_embedding_usage") as recorded, \
                 patch("encoding_library.utils.embedding_pricing.get_embedding_cost_per_mtok", return_value=2.0):
             unified_search._record_usage(ME, LARGE, 500_000, 1, "query")
-        recorded.assert_called_once_with(ME, "VOYAGE", "voyage-4-large", 500_000, 1.0, request_count=1, platform_key_id="PK-1")
+        recorded.assert_called_once_with(ME, "VOYAGE", "voyage-4-large", 500_000, 1.0, request_count=1)
 
 
 class SearchTest(unittest.TestCase):
@@ -383,20 +354,18 @@ class UnreadableTargetTest(unittest.TestCase):
     """The real _target(), with one of the things it reads away: the words answer, and nothing found is an error."""
 
     def setUp(self):
-        target, self.real_earlier = unified_search._target, unified_search._earlier
+        target = unified_search._target
         self.index = Index().installed(self, answers="search,tool,recall")
         self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
         self.counts = _Counts(self)
         for patched in (patch.object(unified_search, "_target", target), self.reading("_has_cluster", return_value=True),
                         self.reading("_preferences", return_value={}),
-                        self.reading("resolve_embedding_key", return_value=EmbeddingKey("k", None)),
-                        self.reading("effective_embedding_model", side_effect=lambda customer, *model: model)):
+                        self.reading("get_customer_embedding_key", return_value="k")):
             patched.start()
             self.addCleanup(patched.stop)
 
     READS = {"_has_cluster": "ports.cloud.rag", "_preferences": "ports.cloud.rag",
-             "resolve_embedding_key": "encoding_library.utils.vendor_keys",
-             "effective_embedding_model": "encoding_library.utils.vendor_keys"}
+             "get_customer_embedding_key": "encoding_library.utils.vendor_keys"}
 
     def reading(self, name, **answer):
         return patch(f"{self.READS[name]}.{name}", **answer)
@@ -423,30 +392,55 @@ class UnreadableTargetTest(unittest.TestCase):
                 self.assertNotIn(ME, "".join(logs.output))
 
     def test_no_cluster_or_no_key_is_no_failure(self):
-        for name, answer in (("_has_cluster", {"return_value": False}), ("resolve_embedding_key", {"return_value": None}),
-                             ("resolve_embedding_key", {"side_effect": EmbeddingKeyMissing("voyage")})):
-            with self.subTest(name, **answer), self.reading(name, **answer):
+        for name, answer in (("_has_cluster", False), ("get_customer_embedding_key", None)):
+            with self.subTest(name), self.reading(name, return_value=answer):
                 self.assertEqual(self.find("marble").found, [])
                 self.assertEqual([f.key for f in self.find("pressure").found], ["MEM#1"])
         self.assertEqual(self.counts.of("rag_target_unreadable_total"), [])
 
-    def test_a_platform_key_for_the_question_still_finds_what_an_own_key_of_another_vendor_embedded(self):
-        """A PAYGO account whose own key is OpenAI's: its question goes out on a Voyage platform key, while the index,
-        which takes no platform key, embeds its items with the own one."""
-        self.index.add(ME, "memory", "MEM#2", "marble lantern", cosine=0.9, spec=SMALL)
-        keys = {"voyage": EmbeddingKey("platform", "PK-1"), "openai": EmbeddingKey("own", None)}
-        with self.reading("resolve_embedding_key", side_effect=lambda customer, vendor, model: keys[vendor]), \
-                patch.object(unified_search, "_earlier", self.real_earlier):
-            answer = self.find("slate")
-        self.assertEqual({f.key for f in answer.found}, {"MEM#1", "MEM#2"})
-        self.assertEqual((answer.mode, answer.part_failed), ("hybrid", False))
-        self.assertEqual(self.index.vendor.asked, [(LARGE.id, "platform"), (SMALL.id, "own")])
 
-    def test_a_paygo_refusal_stays_a_refusal(self):
-        for refusal in (EmbeddingNoPlatformKey("voyage"), EmbeddingLimitReached("voyage", "day", datetime(2026, 12, 29))):
-            with self.subTest(type(refusal).__name__), self.reading("resolve_embedding_key", side_effect=refusal), \
-                    self.assertRaises(type(refusal)):
-                self.find("blood pressure plan")
+class OwnKeysOnlyTest(unittest.TestCase):
+    """An account that platform keys would serve, with the real choice of the key: only what is stored as the
+    customer's own is used, as the index does."""
+
+    def setUp(self):
+        real = {name: getattr(unified_search, name) for name in ("_target", "_earlier")}
+        self.index = Index().installed(self, answers="search,tool,recall")
+        self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
+        self.index.add(ME, "memory", "MEM#2", "marble lantern", cosine=0.9, spec=SMALL)
+        self.counts, self.stored, self.pool = _Counts(self), {}, MagicMock()
+        self.pool.select.return_value = MagicMock(api_key="platform", key_id="PK-1", model=LARGE.name)
+        keys = "encoding_library.utils.vendor_keys."
+        for patched in (*(patch.object(unified_search, name, function) for name, function in real.items()),
+                        patch.object(unified_search, "_has_cluster", return_value=True),
+                        patch.object(unified_search, "_preferences", return_value={}),
+                        patch(keys + "_get_decrypted_key", lambda customer, vendor: self.stored.get((customer, vendor))),
+                        patch(keys + "_has_own_key", lambda customer, vendor: (customer, vendor) in self.stored),
+                        patch(keys + "paygo.account_of", return_value=MagicMock(platform_tier="PAID")),
+                        patch(keys + "paygo.check_caps", return_value=None),
+                        patch(keys + "_pool", return_value=self.pool)):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def find(self, query, use=SEARCH):
+        return unified_search.search(ME, query, use=use, kinds=["memory"], top_n=5)
+
+    def test_without_a_key_of_their_own_the_words_answer_and_no_platform_key_is_taken(self):
+        self.stored[(THEM, "VOYAGE")] = "another customer's"
+        for use in (SEARCH, TOOL, RECALL):
+            with self.subTest(use):
+                answer = self.find("blood pressure plan", use)
+                self.assertEqual(([(f.key, f.match) for f in answer.found], answer.mode, answer.part_failed),
+                                 ([("MEM#1", "keyword")], "keyword_only", False))
+                self.assertEqual(self.find("slate", use).found, [])
+        self.assertEqual((self.index.vendor.asked, self.pool.mock_calls), ([], []))
+        self.assertEqual(self.counts.of("rag_target_unreadable_total"), [])
+
+    def test_with_a_key_of_the_second_vendor_only_that_vendors_model_is_asked(self):
+        self.stored[(ME, "OPENAI")] = "own"
+        answer = self.find("slate")
+        self.assertEqual(([f.key for f in answer.found], answer.mode, answer.part_failed), (["MEM#2"], "hybrid", False))
+        self.assertEqual((self.index.vendor.asked, self.pool.mock_calls), ([(SMALL.id, "own")], []))
 
 
 class _Cluster:
