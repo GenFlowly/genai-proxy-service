@@ -4,6 +4,7 @@ Message by (conversationId, messageId), pendingRuns and vendors as String
 Sets changed atomically, and the admin's model catalog over the bundled
 price map for cost. Only a deletion sets a Conversation row's archivedAt: such
 a row takes no message, run or activity again."""
+import datetime
 import logging
 import os
 import random
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 from ports.cloud.lazy import boto3
-from turn_semantics.turn import conversation_deleted, now_iso
+from turn_semantics.turn import NewerReplyStored, StoreAway, conversation_deleted, now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +31,8 @@ _LIVE_ROW_NAMES = {"#cid": "conversationId", "#aa": "archivedAt"}
 _ATTEMPTS = 8
 _PAUSE_BASE_SEC = 0.025
 _PAUSE_MAX_SEC = 1.0
-# How long a call that holds a turn up may take with all its repeats: the save of a prompt, a price.
+# How long a call that holds a turn up may take with all its repeats: the save of a prompt, the mark of a pending run, a price.
 _WAITED_SEC = 3.8
-# How long a finished reply is tried for, most of it after its stream has ended: it was paid for, and
-# nobody sends it again. DynamoDB knows a transaction by its token for ten minutes.
-_REPLY_SEC = 30.0
 _SAVE_THREADS = 8  # within the ten connections of the client
 # The reasons of a cancelled transaction, and the errors of a call, that are over a moment later.
 _PASSING_REASONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
@@ -76,6 +74,10 @@ def _dynamo(value):
     if isinstance(value, list):
         return [_dynamo(v) for v in value]
     return value
+
+
+def _epoch_ms(stamp: str) -> int:
+    return int(datetime.datetime.fromisoformat(stamp).timestamp() * 1000)
 
 
 def _surplus(entries, now_ms: int) -> set:
@@ -216,13 +218,14 @@ class DynamoTurnStore:
     def has_room_for(self, item):
         return _stored_bytes(item) <= _LARGEST_PROMPT_BYTES
 
-    def put_message(self, account_id, item):
+    def put_message(self, account_id, item, at=None):
         """The message and its name on its conversation's row are one transaction: a deletion comes
         before both or after both, as with the proxy's createMessage, and the proxy opens a chat from
-        an index that lists a message only some moments after it is saved. Every repeat has the same token, so
-        a message stored by a try whose answer was lost isn't stored again after a deletion. A reply is
-        tried for _REPLY_SEC, and never replaces a newer one with its id: that was asked for since."""
-        stamp = now_iso()
+        an index that lists a message only some moments after it is saved. All of it, its token too, follows
+        from the message and `at`: the same call again is the same transaction to DynamoDB, for ten minutes,
+        so a message stored by a try whose answer was lost isn't stored again after a deletion. A reply is
+        tried once per call, and never replaces one with its id that ended later: that was asked for since."""
+        stamp = at or now_iso()
         put = {"TableName": self._messages().name, "Item": _dynamo({**item, "createdAt": stamp, "updatedAt": stamp})}
         reply = item.get("role") == "assistant"
         if reply:
@@ -235,19 +238,29 @@ class DynamoTurnStore:
                 "Key": {"customerId": account_id, "conversationId": item["conversationId"]},
                 "UpdateExpression": "ADD #rm :e", "ConditionExpression": _LIVE_ROW,
                 "ExpressionAttributeNames": {**_LIVE_ROW_NAMES, "#rm": "recentMessages"},
-                "ExpressionAttributeValues": {":e": {f"{int(time.time() * 1000)}{_RECENT_DELIM}{item['messageId']}"}},
+                "ExpressionAttributeValues": {":e": {f"{_epoch_ms(stamp)}{_RECENT_DELIM}{item['messageId']}"}},
             }},
             {"Put": put},
         ]
+        token = uuid.uuid5(uuid.NAMESPACE_OID, _RECENT_DELIM.join((item["conversationId"], item["messageId"], stamp))).hex
+
+        def write():
+            client.transact_write_items(TransactItems=writes, ClientRequestToken=token)
+
         try:
-            token = uuid.uuid4().hex
-            _repeated(lambda: client.transact_write_items(TransactItems=writes, ClientRequestToken=token),
-                      _passing, _REPLY_SEC if reply else _WAITED_SEC)
+            write() if reply else _repeated(write, _passing, _WAITED_SEC)
         except Exception as e:
-            if _reasons(e)[:1] != ["ConditionalCheckFailed"]:
+            if reply and _passing(e):
+                raise StoreAway() from e
+            if "ConditionalCheckFailed" not in _reasons(e):
                 raise
             self._expire_files(account_id, item)
-            raise conversation_deleted() from e
+            raise (conversation_deleted() if _reasons(e)[0] == "ConditionalCheckFailed" else NewerReplyStored()) from e
+
+    def reply_time(self, account_id, conversation_id, message_id):
+        stored = self._messages().get_item(Key={"conversationId": conversation_id, "messageId": message_id}, ConsistentRead=True,
+                                           ProjectionExpression="customerId, createdAt").get("Item") or {}
+        return stored.get("createdAt") if stored.get("customerId") == account_id else None
 
     def _expire_files(self, account_id, reply):
         """The files a refused reply made: no message names them, so no deletion finds them. This
@@ -263,15 +276,17 @@ class DynamoTurnStore:
             except Exception as e:
                 logger.warning("A file of a refused reply could not be set to expire: %s", type(e).__name__)
 
-    def _update(self, account_id, conversation_id, expression, names, values, returned="NONE") -> dict:
-        """What the row holds then, with returned="ALL_NEW"; empty when there is no such conversation."""
+    def _update(self, account_id, conversation_id, expression, names, values, returned="NONE", waited=False) -> dict:
+        """What the row holds then, with returned="ALL_NEW"; empty when there is no such conversation. With
+        `waited`, for a change that can be made twice, a database that is away fails it within _WAITED_SEC."""
+        table = self._reply_db().Table(self._conversations().name) if waited else self._conversations()
         try:
-            return _repeated(lambda: self._conversations().update_item(
+            return _repeated(lambda: table.update_item(
                 Key={"customerId": account_id, "conversationId": conversation_id},
                 UpdateExpression=expression, ConditionExpression=_LIVE_ROW,
                 ExpressionAttributeNames={**names, **_LIVE_ROW_NAMES},
                 ExpressionAttributeValues=values, ReturnValues=returned,
-            )).get("Attributes") or {}
+            ), *((_passing, _WAITED_SEC) if waited else ())).get("Attributes") or {}
         except self._db().meta.client.exceptions.ConditionalCheckFailedException:
             return {}
 
@@ -289,7 +304,7 @@ class DynamoTurnStore:
             self._update(account_id, conversation_id, "DELETE #rm :e", {"#rm": "recentMessages"}, {":e": old})
 
     def add_pending_run(self, account_id, conversation_id, entry):
-        self._update(account_id, conversation_id, "ADD #pr :e", {"#pr": "pendingRuns"}, {":e": {entry}})
+        self._update(account_id, conversation_id, "ADD #pr :e", {"#pr": "pendingRuns"}, {":e": {entry}}, waited=True)
 
     def remove_pending_run(self, account_id, conversation_id, entry):
         self._update(account_id, conversation_id, "DELETE #pr :e", {"#pr": "pendingRuns"}, {":e": {entry}})

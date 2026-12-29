@@ -8,6 +8,7 @@ import com.genflowly.models.RequestType
 import com.genflowly.models.isImageAttachmentMediaType
 import com.genflowly.models.isPdfAttachmentMediaType
 import com.genflowly.observability.Metrics
+import com.genflowly.repository.MOST_GAPS
 import com.genflowly.repository.ContextSnapshot
 import com.genflowly.repository.ContextSnapshotRepository
 import com.genflowly.repository.ConversationRepository
@@ -93,6 +94,7 @@ class ContextSnapshotService(
         loadMessage = { id -> conversations.getThreadMessage(conversationId, id) },
         loadSnapshot = { replyId -> snapshots.get(conversationId, replyId) },
         hasRoom = hasRoom,
+        loadBefore = { child -> conversations.getThreadMessageBefore(conversationId, child) },
     ).build(previousMessageId, current, settings, threadRoom)
 
     /**
@@ -201,19 +203,22 @@ class ContextSnapshotService(
 
         val newestFirst = mutableListOf(reply)
         val seen = mutableSetOf(reply.messageId)
-        var nextId = reply.previousMessageId
+        var child: Message = reply
+        var gaps = 0
         var turnsRead = 1
         /** The newest reply that isn't read, because as many turns are as a rebuild shows. */
         var unread: String? = null
         suspend fun older(): Message? {
-            val id = nextId?.takeIf { it.isNotBlank() && it !in seen && unread == null } ?: return null
-            val message = load(id) ?: return null
+            val id = child.previousMessageId?.takeIf { it.isNotBlank() && it !in seen && unread == null } ?: return null
+            val message = load(id)
+                ?: (if (gaps++ < MOST_GAPS) conversations.getThreadMessageBefore(conversationId, child) else null)?.let(FoldInput::shown)?.takeIf { it.messageId !in seen }
+                ?: return null
             if (message.role == "assistant" && turnsRead++ == FoldInput.mostShown(settings.turnsPerSnapshot)) {
-                unread = id
+                unread = message.messageId
                 return null
             }
-            seen.add(id)
-            nextId = message.previousMessageId
+            seen.add(message.messageId)
+            child = message
             return message
         }
 

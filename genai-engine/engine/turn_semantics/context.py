@@ -19,6 +19,8 @@ replyId, turn, turns {T: {"user", "reply"}}, authors and doc.
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from items.messages import MOST_GAPS
+
 IMAGE_TOKENS = 1_600
 HISTORY_FILE_TOKENS = 80
 CURRENT_FILE_TOKENS = 25_000
@@ -126,7 +128,9 @@ def turns_of(chain: list[dict], first_turn: int = 1) -> list[tuple[int, list[dic
 
 def build(previous_message_id: Optional[str], current: dict, settings: Settings, budget_tokens: Optional[int],
           load_message: Callable[[str], Optional[dict]], load_snapshot: Callable[[str], Optional[dict]],
-          render: Callable[[dict], str] = lambda snapshot: "") -> Window:
+          render: Callable[[dict], str] = lambda snapshot: "",
+          load_before: Callable[[dict], Optional[dict]] = lambda child: None) -> Window:
+    """`load_before` answers the newest message before one whose parent isn't stored: the thread goes on from there."""
     if not previous_message_id:
         return Window([current], last_turn=0)
     pinning = settings.enabled and budget_tokens is not None and budget_tokens > 0
@@ -134,9 +138,9 @@ def build(previous_message_id: Optional[str], current: dict, settings: Settings,
     min_turns_after = settings.turns_per_snapshot
 
     walked: list[dict] = []
-    seen: set[str] = set()
+    seen = {current.get("messageId")}
     completed_at: list[int] = []
-    state = {"completed": 0, "next": previous_message_id}
+    state = {"completed": 0, "next": previous_message_id, "gaps": 0}
     total = estimate(current, current=True)
     turns_since_snapshot = None
     fitting = fallback = None
@@ -145,10 +149,13 @@ def build(previous_message_id: Optional[str], current: dict, settings: Settings,
         message_id = state["next"]
         if not message_id or message_id in seen:
             return None
-        seen.add(message_id)
         message = load_message(message_id)
-        if message is None:
+        if message is None and state["gaps"] < MOST_GAPS:
+            state["gaps"] += 1
+            message = load_before(walked[-1] if walked else current)
+        if message is None or message["messageId"] in seen:
             return None
+        seen.add(message["messageId"])
         walked.append(message)
         completed_at.append(state["completed"])
         if message.get("role") == "assistant":

@@ -337,6 +337,10 @@ async def pending_runs() -> int:
 
 async def shutdown() -> None:
     global _ready, _cleanup_task, _checkpointer, _saver_conn, _events_conn
+    if _ready:
+        import runs
+
+        await runs.engine_stops()
     _ready = False
     if _cleanup_task is not None:
         _cleanup_task.cancel()

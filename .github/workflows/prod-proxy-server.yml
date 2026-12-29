@@ -358,7 +358,10 @@ jobs:
           # --local-only: the image is built on this runner. Fly's shared builder
           # froze on the proxy's Kotlin compile or dropped it, and it reuses
           # layers of an older package index; the runner starts without a cache.
-          flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (genai-engine/development.md, "Releases, recovery and replay").
+          flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then

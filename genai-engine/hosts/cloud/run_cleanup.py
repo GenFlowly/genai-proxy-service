@@ -17,6 +17,9 @@ and briefly after; once it ends, the proxy has persisted the result. So:
     calls, activity) once the content window has passed: only the terminal
     event, which carries the answer, stays for status reads and reattach.
 
+A run whose reply is still due (Turn.record) keeps all of it: the reply is made
+of its events. replies_due ends that, for every such run that has ended.
+
 The orphan pass relies on run id = DBOS workflow id = checkpoint thread_id =
 run_events.run_id = coding_jobs.run_id (runs.start_run / runs.run_request_agent),
 and on DBOS recording a workflow before its body runs, so a live run is never an
@@ -31,6 +34,7 @@ from dbos._error import DBOSWorkflowCancelledError
 
 import coding_jobs
 import durable_runtime
+from turn_semantics.turn import REPLY_DUE
 
 logger = logging.getLogger(__name__)
 
@@ -73,19 +77,21 @@ async def sweep(retention_sec: int, content_retention_sec: int | None = None) ->
     from dbos import DBOS
 
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=retention_sec)).isoformat()
-    runs_deleted = 0
+    runs_deleted = kept = 0
     while True:
         ended = await DBOS.list_workflows_async(
             status=_ENDED_STATUSES,
             completed_before=cutoff,
             limit=_BATCH,
+            offset=kept,
             load_input=False,
             load_output=False,
         )
-        if not ended:
-            break
-        await DBOS.delete_workflows_async([w.workflow_id for w in ended])
-        runs_deleted += len(ended)
+        over = [w.workflow_id for w in ended if (w.attributes or {}).get("reply") != REPLY_DUE]
+        if over:
+            await DBOS.delete_workflows_async(over)
+        runs_deleted += len(over)
+        kept += len(ended) - len(over)
         if len(ended) < _BATCH:
             break
 
@@ -102,17 +108,17 @@ async def sweep(retention_sec: int, content_retention_sec: int | None = None) ->
 
 async def _delete_streamed_events(content_retention_sec: int) -> int:
     """The non-terminal events of runs that ended more than
-    content_retention_sec ago."""
+    content_retention_sec ago, without those a reply is still made of."""
     from psycopg import sql
 
     cutoff_ms = int((time.time() - content_retention_sec) * 1000)
     statement = sql.SQL(
         "DELETE FROM run_events e WHERE NOT e.terminal AND EXISTS "
         "(SELECT 1 FROM {}.workflow_status w WHERE w.workflow_uuid = e.run_id"
-        " AND w.status = ANY(%s) AND w.completed_at <= %s)"
+        " AND w.status = ANY(%s) AND w.completed_at <= %s AND w.attributes->>'reply' IS DISTINCT FROM %s)"
     ).format(sql.Identifier(durable_runtime.DBOS_SYSTEM_SCHEMA))
     async with durable_runtime.get_pool().connection() as conn:
-        cur = await conn.execute(statement, (_ENDED_STATUSES, cutoff_ms))
+        cur = await conn.execute(statement, (_ENDED_STATUSES, cutoff_ms, REPLY_DUE))
         return cur.rowcount
 
 

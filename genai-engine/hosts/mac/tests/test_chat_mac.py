@@ -48,6 +48,20 @@ class ChatMacTest(unittest.TestCase):
         self.script.default_keys = {("llm", "openai")}
         time.sleep(2.1)
 
+    def test_a_model_without_a_key_beside_one_that_answered_is_a_failed_result(self):
+        """Turned down as a whole, the first model's answer would be lost."""
+        self.script.answers["Name one lake"] = "Ladoga."
+        body = {"aiConfig": [{"aiVendor": "OPENAI", "model": "gpt-test"}, {"aiVendor": "CLAUDE", "model": "claude-test"}],
+                "conversationId": "", "client": "REACT_APP", "prompt": {"prompt": "Name one lake."}}
+        response = self.sidecar.post("/api/v1/generate-text", json=body)
+        self.assertEqual(response.status_code, 200)
+        answered, refused = response.json()["results"]
+        self.assertEqual((answered["text"], answered.get("error")), ("Ladoga.", None))
+        self.assertIn(answered["messageId"], {m["messageId"] for m in _rows(self.sidecar, "Message")})
+        self.assertEqual((refused["messageId"], refused["conversationId"]), (None, answered["conversationId"]))
+        self.assertEqual(refused["error"], {"error": "This needs a Anthropic key on this Mac. Add it in Settings.",
+                                            "code": "MAC_VENDOR_KEY_MISSING", "params": {"vendor": "Anthropic"}})
+
     def test_a_turn_without_a_pick_runs_the_seeded_default_chat_agent_as_one_llm_step(self):
         """UA-667: the sidecar seeds the cloud's default Chat agent, so a turn with no agentId runs it (memory, one
         answering step, its tools unused) exactly as asking for it by id does, and as the direct pipeline did."""
@@ -90,6 +104,17 @@ class ChatMacTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(title, "Capital of Portugal")
         self.assertTrue(any(c["prompt"].startswith("Title for this conversation") for c in self.script.calls))
+
+    def test_a_reply_has_the_time_of_its_runs_last_event(self):
+        from turn_semantics import turn as turns
+
+        self.script.answers["Name one river"] = "The Neva."
+        response, frames = stream_turn(self.sidecar, {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "",
+                                                      "client": "REACT_APP", "prompt": {"prompt": "Name one river."}})
+        reply = next(m for m in _rows(self.sidecar, "Message") if m["messageId"] == response.headers["x-response-message-id"])
+        run_id = next(f["v"] for f in frames if f["t"] == "run")
+        ended, = self.sidecar.db().execute("SELECT created_at FROM run_events WHERE run_id = ? AND terminal", (run_id,)).fetchone()
+        self.assertEqual(reply["createdAt"], turns.iso(ended / 1000))
 
     def test_a_conversation_the_cloud_ran_goes_on_here_once_it_is_in_the_store(self):
         conversation, user, reply = "conv-from-cloud", "msg-user-cloud", "msg-reply-cloud"
