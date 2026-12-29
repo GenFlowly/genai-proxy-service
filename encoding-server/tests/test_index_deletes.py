@@ -1051,7 +1051,7 @@ class ClustersTest(ClustersCase):
 
 
 class ManyCollectionsTest(ClustersCase):
-    """A customer who has used four models has twenty collections, here on each of two clusters: the parts have
+    """A customer who has used four models has sixteen collections, here on each of two clusters: the parts have
     earlier ones of their own."""
     MODELS = ("voyage/voyage-4-large", "voyage/voyage-4", "openai/text-embedding-3-small", "openai/text-embedding-3-large")
 
@@ -1096,7 +1096,7 @@ class ManyCollectionsTest(ClustersCase):
         self.assertEqual([], self.deliver(self.event("delete-customer", self.customer_of_all)))
         self.slow = None
         self.assertEqual([], self.vectors(self.customer_of_all))
-        self.assertGreater(clock.on, 40)
+        self.assertGreater(clock.on, 32)
 
 
 class OthersTest(DeletesCase):
