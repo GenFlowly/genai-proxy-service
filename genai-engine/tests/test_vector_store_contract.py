@@ -12,7 +12,7 @@ from encoding_library.utils.vector_db import TenantGuardedClient, TenantIsolatio
 from graph.fusion import like_filter, query_words
 from ports.cloud import reembed
 from ports.cloud import vectors as cloud_vectors
-from ports.cloud.vectors import customer_filter, keyed_filter
+from ports.cloud.vectors import customer_filter, keyed_filter, row_id
 from tests import real_milvus
 from tests.fake_zilliz import FakeMilvus, MilvusError, fake_vectors, partition_of
 
@@ -246,7 +246,7 @@ class _Contract:
 
     def test_the_longest_filters_the_engine_makes_pass_and_the_guard_refuses_longer_ones(self):
         self.collection()
-        keys = [f"{n:04d}".ljust(cloud_vectors.MAX_KEY_CHARS, "x") for n in range(2000)]
+        keys = [f"{n:04d}".ljust(cloud_vectors.MAX_KEY_BYTES, "x") for n in range(2000)]
         self.put(memory("a", item=keys[0]), memory("b", item=keys[199]), memory("c", item=keys[1999]))
         longest = keyed_filter(ME, "memory_key", keys[:cloud_vectors.DELETE_KEYS_PER_CALL])
         too_long = keyed_filter(ME, "memory_key", keys)
@@ -276,15 +276,44 @@ class _Contract:
                 self.client.search(collection_name=MEMORIES, data=[[1.0, 0.0]], filter=customer_filter(ME), limit=limit)
 
     # --- what the engine makes of it ----------------------------------------------
-    def push(self, item: str, numbers, text: str, customer: str = ME, client=None, **meta) -> None:
+    def push(self, item: str, numbers, text: str, customer: str = ME, client=None, kind: str = "conversation", **meta) -> None:
         port = self.vectors if client is None else fake_vectors(client)
-        port.upsert(MODEL, [{"id": f"message:{item}#{n}", "item_id": item, "chunk": n, "data_type": "conversation", "text": f"{text} {n}",
+        port.upsert(MODEL, [{"id": f"{kind}:{item}#{n}", "item_id": item, "chunk": n, "data_type": kind, "text": f"{text} {n}",
                              "metadata": {"parent": "C", **meta}, "vector": [1.0, 0.0]} for n in numbers], account_id=customer, chunk_params={})
 
     def texts(self, customer: str = ME, name: str = CHATS) -> list[str]:
         found = self.client.query(collection_name=name, filter=customer_filter(customer), output_fields=["note_value"], consistency_level="Strong")
         self.assertEqual(len(found), self.count(customer, name))
         return sorted(row["note_value"] for row in found)
+
+    def test_customers_who_share_an_item_and_a_partition_keep_their_own_rows(self):
+        for kind in ("instructions", "parts"):
+            with self.subTest(kind=kind):
+                for customer in (ME, NEIGHBOUR, STRANGER):
+                    self.push("S", range(3), f"{kind} of {customer}", customer, kind=kind, version=1)
+                self.push("S", range(3), f"{kind} of {ME}", kind=kind, version=1)
+                self.push("S", [0, 1], "newer", kind=kind, version=2)
+                self.assertEqual(self.texts(ME, INSTRUCTIONS), ["newer 0", "newer 1"])
+                self.vectors.delete(MODEL, account_id=ME, item_ids=["S"])
+                self.assertEqual(self.texts(ME, INSTRUCTIONS), [])
+                for customer in (NEIGHBOUR, STRANGER):
+                    self.assertEqual(self.texts(customer, INSTRUCTIONS), [f"{kind} of {customer} {n}" for n in range(3)])
+                    self.vectors.delete(MODEL, account_id=customer, item_ids=["S"])
+
+    def test_rows_with_the_names_of_now_and_of_before_are_found_replaced_and_deleted(self):
+        self.collection()
+        names = {"the pipeline's": row_id(ME, "K", 0)[:-1] + "{}", "the pipeline's of before": "K_{}", "a re-embed's of before": "K#{}",
+                 "a push's of before": "memory:K#{}"}
+        for whose, name in names.items():
+            for then in ("replaced", "deleted"):
+                with self.subTest(whose=whose, then=then):
+                    self.put(*(memory(name.format(n), item="K", text=f"old {n}") for n in range(3)))
+                    self.assertEqual(self.texts(ME, MEMORIES), ["old 0", "old 1", "old 2"])
+                    if then == "replaced":
+                        self.push("K", [0, 1], "new", kind="memory")
+                        self.assertEqual(self.texts(ME, MEMORIES), ["new 0", "new 1"])
+                    self.vectors.delete(MODEL, account_id=ME, item_ids=["K"])
+                    self.assertEqual(self.texts(ME, MEMORIES), [])
 
     def test_a_pushed_text_is_whole_and_leaves_nothing_of_the_one_before(self):
         begin, end, whole = [0, 1], [2], [0, 1, 2]

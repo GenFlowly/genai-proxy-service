@@ -90,15 +90,6 @@ def stitch(chunks: list[str]) -> str:
     return text
 
 
-def _chunk_number(chunk_id: str) -> int:
-    for sep in ("#", "_"):
-        if sep in chunk_id:
-            tail = chunk_id.rsplit(sep, 1)[1]
-            if tail.isdigit():
-                return int(tail)
-    return 0
-
-
 def account_embedder(account_id: str, model: str):
     """The account's model on its own key; NoEmbeddingKey without one."""
     from encoding_library.utils.vendor_keys import resolve_embedding_key
@@ -239,7 +230,7 @@ class Reembed:
                 return False
             if not self._still_to_move(client, collection["name"], homes, type_token, item):
                 continue
-            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: _chunk_number(c["id"]))])
+            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: cloud_vectors.chunk_number(c["id"], item))])
             first = chunks[0]
             meta = {"title": first.get("title"), "client": first.get("client"), "createdAt": first.get("created_at"),
                     "version": first.get("version"), "category": first.get("category"),

@@ -73,6 +73,7 @@ Every outbound call to a third-party API MUST go through `encoding_library.utils
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
 - **The vector store in tests** is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, required in CI on Linux, `RAG_TEST_MILVUS_URI` names a running server instead). Something new the engine relies on goes into those tests first, then into the stand-in.
+- **A row's id** in the shared collections comes from `row_id` (`ports/cloud/vectors.py`, the library's `utils/vector_db.py`) and nowhere else.
 - **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
