@@ -2,11 +2,11 @@ package com.genflowly.service
 
 import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
 import com.genflowly.DynamoDBConstants.WEB_SEARCH_TOOL_TYPE
+import com.genflowly.messages.SearchMessage
 import com.genflowly.models.AccountClass
 import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.EmbeddingVendor
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.EmbeddingModelCatalogRepository
@@ -71,18 +71,12 @@ class CustomerEntitlementService(
     }
 
     /**
-     * Throws [SearchNotConfiguredException] when search can't run for the
-     * customer: the answer the retrieval-server would give, without the round
-     * trip. Only a vector DB is needed: the engine's search is hybrid (UA-637)
-     * and answers by words alone without an embedding key. Flags that can't
-     * be read let the search run.
+     * What to tell a customer about how their search ran: [SearchMessage.SEARCH_KEYWORD_ONLY] when it was by words
+     * alone and an embedding key is what they lack. Null otherwise, also when the flags can't be read.
      */
-    suspend fun requireSearchable(customerId: String) {
-        val entitlements = getOrNull(customerId) ?: return
-        if (!entitlements.isVectorDbStoringEnabled) {
-            throw SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "Connect a vector database to search.")
-        }
-    }
+    suspend fun searchNotice(customerId: String, mode: String?): SearchMessage? =
+        if (mode != SearchAnswer.KEYWORD_ONLY || getOrNull(customerId)?.isEmbeddingCreationEnabled != false) null
+        else SearchMessage.SEARCH_KEYWORD_ONLY
 
     /**
      * A stored key for a vendor that embeds (the OPENAI row doubles as the

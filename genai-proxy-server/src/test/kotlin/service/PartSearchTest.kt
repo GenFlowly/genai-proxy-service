@@ -1,9 +1,11 @@
 package com.genflowly.service
 
+import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.Part
 import com.genflowly.models.PartScope
 import com.genflowly.models.ShareRole
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchUnavailableException
@@ -57,10 +59,12 @@ class PartSearchTest {
         store.rows[id to version] = Part(id, creator, name, text, version, createdAt = updatedAt, updatedAt = updatedAt, syncedWithVectorDb = synced)
     }
 
-    private fun vectorHits(vararg ids: String) {
-        coEvery { retrieval.search(any(), any(), any(), any(), any()) } returns ids.map {
-            SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+    private fun answer(vararg ids: String, mode: String? = null) = SearchAnswer(
+        ids.map { SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "") }, mode
+    )
+
+    private fun vectorHits(vararg ids: String, mode: String? = null) {
+        coEvery { retrieval.search(any(), any(), any(), any(), any()) } returns answer(*ids, mode = mode)
     }
 
     private suspend fun ids(scope: PartScope, query: String, limit: Int = 50) =
@@ -122,9 +126,8 @@ class PartSearchTest {
     fun `the vector search runs over the scope's part ids, by who made each, and keeps its order`() = runTest {
         everyScope()
         val allowed = slot<Map<String, Map<String, List<String>>>>()
-        coEvery { retrieval.search(me, "sources", 50, listOf("parts"), capture(allowed)) } returns listOf("PRT-shared", "PRT-mine", "PRT-public").map {
-            SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(me, "sources", 50, listOf("parts"), capture(allowed)) } returns
+            answer("PRT-shared", "PRT-mine", "PRT-public")
 
         assertEquals(listOf("PRT-shared", "PRT-mine", "PRT-public"), ids(PartScope.ALL, " sources "))
         assertEquals(
@@ -137,7 +140,7 @@ class PartSearchTest {
     fun `the allow-list is the scope's alone`() = runTest {
         everyScope()
         val allowed = mutableListOf<Map<String, Map<String, List<String>>>>()
-        coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns emptyList()
+        coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns answer()
 
         ids(PartScope.MINE, "tone")
         ids(PartScope.SHARED, "tone")
@@ -165,9 +168,7 @@ class PartSearchTest {
         part("PRT-blocked-new", blocked, "Sources draft", "Link the source.", "2026-12-23T00:00:00Z", synced = false)
         store.share("PRT-blocked-new", me, ShareRole.VIEW)
         val allowed = mutableListOf<Map<String, Map<String, List<String>>>>()
-        coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns listOf("PRT-blocked", "PRT-public").map {
-            SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns answer("PRT-blocked", "PRT-public")
 
         for (scope in PartScope.entries) {
             val listed = ids(scope, "")
@@ -188,17 +189,17 @@ class PartSearchTest {
     }
 
     @Test
-    fun `a customer without a vector DB is told before anything is searched, and one without an embedding key searches by words`() = runTest {
+    fun `an account without a key and a vector DB finds its parts by words, and is told what a key adds`() = runTest {
         part("PRT-1", me, "Visa rules", "h1b visa", "2026-12-22T00:00:00Z", synced = false)
+        entitlements = CustomerEntitlements()
+        vectorHits("PRT-1", mode = "keyword_only")
 
-        entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = false)
-        assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { ids(PartScope.MINE, "visa") }.reason)
-        coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any(), any()) }
-        assertEquals(listOf("PRT-1"), ids(PartScope.MINE, ""))
+        val found = service.searchParts(me, PartScope.MINE, "visa", 50)
 
-        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        vectorHits("PRT-1")
-        assertEquals(listOf("PRT-1"), ids(PartScope.MINE, "visa"))
+        assertEquals(listOf("PRT-1"), found.parts.map { it.id })
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
+        val listed = service.searchParts(me, PartScope.MINE, "", 50)
+        assertEquals(null to null, listed.mode to listed.notice)
     }
 
     @Test
@@ -216,9 +217,8 @@ class PartSearchTest {
     @Test
     fun `the limit bounds the answer and the vector search`() = runTest {
         (1..5).forEach { part("PRT-$it", me, "Visa $it", "visa", "2026-12-0${it}T00:00:00Z", synced = false) }
-        coEvery { retrieval.search(me, "visa", 3, any(), any()) } returns (5 downTo 1).map {
-            SearchVectorHit(type = "parts", key = "PRT-$it", title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        coEvery { retrieval.search(me, "visa", 3, any(), any()) } returns
+            answer(*(5 downTo 1).map { "PRT-$it" }.toTypedArray())
 
         assertEquals(listOf("PRT-5", "PRT-4", "PRT-3"), ids(PartScope.MINE, "visa", limit = 3))
         assertEquals(1, ids(PartScope.MINE, "", limit = 0).size)

@@ -1222,7 +1222,7 @@ class RetrievalServerClient(
         topN: Int,
         types: List<String>,
         allowedFrom: Map<String, Map<String, List<String>>>? = null
-    ): List<SearchVectorHit> {
+    ): SearchAnswer {
         val response = httpClient.post("$retrievalServerUrl/search") {
             engineCustomer(customerId)
             contentType(ContentType.Application.Json)
@@ -1254,7 +1254,7 @@ class RetrievalServerClient(
             throw SearchUnavailableException(response.status.value, "Search failed: ${response.status}")
         }
         val wire = json.decodeFromString<SearchWireResponse>(response.bodyAsText())
-        return wire.results.map {
+        val hits = wire.results.map {
             SearchVectorHit(
                 type = it.type,
                 key = it.key,
@@ -1266,6 +1266,7 @@ class RetrievalServerClient(
                 match = it.match
             )
         }
+        return SearchAnswer(hits, wire.mode)
     }
 
     /**
@@ -1533,7 +1534,7 @@ private data class SearchWireHit(
 )
 
 @Serializable
-private data class SearchWireResponse(val results: List<SearchWireHit> = emptyList())
+private data class SearchWireResponse(val results: List<SearchWireHit> = emptyList(), val mode: String? = null)
 
 /** The customer setting a search needs but doesn't have; [code] is what API clients see. */
 enum class SearchSetupReason(val code: String) {
@@ -1613,6 +1614,14 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
             )
         }
         else -> null
+    }
+}
+
+/** The engine's answer, best hit first. [mode] says how it searched; null from its search over the collections. */
+data class SearchAnswer(val hits: List<SearchVectorHit>, val mode: String? = null) {
+    companion object {
+        /** By words alone: without an embedding key or a vector DB, or while the vendor or the cluster is away. */
+        const val KEYWORD_ONLY = "keyword_only"
     }
 }
 

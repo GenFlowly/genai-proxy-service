@@ -21,6 +21,7 @@ import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlock
@@ -75,7 +76,7 @@ class SearchAccessContractTest {
     private val memories = mockk<MemoryRepository> { coEvery { getMemory(any(), any()) } returns null }
     private var found = emptyList<SearchVectorHit>()
     private val search = UnifiedSearchService(
-        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { found } }, conversations, memories,
+        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found) } }, conversations, memories,
         mockk(relaxed = true),
         instructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) },
         parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions),
@@ -91,7 +92,7 @@ class SearchAccessContractTest {
     /** What [who] is shown when the index answers every kind with a hit on [keys]. */
     private suspend fun shownTo(who: String, vararg keys: Pair<String, String>): List<SearchResultItem> {
         found = keys.map { (kind, key) -> hit(kind, key) }
-        return search.search(who, "plan", 50, null, Space.CHAT)
+        return search.search(who, "plan", 50, null, Space.CHAT).results
     }
 
     private suspend fun titles(who: String, id: String) = shownTo(who, "instructions" to "INS-$id", "parts" to "PRT-$id").map { it.type to it.title }
@@ -192,9 +193,9 @@ class SearchAccessContractTest {
         val chats = (1..10).map { chatWithTwoRows(rows(), "CU-owner", "Chat $it") }
         // Another instance each time: the first remembers whose a chat is.
         suspend fun titles() = UnifiedSearchService(
-            mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } returns chats.map { hit("conversation", it) } }, rows(), memories,
+            mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } returns SearchAnswer(chats.map { hit("conversation", it) }) }, rows(), memories,
             mockk(relaxed = true), instructions = mockk(), parts = mockk(), reads = reads,
-        ).search("CU-owner", "plan", 50, null, Space.CHAT).map { it.title }
+        ).search("CU-owner", "plan", 50, null, Space.CHAT).results.map { it.title }
         suspend fun whileFull(client: String, block: suspend () -> Unit) {
             val full = CompletableDeferred<Unit>()
             val done = CompletableDeferred<Unit>()

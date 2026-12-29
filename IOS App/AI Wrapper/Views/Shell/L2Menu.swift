@@ -153,6 +153,7 @@ struct MenuSearchResults: View {
     }
 
     @State private var phase = Phase.loading
+    @State private var notice: String?
 
     private static let debounce: Duration = .milliseconds(300)
 
@@ -197,6 +198,7 @@ struct MenuSearchResults: View {
                     .padding(.bottom, 8)
                 }
             }
+            if case .loaded = phase { SearchNotice(code: notice).padding(.horizontal, 12).padding(.bottom, 8) }
         }
         .task(id: query) { await search() }
     }
@@ -227,9 +229,10 @@ struct MenuSearchResults: View {
         do {
             try await Task.sleep(for: Self.debounce)
             let token = try await auth.getAccessTokenSilently()
-            let results = try await SearchService.search(token: token, query: query, types: types)
+            let found = try await SearchService.search(token: token, query: query, types: types)
             try Task.checkCancellation()
-            phase = .loaded(results)
+            notice = found.notice
+            phase = .loaded(found.results)
         } catch is CancellationError {
             return
         } catch {
@@ -284,6 +287,44 @@ struct MenuSearchResults: View {
     private func displayTitle(_ result: SearchResultItem) -> String {
         let title = result.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty ? untitledLabel : title
+    }
+}
+
+/// What there is to say about how a search ran, next to its results, with the way to the setting
+/// that changes it (SearchNotice.tsx). Nothing for a code this app doesn't know.
+struct SearchNotice: View {
+    @EnvironmentObject var router: AppRouter
+    let code: String?
+    var onLeave: () -> Void = {}
+
+    static func text(_ code: String?) -> String? {
+        let text = serverMessageText(code.map { ServerMessage(code: $0) })
+        return text.isEmpty ? nil : text
+    }
+
+    static func section(_ code: String?) -> AppRouter.SettingsSection? {
+        code == "SEARCH_KEYWORD_ONLY" ? .embeddingKeys : nil
+    }
+
+    var body: some View {
+        if let text = Self.text(code) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(text).webText(12.8, lineHeight: 18).foregroundStyle(AppTheme.textMuted)
+                if let section = Self.section(code) {
+                    Button {
+                        onLeave()
+                        router.navigate(.settings(section))
+                    } label: {
+                        Text(L("common.search.openSettings")).webText(12.8, lineHeight: 18).foregroundStyle(AppTheme.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("search-notice-open-settings")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("search-notice")
+        }
     }
 }
 

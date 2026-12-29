@@ -1,11 +1,10 @@
 package com.genflowly.service
 
+import com.genflowly.messages.SearchMessage
 import com.genflowly.models.AccountClass
 import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAccount
 import com.genflowly.models.CustomerEntitlements
-import com.genflowly.providers.SearchNotConfiguredException
-import com.genflowly.providers.SearchSetupReason
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.EmbeddingModelCatalogRepository
@@ -15,7 +14,6 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
-import org.junit.jupiter.api.assertThrows
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -96,15 +94,15 @@ class CustomerEntitlementServiceTest {
     }
 
     @Test
-    fun `flags that can't be read are unknown, and search still runs`() = runTest {
+    fun `flags that can't be read are unknown, and nothing is said about the search`() = runTest {
         coEvery { profiles.getEntitlements("CU1") } throws IllegalStateException("throttled")
 
         assertNull(service.getOrNull("CU1"))
-        service.requireSearchable("CU1")
+        assertNull(service.searchNotice("CU1", "keyword_only"))
     }
 
     @Test
-    fun `a PAYGO customer indexes and searches on the platform whatever they stored`() = runTest {
+    fun `a PAYGO customer indexes on the platform whatever they stored, and is not asked for a key`() = runTest {
         val accounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns true }
         val withAccounts = CustomerEntitlementService(profiles, credentials, catalog, accounts)
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
@@ -113,7 +111,7 @@ class CustomerEntitlementServiceTest {
         val paygo = withAccounts.get("CU1")
         assertEquals(true, paygo.canIndex)
         assertEquals(false, paygo.isWebSearchEnabled)
-        withAccounts.requireSearchable("CU1")
+        assertNull(withAccounts.searchNotice("CU1", "keyword_only"))
         coVerify(exactly = 0) { profiles.saveEntitlements(any(), any()) }
 
         coEvery { accounts.accountOf("CU1") } returns CustomerAccount(AccountClass.BYOK, null)
@@ -129,26 +127,18 @@ class CustomerEntitlementServiceTest {
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
 
         assertEquals(CustomerEntitlements(), off.get("CU1"))
-        assertEquals(
-            SearchSetupReason.VECTOR_DB,
-            assertThrows<SearchNotConfiguredException> { off.requireSearchable("CU1") }.reason
-        )
+        assertEquals(SearchMessage.SEARCH_KEYWORD_ONLY, off.searchNotice("CU1", "keyword_only"))
         coVerify(exactly = 0) { accounts.accountOf(any()) }
     }
 
     @Test
-    fun `search needs the vector DB alone, the engine answering by words without an embedding key`() = runTest {
-        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
-        assertEquals(
-            SearchSetupReason.VECTOR_DB,
-            assertThrows<SearchNotConfiguredException> { service.requireSearchable("CU1") }.reason
-        )
-
+    fun `a search by words alone says what a key adds to who has none, and nothing else does`() = runTest {
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements(isVectorDbStoringEnabled = true)
-        service.requireSearchable("CU1")
+        assertEquals(SearchMessage.SEARCH_KEYWORD_ONLY, service.searchNotice("CU1", "keyword_only"))
+        for (mode in listOf("hybrid", "semantic_only", null)) assertNull(service.searchNotice("CU1", mode))
 
-        coEvery { profiles.getEntitlements("CU1") } returns
-            CustomerEntitlements(isVectorDbStoringEnabled = true, isEmbeddingCreationEnabled = true)
-        service.requireSearchable("CU1")
+        // With a key, by words alone means the vendor or the cluster is away: no key would help.
+        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements(isEmbeddingCreationEnabled = true)
+        assertNull(service.searchNotice("CU1", "keyword_only"))
     }
 }

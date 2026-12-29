@@ -12,6 +12,7 @@ import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.di.AppScope
 import com.genflowly.providers.EncodingServerClient
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CacheVersionRepository
@@ -68,7 +69,7 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true).also { client ->
         coEvery { client.search(any(), any(), any(), any(), any()) } answers {
             val allowed = arg<Map<String, Map<String, List<String>>>?>(4)?.values?.flatMap { it.values.flatten() }.orEmpty()
-            allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, "", 1, "") }
+            SearchAnswer(allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, "", 1, "") })
         }
     }
     private val blocks = mockk<BlockService>(relaxed = true).also {

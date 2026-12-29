@@ -2,6 +2,7 @@ package com.genflowly.service
 
 import com.genflowly.config.ConversationReads
 import com.genflowly.models.Space
+import com.genflowly.models.api.SearchResponse
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchVectorHit
@@ -65,10 +66,10 @@ class UnifiedSearchService(
         mapNotNull { hit -> shown(hit)?.let { hit.key to it } }.toMap()
 
     /**
-     * Throws [com.genflowly.providers.SearchNotConfiguredException] before
-     * searching anything when the customer has no vector DB. Conversation
-     * hits are those of [space]; other types have no space. Asking only for
-     * [types] there is no rule for finds nothing.
+     * Throws [com.genflowly.providers.SearchNotConfiguredException] when the
+     * engine lacks what it searches with. Conversation hits are those of
+     * [space]; other types have no space. Asking only for [types] there is no
+     * rule for finds nothing.
      */
     suspend fun search(
         customerId: String,
@@ -76,15 +77,15 @@ class UnifiedSearchService(
         limit: Int,
         types: List<String>? = null,
         space: Space = Space.CHAT
-    ): List<SearchResultItem> {
+    ): SearchResponse {
         val searched = types?.filter { it in kinds } ?: kinds.toList()
-        if (searched.isEmpty()) return emptyList()
-        customerEntitlementService.requireSearchable(customerId)
-        val hits = retrievalServerClient.search(customerId, query, limit, searched)
-        return reads.leased(customerId) {
+        if (searched.isEmpty()) return SearchResponse(emptyList())
+        val (hits, mode) = retrievalServerClient.search(customerId, query, limit, searched)
+        val results = reads.leased(customerId) {
             val shown = hits.groupBy { it.type }.mapValues { (kind, found) -> rules[kind]?.shown(customerId, found, space).orEmpty() }
             hits.mapNotNull { hit -> shown.getValue(hit.type)[hit.key]?.let { toResult(hit, it) } }
         }
+        return SearchResponse(results, mode, customerEntitlementService.searchNotice(customerId, mode)?.name)
     }
 
     private fun toResult(hit: SearchVectorHit, shown: Shown): SearchResultItem {

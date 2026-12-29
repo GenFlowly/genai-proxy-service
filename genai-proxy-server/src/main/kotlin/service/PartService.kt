@@ -478,27 +478,26 @@ class PartService(
      * no index writes. The index's search is hybrid (UA-637): words and
      * vectors over the same chunks, fused, so a customer without an embedding
      * key still searches by words. Content always comes from the Parts rows.
-     * A customer without a vector DB gets
-     * [com.genflowly.providers.SearchNotConfiguredException] before anything
-     * is searched; other index failures propagate.
+     * An index that couldn't be searched is an error, never an empty answer.
      */
     suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse = reads.leased(customerId) {
         val size = limit.coerceIn(1, MAX_PAGE)
         val inScope = listed(customerId, scope).sortedWith(NEWEST_FIRST)
-        suspend fun answer(found: List<Listed>) = PartSearchResponse(responsesOf(pageOf(customerId, found, reads.limits.readHeapBytes).rows))
+        suspend fun answer(found: List<Listed>, mode: String? = null) = PartSearchResponse(
+            responsesOf(pageOf(customerId, found, reads.limits.readHeapBytes).rows), mode, entitlements?.searchNotice(customerId, mode)?.name
+        )
         val q = query.trim()
         if (q.isEmpty()) return@leased answer(inScope.take(size))
 
-        entitlements?.requireSearchable(customerId)
         if (inScope.isEmpty()) return@leased answer(emptyList())
         val byId = inScope.associateBy { it.head.id }
         val vectors = retrieval ?: error("No retrieval server to search parts with")
-        val found = vectors.search(
+        val (hits, mode) = vectors.search(
             customerId, q, topN = size,
             types = listOf(VECTOR_TYPE),
             allowedFrom = mapOf(VECTOR_TYPE to inScope.groupBy({ it.head.creator }, { it.head.id })),
-        ).mapNotNull { byId[it.key] }.distinctBy { it.head.id }.take(size)
-        answer(found)
+        )
+        answer(hits.mapNotNull { byId[it.key] }.distinctBy { it.head.id }.take(size), mode)
     }
 
     /**

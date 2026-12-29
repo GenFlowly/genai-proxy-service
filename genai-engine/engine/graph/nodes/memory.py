@@ -9,7 +9,7 @@ from typing import Optional
 from encoding_library.observability import count, observe
 from graph import off_loop
 from graph.bounded_cache import BoundedCache
-from graph.entitlements import can_search_vectors
+from graph.entitlements import can_search
 from graph.state import RetrievalState
 import ports
 from ports.cloud.lazy import boto3, Key
@@ -626,9 +626,8 @@ def memory(node_id: Optional[str] = None):
         recallable_by_key.update({i["memoryId"]: i for i in overflow_core})
 
         recalled: list[dict] = []
-        # EPISODIC recall embeds the message and searches the vector DB, so
-        # it needs both; without them only CORE memories apply.
-        if recall_top_k > 0 and recallable_by_key and can_search_vectors(state.get("entitlements")):
+        # Without a search for this customer only CORE memories apply.
+        if recall_top_k > 0 and recallable_by_key and can_search(state.get("entitlements"), "recall"):
             try:
                 recalled = await off_loop.search(
                     state["customer_id"],

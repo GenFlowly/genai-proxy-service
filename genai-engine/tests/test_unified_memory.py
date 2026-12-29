@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from encoding_library.core import RagConfig
+from graph.entitlements import entitled_tools
 from graph.memory_tool import SearchMemoriesTool
 from graph.nodes import memory as memory_mod
 from graph_tools.base import ToolContext
@@ -73,6 +74,16 @@ class MemoriesTest(Counted):
         block = await self.recall("a dog called what", recall_recency_weight=0)
         self.assertLess(block.index("Porto"), block.index("Biscuit"))
         self.assertNotIn("Biscuit", await self.recall("dog food or cat food"))
+
+    async def test_recall_and_the_tools_serve_an_account_without_a_key_or_a_vector_db(self):
+        self.index.targets.clear()
+        nothing = {"is_vector_db_storing_enabled": False, "is_embedding_creation_enabled": False}
+        for answers, recalled, tools in (("recall", True, []), ("tool", False, ["search_knowledge_base", "search_memories"])):
+            self.index.installed(self, answers=answers)
+            result = await memory_mod.memory()({"customer_id": ME, "memory_enabled": True, "original_query": "a dog called what",
+                                                "node_configs": {}, "entitlements": nothing})
+            self.assertEqual("Biscuit" in result["memories_block"], recalled)
+            self.assertEqual(entitled_tools(["search_knowledge_base", "search_memories", "web_search"], nothing), tools)
 
     async def test_the_scores_are_observed_as_before(self):
         seen = []

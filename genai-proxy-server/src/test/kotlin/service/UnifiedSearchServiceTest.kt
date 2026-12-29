@@ -1,12 +1,14 @@
 package com.genflowly.service
 
 import com.genflowly.models.Conversation
+import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.Space
 import com.genflowly.models.api.CustomerMemory
 import com.genflowly.models.api.MemoryKind
 import com.genflowly.models.api.MemorySourceType
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchVectorHit
@@ -24,8 +26,8 @@ import kotlin.test.assertEquals
 /**
  * Unified search (UA-637): the engine's hybrid hits in their fused order, each
  * enriched and checked for visibility; a keyword-only hit keeps its match and
- * loses its score; the search runs without an embedding key and never without
- * a vector DB. A kind without a rule is never searched nor returned
+ * loses its score; the search runs without an embedding key and without a
+ * vector DB. A kind without a rule is never searched nor returned
  * ([com.genflowly.contract.SearchAccessContractTest] has what each rule shows).
  */
 class UnifiedSearchServiceTest {
@@ -59,14 +61,16 @@ class UnifiedSearchServiceTest {
         ownConversation("C-words", "Taxes 2026")
         ownConversation("C-vector", "Old chat")
         coEvery { retrieval.search("CU1", "home office", 10, listOf("conversation")) } returns
-            listOf(hit("conversation", "C-words", 0.0, "keyword"), hit("conversation", "C-vector", 0.8))
+            SearchAnswer(listOf(hit("conversation", "C-words", 0.0, "keyword"), hit("conversation", "C-vector", 0.8)), "hybrid")
 
-        val results = service.search("CU1", "home office", 10, listOf("conversation"))
+        val found = service.search("CU1", "home office", 10, listOf("conversation"))
+        val results = found.results
 
         assertEquals(listOf("C-words" to SearchResultItem.MATCH_KEYWORD, "C-vector" to SearchResultItem.MATCH_SEMANTIC),
             results.map { it.key to it.match })
         assertEquals(listOf(null, 0.8), results.map { it.score })
         assertEquals("Taxes 2026", results[0].title)
+        assertEquals("hybrid" to null, found.mode to found.notice)
     }
 
     @Test
@@ -84,10 +88,10 @@ class UnifiedSearchServiceTest {
         ownConversation("C1", "Taxes 2026")
         val asked = mutableListOf<List<String>>()
         coEvery { retrieval.search(any(), any(), any(), capture(asked)) } returns
-            listOf(hit("notes", "N1", 0.9), hit("email", "E1", 0.9), hit("calendar", "D1", 0.9), hit("conversation", "C1", 0.8))
+            SearchAnswer(listOf(hit("notes", "N1", 0.9), hit("email", "E1", 0.9), hit("calendar", "D1", 0.9), hit("conversation", "C1", 0.8)))
 
-        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).map { it.key })
-        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).map { it.key })
+        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).results.map { it.key })
+        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).results.map { it.key })
         assertEquals(listOf("conversation"), asked[0])
         assertEquals(service.kinds, asked[1].toSet())
     }
@@ -96,7 +100,7 @@ class UnifiedSearchServiceTest {
     fun `a kind without a rule is an empty answer, with or without a vector DB`() = runTest {
         for (hasVectorDb in listOf(true, false)) {
             entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = hasVectorDb)
-            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes", "email", "calendar")))
+            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes", "email", "calendar")).results)
         }
         coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
     }
@@ -108,13 +112,13 @@ class UnifiedSearchServiceTest {
         ownConversation("C-archived", "Gone", archived = true)
         coEvery { conversations.getConversationById("C-theirs", any()) } returns
             Conversation(conversationId = "C-theirs", customerId = "CU2", client = "web", space = Space.CHAT)
-        coEvery { retrieval.search(any(), any(), any(), any()) } returns listOf(
+        coEvery { retrieval.search(any(), any(), any(), any()) } returns SearchAnswer(listOf(
             hit("conversation", "C-chat", 0.9), hit("conversation", "C-build", 0.8),
             hit("conversation", "C-archived", 0.7), hit("conversation", "C-theirs", 0.6),
-        )
+        ))
 
-        assertEquals(listOf("C-chat"), service.search("CU1", "home office", 10, listOf("conversation")).map { it.key })
-        assertEquals(listOf("C-build"), service.search("CU1", "home office", 10, listOf("conversation"), Space.BUILD).map { it.key })
+        assertEquals(listOf("C-chat"), service.search("CU1", "home office", 10, listOf("conversation")).results.map { it.key })
+        assertEquals(listOf("C-build"), service.search("CU1", "home office", 10, listOf("conversation"), Space.BUILD).results.map { it.key })
     }
 
     @Test
@@ -124,23 +128,33 @@ class UnifiedSearchServiceTest {
             sourceType = MemorySourceType.CONVERSATION, createdAt = "t", updatedAt = "t"
         )
         coEvery { memories.getMemory("CU1", "MEM#gone") } returns null
-        coEvery { retrieval.search(any(), any(), any(), any()) } returns listOf(hit("memory", "MEM#1", 0.9), hit("memory", "MEM#gone", 0.8))
+        coEvery { retrieval.search(any(), any(), any(), any()) } returns
+            SearchAnswer(listOf(hit("memory", "MEM#1", 0.9), hit("memory", "MEM#gone", 0.8)))
 
-        val results = service.search("CU1", "seats", 10, listOf("memory"))
+        val results = service.search("CU1", "seats", 10, listOf("memory")).results
 
         assertEquals(listOf("MEM#1"), results.map { it.key })
         assertEquals("Prefers window seats" to "travel", results[0].title to results[0].snippet)
     }
 
     @Test
-    fun `without a vector DB nothing is searched, without an embedding key the engine is asked`() = runTest {
-        entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = false)
-        assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { service.search("CU1", "x", 10) }.reason)
-        coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
+    fun `an account without a key and a vector DB finds its items by words, and is told what a key adds`() = runTest {
+        ownConversation("C1", "Taxes 2026")
+        entitlements = CustomerEntitlements()
+        coEvery { retrieval.search("CU1", "taxes", 10, service.kinds.toList()) } returns
+            SearchAnswer(listOf(hit("conversation", "C1", 0.0, "keyword")), "keyword_only")
 
-        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        coEvery { retrieval.search("CU1", "x", 10, service.kinds.toList()) } returns emptyList()
-        assertEquals(emptyList(), service.search("CU1", "x", 10))
-        coVerify(exactly = 1) { retrieval.search("CU1", "x", 10, service.kinds.toList()) }
+        val found = service.search("CU1", "taxes", 10)
+
+        assertEquals(listOf("C1"), found.results.map { it.key })
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
+    }
+
+    @Test
+    fun `what the engine can't search without is passed on, never answered as nothing found`() = runTest {
+        entitlements = CustomerEntitlements()
+        coEvery { retrieval.search(any(), any(), any(), any()) } throws SearchNotConfiguredException(SearchSetupReason.VECTOR_DB, "No vector DB")
+
+        assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { service.search("CU1", "x", 10) }.reason)
     }
 }

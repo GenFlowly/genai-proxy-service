@@ -19,8 +19,10 @@ export interface SearchResultItem {
     match?: 'semantic' | 'keyword'
 }
 
-interface SearchResponse {
+export interface SearchResponse {
     results: SearchResultItem[]
+    // The code of a message about how the search ran (SEARCH_KEYWORD_ONLY).
+    notice?: string | null
 }
 
 /** `space` keeps the conversation hits to that page's; memories aren't in a space. */
@@ -29,7 +31,7 @@ export async function searchContent(
     query: string,
     types: SearchDataType[],
     space?: Space
-): Promise<SearchResultItem[]> {
+): Promise<SearchResponse> {
     const url = `${endpoints.search}?q=${encodeURIComponent(query)}&types=${types.join(',')}${space ? `&space=${space}` : ''}`
     const response = await fetchWithRetry(url, {
         method: HttpMethod.GET,
@@ -43,5 +45,5 @@ export async function searchContent(
         throw await searchErrorFrom(response, 'Search failed')
     }
 
-    return ((await response.json()) as SearchResponse).results
+    return (await response.json()) as SearchResponse
 }

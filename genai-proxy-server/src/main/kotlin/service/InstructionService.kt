@@ -779,9 +779,8 @@ class InstructionService(
      * chunks, fused, so a customer without an embedding key still searches
      * by words. Hits are hydrated back from the accessible-latest set —
      * content always comes from DDB; the index knows only chunk text and
-     * keys. A blank query returns all latest instructions. A customer without
-     * a vector DB gets [com.genflowly.providers.SearchNotConfiguredException]
-     * before anything is searched; other index failures propagate to the caller.
+     * keys. A blank query returns all latest instructions. An index that
+     * couldn't be searched is an error, never an empty answer.
      */
     suspend fun searchInstructions(customerId: String, query: String): GetCustomerInstructionListResponse = reads.leased(customerId) {
         val q = query.trim()
@@ -792,8 +791,7 @@ class InstructionService(
 
         val visible = gathered(customerId) { visibleTo(customerId, it) }
         val heads = visible.all.associateBy { it.id }
-        customerEntitlementService.requireSearchable(customerId)
-        val found = retrievalServerClient
+        val (hits, mode) = retrievalServerClient
             .search(
                 customerId,
                 q,
@@ -801,13 +799,12 @@ class InstructionService(
                 types = listOf("instructions"),
                 allowedFrom = mapOf("instructions" to heads.values.groupBy({ it.creator }, { it.id }))
             )
-            .mapNotNull { heads[it.key] }
-            .distinctBy { it.id }
+        val found = hits.mapNotNull { heads[it.key] }.distinctBy { it.id }
         val rows = gathered(customerId) { gathering ->
             mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>()
                 .also { instructionRepository.rowsOf(found).gatherInto(it, gathering, visible::roleOf) }
         }
-        GetCustomerInstructionListResponse(responsesOf(customerId, rows))
+        GetCustomerInstructionListResponse(responsesOf(customerId, rows), mode, customerEntitlementService.searchNotice(customerId, mode)?.name)
     }
 
     /**

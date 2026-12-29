@@ -149,12 +149,15 @@ class PartRoutesTest {
     @Test
     fun `search reads its query, scope and limit, and is not mistaken for a part id`() = testApplication {
         setUp()
-        coEvery { parts.searchParts("CU-1", PartScope.LIBRARY, "cite sources", 10) } returns PartSearchResponse(listOf(part))
+        coEvery { parts.searchParts("CU-1", PartScope.LIBRARY, "cite sources", 10) } returns
+            PartSearchResponse(listOf(part), "keyword_only", "SEARCH_KEYWORD_ONLY")
         coEvery { parts.searchParts("CU-1", PartScope.MINE, "", PartService.DEFAULT_PAGE) } returns PartSearchResponse(emptyList())
 
         val found = client.get("/api/v1/parts/search?q=cite%20sources&scope=library&limit=10") { bearerAuth("t") }
         assertEquals(HttpStatusCode.OK, found.status)
-        assertEquals("PRT-1", Json.parseToJsonElement(found.bodyAsText()).jsonObject["parts"]!!.jsonArray.single().jsonObject["id"]?.jsonPrimitive?.content)
+        val body = Json.parseToJsonElement(found.bodyAsText()).jsonObject
+        assertEquals("PRT-1", body["parts"]!!.jsonArray.single().jsonObject["id"]?.jsonPrimitive?.content)
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", body["mode"]?.jsonPrimitive?.content to body["notice"]?.jsonPrimitive?.content)
         assertEquals(HttpStatusCode.OK, client.get("/api/v1/parts/search") { bearerAuth("t") }.status)
         coVerify(exactly = 0) { parts.getPart(any(), any()) }
 

@@ -2,8 +2,10 @@ package com.genflowly.service
 
 import kotlinx.coroutines.flow.emptyFlow
 import io.mockk.every
+import com.genflowly.models.CustomerEntitlements
 import com.genflowly.models.Instruction
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchNotConfiguredException
 import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchVectorHit
@@ -47,10 +49,10 @@ class InstructionSearchErrorTest {
         every { shareRepository.itemsSharedWith(any(), "INS-") } returns emptyFlow()
     }
 
-    private fun vectorHits(vararg ids: String) {
-        coEvery { retrievalServerClient.search(any(), any(), any(), any(), any()) } returns ids.map {
+    private fun vectorHits(vararg ids: String, mode: String? = null) {
+        coEvery { retrievalServerClient.search(any(), any(), any(), any(), any()) } returns SearchAnswer(ids.map {
             SearchVectorHit(type = "instructions", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
-        }
+        }, mode)
     }
 
     @Test
@@ -64,18 +66,15 @@ class InstructionSearchErrorTest {
     }
 
     @Test
-    fun `a customer without a vector DB is told before anything is searched, one without an embedding key searches by words`() = runTest {
+    fun `an account without a key and a vector DB finds its instructions by words, and is told what a key adds`() = runTest {
         owned(instruction("INS-1", 1, "Tax advisor", "taxes", synced = false))
-        entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = false)
+        entitlements = CustomerEntitlements()
+        vectorHits("INS-1", mode = "keyword_only")
 
-        val error = assertThrows<SearchNotConfiguredException> { service.searchInstructions("CU-1", "taxes") }
+        val found = service.searchInstructions("CU-1", "taxes")
 
-        assertEquals(SearchSetupReason.VECTOR_DB, error.reason)
-        coVerify(exactly = 0) { retrievalServerClient.search(any(), any(), any(), any(), any()) }
-
-        entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        vectorHits("INS-1")
-        assertEquals(listOf("INS-1"), service.searchInstructions("CU-1", "taxes").instructions.map { it.id })
+        assertEquals(listOf("INS-1"), found.instructions.map { it.id })
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
     }
 
     @Test

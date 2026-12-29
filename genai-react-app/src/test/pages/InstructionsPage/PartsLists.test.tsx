@@ -120,6 +120,16 @@ describe('the Library', () => {
         expect(partService.searchParts).toHaveBeenCalledWith('tok', 'cite', 'library', 50)
     })
 
+    test('a search by keyword shows what it found and what a key adds', async () => {
+        ;(partService.searchParts as jest.Mock).mockResolvedValue({ parts: [LIBRARY[0]], notice: 'SEARCH_KEYWORD_ONLY' })
+        renderAt('/instructions/parts/library')
+        const list = await screen.findByTestId('parts-library')
+        expect(within(list).queryByTestId('search-notice')).not.toBeInTheDocument()
+        await userEvent.type(screen.getByTestId('library-search'), 'cite')
+        expect(await within(list).findByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.')
+        expect(within(list).getByTestId('part-row-PRT-LIB')).toBeInTheDocument()
+    })
+
     test('an account whose search isn\'t set up filters the Library on the page', async () => {
         ;(partService.searchParts as jest.Mock).mockRejectedValue(new ServerMessageError('Not set up', 409, 'SEARCH_NOT_CONFIGURED'))
         renderAt('/instructions/parts/library')
