@@ -1,0 +1,164 @@
+{
+  "about": "What the index stores of an instruction or a part before it is cut into chunks: by the encoding library, and by the Mac app. Read by the library's, the Mac host's and the proxy's tests, for the proxy finds an item's passage by it (CurrentText).",
+  "cases": [
+    {
+      "kind": "INSTRUCTION",
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "lisbon"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "library": "Trip planner\nTravel\ntrips, lisbon\n\nAsk for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "mac": "Trip planner\n\nAsk for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.\n\nTravel\n\ntrips lisbon"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "Greeting",
+      "category": "Work",
+      "tags": [
+        "trips",
+        "lisbon"
+      ],
+      "text": "Be kind.",
+      "library": "Greeting\nWork\ntrips, lisbon\n\nBe kind.",
+      "mac": "Greeting\n\nBe kind.\n\nWork\n\ntrips lisbon"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "Dr. Smith the dentist",
+      "category": "Health",
+      "tags": [
+        "dr. smith",
+        "teeth"
+      ],
+      "text": "Rules:",
+      "library": "Dr. Smith the dentist\nHealth\ndr. smith, teeth\n\nRules:",
+      "mac": "Dr. Smith the dentist\n\nRules:\n\nHealth\n\ndr. smith teeth"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "Is it done? Say so! Then stop.",
+      "category": null,
+      "tags": [],
+      "text": "Yes.",
+      "library": "Is it done? Say so! Then stop.\n\nYes.",
+      "mac": "Is it done? Say so! Then stop.\n\nYes."
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "",
+      "category": "Everyday life",
+      "tags": [
+        "home",
+        "plants, and more"
+      ],
+      "text": "Water them.",
+      "library": "Everyday life\nhome, plants, and more\n\nWater them.",
+      "mac": "Water them.\n\nEveryday life\n\nhome plants, and more"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "",
+      "category": null,
+      "tags": [],
+      "text": "Water the plants on Mondays",
+      "library": "Water the plants on Mondays",
+      "mac": "Water the plants on Mondays"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "A name that\ngoes over lines",
+      "category": "Writing",
+      "tags": [
+        "one"
+      ],
+      "text": "Short.",
+      "library": "A name that\ngoes over lines\nWriting\none\n\nShort.",
+      "mac": "A name that\ngoes over lines\n\nShort.\n\nWriting\n\none"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "  Spaces  around ",
+      "category": "Writing",
+      "tags": [
+        " padded ",
+        "two  spaces"
+      ],
+      "text": "  Keep  it\tshort.  ",
+      "library": "  Spaces  around \nWriting\n padded , two  spaces\n\n  Keep  it\tshort.  ",
+      "mac": "Spaces  around\n\nKeep  it\tshort.\n\nWriting\n\npadded  two  spaces"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "Symbols",
+      "category": "Fun",
+      "tags": [
+        "😀"
+      ],
+      "text": "---",
+      "library": "Symbols\nFun\n😀\n\n---",
+      "mac": "Symbols\n\n---\n\nFun\n\n😀"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "日本語の指示",
+      "category": "仕事",
+      "tags": [
+        "短い",
+        "要約"
+      ],
+      "text": "短く答えて。必ず日本語で。",
+      "library": "日本語の指示\n仕事\n短い, 要約\n\n短く答えて。必ず日本語で。",
+      "mac": "日本語の指示\n\n短く答えて。必ず日本語で。\n\n仕事\n\n短い 要約"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "Only words of the name",
+      "category": "Coding",
+      "tags": [
+        "review"
+      ],
+      "text": "Only words of the name",
+      "library": "Only words of the name\nCoding\nreview\n\nOnly words of the name",
+      "mac": "Only words of the name\n\nOnly words of the name\n\nCoding\n\nreview"
+    },
+    {
+      "kind": "INSTRUCTION",
+      "name": "Code",
+      "category": "Coding",
+      "tags": [],
+      "text": "```python\nprint('hi')\n```\n| a | b |\n|---|---|",
+      "library": "Code\nCoding\n\n```python\nprint('hi')\n```\n| a | b |\n|---|---|",
+      "mac": "Code\n\n```python\nprint('hi')\n```\n| a | b |\n|---|---|\n\nCoding"
+    },
+    {
+      "kind": "PART",
+      "name": "Citations",
+      "category": null,
+      "tags": [],
+      "text": "Cite every claim.",
+      "library": "Citations\n\nCite every claim.",
+      "mac": "Citations\n\nCite every claim."
+    },
+    {
+      "kind": "PART",
+      "name": "Dr. Smith's tone",
+      "category": null,
+      "tags": [],
+      "text": "Calm.",
+      "library": "Dr. Smith's tone\n\nCalm.",
+      "mac": "Dr. Smith's tone\n\nCalm."
+    },
+    {
+      "kind": "PART",
+      "name": "",
+      "category": null,
+      "tags": [],
+      "text": "No",
+      "library": "No",
+      "mac": "No"
+    }
+  ]
+}

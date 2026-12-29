@@ -30,7 +30,7 @@ fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
         val byId = newest { true }.associateBy { it.id }
         firstArg<Collection<String>>().mapNotNull { byId[it]?.head() }
     }
-    coEvery { repo.head(any()) } answers { newest { it.id == firstArg<String>() }.firstOrNull()?.head() }
+    coEvery { repo.head(any(), any()) } answers { newest { it.id == firstArg<String>() }.firstOrNull()?.head() }
     coEvery { repo.nameOf(any(), any()) } answers {
         val version = secondArg<Int?>()
         val row = if (version == null) newest { it.id == firstArg<String>() }.firstOrNull() else rows().firstOrNull { it.id == firstArg<String>() && it.version == version }

@@ -14,6 +14,8 @@ data class StoreCustomerVectorDBConfigRequest(
     val endpoint: String? = null,
     val token: String? = null,
     val sealed: SealedCredential? = null,
+    /** As in [com.genflowly.models.api.StoreToolCredentialsRequest]. */
+    val knownSavedAt: String? = null,
 )
 
 @Serializable
@@ -27,7 +29,9 @@ data class VectorDBConfigStatus(
     val vendor: String,
     val isConfigValid: Boolean,
     val status: VectorDBConfigStatusValue,
-    val updateSuccessful: Boolean
+    val updateSuccessful: Boolean,
+    /** When the stored connection was saved, as in [com.genflowly.models.api.ToolCredentialStatus]. */
+    val savedAt: String? = null,
 )
 
 @Serializable

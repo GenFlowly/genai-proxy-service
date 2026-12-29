@@ -15,6 +15,7 @@ import com.genflowly.service.DeviceKeyDeliveryService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
@@ -88,8 +89,12 @@ class DeviceKeysRouteTest {
     private suspend fun HttpResponse.json(): JsonObject = Json.parseToJsonElement(bodyAsText()).jsonObject
     private suspend fun HttpResponse.code(): String? = json()["code"]?.jsonPrimitive?.content
 
-    private suspend fun ApplicationTestBuilder.pull(deviceId: String = mac, since: String? = null, runner: String? = mac): HttpResponse =
-        client.get("/api/v1/devices/$deviceId/keys" + (since?.let { "?since=$it" } ?: "")) {
+    private suspend fun ApplicationTestBuilder.pull(
+        deviceId: String = mac, since: String? = null, runner: String? = mac, again: String? = null,
+    ): HttpResponse =
+        client.get("/api/v1/devices/$deviceId/keys") {
+            since?.let { parameter("since", it) }
+            again?.let { parameter("again", it) }
             bearerAuth("CU-A")
             runner?.let { header(HttpHeaders.UserAgent, "Mozilla/5.0 GenflowlyDesktop/0.4.0 runner/$it") }
         }
@@ -166,6 +171,7 @@ class DeviceKeysRouteTest {
             ),
             keys.map { k -> listOf("kind", "vendor", "updatedAt", "setOn").map { k[it]!!.jsonPrimitive.content } },
         )
+        assertEquals(0, body["undelivered"]!!.jsonArray.size)
         assertEquals("dk-1", keys[0]["blob"]!!.jsonObject["deviceKeyId"]?.jsonPrimitive?.content)
         assertNull(keys[0]["value"])
         coVerify(exactly = 1) { devices.recordDelivery("CU-A", mac, "llm", "OPENAI") }
@@ -211,12 +217,33 @@ class DeviceKeysRouteTest {
         coEvery { engine.rewrap("CU-A", mac, publicKey, any()) } returns RewrapResponse(listOf(WrappedKey("llm", "xai", blob("llm", "xai"))))
         val partial = pull().json()
         assertEquals(listOf("xai"), partial["keys"]!!.jsonArray.map { it.jsonObject["vendor"]!!.jsonPrimitive.content })
+        assertEquals("""[{"kind":"llm","vendor":"OPENAI","updatedAt":"2026-12-20T00:00:00Z"}]""", partial["undelivered"].toString())
         coVerify(exactly = 0) { devices.recordDelivery("CU-A", mac, "llm", "OPENAI") }
 
         coEvery { engine.rewrap("CU-A", mac, publicKey, any()) } returns null
         val down = pull()
         assertEquals(HttpStatusCode.ServiceUnavailable, down.status)
         assertEquals("KEY_STORE_UNAVAILABLE", down.code())
+    }
+
+    @Test
+    fun `a key named again is asked for whatever its time, and only the account's own`() = testApplication {
+        setUp()
+        coEvery { devices.get("CU-A", mac) } returns record()
+        coEvery { credentials.getCustomerVendorItems("CU-A") } returns listOf(
+            vendorRow("OPENAI", "enc-openai", updatedAt = "2026-12-20T00:00:00Z"),
+            vendorRow("xai", "enc-xai", updatedAt = "2026-12-20T00:00:00Z"),
+        )
+        val sent = mutableListOf<List<RewrapKey>>()
+        coEvery { engine.rewrap("CU-A", mac, publicKey, capture(sent)) } returns RewrapResponse(emptyList())
+
+        val answer = pull(since = "2026-12-23T00:00:00Z", again = "llm/OPENAI,embedding/xai,search/WEB_SEARCH,,llm/CLAUDE").json()
+
+        assertEquals(listOf("OPENAI"), sent.single().map { it.vendor })
+        assertEquals(listOf("OPENAI"), answer["undelivered"]!!.jsonArray.map { it.jsonObject["vendor"]!!.jsonPrimitive.content })
+        assertEquals(0, answer["keys"]!!.jsonArray.size)
+        assertEquals(HttpStatusCode.BadRequest, pull(again = "a".repeat(2_001)).status)
+        assertEquals(1, sent.size)
     }
 
     @Test

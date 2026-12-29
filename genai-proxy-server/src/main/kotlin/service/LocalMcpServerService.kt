@@ -30,7 +30,9 @@ class LocalMcpServerService(
         servers.list(customerId).sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
 
     suspend fun get(customerId: String, serverId: String): LocalMcpServer =
-        servers.get(customerId, serverId) ?: notFound(CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to serverId)
+        find(customerId, serverId) ?: notFound(CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to serverId)
+
+    suspend fun find(customerId: String, serverId: String): LocalMcpServer? = servers.get(customerId, serverId)
 
     suspend fun add(customerId: String, request: SaveLocalMcpServerRequest): LocalMcpServer {
         val valid = validated(request)

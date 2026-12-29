@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -235,13 +234,10 @@ class QueryPagingTest {
     }
 
     @Test
-    fun `the agent and step lists fail, and their versions stay empty, when a page can't be read`() = runTest {
+    fun `the agent and step lists and their versions fail when a page can't be read`() = runTest {
         serve(mapOf("version" to n(2))) { throw throttled }
 
-        for ((name, read) in graphReads) {
-            if (name.endsWith("Pages")) assertFailsWith<ProvisionedThroughputExceededException>(name) { read() }
-            else assertEquals(emptyList(), read(), name)
-        }
+        for ((name, read) in graphReads) assertFailsWith<ProvisionedThroughputExceededException>(name) { read() }
     }
 
     // ─── Credentials, keys and tools ──────────────────────────────────────────
@@ -368,11 +364,11 @@ class QueryPagingTest {
     }
 
     @Test
-    fun `getDefaultCustomerGraph is null when a page can't be read`() = runTest {
+    fun `getDefaultCustomerGraph fails when a page can't be read`() = runTest {
         every { client.query(any<QueryRequest>()) } returns
             QueryResponse.builder().items(emptyList()).lastEvaluatedKey(firstPageEnd).build() andThenThrows throttled
 
-        assertNull(graphs.getDefaultCustomerGraph("SYSTEM"))
+        assertFailsWith<ProvisionedThroughputExceededException> { graphs.getDefaultCustomerGraph("SYSTEM") }
     }
 
     // ─── User search ──────────────────────────────────────────────────────────

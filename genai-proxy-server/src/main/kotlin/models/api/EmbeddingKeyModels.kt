@@ -36,6 +36,8 @@ data class StoreCustomerEmbeddingKeyRequest(
     val apiKey: String? = null,
     /** The key sealed on the device (UA-635), AAD `gfy-vendor-key:v1\n{customerId}\n{vendor}` over the key text. */
     val sealed: com.genflowly.models.api.SealedCredential? = null,
+    /** As in [com.genflowly.models.api.StoreToolCredentialsRequest]. */
+    val knownSavedAt: String? = null,
 )
 
 @Serializable
@@ -50,7 +52,9 @@ data class EmbeddingKeyStatus(
      * the apps translate, with its params. Never the provider's own words.
      */
     val code: String? = null,
-    val params: Map<String, String>? = null
+    val params: Map<String, String>? = null,
+    /** When the stored key was saved, as in [com.genflowly.models.api.ToolCredentialStatus]. Null without a key and in a refusal. */
+    val savedAt: String? = null,
 )
 
 @Serializable
