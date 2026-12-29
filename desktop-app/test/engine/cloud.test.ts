@@ -227,6 +227,13 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     expect(bucket.seen).toEqual([]);
   });
 
+  it("lets the paired engine push and delete an account's vectors, as the engines up to 0.1.2 do", async () => {
+    for (const path of ['/api/v1/sync/vectors', '/api/v1/sync/vectors/delete']) {
+      expect((await call('POST', `/cloud${path}`, { body: '{}' })).status).toBe(200);
+      expect(await call('POST', `/cloud${path}`, { partition: 'local', body: '{}' })).toMatchObject({ status: 401 });
+    }
+  });
+
   it('takes a push up to the size our API takes, and answers a bigger one as our API does', async () => {
     expect((await call('POST', '/cloud/api/v1/sync/build', { body: 'x'.repeat(MAX_PUSH_BYTES) })).status).toBe(200);
     expect(api.seen[0].body.length).toBe(MAX_PUSH_BYTES);

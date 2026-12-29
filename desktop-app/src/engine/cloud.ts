@@ -29,6 +29,9 @@ export function cloudRoutes(runnerId: string): CloudRoute[] {
     { method: 'POST', path: '/api/v1/sync/build' },
     { method: 'POST', path: FILES_ROUTE },
     { method: 'GET', path: '/api/v1/sync/embedding-model' },
+    // Engines up to 0.1.2, one of which this app may be paired with, push the vectors they made; a later one never does.
+    { method: 'POST', path: '/api/v1/sync/vectors' },
+    { method: 'POST', path: '/api/v1/sync/vectors/delete' },
     { method: 'GET', path: `/api/v1/devices/${runnerId}/keys` },
   ];
 }
