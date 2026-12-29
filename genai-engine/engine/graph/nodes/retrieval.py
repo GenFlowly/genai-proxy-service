@@ -10,7 +10,7 @@ from encoding_library.utils.embedding_utils import (
 from encoding_library.utils.model_registry import parse_collection_description, resolve_model
 
 from graph import off_loop
-from graph.visibility import visible_results
+from graph.visibility import unique_texts, visible_results
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +114,44 @@ def _discover_collections(
     return grouped
 
 
+def _asked_of_the_unified_index(top_n: int, threshold: float, threshold_given: bool, exclude_message_ids: set[str],
+                                conversation_keys: list[str] | None) -> dict:
+    """search_knowledge's question as ports.cloud.rag.search takes it. An exchange's key is its reply's message id."""
+    from ports.cloud import rag
+
+    return {"kinds": [rag.CONVERSATION], "top_n": top_n, "parents": conversation_keys,
+            "floor": threshold if threshold_given else None, "default_floor": threshold,
+            "keep": lambda found: found.key not in exclude_message_ids,
+            "spare": min(len(exclude_message_ids), _EXCLUDED_OVERFETCH_CAP)}
+
+
+async def _from_the_unified_index(customer_id: str, query: str, asked: dict) -> list[dict]:
+    """The hits in search_knowledge's shape, best first, each with how it was
+    found: `distance` is None for one only its words found."""
+    from ports.cloud import rag
+
+    answer = await off_loop.search(customer_id, _SEARCH_SECONDS, rag.search, customer_id, query, use=rag.TOOL, **asked)
+    results = unique_texts([{
+        "id": found.key, "distance": found.cosine, "match": found.match,
+        "entity": {"note_value": found.text, "conversation_key": found.parent, "message_key": found.key},
+        "source_collection": found.kind, "conversation_title": found.title,
+    } for found in answer.found])
+    logger.info("Node retrieval: %d result(s) of the unified index, %s", len(results), answer.mode)
+    return results
+
+
+def _compare_with_the_unified_index(customer_id: str, query: str, results: list[dict], embedded: dict[str, list[float]],
+                                    models: dict[str, str], asked: dict) -> None:
+    from ports.cloud import rag
+
+    before = {}
+    for result in results:
+        key = (result.get("entity") or {}).get("message_key")
+        if key and collection_data_type(result["source_collection"]) == rag.CONVERSATION:
+            before.setdefault(key, rag.Before(rag.CONVERSATION, key, result["distance"], models[result["source_collection"]]))
+    rag.compare(customer_id, query, list(before.values()), use=rag.TOOL, embedded=embedded, **asked)
+
+
 @track("vector_retrieval", source="retrieve")
 async def search_knowledge(
     customer_id: str,
@@ -125,6 +163,7 @@ async def search_knowledge(
     model_name: str | None = None,
     exclude_message_ids: set[str] | None = None,
     conversation_keys: list[str] | None = None,
+    threshold_given: bool = True,
 ) -> list[dict]:
     """Semantic search over a customer's knowledge collections.
 
@@ -139,6 +178,8 @@ async def search_knowledge(
     message_keys (the turns already in the prompt), fetching that many more
     so the drop doesn't shrink the answer. conversation_keys, when given,
     searches only those conversations' exchanges (scope "this_conversation").
+    threshold_given False: similarity_threshold is the caller's default, which
+    a deployment's floor for the tools replaces.
     """
     exclude_message_ids = exclude_message_ids or set()
     if conversation_keys is not None and not conversation_keys:
@@ -149,9 +190,14 @@ async def search_knowledge(
         return await off_loop.search(customer_id, _SEARCH_SECONDS, local.knowledge, customer_id, query, top_n=top_n,
                                      min_score=similarity_threshold, exclude_message_ids=exclude_message_ids,
                                      conversation_keys=conversation_keys)
+    from ports.cloud import rag as unified_index
+
+    asked = _asked_of_the_unified_index(top_n, similarity_threshold, threshold_given, exclude_message_ids, conversation_keys)
+    if unified_index.answers(unified_index.TOOL):
+        return await _from_the_unified_index(customer_id, query, asked)
     return await off_loop.search(customer_id, _SEARCH_SECONDS, _search_collections, customer_id, query, top_n,
                                  similarity_threshold, search_params, (model_type, model_name), exclude_message_ids,
-                                 conversation_keys)
+                                 conversation_keys, asked)
 
 
 def _search_collections(
@@ -163,8 +209,11 @@ def _search_collections(
     fallback_model: tuple[str | None, str | None],
     exclude_message_ids: set[str],
     conversation_keys: list[str] | None,
+    asked: dict,
 ) -> list[dict]:
-    """search_knowledge in the customer's own vector DB."""
+    """search_knowledge in the customer's own vector DB. `asked`: the question as the unified index takes it."""
+    from ports.cloud import rag as unified_index
+
     conversation_filter = (
         "conversation_key in [" + ", ".join(f'"{escape_filter_value(key)}"' for key in conversation_keys) + "]"
         if conversation_keys else None
@@ -180,6 +229,7 @@ def _search_collections(
         return []
 
     all_results = []
+    embedded: dict[str, list[float]] = {}
 
     # Embed the query once per distinct model, then search that model's collections.
     # Distances from different models are merged as-is; scores are only strictly
@@ -203,6 +253,7 @@ def _search_collections(
             continue
 
         query_vector = query_embeddings[0].get("vector")
+        embedded[f"{group_model_type}/{group_model_name}"] = query_vector
         logger.info("Node retrieval: query embedded, vector_dim=%d", len(query_vector or []))
 
         for collection_name in collection_names:
@@ -250,5 +301,8 @@ def _search_collections(
     all_results = visible_results(customer_id, all_results)
     all_results.sort(key=lambda x: x["distance"], reverse=True)
     top_results = all_results[:top_n]
+    if unified_index.compares(unified_index.TOOL):
+        _compare_with_the_unified_index(customer_id, query, top_results, embedded,
+                                        {name: model for (_, model), names in grouped.items() for name in names}, asked)
     logger.info("Node retrieval: END — %d total results returned", len(top_results))
     return top_results
