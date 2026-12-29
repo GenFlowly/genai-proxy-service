@@ -42,6 +42,7 @@ COPY engine/price_map.py .
 COPY engine/runs.py .
 COPY engine/streaming.py .
 COPY engine/turn_setup.py .
+COPY engine/event_writer.py .
 COPY engine/turn_semantics/ ./turn_semantics/
 COPY engine/activity/ ./activity/
 COPY engine/graph/ ./graph/

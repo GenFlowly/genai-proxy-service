@@ -8,8 +8,9 @@ One `agent_run` workflow per run:
     keys from DynamoDB by customer_id (graph.credentials.credentials_for), so no
     secret is ever written to a checkpoint or a DBOS input/output (§5.5),
   * streams graph events (reusing streaming.stream_events_dicts — the exact same
-    event protocol as /retrieve) and appends each to the run_events channel so
-    the SSE endpoint can tail / reattach,
+    event protocol as /retrieve) and appends them to the run_events channel
+    (event_writer: many at once while the database is slow) so the SSE endpoint
+    can tail / reattach,
   * returns a summary read back from the checkpointed final state.
 
 Durability: DBOS re-invokes agent_run after a crash/redeploy, and agent_run
@@ -52,6 +53,7 @@ from dbos._error import DBOSWorkflowCancelledError
 
 import coding_jobs
 import durable_runtime
+import event_writer
 import run_cleanup
 import run_events
 from encoding_library.observability import count, observe
@@ -438,141 +440,144 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         def paced():
             return _recovered_work(run_id, stop, crashes, steps) if restarted else contextlib.nullcontext()
 
-        async with paced():
-            (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
-             max_iterations) = await asyncio.to_thread(
-                 _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
-            builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-            state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
-        cfg = {"configurable": {"thread_id": run_id}}
-        graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
-        # One activity log for the whole run, across every human-input resume.
-        hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
-        recorder = ActivityRecorder(
-            node_type_map={**node_type_map, **hidden_types},
-            node_name_map={**node_name_map, **hidden_names},
-            streaming_nodes=streaming_nodes,
-            structured_output=bool(req.response_schema),
-            started_at=request_start,
-            branches=parallel.branch_map(node_configs, node_type_map),
-            routes=routes_of(node_configs),
-            test_run=req.test_run,
-            node_configs=node_configs,
-        )
-        # A For each step that needs more vendors with keys than the account
-        # has stops the run here, before any call.
-        problem = await asyncio.to_thread(
-            for_each.preflight,
-            [{"nodeId": i, "nodeType": t, "name": node_name_map.get(i), "config": node_configs.get(i) or {}}
-             for i, t in node_type_map.items()],
-            req.customer_id,
-        )
-        if problem:
-            error = {**problem, "error_type": "agent_needs_keys"}
-            await run_events.publish(run_id, error)
-        resume_cycles = 0
-        while not error:
-            async with paced(), contextlib.aclosing(stream_events_dicts(
-                graph_input,
-                graph=graph,
-                node_type_map=node_type_map,
-                node_name_map=node_name_map,
+        async with event_writer.events_of(run_id) as events:
+            async with paced():
+                (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
+                 max_iterations) = await asyncio.to_thread(
+                     _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
+                builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
+                state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
+            cfg = {"configurable": {"thread_id": run_id}}
+            graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
+            # One activity log for the whole run, across every human-input resume.
+            hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
+            recorder = ActivityRecorder(
+                node_type_map={**node_type_map, **hidden_types},
+                node_name_map={**node_name_map, **hidden_names},
                 streaming_nodes=streaming_nodes,
-                recursion_limit=max_iterations,
-                request_start=request_start,
                 structured_output=bool(req.response_schema),
-                builtin_tool_names=set(builtin_tools),
-                thread_id=run_id,
-                recorder=recorder,
-            )) as events:
-                async for payload in events:
-                    # The model streams far ahead of the per-event inserts, so
-                    # a cancelled run must stop here rather than drain them.
-                    if stop.is_set():
-                        raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
-                    await run_events.publish(run_id, payload)
-                    if "usage" in payload:
-                        usage = payload["usage"]
-                    if "error" in payload:
-                        error = payload
+                started_at=request_start,
+                branches=parallel.branch_map(node_configs, node_type_map),
+                routes=routes_of(node_configs),
+                test_run=req.test_run,
+                node_configs=node_configs,
+            )
+            # A For each step that needs more vendors with keys than the account
+            # has stops the run here, before any call.
+            problem = await asyncio.to_thread(
+                for_each.preflight,
+                [{"nodeId": i, "nodeType": t, "name": node_name_map.get(i), "config": node_configs.get(i) or {}}
+                 for i, t in node_type_map.items()],
+                req.customer_id,
+            )
+            if problem:
+                error = {**problem, "error_type": "agent_needs_keys"}
+                await events.publish(error)
+            resume_cycles = 0
+            while not error:
+                async with paced(), contextlib.aclosing(stream_events_dicts(
+                    graph_input,
+                    graph=graph,
+                    node_type_map=node_type_map,
+                    node_name_map=node_name_map,
+                    streaming_nodes=streaming_nodes,
+                    recursion_limit=max_iterations,
+                    request_start=request_start,
+                    structured_output=bool(req.response_schema),
+                    builtin_tool_names=set(builtin_tools),
+                    thread_id=run_id,
+                    recorder=recorder,
+                )) as payloads:
+                    async for payload in payloads:
+                        # The model can be far ahead of the database, so a cancelled
+                        # run must stop here rather than drain what it wrote.
+                        if stop.is_set():
+                            raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
+                        await events.publish(payload)
+                        if "usage" in payload:
+                            usage = payload["usage"]
+                        if "error" in payload:
+                            error = payload
+                    # A Coding agent step's runner writes too, from here on.
+                    await events.written()
 
-            if error:
-                break
-            # If the graph paused on interrupt() (a HUMAN_INPUT node), surface the
-            # request and durably wait for POST /runs/{id}/resume — survives
-            # crash/redeploy via DBOS.recv — then resume from the checkpoint.
-            pending = await _pending_interrupts(graph, cfg)
-            if not pending:
-                break
-            resume_cycles += 1
-            if resume_cycles > _MAX_RESUME_CYCLES:
-                error = {**messages.payload("RUN_RESUME_LIMIT"), "error_type": "runaway"}
-                break
-            _ai = pending[0]
-            _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
-            from dbos import DBOS
-            from langgraph.types import Command
+                if error:
+                    break
+                # If the graph paused on interrupt() (a HUMAN_INPUT node), surface the
+                # request and durably wait for POST /runs/{id}/resume — survives
+                # crash/redeploy via DBOS.recv — then resume from the checkpoint.
+                pending = await _pending_interrupts(graph, cfg)
+                if not pending:
+                    break
+                resume_cycles += 1
+                if resume_cycles > _MAX_RESUME_CYCLES:
+                    error = {**messages.payload("RUN_RESUME_LIMIT"), "error_type": "runaway"}
+                    break
+                _ai = pending[0]
+                _ai_payload = {**_ai, "run_id": run_id} if isinstance(_ai, dict) else {"value": _ai, "run_id": run_id}
+                from dbos import DBOS
+                from langgraph.types import Command
 
-            # A Coding agent step waits on the Mac app's runner, not a person: no
-            # reply box, and its step stays open for the runner's events.
-            if isinstance(_ai, dict) and _ai.get("type") == coding_agent.INTERRUPT_TYPE:
-                recorder.hold()
-                value = await _wait_for_coding_job(_ai)
+                # A Coding agent step waits on the Mac app's runner, not a person: no
+                # reply box, and its step stays open for the runner's events.
+                if isinstance(_ai, dict) and _ai.get("type") == coding_agent.INTERRUPT_TYPE:
+                    recorder.hold()
+                    value = await _wait_for_coding_job(_ai)
+                    if value is None:
+                        await coding_jobs.stop_job(req.customer_id, _ai.get("job"))
+                        value = {"coding_job": _ai.get("job"), "status": "timeout"}
+                    graph_input = Command(resume=value)
+                    continue
+
+                # A reply sent while nothing waited (a late answer to a question that
+                # went unanswered) is dropped before the person is asked again, so it
+                # never answers this question.
+                stale = await _drain_replies()
+                if stale:
+                    logger.info("agent_run run_id=%s: dropped %d late repl(ies) before asking again", run_id, stale)
+                # Time spent waiting on the human is not counted as the agent's time.
+                for activity_event in recorder.pause():
+                    await events.publish({"activity": activity_event})
+                await events.publish({"awaiting_input": _ai_payload})
+                count("agent_run_awaiting_input_total")
+
+                value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
+                # A cancel doesn't wake a waiting recv, so an answer sent after Stop
+                # still arrives here; it must not resume the run.
+                if await _cancelled(run_id, stop):
+                    raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
                 if value is None:
-                    await coding_jobs.stop_job(req.customer_id, _ai.get("job"))
-                    value = {"coding_job": _ai.get("job"), "status": "timeout"}
+                    value = _unanswered(_ai)
+                if value is None:
+                    error = {**messages.payload("RUN_INPUT_TIMEOUT"), "error_type": "resume_timeout"}
+                    break
                 graph_input = Command(resume=value)
-                continue
+                recorder.resume()
 
-            # A reply sent while nothing waited (a late answer to a question that
-            # went unanswered) is dropped before the person is asked again, so it
-            # never answers this question.
-            stale = await _drain_replies()
-            if stale:
-                logger.info("agent_run run_id=%s: dropped %d late repl(ies) before asking again", run_id, stale)
-            # Time spent waiting on the human is not counted as the agent's time.
-            for activity_event in recorder.pause():
-                await run_events.publish(run_id, {"activity": activity_event})
-            await run_events.publish(run_id, {"awaiting_input": _ai_payload})
-            count("agent_run_awaiting_input_total")
+            for activity_event in recorder.finish(TURN_ERROR if error else TURN_COMPLETED):
+                await events.publish({"activity": activity_event})
 
-            value = await DBOS.recv_async(topic=_RESUME_TOPIC, timeout_seconds=_RESUME_TIMEOUT_SEC)
-            # A cancel doesn't wake a waiting recv, so an answer sent after Stop
-            # still arrives here; it must not resume the run.
-            if await _cancelled(run_id, stop):
-                raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
-            if value is None:
-                value = _unanswered(_ai)
-            if value is None:
-                error = {**messages.payload("RUN_INPUT_TIMEOUT"), "error_type": "resume_timeout"}
-                break
-            graph_input = Command(resume=value)
-            recorder.resume()
+            # Authoritative final state from the checkpoint (post-resume-safe).
+            final: dict = {}
+            try:
+                snap = await graph.aget_state({"configurable": {"thread_id": run_id}})
+                final = getattr(snap, "values", None) or {}
+            except Exception:
+                logger.exception("agent_run run_id=%s: could not read final checkpoint state", run_id)
 
-        for activity_event in recorder.finish(TURN_ERROR if error else TURN_COMPLETED):
-            await run_events.publish(run_id, {"activity": activity_event})
-
-        # Authoritative final state from the checkpoint (post-resume-safe).
-        final: dict = {}
-        try:
-            snap = await graph.aget_state({"configurable": {"thread_id": run_id}})
-            final = getattr(snap, "values", None) or {}
-        except Exception:
-            logger.exception("agent_run run_id=%s: could not read final checkpoint state", run_id)
-
-        summary = {
-            "run_id": run_id,
-            "customer_id": req.customer_id,
-            "generated_response": final.get("generated_response") or (final.get("scratch") or {}).get(coding_agent.CODING_REPLY_KEY),
-            "tool_calls": final.get("tool_calls"),
-            "generated_artifacts": final.get("generated_artifacts", []),
-            "usage": usage or final.get("usage", {}),
-            "error": error.get("error") or final.get("error"),
-            "error_type": error.get("error_type"),
-            **{key: error[key] for key in ("code", "params", "detail") if key in error},
-        }
-        status = "error" if summary["error"] else "completed"
-        await run_events.publish(run_id, {"status": status, **summary}, terminal=True)
+            summary = {
+                "run_id": run_id,
+                "customer_id": req.customer_id,
+                "generated_response": final.get("generated_response") or (final.get("scratch") or {}).get(coding_agent.CODING_REPLY_KEY),
+                "tool_calls": final.get("tool_calls"),
+                "generated_artifacts": final.get("generated_artifacts", []),
+                "usage": usage or final.get("usage", {}),
+                "error": error.get("error") or final.get("error"),
+                "error_type": error.get("error_type"),
+                **{key: error[key] for key in ("code", "params", "detail") if key in error},
+            }
+            status = "error" if summary["error"] else "completed"
+            await events.publish({"status": status, **summary}, terminal=True)
         count("agent_run_total", status=status, source=req.request_source or "conversation")
         observe("agent_run_duration_seconds", time.perf_counter() - run_start)
         logger.info("agent_run END run_id=%s status=%s tokens=%s", run_id, status, summary["usage"].get("total_tokens"))

@@ -20,6 +20,7 @@ import run_events
 import runs
 from graph import approvals
 from models import RunRequest
+from tests.event_fakes import published_through
 
 
 class _FakeChunk:
@@ -160,7 +161,7 @@ class ApprovalWaitTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs, "_resolve_durable_graph", resolve), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
-             patch.object(run_events, "publish", fake_publish), \
+             published_through(fake_publish), \
              patch.object(run_events, "latest_seq", no_events), \
              patch.object(DBOS, "recv_async", recv), \
              patch.object(DBOS, "get_workflow_status_async", workflow_status):
@@ -233,7 +234,7 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs, "_resolve_durable_graph", resolve), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
-             patch.object(run_events, "publish", fake_publish), \
+             published_through(fake_publish), \
              patch.object(run_events, "latest_seq", fake_latest_seq), \
              patch.object(runs, "_attributes", AsyncMock(return_value={})), patch.object(runs, "_note", AsyncMock()), \
              patch.object(runs, "_steps", lambda _run_id: 0), \
@@ -288,7 +289,7 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs, "_resolve_durable_graph", cannot_load), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
-             patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", no_events):
+             published_through(publish), patch.object(run_events, "latest_seq", no_events):
             with self.assertRaises(RuntimeError):
                 await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
         self.assertEqual(published, [{"run_began": True}])
@@ -385,7 +386,7 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs, "_resolve_durable_graph", _fake_resolve), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
-             patch.object(run_events, "publish", publish_then_cancel), \
+             published_through(publish_then_cancel), \
              patch.object(run_events, "latest_seq", no_events):
             with self.assertRaises(DBOSWorkflowCancelledError):
                 await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
@@ -430,7 +431,7 @@ class RecoveredRunStateTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(runs, "_resolve_durable_graph", resolve), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: saver), \
-             patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", latest_seq), \
+             published_through(publish), patch.object(run_events, "latest_seq", latest_seq), \
              patch.object(runs, "_attributes", AsyncMock(return_value={})), patch.object(runs, "_note", AsyncMock()), \
              patch.object(runs, "_steps", lambda _run_id: 0), \
              patch.object(runs.allocator, "release_soon"):
@@ -469,7 +470,7 @@ class FirstEventTest(unittest.IsolatedAsyncioTestCase):
         resolved = (graph, {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10)
         with patch.object(runs, "_resolve_durable_graph", return_value=resolved), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: saver), \
-             patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", AsyncMock(return_value=0)), \
+             published_through(publish), patch.object(run_events, "latest_seq", AsyncMock(return_value=0)), \
              patch.object(runs.allocator, "release_soon"):
             await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
         self.assertEqual(published[-1]["status"], "completed")
@@ -509,7 +510,7 @@ class RecoveryPacingTest(unittest.IsolatedAsyncioTestCase):
 
         for p in (patch.object(runs, "_resolve_durable_graph", _slow_resolve),
                   patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()),
-                  patch.object(run_events, "publish", fake_publish),
+                  published_through(fake_publish),
                   patch.object(run_events, "latest_seq", fake_latest_seq),
                   patch.object(runs, "_attributes", self._row),
                   patch.object(runs, "_note", self._note),
