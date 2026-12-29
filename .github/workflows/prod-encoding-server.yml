@@ -139,6 +139,7 @@ jobs:
           STORE_EMBEDDINGS_IMAGE_TAG: "placeholder"
           CREATE_AND_STORE_IMAGE_TAG: "placeholder"
           CREATE_COLLECTIONS_IMAGE_TAG: "placeholder"
+          INDEX_IMAGE_TAG: "placeholder"
 
       - name: Get ECR Repository URIs
         id: get-ecr-uri
@@ -183,6 +184,13 @@ jobs:
           echo "CREATE_COLLECTIONS_ECR_REPO=$(basename $CREATE_COLLECTIONS_ECR_URI)" >> $GITHUB_ENV
           echo "Using Create Collections Lambda ECR: $CREATE_COLLECTIONS_ECR_URI"
 
+          INDEX_ECR_URI=$(aws cloudformation describe-stacks \
+            --stack-name encoding-service-EcrStack \
+            --query "Stacks[0].Outputs[?OutputKey=='IndexRepoUri'].OutputValue" \
+            --output text)
+          echo "INDEX_ECR_URI=$INDEX_ECR_URI" >> $GITHUB_ENV
+          echo "INDEX_ECR_REPO=$(basename $INDEX_ECR_URI)" >> $GITHUB_ENV
+          echo "Using Index Lambda ECR: $INDEX_ECR_URI"
 
 
       - name: Login to Amazon ECR
@@ -401,6 +409,64 @@ jobs:
           AUTH0_ADMIN_PANEL_CLIENT_IDS: ${{ secrets.AUTH0_ADMIN_PANEL_CLIENT_IDS }}
           CUSTOMER_PROFILE_TABLE_NAME: "CustomerProfile"
         run: node_modules/.bin/cdk deploy encoding-service-S3Stack encoding-service-SqsStack encoding-service-LambdaStack encoding-service-StepFunctionsV2Stack encoding-service-ApiGatewayStack --require-approval never
+
+      # The unified index's write path (UA-757 to UA-764), its image too, after everything that serves
+      # today: a failure from here on leaves that as it was deployed. The stage's owner switches it on
+      # with the variable INDEX_EVENTS_OPERATOR_ARN (encoding-server/postgres/README.md); without it
+      # these steps are skipped and none of its stacks is deployed.
+      - name: Build Index Lambda Docker image
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          IMAGE_TAG=${GITHUB_SHA::7}
+          docker build -f encoding-server/Dockerfile.index -t index-lambda:$IMAGE_TAG .
+          docker tag index-lambda:$IMAGE_TAG $ECR_REGISTRY/$INDEX_ECR_REPO:index-$IMAGE_TAG
+          docker tag index-lambda:$IMAGE_TAG $ECR_REGISTRY/$INDEX_ECR_REPO:index-latest
+          echo "INDEX_IMAGE_URI=$ECR_REGISTRY/$INDEX_ECR_REPO:index-$IMAGE_TAG" >> $GITHUB_ENV
+          echo "INDEX_IMAGE_TAG=index-$IMAGE_TAG" >> $GITHUB_ENV
+
+      # Report only: the scan never holds the deploy (UA-717).
+      - name: Scan Index Lambda image
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.INDEX_IMAGE_URI }}
+          version: v0.76.2
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          format: json
+          output: ${{ runner.temp }}/trivy-index.json
+          exit-code: '0'
+          timeout: 8m
+
+      - name: Push Index Lambda Docker image to ECR
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker push $INDEX_IMAGE_URI
+          docker push $ECR_REGISTRY/$INDEX_ECR_REPO:index-latest
+          echo "Pushed Index Lambda: $INDEX_IMAGE_URI and index-latest"
+          docker rmi $INDEX_IMAGE_URI
+          docker rmi $ECR_REGISTRY/$INDEX_ECR_REPO:index-latest
+          docker rmi index-lambda:${GITHUB_SHA::7}
+          docker system prune -f
+
+      # Without a value in the Postgres secrets this succeeds, and the index stays off
+      # (encoding-server/postgres/README.md).
+      - name: Deploy IndexDataStack, IndexLambdaStack
+        if: vars.INDEX_EVENTS_OPERATOR_ARN != ''
+        working-directory: ${{ env.ENCODING_CDK_PATH }}
+        env:
+          INDEX_IMAGE_TAG: ${{ env.INDEX_IMAGE_TAG }}
+          # The person who may move messages back from the dead letter queue.
+          INDEX_EVENTS_OPERATOR_ARN: ${{ vars.INDEX_EVENTS_OPERATOR_ARN }}
+          # As the proxy has it; unset, both use the same defaults.
+          EMBEDDING_DEFAULT_MODELS: ${{ vars.EMBEDDING_DEFAULT_MODELS }}
+        run: node_modules/.bin/cdk deploy encoding-service-IndexDataStack encoding-service-IndexLambdaStack --require-approval never
 
       # How many CRITICAL and HIGH findings each image has, on the run's summary. The run is public, so
       # the findings themselves stay off it; scan an image locally with trivy to see them.

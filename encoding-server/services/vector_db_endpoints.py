@@ -33,8 +33,10 @@ _DENIED_NETWORKS = tuple(ipaddress.ip_network(block) for block in (
 ))
 
 
-class VectorDbEndpointRefused(ValueError):
-    """The customer's vector-DB endpoint isn't one a Lambda connects to."""
+class VectorDbEndpointRefused(RuntimeError):
+    """The customer's vector-DB endpoint isn't one a Lambda connects to, or
+    its name doesn't resolve now. No ValueError: encoding_library's core takes
+    that for a fault of the item it was about to store."""
 
     def __init__(self, host: str):
         super().__init__(f"{REFUSED_CODE}: the vector database address isn't a public https address on 443 or 19530")
@@ -103,7 +105,7 @@ def install() -> None:
             # that window is not caught. The check repeats on every client request.
             check_endpoint(endpoint)
         except VectorDbEndpointRefused:
-            logger.warning("Refused the vector DB endpoint of customer=%s (%s)", customer_id, REFUSED_CODE)
+            logger.warning("Refused a customer's vector DB endpoint (%s)", REFUSED_CODE)
             raise
         return original(customer_id, endpoint, token, *args, **kwargs)
 

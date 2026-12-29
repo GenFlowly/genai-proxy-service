@@ -8,19 +8,18 @@ import { SqsStack } from "../lib/sqs-stack";
 import { LambdaStack } from "../lib/lambda-stack";
 import { ApiGatewayStack } from "../lib/apigateway-stack";
 import { RESOURCE_NAMES } from "../lib/constants";
-import { positiveNumberFromEnv, retentionDaysFromEnv } from "../lib/config";
+import { iamPrincipalFromEnv, positiveNumberFromEnv, retentionDaysFromEnv } from "../lib/config";
 import * as logs from 'aws-cdk-lib/aws-logs';
 
 import { StepFunctionsV2Stack } from "../lib/stepfunctions-v2-stack";
+import { IndexDataStack } from "../lib/index-data-stack";
+import { IndexLambdaStack } from "../lib/index-lambda-stack";
 
 const stageEnv = process.env.STAGE;
 const stage: STAGES = stageEnv === 'production' ? STAGES.PROD : STAGES.BETA;
 
 // Set by the deploy workflow from `aws sts get-caller-identity`.
-const deployPrincipalArn = process.env.DEPLOY_PRINCIPAL_ARN || undefined;
-if (deployPrincipalArn && !/^arn:aws:iam::\d{12}:(user|role)\//.test(deployPrincipalArn)) {
-    throw new Error(`DEPLOY_PRINCIPAL_ARN must be an IAM user or role ARN, got: ${deployPrincipalArn}`);
-}
+const deployPrincipalArn = iamPrincipalFromEnv('DEPLOY_PRINCIPAL_ARN');
 
 // Days every log group of the app keeps its events.
 const logRetention = retentionDaysFromEnv('LOG_RETENTION_DAYS', logs.RetentionDays.THREE_MONTHS);
@@ -95,4 +94,39 @@ const apiGatewayStack = new ApiGatewayStack(app, `${RESOURCE_NAMES.ENCODING_SERV
         rateLimit: positiveNumberFromEnv('ENCODING_API_CREATE_COLLECTIONS_RATE_LIMIT', 5),
         burstLimit: positiveNumberFromEnv('ENCODING_API_CREATE_COLLECTIONS_BURST_LIMIT', 10),
     },
+});
+
+const indexDataStack = new IndexDataStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-IndexDataStack`, {
+    stage,
+    operatorPrincipalArn: iamPrincipalFromEnv('INDEX_EVENTS_OPERATOR_ARN'),
+});
+
+const indexLambdaStack = new IndexLambdaStack(app, `${RESOURCE_NAMES.ENCODING_SERVICE}-IndexLambdaStack`, {
+    stage,
+    indexRepo: ecrStack.indexRepo,
+    imageTag: process.env.INDEX_IMAGE_TAG || 'latest',
+    eventsQueue: indexDataStack.eventsQueue,
+    embeddingQueueTable: indexDataStack.embeddingQueueTable,
+    postgresOwnerSecret: indexDataStack.postgresOwnerSecret,
+    postgresWriterSecret: indexDataStack.postgresWriterSecret,
+    tables: {
+        CONVERSATION_TABLE: process.env.CONVERSATION_TABLE_NAME || 'Conversation',
+        MESSAGE_TABLE: process.env.MESSAGE_TABLE_NAME || 'Message',
+        CUSTOMER_MEMORY_TABLE: process.env.CUSTOMER_MEMORY_TABLE_NAME || 'CustomerMemory',
+        INSTRUCTIONS_TABLE: process.env.INSTRUCTIONS_TABLE_NAME || 'Instructions',
+        PARTS_TABLE: process.env.PARTS_TABLE_NAME || 'Parts',
+        CUSTOMER_PREFERENCES_TABLE: process.env.CUSTOMER_PREFERENCES_TABLE_NAME || 'CustomerPreferences',
+        CUSTOMER_API_KEY_TABLE: process.env.CUSTOMER_API_KEY_TABLE_NAME || 'CustomerVendorApiKeys',
+        CUSTOMER_VECTOR_DB_CONFIG_TABLE: process.env.CUSTOMER_VECTOR_DB_CONFIG_TABLE_NAME || 'CustomerVectorDBConfig',
+        EMBEDDING_MODEL_REGISTRY_TABLE: process.env.EMBEDDING_MODEL_REGISTRY_TABLE_NAME || 'EmbeddingModelRegistry',
+        AI_MODEL_CATALOG_TABLE: process.env.AI_MODEL_CATALOG_TABLE_NAME || 'AIModelCatalog',
+        CUSTOMER_API_USAGE_TABLE: process.env.CUSTOMER_API_USAGE_TABLE_NAME || 'CustomerAIUsage',
+        SYSTEM_API_KEYS_TABLE: process.env.SYSTEM_API_KEYS_TABLE_NAME || 'SystemApiKeys',
+        SYSTEM_API_KEY_USAGE_TABLE: process.env.SYSTEM_API_KEY_USAGE_TABLE_NAME || 'SystemApiKeyUsage',
+    },
+    embeddingDefaultModels: process.env.EMBEDDING_DEFAULT_MODELS || '',
+    sweepIntervalMinutes: positiveNumberFromEnv('RAG_SWEEP_INTERVAL_MIN', 30),
+    pollIntervalMinutes: positiveNumberFromEnv('RAG_POLL_INTERVAL_MIN', 10),
+    embedIntervalMinutes: positiveNumberFromEnv('INDEX_EMBED_INTERVAL_MIN', 5),
+    logRetention,
 });

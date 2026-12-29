@@ -1,0 +1,119 @@
+{
+  "about": "What the index Lambdas ask of AWS, by the environment variable that names the table, with the index after a slash. tests/index_stack.py fails a call that is not here; encoding-server-cdk/test/index-lambda-stack.test.ts holds each role to exactly these.",
+  "lambdas": {
+    "indexer": {
+      "dynamodb": {
+        "CONVERSATION_TABLE": ["GetItem", "Query"],
+        "MESSAGE_TABLE": ["GetItem", "Query"],
+        "CUSTOMER_MEMORY_TABLE": ["GetItem", "Query"],
+        "INSTRUCTIONS_TABLE": ["Query"],
+        "INSTRUCTIONS_TABLE/creatorIndexV2": ["Query"],
+        "PARTS_TABLE": ["Query"],
+        "PARTS_TABLE/creatorIndex": ["Query"],
+        "CUSTOMER_PREFERENCES_TABLE": ["GetItem"],
+        "CUSTOMER_API_KEY_TABLE": ["GetItem"],
+        "CUSTOMER_VECTOR_DB_CONFIG_TABLE": ["GetItem"],
+        "EMBEDDING_MODEL_REGISTRY_TABLE": ["GetItem"],
+        "AI_MODEL_CATALOG_TABLE": ["GetItem"],
+        "SYSTEM_API_KEYS_TABLE/kindIndex": ["Query"],
+        "CUSTOMER_API_USAGE_TABLE": ["UpdateItem"],
+        "SYSTEM_API_KEY_USAGE_TABLE": ["UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE": ["BatchWriteItem", "DeleteItem", "GetItem", "PutItem", "Query", "UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE/job-index": ["Query"],
+        "EMBEDDING_QUEUE_TABLE/queue-index": ["Query"]
+      },
+      "kms": {
+        "-": ["Decrypt"]
+      },
+      "secretsmanager": {
+        "-": ["GetSecretValue"]
+      },
+      "sqs": {
+        "-": ["ChangeMessageVisibility", "SendMessage"]
+      }
+    },
+    "sweep": {
+      "dynamodb": {
+        "CONVERSATION_TABLE": ["GetItem"],
+        "MESSAGE_TABLE": ["GetItem"],
+        "CUSTOMER_MEMORY_TABLE": ["GetItem"],
+        "INSTRUCTIONS_TABLE": ["Query"],
+        "PARTS_TABLE": ["Query"],
+        "CUSTOMER_PREFERENCES_TABLE": ["GetItem"],
+        "CUSTOMER_API_KEY_TABLE": ["GetItem"],
+        "CUSTOMER_VECTOR_DB_CONFIG_TABLE": ["GetItem"],
+        "EMBEDDING_MODEL_REGISTRY_TABLE": ["GetItem"],
+        "AI_MODEL_CATALOG_TABLE": ["GetItem"],
+        "SYSTEM_API_KEYS_TABLE/kindIndex": ["Query"],
+        "CUSTOMER_API_USAGE_TABLE": ["UpdateItem"],
+        "SYSTEM_API_KEY_USAGE_TABLE": ["UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE": ["DeleteItem", "GetItem", "PutItem", "Query", "UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE/job-index": ["Query"],
+        "EMBEDDING_QUEUE_TABLE/queue-index": ["Query"]
+      },
+      "kms": {
+        "-": ["Decrypt"]
+      },
+      "secretsmanager": {
+        "-": ["GetSecretValue"]
+      }
+    },
+    "poll": {
+      "dynamodb": {
+        "CONVERSATION_TABLE": ["GetItem"],
+        "MESSAGE_TABLE": ["GetItem"],
+        "CUSTOMER_MEMORY_TABLE": ["GetItem"],
+        "INSTRUCTIONS_TABLE": ["Query"],
+        "PARTS_TABLE": ["Query"],
+        "CUSTOMER_PREFERENCES_TABLE": ["GetItem"],
+        "CUSTOMER_API_KEY_TABLE": ["GetItem"],
+        "CUSTOMER_VECTOR_DB_CONFIG_TABLE": ["GetItem"],
+        "EMBEDDING_MODEL_REGISTRY_TABLE": ["GetItem"],
+        "AI_MODEL_CATALOG_TABLE": ["GetItem"],
+        "SYSTEM_API_KEYS_TABLE/kindIndex": ["Query"],
+        "CUSTOMER_API_USAGE_TABLE": ["UpdateItem"],
+        "SYSTEM_API_KEY_USAGE_TABLE": ["UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE": ["DeleteItem", "GetItem", "PutItem", "Query", "UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE/job-index": ["Query"],
+        "EMBEDDING_QUEUE_TABLE/queue-index": ["Query"]
+      },
+      "kms": {
+        "-": ["Decrypt"]
+      },
+      "secretsmanager": {
+        "-": ["GetSecretValue"]
+      }
+    },
+    "embed": {
+      "dynamodb": {
+        "CONVERSATION_TABLE": ["GetItem"],
+        "MESSAGE_TABLE": ["GetItem"],
+        "CUSTOMER_MEMORY_TABLE": ["GetItem"],
+        "INSTRUCTIONS_TABLE": ["Query"],
+        "PARTS_TABLE": ["Query"],
+        "CUSTOMER_PREFERENCES_TABLE": ["GetItem"],
+        "CUSTOMER_API_KEY_TABLE": ["GetItem"],
+        "CUSTOMER_VECTOR_DB_CONFIG_TABLE": ["GetItem"],
+        "EMBEDDING_MODEL_REGISTRY_TABLE": ["GetItem"],
+        "AI_MODEL_CATALOG_TABLE": ["GetItem"],
+        "SYSTEM_API_KEYS_TABLE/kindIndex": ["Query"],
+        "CUSTOMER_API_USAGE_TABLE": ["UpdateItem"],
+        "SYSTEM_API_KEY_USAGE_TABLE": ["UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE": ["DeleteItem", "GetItem", "PutItem", "Query", "UpdateItem"],
+        "EMBEDDING_QUEUE_TABLE/job-index": ["Query"],
+        "EMBEDDING_QUEUE_TABLE/queue-index": ["Query"]
+      },
+      "kms": {
+        "-": ["Decrypt"]
+      },
+      "secretsmanager": {
+        "-": ["GetSecretValue"]
+      }
+    },
+    "status": {
+      "dynamodb": {
+        "EMBEDDING_QUEUE_TABLE": ["GetItem", "Query"]
+      }
+    }
+  }
+}
