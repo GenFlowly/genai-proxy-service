@@ -181,7 +181,7 @@ class GuardTest(unittest.TestCase):
 
             return [told["message"] for told in lines(log)]
 
-        for file in ("/usr/local/lib/python3.11/site-packages/dbos/_queue.py", os.path.join(os.path.dirname(os.__file__), "asyncio", "base_events.py")):
+        for file in (f"/usr/local/lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages/dbos/_queue.py", os.path.join(os.path.dirname(os.__file__), "asyncio", "base_events.py")):
             with self.subTest(file=file):
                 self.assertEqual(written_in(file), ["a line that quotes an error: Refused (code 1100)", f"Workflow {run} failed"])
 
