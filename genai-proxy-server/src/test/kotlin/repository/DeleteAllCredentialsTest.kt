@@ -8,12 +8,16 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemResponse
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -85,5 +89,14 @@ class DeleteAllCredentialsTest {
 
         every { ddb.deleteItem(any<DeleteItemRequest>()) } returns DeleteItemResponse.builder().build()
         assertFalse(repo.deleteCustomerVectorDBConfig("CU1"))
+    }
+
+    @Test
+    fun `a vector DB row that can't be read is no answer, rather than none`() = runTest {
+        every { ddb.getItem(any<GetItemRequest>()) } throws DynamoDbException.builder().message("no answer").build()
+        assertFailsWith<DynamoDbException> { repo.getCustomerVectorDBConfigStatusList("CU1") }
+
+        every { ddb.getItem(any<GetItemRequest>()) } returns GetItemResponse.builder().build()
+        assertEquals(emptyList(), repo.getCustomerVectorDBConfigStatusList("CU1"))
     }
 }

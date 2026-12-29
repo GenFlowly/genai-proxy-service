@@ -418,9 +418,7 @@ class CustomerCredentialsRepository(
     /**
      * Whether the customer has a vector DB connection of their own: one
      * GetItem on the table key (customerId), projected to the endpoint. A
-     * row holding only a platform cluster assignment is not one. Unlike
-     * [getCustomerVectorDBConfigStatusList], a DynamoDB failure throws
-     * rather than reading as "none".
+     * row holding only a platform cluster assignment is not one.
      */
     suspend fun hasVectorDBConfig(customerId: String): Boolean = withContext(Dispatchers.IO) {
         val response = dynamoDbClient.getItem(
@@ -434,43 +432,19 @@ class CustomerCredentialsRepository(
         response.hasItem() && !response.item()[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank()
     }
 
-    suspend fun getCustomerVectorDBConfigStatusList(customerId: String): List<com.genflowly.models.VectorDBConfigStatus> = withContext(Dispatchers.IO) {
-        try {
-            val getReq = GetItemRequest.builder()
-                .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()
-                ))
-                .build()
-
-            val response = dynamoDbClient.getItem(getReq)
-
-            // A row holding only a platform cluster assignment is not the
-            // customer's vector DB: it reads as none, as no row does.
-            if (response.hasItem() && !response.item()[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank()) {
-                val item = response.item()
-                val status = if (item["isConfigValid"]?.bool() == true) {
-                    com.genflowly.models.VectorDBConfigStatusValue.PRESENT
-                } else {
-                    com.genflowly.models.VectorDBConfigStatusValue.NOT_SET
-                }
-
-                listOf(
-                    com.genflowly.models.VectorDBConfigStatus(
-                        vendor = item[VENDOR_KEY]?.s() ?: "Zilliz",
-                        isConfigValid = item["isConfigValid"]?.bool() ?: false,
-                        status = status,
-                        updateSuccessful = true,
-                        savedAt = KeyPlace.VECTOR_DB.savedAt(item),
-                    )
-                )
-            } else {
-                emptyList()
-            }
-        } catch (e: Exception) {
-            logger.error("Failed to get Vector DB config status list from DynamoDB", e)
-            emptyList()
-        }
+    /** The state of the customer's own vector DB connection, or no item without one. A read that fails throws: it says nothing of the connection. */
+    suspend fun getCustomerVectorDBConfigStatusList(customerId: String): List<com.genflowly.models.VectorDBConfigStatus> {
+        val item = getCustomerVectorDBConfigItem(customerId) ?: return emptyList()
+        val valid = item["isConfigValid"]?.bool() == true
+        return listOf(
+            com.genflowly.models.VectorDBConfigStatus(
+                vendor = item[VENDOR_KEY]?.s() ?: "Zilliz",
+                isConfigValid = valid,
+                status = if (valid) com.genflowly.models.VectorDBConfigStatusValue.PRESENT else com.genflowly.models.VectorDBConfigStatusValue.NOT_SET,
+                updateSuccessful = true,
+                savedAt = KeyPlace.VECTOR_DB.savedAt(item),
+            )
+        )
     }
 
     // ─── Tool credentials ─────────────────────────────────────────────────────
