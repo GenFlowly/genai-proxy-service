@@ -257,6 +257,11 @@ class DynamoTurnStore:
             self._expire_files(account_id, item)
             raise (conversation_deleted() if _reasons(e)[0] == "ConditionalCheckFailed" else NewerReplyStored()) from e
 
+    def reply_time(self, account_id, conversation_id, message_id):
+        stored = self._messages().get_item(Key={"conversationId": conversation_id, "messageId": message_id}, ConsistentRead=True,
+                                           ProjectionExpression="customerId, createdAt").get("Item") or {}
+        return stored.get("createdAt") if stored.get("customerId") == account_id else None
+
     def _expire_files(self, account_id, reply):
         """The files a refused reply made: no message names them, so no deletion finds them. This
         host may not delete objects, so the bucket's rule for scratch files expires them."""

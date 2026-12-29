@@ -348,7 +348,9 @@ Ended runs don't linger. Each workflow deletes its LangGraph checkpoints when it
 deletes runs that ended more than `RUN_RETENTION_SEC` (default 30 minutes) ago, plus any checkpoint
 or event rows left without a run. An ended run's streamed events (tokens, sources, tool calls,
 activity) go sooner, once `RUN_EVENT_CONTENT_RETENTION_SEC` (default 5 minutes) has passed; its
-terminal event, which carries the answer, stays for status reads and reattach. Customer content
+terminal event, which carries the answer, stays for status reads and reattach. A run whose reply is still
+`due` (below) keeps its row and all its events, because the reply is made of them; `replies_due.py` saves it or
+gives it up, and the next sweep deletes the rest. Customer content
 therefore stays in Supabase only while a run is in flight and for under an hour after, which is what
 the privacy policy promises; keep the two settings' sum under an hour.
 
@@ -384,12 +386,28 @@ path (`POST /runs`) has its id from the proxy too, and the same question answers
 no customer, so the row's input says whose it is. The row also names the reply (`Turn.record`: ids, no
 text), the machine that saves it, and whether that is `due`, `saved` or `lost`.
 
+**A start without a row is given up.** DBOS writes a run's row again and again for as long as its database is
+away, and no answer could say in that time whose the turn is. So a start waits `RUN_START_WAIT_SEC` (10) for its
+row, then the engine answers 503 `ENGINE_RUNS_AWAY` and the proxy runs the turn itself, without the run. A row that
+comes later in that process ends without a model call and says `never_ran`, so nothing runs twice
+(`runs.start_run`). After that every new start asks the database first (`runs.can_start`): while that doesn't
+answer, a turn is refused at once and before anything of it is written. For `POST /runs` the answer has the header
+`X-Engine-Runs-Away`, which tells the proxy not to ask again as it asks an engine that is starting.
+`agent_run_start_given_up_total` counts these starts.
+
 **A reply outlives the machine that waits for it.** `replies_due.py` looks at the runs' rows at start-up
 and then every `RUN_CLEANUP_INTERVAL_SEC`, and saves a reply that is due and that nobody waits for: a
 machine its own at once, another machine's 10 minutes after the run ended. It is saved as any other:
-once, with the time its run ended, never over a newer one, and never in a deleted conversation. What it
-can save is a run that comes to its end. A run whose machine is gone for good, or that DBOS doesn't
-recover (below), doesn't: its reply is lost, `turn_runs_left_behind` counts it, and a warning names its id. The
+once, with the time its run ended, never over a newer one, and never in a deleted conversation. One that is
+stored with that time already, by a machine that didn't get to note it, is only noted. A machine whose database
+is away for longer than it asks for a run's events leaves the reply `due` for a later look.
+
+No reply is lost without a count and a log line. A run that has ended and whose reply nobody can save any more is
+noted `lost`, `turn_reply_lost_total` counts it and an error names its id: its row lacks what a reply is saved by,
+or the machine that took it up (`runs.take`, an id that is given once) hasn't noted its end after 10 minutes. A run
+whose machine is gone for good, or that DBOS doesn't recover (below), comes to no end: `turn_runs_left_behind`
+counts it once it was silent for 2 hours, which is longer than it waits for a person's answer, and a warning names
+its id. The
 Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
 (`resume_finalizers`, `hosts/mac/turns.py`).
 
@@ -433,8 +451,8 @@ machine shared `local` and a booting machine re-ran its peer's live runs), and s
 runs a different release left pending on this machine
 (`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
 and recover like a crash. The runs under `local`, which a release without the setting left, name no
-machine: they are adopted `RUN_CLEANUP_INTERVAL_SEC` after a machine's start, when the deploy has
-reached all of them and none can still be running one. A replay that reaches a different step than the old release recorded ends
+machine and can be of any age: they are never run again. They end `CANCELLED` `RUN_CLEANUP_INTERVAL_SEC`
+after a machine's start, when the deploy has reached all of them and none can still be running one. A replay that reaches a different step than the old release recorded ends
 in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
 than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
 polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).

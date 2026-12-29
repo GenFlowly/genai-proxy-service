@@ -19,6 +19,7 @@ from contextlib import closing
 CHILD = pathlib.Path(__file__).resolve().parent / "turn_record_child.py"
 RUN = f"eng_cust-1_{1:032x}"
 THREE_HOURS = 3 * 3600
+ELEVEN_MINUTES = 11 * 60
 
 
 class RecordCase(unittest.TestCase):
@@ -27,9 +28,9 @@ class RecordCase(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.dir = pathlib.Path(directory.name)
 
-    def _child(self, machine: str, release: str, mode: str, later: float = 0) -> subprocess.Popen:
+    def _child(self, machine: str, release: str, mode: str) -> subprocess.Popen:
         env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "ENGINE_RELEASE", "FLY_MACHINE_ID")}
-        return subprocess.Popen([sys.executable, "-B", str(CHILD), str(self.dir), machine, release, mode, str(later)],
+        return subprocess.Popen([sys.executable, "-B", str(CHILD), str(self.dir), machine, release, mode],
                                 env={**env, "PYTHONUNBUFFERED": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def _result(self, child: subprocess.Popen) -> dict:
@@ -44,21 +45,32 @@ class RecordCase(unittest.TestCase):
     def _run(self, *args) -> dict:
         return self._result(self._child(*args))
 
+    def _world(self, statement: str, *values) -> list:
+        with closing(sqlite3.connect(self.dir / "world.sqlite", timeout=30)) as db, db:
+            return db.execute(statement, values).fetchall()
+
+    def _later(self, seconds: float):
+        """Moves everything the runs' rows say this far into the past."""
+        with closing(sqlite3.connect(self.dir / "dbos.sqlite", timeout=30)) as db, db:
+            db.execute("UPDATE workflow_status SET created_at = created_at - ?1, updated_at = updated_at - ?1, completed_at = completed_at - ?1",
+                       (int(seconds * 1000),))
+
     def _ended(self) -> bool:
         with closing(sqlite3.connect(f"file:{self.dir / 'dbos.sqlite'}?mode=ro", uri=True)) as db:
             return db.execute("SELECT status FROM workflow_status WHERE workflow_uuid = ?", (RUN,)).fetchone() == ("SUCCESS",)
 
-    def _killed(self, ended: bool = False) -> dict:
-        """A turn whose engine is killed: while the model answers or, `ended`, while its reply waits for the database."""
-        if ended:
-            (self.dir / "away").touch()
+    def _killed(self, ended: bool = False, unnoted: bool = False, release: str = "r1") -> dict:
+        """A turn whose engine is killed: while the model answers or, `ended`, while its reply waits for the database or,
+        `unnoted`, once that has it and before the run's row says so."""
+        if ended or unnoted:
+            (self.dir / ("away" if ended else "unnoted")).touch()
             (self.dir / "go").touch()
-        child = self._child("m1", "r1", "start")
+        child = self._child("m1", release, "start")
         try:
             started = json.loads(child.stdout.readline() or "null")
             self.assertIsNotNone(started, "the engine ended early")
             deadline = time.monotonic() + 60
-            while ended and not self._ended():
+            while ended and not self._ended() or unnoted and not self._world("SELECT 1 FROM log WHERE what = 'usage'"):
                 self.assertLess(time.monotonic(), deadline, "the run never ended")
                 time.sleep(0.05)
         finally:
@@ -67,6 +79,7 @@ class RecordCase(unittest.TestCase):
         self.assertEqual(len(started["marks"]), 1)
         (self.dir / "go").touch()
         (self.dir / "away").unlink(missing_ok=True)
+        (self.dir / "unnoted").unlink(missing_ok=True)
         return started
 
 
@@ -129,6 +142,23 @@ class WhoHasTheTurnTest(RecordCase):
         self.assertEqual((self.seen["marks"], self.seen["rows"]), ([], ["-", "saved"]))
 
 
+class NoRowTest(RecordCase):
+    """While the runs' database is away the proxy runs every turn itself, so it must hear in time that the engine doesn't."""
+
+    def test_a_start_without_a_row_is_given_up_in_time_and_runs_no_model_later(self):
+        seen = self._run("m1", "r1", "no-rows")
+        for answer in (*seen["started"], *seen["at once"]):
+            self.assertEqual((answer["status"], answer["code"]), (503, "ENGINE_RUNS_AWAY"))
+            self.assertFalse(answer["database"], "it is told while the database is still away")
+        self.assertEqual([a["no second ask"] for a in seen["started"]], [False, True])
+        self.assertEqual((len(seen["given up in time"]), seen["waited for again"], seen["chats made"]), (2, 0, 0),
+                         "a turn refused at once waits for no row and leaves nothing behind")
+        self.assertEqual(seen["their rows"], ["never_ran"] * 2)
+        self.assertEqual((seen["started again"], seen["asked"]), ([409, 409], [204, 204]))
+        self.assertEqual((seen["taken up while they start"], seen["taken up"], seen["models"], seen["replies"], seen["marks"]), (0, 0, [], 0, []))
+        self.assertEqual((seen["back"], seen["replies then"]), ([200, 200], ["Hello Ada"]))
+
+
 class RestartTest(RecordCase):
     def _saved_once(self, seen: dict, started: dict, taken: int = 1):
         self.assertEqual((seen["taken"], seen["again"]), (taken, 0), self.log[-2000:])
@@ -151,10 +181,48 @@ class RestartTest(RecordCase):
     def test_a_machine_that_stays_away_leaves_its_ended_runs_to_one_of_the_others(self):
         started = self._killed(ended=True)
         self.assertEqual(self._run("m2", "r2", "take-up")["taken"], 0, "it may come back")
-        both = [self._child(machine, "r2", "take-up", 700) for machine in ("m2", "m3")]
+        self._later(ELEVEN_MINUTES)
+        both = [self._child(machine, "r2", "take-up") for machine in ("m2", "m3")]
         seen = [self._result(child) for child in both]
         self.assertEqual(sorted(s["taken"] for s in seen), [0, 1])
         self._saved_once(self._run("m1", "r2", "take-up"), started, taken=0)
+
+    def test_a_machine_that_was_away_for_hours_saves_its_reply_when_it_is_back(self):
+        started = self._killed(ended=True)
+        self._later(THREE_HOURS)
+        self._saved_once(self._run("m1", "r2", "take-up"), started)
+
+    def test_a_reply_that_is_stored_and_was_not_noted_is_only_noted(self):
+        started = self._killed(unnoted=True)
+        stored = self._world("SELECT item FROM items WHERE tab = 'Message'")
+        self._later(ELEVEN_MINUTES)
+        self._saved_once(self._run("m2", "r2", "take-up"), started, taken=0)
+        self.assertEqual(self._world("SELECT item FROM items WHERE tab = 'Message'"), stored)
+
+    def test_a_reply_some_of_whose_events_are_gone_has_its_whole_text(self):
+        started = self._killed(ended=True)
+        self._world("DELETE FROM events WHERE seq = 1")
+        self._saved_once(self._run("m1", "r2", "take-up"), started)
+
+    def test_a_reply_that_a_machine_took_up_and_died_with_is_counted_logged_and_waited_for_no_longer(self):
+        self._killed(ended=True)
+        self._later(ELEVEN_MINUTES)
+        self.assertTrue(self._run("m2", "r2", "take"))
+        self.assertEqual([self._run(m, "r2", "take-up")["row"] for m in ("m1", "m3")], ["due", "due"], "m2 may still be saving it")
+        self._later(ELEVEN_MINUTES)
+        seen = self._run("m3", "r2", "take-up")
+        self.assertEqual((seen["taken"], seen["replies"], seen["marks"], seen["row"]), (0, [], [], "lost"))
+        self.assertEqual(len([line for line in self.log.splitlines() if RUN in line and "was not saved" in line]), 1)
+
+    def test_a_row_of_another_release_holds_no_other_reply_up(self):
+        """Of what a reply is saved by, one row lacks an id; one can't be read; the others lack what a reply can do without."""
+        seen = self._run("m1", "r1", "odd-rows")
+        self.assertEqual(seen, {"taken": 3, "replies": 3, "rows": ["saved", "saved", "saved", "lost", "due"]})
+
+    def test_a_run_that_names_no_machine_is_ended_and_not_run_again(self):
+        self._killed(release="-")
+        self._later(3 * 24 * 3600)
+        self.assertEqual(self._run("m1", "r2", "nameless"), {"models": [RUN], "status": "CANCELLED", "machine": "local"})
 
     def test_a_reply_that_comes_after_its_chat_was_deleted_leaves_only_its_cost(self):
         for ended in (False, True):
@@ -169,9 +237,12 @@ class RestartTest(RecordCase):
     def test_a_run_that_nobody_brings_to_its_end_is_counted_and_logged_without_its_text(self):
         self._killed()
         self.assertEqual(self._run("m2", "r2", "take-up")["left"], 0, "its machine may come back")
-        for machine, release, later in (("m2", "r2", THREE_HOURS), ("m1", "-", 0)):
+        self._later(THREE_HOURS)
+        self.assertEqual(self._run("m2", "r2", "take-up")["left"], 0, "it was heard of just now: it waited for a person's answers")
+        self._world("UPDATE events SET at = at - ?", THREE_HOURS)
+        for machine, release in (("m2", "r2"), ("m1", "-")):
             with self.subTest(machine):
-                seen = self._run(machine, release, "take-up", later)
+                seen = self._run(machine, release, "take-up")
                 self.assertEqual((seen["taken"], seen["left"], seen["replies"]), (0, 1, []))
                 self.assertIn(RUN, next(line for line in self.log.splitlines() if "nobody brings to their end" in line))
                 self.assertNotIn("Ada", self.log)

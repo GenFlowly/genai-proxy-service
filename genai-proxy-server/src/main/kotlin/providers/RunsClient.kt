@@ -204,10 +204,11 @@ class RunsClient(
             engineCustomer(customerId)
             contentType(ContentType.Application.Json)
             setBody(payload(id))
-            // Only an engine that isn't up yet is asked again: after any other failure the run may be there.
+            // Only an engine that isn't up yet is asked again: after any other failure the run may be there, and one
+            // that records no runs now ([RUNS_AWAY_HEADER]) has none, so the stateless stream answers at once.
             retry {
                 noRetry()
-                retryIf(MAX_START_RETRIES) { _, answer -> answer.status == HttpStatusCode.ServiceUnavailable && answer.headers[EngineServiceAuth.REFUSED_HEADER] == null }
+                retryIf(MAX_START_RETRIES) { _, answer -> answer.status == HttpStatusCode.ServiceUnavailable && listOf(EngineServiceAuth.REFUSED_HEADER, RUNS_AWAY_HEADER).none { it in answer.headers } }
             }
             timeout { requestTimeoutMillis = 30_000L }
         }
@@ -425,6 +426,7 @@ class RunsClient(
 
     private companion object {
         const val MAX_START_RETRIES = 3
+        const val RUNS_AWAY_HEADER = "X-Engine-Runs-Away"
         const val RUN_ID_NOT_ALLOWED = "RUN_ID_NOT_ALLOWED"
     }
 }

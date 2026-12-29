@@ -39,6 +39,8 @@ ENGINE_RUN_PREFIX = f"{_ENGINE_RUN}_"
 RUN_ID_HEADER = "X-Engine-Run-Id"
 # The answer to a start whose run id a run has already, or whose turn the proxy has taken back.
 RUN_ID_TAKEN = "GENERATION_RUN_ID_TAKEN"
+# The answer while no run can be recorded: the engine runs nothing of the turn, and the proxy runs it.
+RUNS_AWAY = "ENGINE_RUNS_AWAY"
 _CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
 # The machine in the run's row that saves its reply; Fly keeps the id over deploys and restarts.
 KEEPER = os.getenv("FLY_MACHINE_ID") or "local"
@@ -131,12 +133,16 @@ async def generate_text_stream(request: Request, runId: Optional[str] = None):
         return _refused(403, unowned)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
+    if not await runs.can_start():
+        return _refused(503, RUNS_AWAY)
     try:
         started = await _start(ident, body, body.get("aiConfig") or {}, run_id=runId)
     except turns.TurnRefused as e:
         return JSONResponse(e.body(), status_code=e.status)
     except runs.RunIdTaken:
         return _refused(409, RUN_ID_TAKEN)
+    except runs.StartGivenUp:
+        return _refused(503, RUNS_AWAY)
     return StreamingResponse(turns.stream(started.run_id, 0, request.is_disconnected),
                              media_type="text/plain; charset=utf-8",
                              headers={**started.headers(), RUN_ID_HEADER: started.run_id})
@@ -162,12 +168,16 @@ async def generate_text(request: Request, runId: Optional[str] = None):
         return JSONResponse(turns.TurnRefused(400, "GENERATION_TOO_MANY_MODELS", max=MAX_TURN_MODELS).body(), status_code=400)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
+    if not await runs.can_start():
+        return _refused(503, RUNS_AWAY)
     try:
         first = await _start(ident, body, configs[0], run_id=runId)
     except turns.TurnRefused as e:
         return JSONResponse(e.body(), status_code=e.status)
     except runs.RunIdTaken:
         return _refused(409, RUN_ID_TAKEN)
+    except runs.StartGivenUp:
+        return _refused(503, RUNS_AWAY)
     answering = asyncio.create_task(
         results.answers(store(), first, body, configs[1:], lambda *model: _start(ident, *model)), name=f"answers-{first.run_id}")
     _answering.add(answering)

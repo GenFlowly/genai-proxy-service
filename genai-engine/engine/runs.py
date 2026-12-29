@@ -39,6 +39,7 @@ start_run raises — routes/runs.py surfaces that as 503.
 """
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import threading
@@ -83,6 +84,13 @@ logger = logging.getLogger(__name__)
 # In-graph HITL (interrupt/resume) config.
 _RESUME_TOPIC = "resume"
 _WITHDRAWN = "withdrawn_run"
+# What the row of a run says of its reply when the run was given up before it had that row: no model was called.
+_NEVER_RAN = "never_ran"
+# How long a start waits for the run's row where the caller runs the turn itself otherwise (the cloud's proxy).
+START_WAIT_SEC = float(os.getenv("RUN_START_WAIT_SEC", "10"))
+_DATABASE_ASK_SEC = 2.0
+_given_up: set[str] = set()  # the runs whose start was over without a row: one that comes later is of no run
+_row_missed = False  # the last start had no row in time
 # How long a run durably waits on POST /runs/{id}/resume before giving up.
 _RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
 # Safety cap on interrupt→resume cycles per run (runaway guard).
@@ -541,6 +549,9 @@ if durable_runtime.dbos_constructed():
 
     @DBOS.workflow(name="agent_run")
     async def agent_run(run_id: str, run_input: dict) -> dict:
+        if given_up(run_id):
+            await note_reply(run_id, _NEVER_RAN)
+            return {}
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _run_agent_graph(run_id, run_input)
 
@@ -561,24 +572,63 @@ else:
 
 
 class RunIdTaken(Exception):
-    """A run has this id already, or it was `withdrawn`: nothing was started."""
+    """A run has this id already, whose row says `record` of its reply, or it was `withdrawn`: nothing was started."""
 
-    def __init__(self, run_id: str, withdrawn: bool):
+    def __init__(self, run_id: str, withdrawn: bool, record: Optional[dict] = None):
         super().__init__(f"Run id {run_id} is {'withdrawn' if withdrawn else 'taken'}")
-        self.withdrawn = withdrawn
+        self.withdrawn, self.record = withdrawn, record or {}
 
 
-async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None):
+class StartGivenUp(Exception):
+    """The run has no row yet, and calls no model if it gets one: the caller may run the turn itself."""
+
+
+async def can_start() -> bool:
+    """Whether a run would get its row now. After a start that didn't in time the database is asked first, so that
+    while it is away no turn waits and none leaves anything behind."""
+    global _row_missed
+    if _row_missed:
+        _row_missed = not await durable_runtime.answers(_DATABASE_ASK_SEC)
+    return not _row_missed
+
+
+async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None, *, within: Optional[float] = None):
     """Start a run in the background under workflow-id=run_id. Its row, which DBOS
     writes before the run begins, is the record of who has the turn: of all who
     start or withdraw an id one gets it, the others raise RunIdTaken. `reply` names
     the reply that this engine saves of the run (Turn.record), by ids only; without
     one the caller saves it. Started directly, not through a DBOS queue: a queue
     costs a worker polling Postgres every second and up to a poll interval of start
-    latency. Returns the DBOS handle."""
+    latency. Returns the DBOS handle.
+
+    DBOS writes the row again and again while its database is away. `within` seconds later the start raises
+    StartGivenUp, and a row that comes after that ends without a model call."""
+    global _row_missed
     if not durable_runtime.is_ready():
         raise RuntimeError("durable runs not ready")
-    return await _claim(run_id, reply, agent_run, run_id, run_input)
+    if given_up(run_id):
+        raise StartGivenUp(run_id)
+    if within is None:
+        return await _claim(run_id, reply, agent_run, run_id, run_input)
+    begun = asyncio.create_task(_claim(run_id, reply, agent_run, run_id, run_input), name=f"start-{run_id}")
+    if not (await asyncio.wait({begun}, timeout=within))[0]:
+        _given_up.add(run_id)
+        _row_missed = True
+        begun.add_done_callback(functools.partial(_started_late, run_id))
+        count("agent_run_start_given_up_total")
+        logger.error("Run %s has no row after %s s: it is given up", run_id, within)
+        raise StartGivenUp(run_id)
+    return begun.result()
+
+
+def _started_late(run_id: str, begun: asyncio.Task) -> None:
+    if begun.cancelled() or begun.exception() is not None:  # it gets no row any more
+        _given_up.discard(run_id)
+
+
+def given_up(run_id: str) -> bool:
+    """Whether this process answered that it doesn't run `run_id`, whatever its row says by now."""
+    return run_id in _given_up
 
 
 async def withdraw(run_id: str) -> Optional[dict]:
@@ -587,10 +637,11 @@ async def withdraw(run_id: str) -> Optional[dict]:
     if not durable_runtime.is_ready():
         raise RuntimeError("durable runs not ready")
     try:
-        await _claim(run_id, None, withdrawn_run)
+        if not given_up(run_id):
+            await _claim(run_id, None, withdrawn_run)
         return None
     except RunIdTaken as e:
-        return None if e.withdrawn else await record_of(run_id)
+        return None if e.withdrawn else e.record
 
 
 async def take(name: str) -> bool:
@@ -600,6 +651,14 @@ async def take(name: str) -> bool:
         return True
     except RunIdTaken:
         return False
+
+
+async def taken_at(name: str) -> float:
+    """When `name` was given (take), in seconds since 1970; now when that isn't known any more."""
+    from dbos import DBOS
+
+    found = await DBOS.list_workflows_async(workflow_ids=[name], load_input=False, load_output=False)
+    return found[0].created_at / 1000 if found else time.time()
 
 
 async def record_of(run_id: str) -> dict:
@@ -626,7 +685,8 @@ async def _claim(run_id: str, reply: Optional[dict], workflow, *args):
         with SetWorkflowID(run_id, workflow_id_reuse_policy="reject"), SetWorkflowAttributes(reply):
             return await DBOS.start_workflow_async(workflow, *args)
     except error.DBOSWorkflowIDInUseError as e:
-        raise RunIdTaken(run_id, withdrawn=e.workflow_name == _WITHDRAWN) from None
+        record = {} if e.workflow_name == _WITHDRAWN else await record_of(run_id)
+        raise RunIdTaken(run_id, e.workflow_name == _WITHDRAWN or record.get("reply") == _NEVER_RAN, record) from None
 
 
 async def run_request_agent(run_id: str, run_input: dict) -> dict:

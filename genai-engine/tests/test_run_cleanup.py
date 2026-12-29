@@ -19,6 +19,7 @@ import re
 import unittest
 import uuid
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from dbos import DBOS
@@ -146,6 +147,26 @@ class SweepTest(unittest.IsolatedAsyncioTestCase):
         for sql in pool.conn.sql:
             self.assertIn(f"{durable_runtime.DBOS_SYSTEM_SCHEMA}.workflow_status", sql)
 
+    async def test_a_run_whose_reply_is_due_is_kept_and_holds_no_other_up(self):
+        replies = ["due", "due", "saved", "due", "due", "lost", None]
+        there = [SimpleNamespace(workflow_id=f"run_{i}", attributes=reply and {"reply": reply}) for i, reply in enumerate(replies)]
+        due = {w.workflow_id for w in there if (w.attributes or {}).get("reply") == "due"}
+
+        looks = iter(range(6))
+
+        async def ended(*, offset, limit, **_):
+            next(looks)
+            return there[offset:offset + limit]
+
+        async def delete(ids):
+            there[:] = [w for w in there if w.workflow_id not in ids]
+
+        with patch.object(run_cleanup, "_BATCH", 2), patch.object(DBOS, "list_workflows_async", ended), \
+                patch.object(DBOS, "delete_workflows_async", delete), \
+                patch.object(durable_runtime, "get_pool", return_value=_FakePool()):
+            await run_cleanup.sweep(3600)
+        self.assertEqual({w.workflow_id for w in there}, due)
+
     async def test_nothing_ended_still_clears_orphans(self):
         delete = AsyncMock()
         pool = _FakePool()
@@ -207,6 +228,42 @@ class OrphanedCodingJobsTest(unittest.IsolatedAsyncioTestCase):
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT run_id FROM coding_jobs")
             self.assertEqual([row["run_id"] for row in await cur.fetchall()], ["run_live"])
+
+
+@unittest.skipUnless(os.getenv("CODING_TEST_DATABASE_URL"), "set CODING_TEST_DATABASE_URL to a throwaway Postgres")
+class StreamedEventsTest(unittest.IsolatedAsyncioTestCase):
+    """The content pass against a real Postgres, in a schema of its own."""
+
+    async def test_an_ended_runs_streamed_events_go_unless_its_reply_is_still_made_of_them(self):
+        from psycopg.types.json import Json
+        from psycopg_pool import AsyncConnectionPool
+
+        schema = f"cleanup_test_{uuid.uuid4().hex[:8]}"
+        pool = AsyncConnectionPool(conninfo=os.environ["CODING_TEST_DATABASE_URL"], min_size=1, max_size=2, open=False,
+                                   kwargs={"autocommit": True, "prepare_threshold": 0, "options": f"-c search_path={schema}"})
+        await pool.open(wait=True, timeout=10)
+        self.addAsyncCleanup(pool.close)
+        async with pool.connection() as conn:
+            await conn.execute(f"CREATE SCHEMA {schema}")
+            self.addAsyncCleanup(self._drop, schema)
+            await conn.execute("CREATE TABLE workflow_status (workflow_uuid TEXT PRIMARY KEY, status TEXT, completed_at BIGINT, attributes JSONB)")
+            await conn.execute("CREATE TABLE run_events (run_id TEXT, seq BIGINT, terminal BOOLEAN)")
+            for run_id, status, ended, attributes in (
+                    ("due", "SUCCESS", 1, {"reply": "due"}), ("saved", "SUCCESS", 1, {"reply": "saved"}), ("no_reply", "ERROR", 1, {"turn": {}}),
+                    ("no_attributes", "CANCELLED", 1, None), ("just_ended", "SUCCESS", 2 ** 60, None), ("goes_on", "PENDING", None, None)):
+                await conn.execute("INSERT INTO workflow_status VALUES (%s, %s, %s, %s)", (run_id, status, ended, attributes and Json(attributes)))
+                await conn.execute("INSERT INTO run_events VALUES (%s, 1, FALSE), (%s, 2, TRUE)", (run_id, run_id))
+        with patch.object(durable_runtime, "DBOS_SYSTEM_SCHEMA", schema), patch.object(durable_runtime, "get_pool", return_value=pool):
+            self.assertEqual(await run_cleanup._delete_streamed_events(300), 3)
+        async with pool.connection() as conn:
+            left = await (await conn.execute("SELECT run_id FROM run_events WHERE NOT terminal ORDER BY run_id")).fetchall()
+            self.assertEqual([run_id for (run_id,) in left], ["due", "goes_on", "just_ended"])
+
+    async def _drop(self, schema):
+        import psycopg
+
+        async with await psycopg.AsyncConnection.connect(os.environ["CODING_TEST_DATABASE_URL"], autocommit=True) as conn:
+            await conn.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
 class DeleteUnusedQueuesTest(unittest.IsolatedAsyncioTestCase):
@@ -376,12 +433,20 @@ class ReleasePinTest(unittest.TestCase):
         self.assertIsNone(config["application_version"])
         self.assertIsNone(config["executor_id"])
 
-    def test_runs_that_name_no_machine_are_taken_over_once_and_only_when_the_deploy_has_reached_every_machine(self):
+    def test_runs_that_name_no_machine_are_ended_once_and_only_when_the_deploy_has_reached_every_machine(self):
         """At its start a machine adopts what it left itself: a run without a machine's name may be live on the other one."""
         from dbos._utils import GlobalParams
 
-        def adopted(release, executor_id, looks):
-            seen, waits = [], []
+        def ended(release, executor_id, looks):
+            seen, waits, there = [], [], [SimpleNamespace(workflow_id="old")]
+
+            async def pending(executor_id, **_):
+                self.assertEqual(executor_id, "local")
+                return list(there)
+
+            async def cancel(ids):
+                seen.append((len(waits), ids))
+                there.clear()
 
             async def sleep(seconds):
                 waits.append(seconds)
@@ -389,7 +454,7 @@ class ReleasePinTest(unittest.TestCase):
                     raise asyncio.CancelledError
 
             with patch.object(GlobalParams, "executor_id", executor_id), patch.object(durable_runtime, "ENGINE_RELEASE", release), \
-                    patch.object(durable_runtime, "adopt_earlier_releases", lambda *a: seen.append((len(waits), *a))), \
+                    patch.object(DBOS, "list_workflows_async", pending), patch.object(DBOS, "cancel_workflows_async", cancel), \
                     patch.object(run_cleanup, "sweep", AsyncMock()), patch.object(durable_runtime.asyncio, "sleep", sleep):
                 self.assertEqual(durable_runtime._own_executor_ids(), [executor_id])
                 asyncio.run(durable_runtime._cleanup_loop())
@@ -397,10 +462,10 @@ class ReleasePinTest(unittest.TestCase):
             return seen
 
         self.assertGreaterEqual(durable_runtime.RUN_CLEANUP_INTERVAL_SEC, 600)
-        self.assertEqual(adopted("abc123", "machine-1", 1), [])
-        self.assertEqual(adopted("abc123", "machine-1", 4), [(1, "abc123", ["local"])])
-        self.assertEqual(adopted("abc123", "local", 3), [], "a single machine has adopted them at its start")
-        self.assertEqual(adopted(None, "local", 3), [])
+        self.assertEqual(ended("abc123", "machine-1", 1), [])
+        self.assertEqual(ended("abc123", "machine-1", 4), [(1, ["old"])])
+        self.assertEqual(ended("abc123", "local", 3), [], "a single machine has adopted them at its start")
+        self.assertEqual(ended(None, "local", 3), [])
 
     def test_the_queue_poll_follows_its_setting(self):
         import importlib

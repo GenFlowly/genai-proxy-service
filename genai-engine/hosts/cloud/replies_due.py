@@ -11,15 +11,22 @@ that it isn't following:
   * another machine's whose run ended OTHERS_AFTER_SEC ago: that machine is away, and one of the others
     saves the reply;
   * a run that nobody will bring to its end, since its machine is gone for good, or is on a version that
-    DBOS doesn't recover it on: it is counted and logged, and its reply is lost.
+    DBOS doesn't recover it on: it is counted and logged, and its reply is lost;
+  * a run that has ended and whose reply nobody can save any more, since whoever took it up is gone, or its
+    row doesn't tell of it: it is counted and logged too.
 
 Of all who take up a reply one does: before OTHERS_AFTER_SEC / 2 only its own machine may, and after
 that it takes an id that is given once (runs.take). A reply saved here is saved as any other: with the
-time its run ended, never over a newer one, and never in a deleted conversation.
+time its run ended, never over a newer one, and never in a deleted conversation. One that was saved
+already, by a process that didn't get to note it, is only noted.
+
+No reply stays due once its run has ended, so the cleanup (run_cleanup) keeps the row and the events of
+one that is.
 """
 import asyncio
 import logging
 import time
+from typing import Optional
 
 from encoding_library.observability import count, gauge
 
@@ -31,9 +38,10 @@ logger = logging.getLogger(__name__)
 INTERVAL_SEC = durable_runtime.RUN_CLEANUP_INTERVAL_SEC
 # Longer than a machine tries to save a reply and takes to come back from a deploy.
 OTHERS_AFTER_SEC = 600.0
-# Longer than a run waits for a person's answer.
+# Longer than a run waits for a person's answer, and so than it is silent.
 LEFT_AFTER_SEC = 2 * 3600.0
 _BATCH = 500
+_TAKEN, _LEFT = "taken", "left"
 _left_behind = 0
 
 
@@ -56,36 +64,63 @@ async def _due() -> list:
 async def take_up() -> int:
     """One look at the replies that are due; how many it took up."""
     global _left_behind
+    taken, left = 0, []
+    for row in await _due():
+        try:
+            found = await _look_at(row)
+        except Exception:
+            # It stays due for the next look, and holds none of the others up.
+            logger.warning("Run %s: its reply is due and can't be taken up now", row.workflow_id, exc_info=True)
+            continue
+        taken += found == _TAKEN
+        if found == _LEFT:
+            left.append(row.workflow_id)
+    if len(left) > _left_behind:
+        logger.warning("Runs that nobody brings to their end, with their replies: %s", ", ".join(left))
+    _left_behind = len(left)
+    return taken
+
+
+async def _look_at(row) -> Optional[str]:
+    """What this machine does about one reply that is due: _TAKEN, or _LEFT when its run comes to no end."""
     import runs
     from dbos import DBOS
 
     from turn_semantics import cost
     from turn_semantics import turn as turns
 
-    taken, left, now = 0, [], time.time()
-    for row in await _due():
-        run_id = row.workflow_id
-        if run_id in turns._finalizers:
-            continue
-        mine = row.attributes.get("keeper") == KEEPER
-        since = now - row.completed_at / 1000 if row.completed_at else None
-        if since is None and not (mine and row.app_version == DBOS.application_version):
-            if mine or now - row.created_at / 1000 > LEFT_AFTER_SEC:
-                left.append(run_id)
-            continue
-        if since is not None and not mine and since < OTHERS_AFTER_SEC:
-            continue
-        if since is not None and since >= OTHERS_AFTER_SEC / 2 and not await runs.take(f"{run_id}_reply"):
-            continue
-        turn = turns.Turn.of_record(run_id, row.attributes)
-        turns.finalize_in_background(store(), turn, cost.overlaid(store().catalog_rates))
-        count("turn_reply_taken_up_total", source="own" if mine else "other")
-        logger.info("Run %s: its reply is saved from here on", run_id)
-        taken += 1
-    if len(left) > _left_behind:
-        logger.warning("Runs that nobody brings to their end, with their replies: %s", ", ".join(left))
-    _left_behind = len(left)
-    return taken
+    run_id, now = row.workflow_id, time.time()
+    if run_id in turns._finalizers or runs.given_up(run_id):
+        return None
+    mine = row.attributes.get("keeper") == KEEPER
+    since = now - row.completed_at / 1000 if row.completed_at else None
+    if since is None and not (mine and row.app_version == DBOS.application_version):
+        silent = mine or now - row.created_at / 1000 > LEFT_AFTER_SEC and now - await _last_heard(row) > LEFT_AFTER_SEC
+        return _LEFT if silent else None
+    if since is not None and not mine and since < OTHERS_AFTER_SEC:
+        return None
+    turn = turns.Turn.of_record(run_id, row.attributes)
+    if turn is None:
+        return await turns.give_up(store(), run_id, None)
+    if since is not None:
+        if await turns.already_saved(store(), turn, await _last_heard(row)):
+            return None
+        name = f"{run_id}_reply"
+        if since >= OTHERS_AFTER_SEC / 2 and not await runs.take(name):
+            # Who took it saves it, or died: saving takes less than this.
+            return await turns.give_up(store(), run_id, turn) if now - await runs.taken_at(name) >= OTHERS_AFTER_SEC else None
+    turns.finalize_in_background(store(), turn, cost.overlaid(store().catalog_rates))
+    count("turn_reply_taken_up_total", source="own" if mine else "other")
+    logger.info("Run %s: its reply is saved from here on", run_id)
+    return _TAKEN
+
+
+async def _last_heard(row) -> float:
+    """The time of the run's last event, which for one that has ended is its reply's too (turn.follow)."""
+    import run_events
+
+    events = await run_events.read_since(row.workflow_id, await run_events.latest_seq(row.workflow_id) - 1)
+    return events[-1]["at"] if events else (row.completed_at or row.created_at) / 1000
 
 
 async def loop() -> None:

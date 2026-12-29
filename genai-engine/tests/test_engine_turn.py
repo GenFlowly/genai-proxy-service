@@ -122,7 +122,7 @@ class EngineTurnCase(unittest.IsolatedAsyncioTestCase):
                                              "awaiting_input": self.run.awaiting_input})
         patches = [
             patch.dict("sys.modules", {"run_events": run_events}),
-            patch("runs.start_run", AsyncMock(side_effect=lambda rid, run_input, reply=None: self.started.append((rid, run_input)))),
+            patch("runs.start_run", AsyncMock(side_effect=lambda rid, run_input, reply=None, within=None: self.started.append((rid, run_input)))),
             patch("runs.withdraw", AsyncMock(return_value=None)),
             patch.object(turns, "_status", AsyncMock(return_value=None)),
         ]
@@ -810,6 +810,28 @@ class DoneAfterTheSaveTest(EngineTurnCase):
         self.run.add("r1", self.END)
         frames = [f async for f in turns.stream("r1")]
         self.assertEqual(frames[-1], self.NOT_SAVED % 2)
+
+    async def test_one_whose_row_keeps_the_reply_stays_due_and_is_saved_when_it_is_taken_up(self):
+        """The runs' database was away for longer than its events are asked for: they are all still there."""
+        with patch("runs.note_reply", AsyncMock()) as noted, patch("runs.START_WAIT_SEC", 1):
+            started = await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"], run_id="r1", keeper="m1")
+            await asyncio.sleep(0.02)
+            saving = turns._finalizers["r1"]
+            await self._reads_that_fail(2, (0.01,))
+            with self.assertRaises(turns.ReplyNotSaved):
+                await asyncio.wait_for(saving, 5)
+            await asyncio.sleep(0)
+            noted.assert_not_called()
+            self.assertNotIn("turn_reply_lost_total", [c.args[0] for c in self.count.call_args_list])
+            self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [started.pending_entry])
+
+            self.run.add("r1", self.END)
+            again = turns.Turn.of_record("r1", started.record("m1"))
+            await turns.finalize_in_background(self.store, again)
+            noted.assert_awaited_once_with("r1", "saved")
+        self.assertEqual(self._message(started.response_message_id)["text"], "Hi")
+        self.assertEqual(self._conversation(started.conversation_id)["pendingRuns"], [])
+        self.assertEqual([f async for f in turns.stream("r1")][-1], '{"t":"done","status":"ok","s":2}\n')
 
     async def test_a_save_the_process_ends_is_neither_lost_nor_let_go(self):
         started = await self._running()

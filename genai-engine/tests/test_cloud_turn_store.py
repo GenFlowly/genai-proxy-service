@@ -314,6 +314,15 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.store.put_message("cust-1", {**reply, "role": "user"})
         self.assertNotIn("ConditionExpression", self.write.call_args.kwargs["TransactItems"][1]["Put"])
 
+    def test_the_time_of_a_stored_reply_is_told_to_its_account_only(self):
+        read = self.store._messages().get_item
+        read.return_value = {"Item": {"customerId": "cust-1", "createdAt": "2025-12-27T01:46:40.500000Z"}}
+        self.assertEqual(self.store.reply_time("cust-1", "c", "m"), "2025-12-27T01:46:40.500000Z")
+        self.assertEqual((read.call_args.kwargs["Key"], read.call_args.kwargs["ConsistentRead"]), ({"conversationId": "c", "messageId": "m"}, True))
+        self.assertIsNone(self.store.reply_time("cust-2", "c", "m"))
+        read.return_value = {}
+        self.assertIsNone(self.store.reply_time("cust-1", "c", "m"))
+
     def test_a_reply_that_a_newer_one_overtook_is_not_kept_and_is_no_deletion(self):
         self.write.reset_mock()
         self.write.side_effect = cancelled("None", "ConditionalCheckFailed")

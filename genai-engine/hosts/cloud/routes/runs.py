@@ -63,6 +63,8 @@ _TERMINAL_STATES = {
 }
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
+# On a 503: this engine records no run now, and asked again it would only take longer to say so.
+RUNS_AWAY_HEADER = "X-Engine-Runs-Away"
 # A run's owner never changes, so it is looked up once per run and machine.
 _OWNER_CACHE_SIZE = 10_000
 _owners: OrderedDict[str, str] = OrderedDict()
@@ -84,6 +86,11 @@ def caller_may_name(customer_id: str, run_id: str) -> bool:
 def _require_ready() -> None:
     if not durable_runtime.is_ready():
         raise HTTPException(status_code=503, detail="durable runs are not available on this server")
+
+
+def _runs_away() -> HTTPException:
+    """No run can be recorded now. Other than from an engine that starts, the proxy doesn't wait for that."""
+    return HTTPException(status_code=503, detail={"code": "ENGINE_RUNS_AWAY"}, headers={RUNS_AWAY_HEADER: "1"})
 
 
 async def _owner(run_id: str):
@@ -151,10 +158,14 @@ async def start_run(req: RunRequest, request: Request):
     if req.run_id and not caller_may_name(req.customer_id, req.run_id):
         raise HTTPException(status_code=400, detail={"code": "RUN_ID_NOT_ALLOWED"})
     _require_ready()
+    if not await runs_module.can_start():
+        raise _runs_away()
     run_id = req.run_id or f"run_{uuid.uuid4().hex}"
     run_input = req.model_dump(exclude={"run_id"})
     try:
-        await runs_module.start_run(run_id, run_input)
+        await runs_module.start_run(run_id, run_input, within=runs_module.START_WAIT_SEC)
+    except runs_module.StartGivenUp:
+        raise _runs_away()
     except runs_module.RunIdTaken as e:
         # The customer's own run is this start, asked for again.
         if e.withdrawn or await _owner(run_id) != req.customer_id:

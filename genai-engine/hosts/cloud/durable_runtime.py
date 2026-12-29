@@ -14,7 +14,7 @@ Lifecycle:
   startup()     -> open the checkpointer connection pool, run checkpointer + DBOS
                    migrations, turn on row-level security for the public tables,
                    DBOS.launch() (also recovers interrupted workflows),
-                   adopt runs an earlier release left pending, delete unused
+                   adopt runs an earlier release left pending on this machine, delete unused
                    DBOS queues, start the run cleanup loop.
   shutdown()    -> DBOS.destroy() + close the pool.
 
@@ -197,6 +197,19 @@ def dbos_constructed() -> bool:
 def is_ready() -> bool:
     """Durable runs are fully up (checkpointer + DBOS launched)."""
     return _ready
+
+
+async def answers(within: float) -> bool:
+    """Whether the runs' database answers within this many seconds."""
+    async def ask():
+        async with _pool.connection() as conn:
+            await conn.execute("SELECT 1")
+
+    try:
+        await asyncio.wait_for(ask(), within)
+        return True
+    except Exception:
+        return False
 
 
 def get_checkpointer():
@@ -390,13 +403,20 @@ def _own_executor_ids() -> list[str]:
     return [GlobalParams.executor_id]
 
 
-async def _adopt_shared_runs() -> None:
-    """Adopts what a release without ENGINE_RELEASE left pending. Its runs name
-    no machine, so at start-up one of them may still be live on a machine that
-    the deploy hasn't reached; one RUN_CLEANUP_INTERVAL_SEC later none is."""
+async def _end_shared_runs() -> None:
+    """Ends, CANCELLED, what a release without ENGINE_RELEASE left pending: it
+    may be days old, nobody waits for it, and run again it would call its models
+    and tools again. Its runs name no machine, so at start-up one of them may
+    still be live on a machine that the deploy hasn't reached; one
+    RUN_CLEANUP_INTERVAL_SEC later none is."""
+    from dbos import DBOS
+
     if not ENGINE_RELEASE or _own_executor_ids() == [_SHARED_EXECUTOR_ID]:
         return
-    await asyncio.to_thread(adopt_earlier_releases, ENGINE_RELEASE, [_SHARED_EXECUTOR_ID])
+    while left := await DBOS.list_workflows_async(
+            status=["PENDING", "ENQUEUED"], executor_id=_SHARED_EXECUTOR_ID, limit=500, load_input=False, load_output=False):
+        await DBOS.cancel_workflows_async([w.workflow_id for w in left])
+        logger.warning("Ended %d run(s) that an earlier release left without a machine", len(left))
 
 
 def adopt_earlier_releases(release: str, executor_ids: list[str], workflow_names=_ADOPTED_WORKFLOWS) -> list[str]:
@@ -520,9 +540,9 @@ async def _cleanup_loop() -> None:
     for look in itertools.count():
         try:
             if look == 1:
-                await _adopt_shared_runs()
+                await _end_shared_runs()
         except Exception:
-            logger.exception("Could not adopt the runs that name no machine")
+            logger.exception("Could not end the runs that name no machine")
         try:
             await run_cleanup.sweep(RUN_RETENTION_SEC, RUN_EVENT_CONTENT_RETENTION_SEC)
         except asyncio.CancelledError:

@@ -132,7 +132,7 @@ class TurnsRouteTest(unittest.TestCase):
         """The proxy runs a turn again that was answered with an error. So everything after the start can fail here, one by one."""
         started, prompt = [], BODY["prompt"]
 
-        async def start_run(run_id, *_args):
+        async def start_run(run_id, *_args, **_kwargs):
             started.append(run_id)
 
         async def finalize(_store, turn, *_args):
@@ -203,6 +203,16 @@ class TurnsRouteTest(unittest.TestCase):
             for path, body in (("-stream", BODY), ("", {**BODY, "aiConfig": [BODY["aiConfig"]]})):
                 answered = client().post(f"/turns/generate-text{path}", json=body, headers={"X-Customer-Id": "cust-1"})
                 self.assertEqual((answered.status_code, answered.json()), (409, {"code": "GENERATION_RUN_ID_TAKEN"}))
+
+    def test_while_no_run_can_be_recorded_the_proxy_hears_so(self):
+        """Once from the start that waited for it, then before anything of a turn is saved."""
+        for path, body in (("-stream", BODY), ("", {**BODY, "aiConfig": [BODY["aiConfig"]]})):
+            for can_start, starts in ((True, 1), (False, 0)):
+                with self.subTest(path, can_start=can_start), patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                        patch.object(runs, "can_start", AsyncMock(return_value=can_start)), \
+                        patch.object(turns, "start", AsyncMock(side_effect=runs.StartGivenUp("r"))) as start:
+                    answered = client().post(f"/turns/generate-text{path}", json=body, headers={"X-Customer-Id": "cust-1"})
+                    self.assertEqual((answered.status_code, answered.json(), start.await_count), (503, {"code": "ENGINE_RUNS_AWAY"}, starts))
 
     def test_an_engine_that_isnt_up_doesnt_say_whose_a_turn_is(self):
         with patch.object(route, "_ready", return_value=False), patch.object(runs, "withdraw", AsyncMock()) as withdraw:

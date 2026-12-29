@@ -238,6 +238,13 @@ class RunsClientTest {
     }
 
     @Test
+    fun `an engine that records no runs now is asked once, and the turn is the caller's`() = runTest {
+        val (runs, captured) = client(repeats = true) { respondError(HttpStatusCode.ServiceUnavailable, headers = headersOf("X-Engine-Runs-Away", "1")) }
+        assertNull(runs.start())
+        assertEquals(1, captured.size)
+    }
+
+    @Test
     fun `a run whose start isn't answered is the caller's only when the engine doesn't have it, and is asked for once`() = runTest {
         for (answer in unclear) for ((said, hasIt) in listOf(HttpStatusCode.NoContent to false, HttpStatusCode.OK to true)) {
             val (runs, captured) = client(repeats = true) { request -> if (request.url.encodedPath == "/runs") answer() else respond("", said) }

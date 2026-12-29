@@ -485,6 +485,8 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 
 `src/test/kotlin/contract/` runs repositories against DynamoDB Local (`amazon/dynamodb-local`, through Testcontainers) with the tables created from `ddb-schema.json`, so key conditions, GSIs, projections and `ADD` semantics are exercised, not mocked. The tests are tagged `contract` and run with the rest of `./gradlew test`; `./gradlew test --tests 'com.genflowly.contract.*'` runs only them. They need a Docker daemon and fail without one.
 
+A new test class that needs Docker, or one that got heavier, runs once with two processors before it goes to `development`, as on GitHub's runners: `docker run --rm --cpus 2 --memory 5g -v /var/run/docker.sock:/var/run/docker.sock -v "$COPY":/w -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w /w/genai-proxy-server gradle:8.5-jdk17 ./gradlew test --no-daemon --tests '<class>'`, where `$COPY` holds a `git archive` of the branch. A test that depends on a row's exact size sets the times in it itself: `Instant.now().toString()` has 20 to 30 characters, by the clock.
+
 To cover a repository: call `DynamoDbLocal.recreate(<tables it touches>)` in `@BeforeTest` and pass `DynamoDbLocal.client` to the repository. The container starts once per test JVM.
 
 `src/test/kotlin/heap/` runs the real routes in a second JVM with production's heap (`HeapServer`) and many clients at once.
@@ -641,8 +643,9 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `turn_done_unsaved_total` | reason (`late`\|`failed`) | retrieval-server `turn_semantics/turn.py` — an engine-path reply's `done` that went out before the reply was saved, with `TURN_REPLY_NOT_SAVED`: the save takes longer than `SAVE_WAIT_SEC` and goes on (`late`), or has failed (`failed`) |
 | `turn_reply_taken_up_total` | source (`own`\|`other`) | retrieval-server `replies_due.py` — a reply saved for a process that no longer waits for it, by the same machine or by another one |
 | `turn_runs_left_behind` | — | retrieval-server `replies_due.py` — gauge: engine-path runs that no machine brings to their end; their replies are lost |
-| `turn_reply_lost_total` | — | retrieval-server `turn_semantics/turn.py` — an engine-path reply that was given up: it is stored nowhere |
-| `agent_run_adopted_total` | — | retrieval-server `durable_runtime.py` — runs an earlier release left pending: this machine's own, taken over at start-up, and those that name no machine, one `RUN_CLEANUP_INTERVAL_SEC` later (only with `ENGINE_RELEASE` set) |
+| `turn_reply_lost_total` | — | retrieval-server `turn_semantics/turn.py` — an engine-path reply that was given up, by the machine that saved it or because no machine can any more: it is stored nowhere |
+| `agent_run_adopted_total` | — | retrieval-server `durable_runtime.py` — runs an earlier release left pending on this machine, taken over at start-up (only with `ENGINE_RELEASE` set) |
+| `agent_run_start_given_up_total` | — | retrieval-server `runs.py` — starts whose run had no row in the database in time: the proxy ran those turns itself |
 | `agent_run_recovery_wait_duration_seconds` | — | retrieval-server `runs.py` — how long a recovered run waited for one of the `RUN_RECOVERY_CONCURRENCY` slots (DBOS hands back every in-flight run at once after a crash) |
 | `attachment_cache_total` | data_type (`image`\|`pdf`), status (`hit`\|`reused`\|`joined`\|`prepared`) | retrieval-server `graph/attachment_cache.py`, `graph/s3_images.py` — how each attachment request was served: `reused` = another vendor's passthrough image that fits, `joined` = waited on a concurrent preparation, `prepared` = fetched/converted |
 | `memory_released_bytes_total` / `memory_release_duration_seconds` | operation (`run_end`\|`periodic`) | retrieval-server `graph/allocator.py` — RSS returned to the OS by `gc.collect()` + `malloc_trim(0)`, and the event-loop pause it cost |
