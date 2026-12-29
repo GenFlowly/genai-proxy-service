@@ -7,8 +7,7 @@ the threads the saves and the reads of our own tables use either. One customer h
 A thread can't be stopped from outside. When its time is over, or its reply is cancelled, a search ends before its
 next step: `check()` before a vendor's call, and `limited(client)`, whose every call checks and has the time that is
 left as its own limit. The library repeats a failed call: vector_db_endpoints gives each try `in_time`, so none begins
-after the search's time. An embedding vendor's client is kept by its limit: today's searches give it `whole_time()`,
-the same for every search of a kind, and the unified index's vendors keep to the library's own time limit.
+after the search's time. An embedding vendor is asked within the library's own time limit, which `search` sets.
 """
 import asyncio
 import contextvars
@@ -34,7 +33,6 @@ class _TimeIsOver(BaseException):
 
 class _Search:
     def __init__(self, seconds: float):
-        self.seconds = seconds
         self._deadline = time.monotonic() + seconds
         self._ended = False
 
@@ -60,12 +58,6 @@ def check() -> Optional[float]:
     if left <= 0:
         raise SearchOutOfTime("the search has no time left")
     return left
-
-
-def whole_time() -> Optional[float]:
-    """The seconds the search of this thread was given, however many are left; None outside one."""
-    search = _current.get()
-    return None if search is None else search.seconds
 
 
 def in_time(fn: Callable) -> Callable:

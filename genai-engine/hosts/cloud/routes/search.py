@@ -244,7 +244,7 @@ def _found(req: SearchRequest, wanted_types: set[str] | None) -> dict:
 
     if not grouped:
         logger.info("No matching collections for customer %s", req.customer_id)
-        return {"results": []}
+        return {"results": [], "part_failed": False}
 
     # Best chunk hit per (type, group key) across all collections, one map per leg
     by_vector: dict[tuple[str, str], dict] = {}
@@ -326,7 +326,7 @@ def _found(req: SearchRequest, wanted_types: set[str] | None) -> dict:
     )
     unified_search.compare(req, results, embedded, {name: model_name for (_, model_name), collections in grouped.items()
                                                     for name, _, _ in collections})
-    return {"results": results}
+    return {"results": results, "part_failed": failed}
 
 
 @router.post("/search")
@@ -343,8 +343,9 @@ async def search(req: SearchRequest, request: Request):
     with its best-matching snippet. Without an embedding key the vector leg is
     skipped and the answer is keyword-only over whatever chunks the account's
     vector DB holds (a web-only account without a key holds none). A leg that
-    failed leaves the answer to the other; when that found nothing either, the
-    search fails: an empty answer always means no match. Callers own
+    failed leaves the answer to the other and is told as `part_failed`: a caller
+    that shows none of the results must not call that no match. When the other
+    found nothing either, the search fails. Callers own
     enrichment and visibility filtering (archived conversations, forgotten
     memories) — the index knows only chunk text and keys. A search out of time
     is a 504, never an empty answer.

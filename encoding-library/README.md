@@ -1239,7 +1239,8 @@ here, in the same commit.
 | `get_milvus_clients_for_delete` | The platform's cluster comes first. The customer's own cluster behind it is opened by the first call made on it, so what is wrong with it is raised then. A row whose connection is not whole raises `VectorDBUnusable`, which is no `VectorDBNotConfigured`: nothing is deleted yet, so try again. |
 | `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
-| `get_embedding_model`, `get_embedding_model_for_customer` | They take `timeout_seconds`: the time a request to the vendor has, with its tries in `create_embeddings`. Without it nothing changes. |
+| `create_embeddings` | Within `core.net.time_limit` a request to a hosted model has what is left of the limit, with all its tries. Outside one nothing changes. |
+| `get_embedding_model`, `get_embedding_model_for_customer` | A Voyage client no longer loads the model's tokenizer when it is built. One is loaded for all clients of a model, by the first texts that may not fit one request, and never within a time limit. Where there is none, a text counts as its bytes: more requests, never one too large. |
 | `rag.search` | `SearchResult.part_failed` is new. Nothing found with it set is an error and not "nothing found" (§4). |
 | `rag.search` | It takes `earlier`, which has the vectors of an account's earlier models searched too, and `embedded`, a query's vectors the host has already. Without them nothing changes (§4). |
 | `SearchPolicy`, `RAG_FLOORS` | `granularity="parent"` gives one result under each parent. `RAG_FLOORS` sets the floor of each policy. |

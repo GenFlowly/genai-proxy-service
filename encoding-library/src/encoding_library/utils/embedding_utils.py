@@ -7,12 +7,14 @@ import threading
 import time
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 # Loaded with this module, not in create_chunks: a host takes the text splitters'
 # import when it starts, never in its first request.
 from encoding_library.chunkers.enums import ChunkingType, RecursiveTechnique
 from encoding_library.chunkers.factory import ChunkerFactory
+from encoding_library.core.embed.calls import token_bound
+from encoding_library.core.net.time_limit import OutOfTime, seconds_left
 from encoding_library.utils.paygo import LimitReached, NoPlatformKey
 from encoding_library.utils.platform_keys import REJECTED, classify_exception
 from encoding_library.utils.platform_keys import report_failure as report_platform_key_failure
@@ -83,20 +85,23 @@ class EmbeddingNoPlatformKey(EmbeddingKeyMissing, NoPlatformKey):
         self.provider = provider
 
 
-def _with_retries(ask: Callable[[Optional[float]], Any], seconds: Optional[float], **retrying: Any) -> Any:
-    """ask(time) again until it answers. `seconds` is for all its tries together:
-    each gets what the ones before it left. Without it, ask(None)."""
+def _with_retries(ask: Callable[[Optional[float]], Any], vendor: str, **retrying: Any) -> Any:
+    """ask(time) again until it answers. Within a core.net.time_limit each try
+    gets the seconds that are left and none begins without any; outside one,
+    ask(None)."""
     from encoding_library.utils.retry import retry_call
 
-    if seconds is None:
+    if math.isinf(seconds_left()):
         return retry_call(ask, None, **retrying)
-    end = time.monotonic() + seconds
 
-    def left() -> float:
-        return end - time.monotonic()
+    def one_try() -> Any:
+        left = seconds_left()
+        # A vendor's client takes 0 for "no limit" or refuses it.
+        if left <= 0:
+            raise OutOfTime(vendor, cut=False)
+        return ask(left)
 
-    # A vendor's client takes 0 for "no limit" or refuses it.
-    return retry_call(lambda: ask(max(left(), 0.001)), time_left=left, **retrying)
+    return retry_call(one_try, time_left=seconds_left, **retrying)
 
 
 class VoyageContextualizedEmbeddings:
@@ -113,12 +118,11 @@ class VoyageContextualizedEmbeddings:
 
     ENDPOINT = "https://api.voyageai.com/v1/contextualizedembeddings"
 
-    def __init__(self, model: str, api_key: str, timeout_seconds: Optional[float] = None):
+    def __init__(self, model: str, api_key: str):
         if not api_key:
             raise EmbeddingKeyMissing("voyage")
         self.model = model
         self.api_key = api_key
-        self.timeout_seconds = timeout_seconds
 
     def _call_with_usage(
         self, inputs: List[List[str]], input_type: str
@@ -138,7 +142,7 @@ class VoyageContextualizedEmbeddings:
             r.raise_for_status()
             return r
 
-        response = _with_retries(_post, self.timeout_seconds, operation="voyage", retry_if=is_transient_http_error)
+        response = _with_retries(_post, "voyage", operation="voyage", retry_if=is_transient_http_error)
         body = response.json()
         docs = sorted(body["data"], key=lambda d: d["index"])
         vectors = [
@@ -166,15 +170,12 @@ class VoyageContextualizedEmbeddings:
         return self._call([[text]], input_type="query")[0][0]
 
 
-# Hosted embedding clients are cached per (model, credential hashes). A fresh
-# voyageai client per call is NOT a cheap wrapper: voyageai's
-# BaseClient.tokenizer is functools.lru_cache on an instance method, so the
-# class-level cache pins every (client, model) pair's ~31MB HF tokenizer for
-# the process lifetime (see
-# documents/Incidents/RetrievalServerMemoryLeakIncidentOct2026.md). Cache keys
+# Hosted embedding clients are cached per (model, credential hashes). Cache keys
 # hold sha256 hashes, never plaintext; a rotated key is a new entry, and two
 # customers share a client only when their stored credentials are
-# byte-identical — the same isolation the api_key contract guarantees.
+# byte-identical — the same isolation the api_key contract guarantees. What
+# differs from call to call, such as its time, is no part of the key: it is
+# given with the call.
 _CLIENT_CACHE_MAX = 32
 _client_cache: "OrderedDict[tuple, Any]" = OrderedDict()
 _client_cache_lock = threading.Lock()
@@ -195,8 +196,7 @@ def _cached_client(cache_key: tuple, build, platform_key_id: Optional[str] = Non
         if client is not None:
             _client_cache.move_to_end(cache_key)
             return client
-    # Built outside the lock: construction may fetch a tokenizer over the
-    # network. A concurrent duplicate loses the race below and is discarded.
+    # A concurrent duplicate loses the race below and is discarded.
     client = build()
     with _client_cache_lock:
         existing = _client_cache.get(cache_key)
@@ -219,35 +219,64 @@ def platform_key_of(encoder: Any) -> Optional[str]:
     return entry[1] if entry is not None and entry[0] is encoder else None
 
 
-def _attach_voyage_tokenizer(embeddings: Any, model: str, hf_token: Optional[str]) -> None:
-    """Pin the model's HF tokenizer to this client instance, shadowing
-    voyageai's class-level lru_cache (BaseClient.tokenizer) so nothing is
-    retained beyond the client's own lifetime. The pinned loader ignores the
-    model argument because each cached client embeds exactly one model.
-    hf_token (the customer's own, optional) authenticates the Hub download;
-    it is passed per call and never exported into the process environment —
-    this process serves many customers. Preload failure degrades to the SDK's
-    lazy anonymous load."""
-    try:
-        from tokenizers import Tokenizer
-        kwargs = {"token": hf_token} if hf_token else {}
+# Voyage's tokenizers, each about 31 MB, one per model for every client of the
+# process. voyageai's own loader (BaseClient.tokenizer) is a class-level
+# lru_cache over (client, model) and keeps one for each client for the process
+# lifetime (see documents/Incidents/RetrievalServerMemoryLeakIncidentOct2026.md):
+# no client may reach it.
+_TOKENIZERS_MAX = 4
+_TOKENIZER_RETRY_SECONDS = 60.0
+_tokenizers: "OrderedDict[str, Any]" = OrderedDict()
+_no_tokenizer_until: Dict[str, float] = {}
+_tokenizers_lock = threading.Lock()
+
+
+class _ByteBound:
+    """Counts a text as no fewer tokens than any tokenizer does: batches made
+    with it may be smaller than they could be, never too large."""
+
+    def encode_batch(self, texts: List[str]) -> List[range]:
+        return [range(token_bound(text)) for text in texts]
+
+
+def _load_voyage_tokenizer(model: str, hf_token: Optional[str]) -> Any:
+    """From the Hugging Face Hub, or None. hf_token (the customer's own,
+    optional) authenticates the download; it is passed per call and never
+    exported into the process environment: this process serves many customers."""
+    for token in dict.fromkeys((hf_token or None, None)):
         try:
-            tokenizer = Tokenizer.from_pretrained(f"voyageai/{model}", **kwargs)
-        except TypeError:
-            # tokenizers < 0.20 spells the kwarg auth_token.
-            tokenizer = Tokenizer.from_pretrained(f"voyageai/{model}", auth_token=hf_token)
-        tokenizer.no_truncation()
-    except Exception as e:
-        logger.warning(
-            "Voyage tokenizer preload failed for %s (SDK lazy load will apply): %s", model, e
-        )
-        return
+            from tokenizers import Tokenizer
+            try:
+                tokenizer = Tokenizer.from_pretrained(f"voyageai/{model}", **({"token": token} if token else {}))
+            except TypeError:
+                # tokenizers < 0.20 spells the kwarg auth_token.
+                tokenizer = Tokenizer.from_pretrained(f"voyageai/{model}", auth_token=token)
+            tokenizer.no_truncation()
+            return tokenizer
+        except Exception as e:
+            logger.warning("Voyage tokenizer of %s not loaded (%s)", model, type(e).__name__)
+    return None
 
-    def _pinned(_model: str) -> Any:
-        return tokenizer
 
-    embeddings._client.tokenizer = _pinned
-    embeddings._aclient.tokenizer = _pinned
+def _voyage_tokenizer(model: str, hf_token: Optional[str]) -> Any:
+    """The model's tokenizer. Within a core.net.time_limit nothing is
+    downloaded and nobody is waited for: without one here, bytes are counted."""
+    found = _tokenizers.get(model)
+    if found is not None:
+        return found
+    if not math.isinf(seconds_left()):
+        return _ByteBound()
+    with _tokenizers_lock:
+        found = _tokenizers.get(model)
+        if found is None and time.monotonic() >= _no_tokenizer_until.get(model, 0.0):
+            found = _load_voyage_tokenizer(model, hf_token)
+            if found is None:
+                _no_tokenizer_until[model] = time.monotonic() + _TOKENIZER_RETRY_SECONDS
+            else:
+                _tokenizers[model] = found
+                while len(_tokenizers) > _TOKENIZERS_MAX:
+                    _tokenizers.popitem(last=False)
+    return found if found is not None else _ByteBound()
 
 
 def get_embedding_model(
@@ -256,7 +285,6 @@ def get_embedding_model(
     api_key: Optional[str] = None,
     hf_token: Optional[str] = None,
     platform_key_id: Optional[str] = None,
-    timeout_seconds: Optional[float] = None,
 ) -> Any:
     """
     Returns the appropriate Langchain embedding model, cached per
@@ -272,10 +300,9 @@ def get_embedding_model(
     cached here — consumers cache those per model, they are keyless so
     cross-customer reuse is safe.
 
-    timeout_seconds limits a request to the vendor, as its client counts
-    time. Its tries in create_embeddings share it; the encoder's own
-    embed_query and embed_documents make one try, but a contextualized
-    model's share it too. None keeps the clients' own limits and tries.
+    A client is the same whatever time a call has: create_embeddings gives
+    each request what core.net.time_limit leaves it. The Langchain encoders'
+    own embed_query and embed_documents know no such limit.
     """
     from encoding_library.utils.model_registry import resolve_model, is_contextualized_model
     model_type, model_name = resolve_model(model_type_str, model_name_str)
@@ -288,32 +315,21 @@ def get_embedding_model(
     if not api_key:
         raise EmbeddingKeyMissing(model_type)
 
-    cache_key = (model_type, model_name, _sha256(api_key), _sha256(hf_token), platform_key_id, timeout_seconds)
+    cache_key = (model_type, model_name, _sha256(api_key), _sha256(hf_token), platform_key_id)
 
     if model_type == "openai":
         from langchain_openai import OpenAIEmbeddings
-        # The SDK's own retries would each take the whole limit.
-        limits = {} if timeout_seconds is None else {"timeout": timeout_seconds, "max_retries": 0}
-        return _cached_client(
-            cache_key, lambda: OpenAIEmbeddings(model=model_name, api_key=api_key, **limits), platform_key_id
-        )
+        return _cached_client(cache_key, lambda: OpenAIEmbeddings(model=model_name, api_key=api_key), platform_key_id)
     if is_contextualized_model(model_name):
         return _cached_client(
-            cache_key,
-            lambda: VoyageContextualizedEmbeddings(model=model_name, api_key=api_key, timeout_seconds=timeout_seconds),
-            platform_key_id,
+            cache_key, lambda: VoyageContextualizedEmbeddings(model=model_name, api_key=api_key), platform_key_id
         )
     from langchain_voyageai import VoyageAIEmbeddings
 
     def _build_voyage() -> Any:
         client = VoyageAIEmbeddings(model=model_name, api_key=api_key)
-        if timeout_seconds is not None:
-            import voyageai
-            limits = {"api_key": api_key, "timeout": timeout_seconds, "base_url": client.base_url}
-            client._client = voyageai.Client(**limits)
-            client._aclient = voyageai.AsyncClient(**limits)
-            client._client.timeout_seconds = timeout_seconds
-        _attach_voyage_tokenizer(client, model_name, hf_token)
+        for own in (client._client, client._aclient):
+            own.tokenizer = lambda model: _voyage_tokenizer(model, hf_token)
         return client
 
     return _cached_client(cache_key, _build_voyage, platform_key_id)
@@ -323,7 +339,6 @@ def get_embedding_model_for_customer(
     customer_id: str,
     model_type_str: Optional[str] = None,
     model_name_str: Optional[str] = None,
-    timeout_seconds: Optional[float] = None,
 ) -> Any:
     """
     get_embedding_model with credentials resolved per call
@@ -350,7 +365,6 @@ def get_embedding_model_for_customer(
         api_key=key.api_key if key else None,
         hf_token=hf_token,
         platform_key_id=key.platform_key_id if key else None,
-        timeout_seconds=timeout_seconds,
     )
 
 def create_chunks(
@@ -439,6 +453,28 @@ def _voyage_client(encoder: Any, seconds: Optional[float]) -> Any:
     return voyageai.Client(api_key=encoder._client.api_key, timeout=seconds, base_url=encoder.base_url)
 
 
+def _openai_within(encoder: Any, seconds: Optional[float]) -> Any:
+    """The encoder, or one over the same connections whose requests may each
+    take `seconds`. The SDK's own retries would each take them anew."""
+    if seconds is None:
+        return encoder
+    limited = encoder.client._client.with_options(timeout=seconds, max_retries=0)
+    return encoder.model_copy(update={"client": limited.embeddings})
+
+
+def _voyage_batches(encoder: Any, texts: List[str]) -> Iterator[List[str]]:
+    """The wrapper's own _build_batches(). Texts that are one batch by their
+    bytes are not counted: a question needs no tokenizer."""
+    from langchain_voyageai.embeddings import VOYAGE_TOTAL_TOKEN_LIMITS
+
+    most = VOYAGE_TOTAL_TOKEN_LIMITS.get(encoder.model, 120_000)
+    if len(texts) <= (encoder.batch_size or 1000) and sum(map(token_bound, texts)) <= most:
+        yield texts
+        return
+    for batch, _ in encoder._build_batches(texts):
+        yield batch
+
+
 def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List[float]], Optional[int], int]:
     """
     Embeds via the raw voyageai client instead of the langchain_voyageai
@@ -453,13 +489,12 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
     """
     from encoding_library.utils.retry import is_retriable_vendor_error
 
-    limit = getattr(encoder._client, "timeout_seconds", None)
     vectors: List[List[float]] = []
     total_tokens = 0
     saw_tokens = False
     calls = 0
     is_context_model = encoder._is_context_model()
-    for batch, _ in encoder._build_batches(chunks):
+    for batch in _voyage_batches(encoder, chunks):
         if is_context_model:
             kwargs: dict = dict(
                 inputs=[batch],
@@ -470,7 +505,7 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
                 enable_auto_chunking=True,
             )
             response = _with_retries(
-                lambda seconds: _voyage_client(encoder, seconds).contextualized_embed(**kwargs), limit,
+                lambda seconds: _voyage_client(encoder, seconds).contextualized_embed(**kwargs), "voyage",
                 operation="embedding", retry_if=is_retriable_vendor_error,
             )
             vectors.extend(emb for result in response.results for emb in result.embeddings)
@@ -483,7 +518,7 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
                     truncation=encoder.truncation,
                     output_dimension=encoder.output_dimension,
                 ),
-                limit,
+                "voyage",
                 operation="embedding",
                 retry_if=is_retriable_vendor_error,
             )
@@ -629,6 +664,9 @@ def create_embeddings(
     it is and its tokens and requests are counted with tiktoken the way it
     splits them (_openai_embedding_usage). Local sentence-transformer models
     have no cost and are never instrumented.
+
+    Within a core.net.time_limit a hosted model's requests have what is left
+    of it, with all their tries.
     """
     if not chunks:
         return []
@@ -661,8 +699,8 @@ def create_embeddings(
         elif openai_class is not None and isinstance(encoder, openai_class):
             vendor, model = "OPENAI", encoder.model
             embeddings = _with_retries(
-                lambda seconds: encoder.embed_documents(chunks, **({} if seconds is None else {"timeout": seconds})),
-                getattr(encoder, "request_timeout", None), operation="embedding", retry_if=is_retriable_vendor_error,
+                lambda seconds: _openai_within(encoder, seconds).embed_documents(chunks), "openai",
+                operation="embedding", retry_if=is_retriable_vendor_error,
             )
             count_usage = functools.partial(_openai_embedding_usage, encoder, list(chunks))
         else:

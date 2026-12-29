@@ -51,15 +51,15 @@ def customer_embedding_model(customer_id: str, model_type: str | None, model_nam
     are reused without ever serving one customer's key to another. Raises
     EmbeddingKeyMissing when the customer has no key for a hosted provider.
 
-    In a search the vendor has the search's whole time and no more
-    (off_loop.whole_time): one that never answers gives its thread back."""
+    In a search the vendor has the time the search has left
+    (create_embeddings): one that never answers gives its thread back."""
     key = resolve_model(model_type, model_name)
     if key[0] == "sentence-transformer":
         if key not in _embedding_model_cache:
             logger.info("Loading embedding model type=%s name=%s (first time)", key[0], key[1])
             _embedding_model_cache[key] = get_embedding_model(*key)
         return _embedding_model_cache[key]
-    return get_embedding_model_for_customer(customer_id, *key, timeout_seconds=off_loop.whole_time())
+    return get_embedding_model_for_customer(customer_id, *key)
 
 
 _SEARCH_SECONDS = 20.0

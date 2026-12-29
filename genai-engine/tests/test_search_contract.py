@@ -12,13 +12,14 @@ from unittest.mock import patch
 
 from ports.cloud import rag as unified_index
 from routes.search import SearchRequest, search
-from tests.search_fixture import ask_today
+from tests.search_fixture import ME, _cluster, ask_today
 from tests.service_auth_support import signed_call
 from tests.unified_index import Index
 
 CONTRACT = Path(__file__).resolve().parents[2] / "genai-proxy-server" / "src" / "test" / "resources" / "search"
 REQUEST = json.loads((CONTRACT / "shared_instructions.request.json").read_text())
 ANSWER = json.loads((CONTRACT / "shared_instructions.answer.json").read_text())
+PART_FAILED = json.loads((CONTRACT / "part_failed.answer.json").read_text())
 
 
 def _kinds(hit: dict) -> dict[str, type]:
@@ -56,6 +57,15 @@ class SearchContractTest(unittest.TestCase):
             by_meaning, by_words = ask_today("blood pressure")[0], ask_today("pressure", keyless=True)[0]
         self.assertEqual(_kinds(by_meaning), shapes["semantic"])
         self.assertEqual(_kinds(by_words), shapes["keyword"])
+
+    def test_todays_collections_say_that_a_part_of_the_search_failed(self):
+        client = _cluster()
+        with patch.dict("os.environ", {unified_index.ANSWERS: ""}), patch("routes.search.get_milvus_client", return_value=client), \
+                patch("routes.search.customer_embedding_model"), patch("routes.search.create_embeddings", return_value=[]), \
+                self.assertLogs("routes.search", "ERROR"):
+            answer = asyncio.run(signed_call(search, SearchRequest(
+                customer_id=ME, query="sight and one meal", types=["instructions"])))
+        self.assertEqual(answer, PART_FAILED)
 
 
 if __name__ == "__main__":

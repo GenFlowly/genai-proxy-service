@@ -10,6 +10,7 @@ Nothing a reply waits for stops the event loop, which writes everybody's replies
 """
 import asyncio
 import contextlib
+import math
 import pathlib
 import threading
 import time
@@ -352,11 +353,17 @@ class InTimeTests(_Case):
                 await _ask()
             self.assertEqual(refused.exception.status_code, 504)
 
-    async def test_an_embedding_vendor_has_the_searchs_whole_time_the_same_for_each_and_a_save_none(self):
+    async def test_an_embedding_vendor_has_what_the_search_has_left_and_a_save_no_limit(self):
+        from encoding_library.core.net.time_limit import seconds_left
         from encoding_library.utils.model_registry import build_collection_description
 
-        given = self.with_(retrieval, "get_embedding_model_for_customer", MagicMock())
-        create = MagicMock(return_value=[{"vector": [0.1]}])
+        self.with_(retrieval, "get_embedding_model_for_customer", MagicMock())
+        given = []
+
+        def create(*_, **__):
+            given.append(seconds_left())
+            return [{"vector": [0.1]}]
+
         real, embed_query = retrieval.customer_embedding_model, memory_mod._embed_query
         self.memories(embed=embed_query)
         with patch("encoding_library.utils.embedding_utils.create_embeddings", create), \
@@ -364,20 +371,21 @@ class InTimeTests(_Case):
                 patch.object(retrieval, "get_milvus_client", MagicMock()), \
                 patch.object(retrieval, "_discover_collections", MagicMock(return_value={("voyage", "voyage-4"): ["notes_voyage_4"]})), \
                 patch("graph.similarity_tool.embedding_model_of", MagicMock(return_value=("voyage", "voyage-4"))), \
-                _collections(customer_embedding_model=real, describe_collection=MagicMock(return_value={
+                _collections(customer_embedding_model=real, create_embeddings=create, describe_collection=MagicMock(return_value={
                     "description": build_collection_description("voyage", "voyage-4", 1)})):
             for work, seconds in (
-                    (_ask, search_route._SEARCH_SECONDS), (_ask, search_route._SEARCH_SECONDS),
+                    (_ask, search_route._SEARCH_SECONDS),
                     (lambda: memory_mod.memory()(_state()), memory_mod._RECALL_SECONDS),
                     (lambda: SearchMemoriesTool().run({"query": "job"}, _context(memory_enabled=True)), 20.0),
                     (lambda: SearchKnowledgeBaseTool().run({"query": "hours"}, _context()), retrieval._SEARCH_SECONDS),
                     (lambda: SimilarityTool().run({"texts": [{"id": "a", "text": "one"}]}, _context()), 120.0)):
-                given.reset_mock()
+                given.clear()
                 await work()
-                given.assert_called_once_with("cust-1", "voyage", "voyage-4", timeout_seconds=seconds)
-        given.reset_mock()
-        real("cust-1", "voyage", "voyage-4")
-        given.assert_called_once_with("cust-1", "voyage", "voyage-4", timeout_seconds=None)
+                self.assertEqual(len(given), 1)
+                self.assertTrue(seconds - 2 < given[0] < seconds, given)
+            given.clear()
+            retrieval.create_embeddings(["a"], real("cust-1", "voyage", "voyage-4"))
+            self.assertEqual(given, [math.inf])
 
     async def test_a_leg_of_the_search_bar_that_runs_out_of_time_is_no_failed_leg(self):
         for where in ("query", "search"):
