@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender
 import com.genflowly.Routes
 import com.genflowly.activity.generation.registerGenerateTextRoutes
 import com.genflowly.activity.generation.registerGenerateTextStreamRoutes
+import com.genflowly.config.ConversationReads
 import com.genflowly.di.AppScope
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.Conversation
@@ -32,6 +33,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -51,7 +53,7 @@ class GenerationWriteAccessRoutesTest {
     private val conv = "conv-1"
     private val owner = "CU-OWNER"
 
-    private val conversations = mockk<ConversationRepository>(relaxed = true)
+    private val conversations = mockk<ConversationRepository>(relaxed = true) { every { reads } returns ConversationReads() }
     private val shares = mockk<ShareRepository>(relaxed = true)
     private val credentials = mockk<CustomerCredentialsService>()
     private val service = ConversationService(

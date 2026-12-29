@@ -1,5 +1,6 @@
 package com.genflowly.activity
 
+import com.genflowly.config.ConversationReads
 import com.genflowly.service.opens
 import com.genflowly.activity.conversation.registerGetConversationRoutes
 import com.genflowly.models.AIConfig
@@ -23,6 +24,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -35,7 +37,7 @@ import kotlin.test.assertTrue
 /** F-10 (UA-688): GET /api/v1/chat without a credential, over HTTP. */
 class PublicConversationRoutesTest {
     private val owner = "CU-OWNER-1111"
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true) { every { reads } returns ConversationReads() }
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val conversations = ConversationService(conversationRepo, shareRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
 

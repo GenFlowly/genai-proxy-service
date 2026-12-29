@@ -422,12 +422,23 @@ class ConversationOwnerContractTest {
         assertEquals(43, rowsRead, "a message is saved on its author's share")
         assertTrue(rows(MESSAGE_TABLE, id).any { it.getValue("messageId").s() == saved })
         rowsRead = 0
-        opened = instance()
-        for (reader in listOf(PUBLIC, "CU-anyone")) assertEquals("SERVER_BUSY", code { opened.getConversationPage(id, reader, limit = 1) }, reader)
+        assertEquals("SERVER_BUSY", code { instance().getConversationPage(id, PUBLIC, limit = 1) })
+        assertEquals(0, rowsRead)
+        shares.shareConversationWithCustomer(id, "CU-editor", ada, ShareRole.EDIT)
+        for (who in listOf(ada, "CU-editor")) {
+            assertEquals(id, instance().resolveWritableConversationId(who, "REACT_APP", id, prompt = "one more"), who)
+            assertTrue(instance().mayEngineRunTurn(id, who, toStoredPrompt = false), who)
+        }
+        for (reader in listOf(ada, "CU-editor", "CU-anyone")) assertEquals(ADAS_TITLE, instance().getConversationPage(id, reader, limit = 1).title, reader)
+        // Its owner isn't remembered yet, so the last question of whose it is takes a read as well.
+        val young = adasChat(Space.CHAT, Outsider.STRANGER)
+        ownRow(young, "CU-eve", Space.CHAT)
+        assertEquals("CONVERSATION_WRITE_FORBIDDEN", code { instance().mayEngineRunTurn(young, "CU-eve", toStoredPrompt = false) })
         done.complete(Unit)
         crowd.join()
-        assertEquals(0, rowsRead)
 
+        rowsRead = 0
+        opened = instance()
         repeat(5) { assertEquals(ADAS_TITLE, opened.getConversationPage(id, PUBLIC, limit = 1).title) }
         assertEquals(ShareRole.OWNER, opened.getConversationRole(id, ada))
         assertEquals(44, rowsRead)

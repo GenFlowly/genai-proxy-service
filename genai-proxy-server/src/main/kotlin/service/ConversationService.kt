@@ -214,6 +214,13 @@ class ConversationService(
     private suspend fun undeletedConversation(conversationId: String): Conversation? =
         conversationRepository.getConversationById(conversationId)?.takeUnless { it.deleted }
 
+    /**
+     * [conversationId]'s row for [customerId]. Finding whose a conversation is can take a read of all of it, here on the share of who asks:
+     * readers without an account can't keep anyone with one from opening a conversation, adding to it or having a message saved.
+     */
+    private suspend fun conversationFor(conversationId: String, customerId: String): Conversation? =
+        conversationRepository.reads.leased(customerId) { conversationRepository.getConversationById(conversationId) }
+
     /** [getConversationRole] for [conversationId]'s row, already read as [conversation]. */
     private suspend fun roleOn(conversationId: String, conversation: Conversation, callerCustomerId: String): ShareRole? =
         accessOn(conversationId, conversation, callerCustomerId)?.role
@@ -284,7 +291,7 @@ class ConversationService(
 
     /** [customerId] as a reader of [conversationId]; ConversationAccessDeniedException when they are none, whether or not it exists. */
     private suspend fun readerOf(conversationId: String, customerId: String): Reader {
-        val conversation = undeletedConversation(conversationId)
+        val conversation = conversationFor(conversationId, customerId)?.takeUnless { it.deleted }
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val access = accessOn(conversationId, conversation, customerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
@@ -694,7 +701,7 @@ class ConversationService(
         // Enforce that the caller can write to this conversation. New conversations
         // just created above have no shares yet, so this check only applies when
         // continuing an existing one.
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationFor(conversationId, customerId)
         val role = conversation?.let { roleOn(conversationId, it, customerId) }
         if (conversation == null || role == null || !role.canEdit) {
             throw writeForbidden(customerId, conversationId)
@@ -753,11 +760,10 @@ class ConversationService(
 
     /**
      * The account whose row of the conversation says what is new in it: the one it belongs to, whatever row [customerId] has by its id.
-     * [customerId] themselves while it can't be found by its id, as just after it was made. Asked on their share, so that readers without
-     * an account can't keep anyone's message from being saved.
+     * [customerId] themselves while it can't be found by its id, as just after it was made.
      */
     private suspend fun ownerOf(conversationId: String, customerId: String): String =
-        conversationRepository.reads.leased(customerId) { conversationRepository.getConversationById(conversationId)?.customerId ?: customerId }
+        conversationFor(conversationId, customerId)?.customerId ?: customerId
 
     /** [newestMessages] of a conversation whose [owner] is known. */
     private suspend fun newestOf(conversationId: String, owner: String): List<MessageHead> =
@@ -785,9 +791,10 @@ class ConversationService(
      * which takes it only from the account that has its row.
      */
     suspend fun mayEngineRunTurn(conversationId: String, customerId: String, toStoredPrompt: Boolean): Boolean {
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationFor(conversationId, customerId)
         if (conversation == null || roleOn(conversationId, conversation, customerId)?.canEdit != true) {
-            if (conversationRepository.isAnotherAccounts(customerId, conversationId)) throw writeForbidden(customerId, conversationId)
+            val anothers = conversationRepository.reads.leased(customerId) { conversationRepository.isAnotherAccounts(customerId, conversationId) }
+            if (anothers) throw writeForbidden(customerId, conversationId)
             return true
         }
         if (conversation.deleted) throw ConversationRefusedException.deleted()
