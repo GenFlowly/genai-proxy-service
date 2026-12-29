@@ -7,6 +7,7 @@ import com.genflowly.models.api.CustomerTool
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.KeyAddressList
+import com.genflowly.repository.KeyPlace
 import com.genflowly.repository.connector
 import java.time.Duration
 import kotlin.coroutines.CoroutineContext
@@ -105,7 +106,7 @@ class KeyAddressMigration(
         do {
             val page = credentials.scanToolCredentials(startKey)
             for ((customerId, rows) in page.rows.groupBy { it[DynamoDBConstants.CUSTOMER_ID_KEY]?.s().orEmpty() }) {
-                val keys = rows.filter { ConnectorKeyAddresses.holdsKey(it) && it[DynamoDBConstants.TOOL_TYPE_KEY]?.s() !in BUILT_IN_TOOL_TYPES }
+                val keys = rows.filter { KeyPlace.TOOL.holdsKey(it) && it[DynamoDBConstants.TOOL_TYPE_KEY]?.s() !in BUILT_IN_TOOL_TYPES }
                 if (customerId.isBlank() || keys.isEmpty()) continue
                 val inUse = tools.listCustomerTools(customerId).groupBy { it.credentialRef.trim() }
                 for (row in keys) {

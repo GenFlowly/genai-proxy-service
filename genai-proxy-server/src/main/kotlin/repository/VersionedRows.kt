@@ -64,7 +64,8 @@ internal class VersionedRows(
     }
 
     /** The newest version of each of [ids] that exists, in their order. */
-    suspend fun heads(ids: Collection<String>): List<ItemHead> = ids.distinct().mapConcurrently(PARALLEL_READS) { head(it) }.filterNotNull()
+    suspend fun heads(ids: Collection<String>, consistent: Boolean = false): List<ItemHead> =
+        ids.distinct().mapConcurrently(PARALLEL_READS) { head(it, consistent) }.filterNotNull()
 
     /**
      * The newest version of every item [creator] made: a Query on [creatorIndex], folded a page at a
@@ -111,7 +112,7 @@ internal class VersionedRows(
                     val key = (item[idKey]?.s() ?: return@forEach) to (item[versionKey]?.n()?.toInt() ?: return@forEach)
                     parse(item)?.let { found[key] = it }
                 }
-                // A throttled batch leaves rows out without a word; each is then read alone.
+                // The replica that answered can lack a new row; each one missing is read alone, consistently.
                 missing.filter { it.key !in found }.forEach { head -> row(head.id, head.version)?.let(parse)?.let { found[head.key] = it } }
             }
             group.forEach { head -> found.remove(head.key)?.let { emit(it) } }

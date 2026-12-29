@@ -31,6 +31,9 @@ object DynamoDBConstants {
     // On CustomerVendorApiKeys, CustomerVectorDBConfig and CustomerToolCredentials rows.
     const val KEY_SET_ON = "setOn"
     const val KEY_SET_ON_WEBSITE = "website"
+    // When the row's key was saved, on the same three tables: written by StoredKeys alone, and read
+    // through KeyPlace.savedAt.
+    const val KEY_SAVED_AT = "updatedAt"
 
     // System-wide (not per-customer) AI vendor API keys, managed from the
     // admin panel. PK=aiVendor so retrieval is a single O(1) GetItem.
@@ -265,8 +268,6 @@ object DynamoDBConstants {
     // the stored credentials it was written for. The engine reads it (graph/tool_credentials.py);
     // no list, or one for other credentials, means the key hasn't one yet (ConnectorKeyAddresses).
     const val TOOL_KEY_ADDRESSES_KEY = "keyAddresses"
-    // When the credentials were stored; a settings write leaves it alone.
-    const val TOOL_KEY_SAVED_AT_KEY = "keySavedAt"
     // The item KeyAddressMigration writes once every connector key has its list. In the keys' own
     // table, so that the engine can read it wherever it can read a key.
     const val KEY_ADDRESS_MIGRATION_ITEM_ID = "SYSTEM#MIGRATION#KEY_ADDRESSES"

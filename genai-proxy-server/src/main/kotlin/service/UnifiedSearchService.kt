@@ -20,7 +20,8 @@ import org.slf4j.LoggerFactory
  *
  * A chunk can outlive what it was made of, so a hit is shown only by its kind's
  * [rules] entry, which asks DynamoDB what the customer may open now and takes the
- * title from there. A kind without an entry is neither searched nor shown: one
+ * title from there, and what it shows of an instruction's or a part's text
+ * ([CurrentText]). A kind without an entry is neither searched nor shown: one
  * the engine learns to index needs its rule here first. Two have none, though old
  * vectors of them can still be in a vector DB: no app has notes, and emails are in
  * no table that says which of them the customer still has.
@@ -41,22 +42,35 @@ class UnifiedSearchService(
 
     /** What the hits of one kind show, by key: those the customer may open, and no other. */
     private fun interface Rule {
-        suspend fun shown(customerId: String, hits: List<SearchVectorHit>, space: Space): Map<String, Shown>
+        suspend fun shown(asked: Asked, hits: List<SearchVectorHit>): Map<String, Shown>
     }
 
+    private class Asked(val customerId: String, val query: String, val space: Space)
+
     private val rules: Map<String, Rule> = mapOf(
-        "conversation" to Rule { customerId, hits, space -> hits.shownEach { visibleConversation(customerId, it.key, space) } },
+        "conversation" to Rule { asked, hits -> hits.shownEach { visibleConversation(asked.customerId, it.key, asked.space) } },
         // A memory's title is its current text (the vector may hold an older version); the snippet is its category.
-        "memory" to Rule { customerId, hits, _ ->
+        "memory" to Rule { asked, hits ->
             hits.shownEach { hit ->
-                memoryRepository.getMemory(customerId, hit.key)?.let { Shown(it.text, it.category ?: it.kind.name.lowercase()) }
+                memoryRepository.getMemory(asked.customerId, hit.key)?.let { Shown(it.text, it.category ?: it.kind.name.lowercase()) }
             }
         },
-        "instructions" to Rule { customerId, hits, _ ->
-            instructions.names(customerId, hits.map { it.key }).mapValues { (_, name) -> Shown(name.take(MAX_TITLE_CHARS)) }
+        "instructions" to Rule { asked, hits ->
+            val hitOf = hits.associateBy { it.key }
+            instructions.newest(asked.customerId, hitOf.keys) { row ->
+                CurrentText(row.name, row.instructions, row.category, row.tags.orEmpty()).shownFor(asked, hitOf.getValue(row.id), row.name.take(MAX_TITLE_CHARS))
+            }
         },
-        "parts" to Rule { customerId, hits, _ -> parts.seenBy(customerId, hits.map { it.key }).mapValues { (_, part) -> Shown(part.name) } },
+        "parts" to Rule { asked, hits ->
+            val hitOf = hits.associateBy { it.key }
+            parts.newest(asked.customerId, hitOf.keys) { row -> CurrentText(row.name, row.text).shownFor(asked, hitOf.getValue(row.id), row.name) }
+        },
     )
+
+    private fun CurrentText.shownFor(asked: Asked, hit: SearchVectorHit, title: String): Shown? =
+        passage(asked.query, hit.snippet, byWords = hit.isKeyword)?.let { Shown(title, it) }
+
+    private val SearchVectorHit.isKeyword get() = match == SearchResultItem.MATCH_KEYWORD
 
     /** The kinds a search finds. */
     val kinds: Set<String> get() = rules.keys
@@ -80,15 +94,22 @@ class UnifiedSearchService(
         val searched = types?.filter { it in kinds } ?: kinds.toList()
         if (searched.isEmpty()) return emptyList()
         customerEntitlementService.requireSearchable(customerId)
-        val hits = retrievalServerClient.search(customerId, query, limit, searched)
+        val hits = retrievalServerClient.search(customerId, query, limit + SPARE_HITS, searched)
+        val asked = Asked(customerId, query, space)
         return reads.leased(customerId) {
-            val shown = hits.groupBy { it.type }.mapValues { (kind, found) -> rules[kind]?.shown(customerId, found, space).orEmpty() }
-            hits.mapNotNull { hit -> shown.getValue(hit.type)[hit.key]?.let { toResult(hit, it) } }
+            val results = mutableListOf<SearchResultItem>()
+            // The spare hits are looked up only when others before them can't be shown.
+            for (next in hits.chunked(maxOf(limit, LOOKED_UP_AT_ONCE))) {
+                if (results.size >= limit) break
+                val shown = next.groupBy { it.type }.mapValues { (kind, found) -> rules[kind]?.shown(asked, found).orEmpty() }
+                next.mapNotNullTo(results) { hit -> shown.getValue(hit.type)[hit.key]?.let { toResult(hit, it) } }
+            }
+            results.take(limit)
         }
     }
 
     private fun toResult(hit: SearchVectorHit, shown: Shown): SearchResultItem {
-        val keyword = hit.match == SearchResultItem.MATCH_KEYWORD
+        val keyword = hit.isKeyword
         return SearchResultItem(
             type = hit.type,
             key = hit.key,
@@ -121,6 +142,9 @@ class UnifiedSearchService(
     }
 
     private companion object {
+        /** As many hits as one kind's index gives at once (_CHUNK_SEARCH_LIMIT in genai-engine/hosts/cloud/routes/search.py). */
+        const val SPARE_HITS = 50
+        const val LOOKED_UP_AT_ONCE = 10
         /** An instruction's name can be as long as its text; the index keeps this much of a title. */
         const val MAX_TITLE_CHARS = 512
     }

@@ -39,7 +39,7 @@ class FakePartStore {
         coEvery { repo.getLatestVersion(any(), any()) } answers { latestOf(firstArg())?.version }
         coEvery { repo.getLatest(any(), any()) } answers { latestOf(firstArg()) }
         coEvery { repo.getLatestHead(any()) } answers { latestOf(firstArg())?.let(::headOf) }
-        coEvery { repo.heads(any()) } answers { firstArg<Collection<String>>().distinct().mapNotNull { latestOf(it)?.let(::headOf) } }
+        coEvery { repo.heads(any(), any()) } answers { firstArg<Collection<String>>().distinct().mapNotNull { latestOf(it)?.let(::headOf) } }
         coEvery { repo.headsBy(any(), any()) } answers {
             rows.values.filter { it.creator == firstArg<String>() }.map { it.id }.distinct().mapNotNull { latestOf(it)?.let(::headOf) }
                 .also { secondArg<(Int) -> Unit>()(it.size) }

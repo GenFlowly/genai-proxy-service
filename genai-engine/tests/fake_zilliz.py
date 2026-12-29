@@ -88,16 +88,16 @@ class FakeMilvus:
         return FakeIndexParams()
 
     # --- collections --------------------------------------------------------------
-    def list_collections(self):
+    def list_collections(self, timeout=None):
         return sorted(self.collections)
 
-    def has_collection(self, collection_name):
+    def has_collection(self, collection_name, timeout=None):
         return collection_name in self.collections
 
-    def describe_collection(self, collection_name):
+    def describe_collection(self, collection_name, timeout=None):
         return {"description": self._held(collection_name)["description"]}
 
-    def create_collection(self, collection_name, schema=None, index_params=None):
+    def create_collection(self, collection_name, schema=None, index_params=None, timeout=None):
         with self._lock:
             there = self.collections.get(collection_name)
             if there is None:
@@ -106,7 +106,7 @@ class FakeMilvus:
             elif there.get("schema") is None or _shape(there["schema"]) != _shape(schema):
                 raise MilvusError("create duplicate collection with different parameters")
 
-    def drop_collection(self, collection_name):
+    def drop_collection(self, collection_name, timeout=None):
         self.collections.pop(collection_name, None)
 
     def _held(self, name: str) -> dict:
@@ -136,7 +136,7 @@ class FakeMilvus:
             elif kind == "FLOAT_VECTOR" and len(value) != field.params["dim"]:
                 raise MilvusError(f"the length of field `{field.name}` isn't its dimension")
 
-    def insert(self, collection_name, data):
+    def insert(self, collection_name, data, timeout=None):
         with self._lock:
             held = self._held(collection_name)
             rows, schema = held["rows"], held.get("schema")
@@ -155,7 +155,7 @@ class FakeMilvus:
             self.calls.append(("insert", collection_name, len(data)))
             return {"insert_count": len(data)}
 
-    def delete(self, collection_name, filter=None):
+    def delete(self, collection_name, filter=None, timeout=None):
         with self._lock:
             rows = self._held(collection_name)["rows"]
             matches = [self._key(row) for row in rows.values() if row_filter.matches(row, filter)]
@@ -175,7 +175,7 @@ class FakeMilvus:
         return dict(row) if "*" in wanted else {k: v for k, v in row.items() if k in wanted}
 
     def query(self, collection_name, filter=None, output_fields=None, limit=None, offset=0, consistency_level=None,
-              reduce_stop_for_best=False):
+              reduce_stop_for_best=False, timeout=None):
         """The rows with the smallest ids first. With `reduce_stop_for_best` an answer can hold fewer than
         `limit` though more are there, so here it does."""
         with self._lock:
@@ -189,7 +189,7 @@ class FakeMilvus:
                 rows = rows[offset:offset + (max(1, limit - 1) if reduce_stop_for_best else limit)]
             return [self._fields(row, {*(output_fields or ["*"]), "id"}) for row in rows]
 
-    def search(self, collection_name, data, filter=None, limit=10, output_fields=None, search_params=None):
+    def search(self, collection_name, data, filter=None, limit=10, output_fields=None, search_params=None, timeout=None):
         """The nearest first; a hit's `entity` has the fields asked for."""
         with self._lock:
             if not 0 < limit <= self.QUERY_WINDOW:

@@ -29,7 +29,6 @@ import com.genflowly.DynamoDBConstants.SPACE_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYNC_UPDATED_AT_KEY
 import com.genflowly.DynamoDBConstants.VENDORS_KEY
-import com.genflowly.messages.refusal
 import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
@@ -521,23 +520,18 @@ class ConversationRepository(
         customerId: String,
         conversationId: String
     ): List<PendingRun> = withContext(Dispatchers.IO) {
-        try {
-            val response = dynamoDbClient.getItem(
-                GetItemRequest.builder()
-                    .tableName(CONVERSATION_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                    ))
-                    .projectionExpression("#pr")
-                    .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY))
-                    .build()
-            )
-            response.item()?.get(PENDING_RUNS_KEY)?.ss()?.mapNotNull { PendingRun.decode(it) } ?: emptyList()
-        } catch (e: Exception) {
-            logger.error("Failed to read pending runs for conversation $conversationId", e)
-            emptyList()
-        }
+        val response = dynamoDbClient.getItem(
+            GetItemRequest.builder()
+                .tableName(CONVERSATION_TABLE)
+                .key(mapOf(
+                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+                ))
+                .projectionExpression("#pr")
+                .expressionAttributeNames(mapOf("#pr" to PENDING_RUNS_KEY))
+                .build()
+        )
+        response.item()?.get(PENDING_RUNS_KEY)?.ss()?.mapNotNull { PendingRun.decode(it) } ?: emptyList()
     }
 
     /**
@@ -700,22 +694,16 @@ class ConversationRepository(
         conversationId: String,
         customerId: String
     ): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val getReq = GetItemRequest.builder()
-                .tableName(CONVERSATION_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                ))
-                .projectionExpression(ARCHIVED_AT_KEY)
-                .build()
-            val response = dynamoDbClient.getItem(getReq)
-            response.item()?.containsKey(ARCHIVED_AT_KEY) == true
-        } catch (e: Exception) {
-            e.refusal()?.let { throw it }
-            logger.error("Failed to check archive status for conversation $conversationId", e)
-            false
-        }
+        val getReq = GetItemRequest.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(mapOf(
+                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+            ))
+            .projectionExpression(ARCHIVED_AT_KEY)
+            .build()
+        val response = dynamoDbClient.getItem(getReq)
+        response.item()?.containsKey(ARCHIVED_AT_KEY) == true
     }
 
     /**
@@ -746,21 +734,15 @@ class ConversationRepository(
         conversationId: String,
         customerId: String
     ): String? = withContext(Dispatchers.IO) {
-        try {
-            val getReq = GetItemRequest.builder()
-                .tableName(CONVERSATION_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                    CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
-                ))
-                .build()
-            val response = dynamoDbClient.getItem(getReq)
-            response.item()?.get("title")?.s()
-        } catch (e: Exception) {
-            e.refusal()?.let { throw it }
-            logger.error("Failed to get conversation title from DynamoDB", e)
-            null
-        }
+        val getReq = GetItemRequest.builder()
+            .tableName(CONVERSATION_TABLE)
+            .key(mapOf(
+                CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                CONVERSATION_ID_KEY to AttributeValue.builder().s(conversationId).build()
+            ))
+            .build()
+        val response = dynamoDbClient.getItem(getReq)
+        response.item()?.get("title")?.s()
     }
 
     /**
