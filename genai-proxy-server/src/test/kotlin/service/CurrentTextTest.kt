@@ -28,6 +28,9 @@ class CurrentTextTest {
         val shown = now.passage("holiday", "The card number is on the fridge. Never book flights.", byWords = false)
 
         assertEquals("Never book flights.", shown)
+        for (query in listOf("card number", "which FRIDGE?", "flights fridge")) {
+            assertNull(now.passage(query, "The card number is on the fridge. Never book flights.", byWords = false), query)
+        }
     }
 
     @Test
@@ -73,7 +76,7 @@ class CurrentTextTest {
                 assertTrue(current.passage("zzz", chunk, byWords = false) != null, "'${item.name}': '$chunk'")
             }
             for (word in whole.split(Regex("""[\s\p{Z}]+""")).filter { it.length >= 2 }) {
-                assertTrue(current.passage(word, whole, byWords = true) != null, "'${item.name}': $word")
+                for (byWords in listOf(true, false)) assertTrue(current.passage(word, whole, byWords) != null, "'${item.name}': $word")
             }
         }
     }

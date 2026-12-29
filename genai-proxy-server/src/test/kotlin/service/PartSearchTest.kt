@@ -38,6 +38,7 @@ class PartSearchTest {
     private var hidden = emptySet<String>()
     private val blocks = mockk<BlockService>().also {
         coEvery { it.relatedCustomerIds(any()) } answers { hidden }
+        coEvery { it.blockedAmong(any(), any()) } answers { secondArg<Collection<String>>().filter { who -> who in hidden }.toSet() }
         coEvery { it.isBlockedEitherWay(any(), any()) } answers { secondArg<String>() in hidden || firstArg<String>() in hidden }
     }
 

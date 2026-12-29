@@ -494,22 +494,27 @@ class PartService(
 
         entitlements?.requireSearchable(customerId)
         if (inScope.isEmpty()) return@leased PartSearchResponse(emptyList())
-        val byId = inScope.associateBy { it.head.id }
+        val searched = inScope.map { it.head.id }
         val vectors = retrieval ?: error("No retrieval server to search parts with")
         val found = vectors.found(
             customerId, q, limit = size,
             types = listOf(VECTOR_TYPE),
-            allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.head.id }),
+            allowedKeys = mapOf(VECTOR_TYPE to searched),
         )
+        val searchedIds = searched.toSet()
+        val roles = HashMap<String, ShareRole>()
         val answering = found.shown(size) { hits ->
-            val hitOf = hits.associateBy { it.key }
-            parts.rowsOf(hits.mapNotNull { byId[it.key]?.head }).mapNotNull { part ->
+            val hitOf = hits.filter { it.key in searchedIds }.associateBy { it.key }
+            // The engine can take seconds: what may be shown, and which text is the newest, is read after it.
+            val heads = parts.heads(hitOf.keys, consistent = true).associateBy { it.id }
+            roles += rolesNow(customerId, heads.values, shares, blocks)
+            parts.rowsOf(hitOf.keys.filter { it in roles }.mapNotNull { heads[it] }).mapNotNull { part ->
                 hitOf.getValue(part.id).answeredBy(part.currentText()) { part }
             }
         }
         val rows = reads.gather(customerId, tooLarge = ::tooLarge) { gathering ->
             mutableListOf<Pair<Part, ShareRole>>().also { rows ->
-                answering.takeWhile { rows.addIfRoom(it, byId.getValue(it.id).role, gathering) }.collect()
+                answering.takeWhile { rows.addIfRoom(it, roles.getValue(it.id), gathering) }.collect()
             }
         }
         PartSearchResponse(responsesOf(rows))
