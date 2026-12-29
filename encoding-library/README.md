@@ -172,6 +172,7 @@ Not built yet (project 4). The adapters are ready.
 | Hosts install the library from this repository. The cloud's engine and the Lambdas do. The Mac app still installs it from PyPI, at the version its lock file names | A host then always runs the library of its own commit. Until every host does, `dependencies` in `pyproject.toml` stays what the published package needs. |
 | Contextual models (`voyage-context-*`) are supported. They read 25 chunks of a document at a time | Such a model reads a chunk together with its neighbours. The stored vectors were made 25 chunks at a time, and another number would give other vectors. |
 | "Index my chats" is about the embedding of stored chats only. With it off, a chat is still found by its words, but its text goes to no vendor and it has no vectors | Embedding sends the text to a vendor. The text index does not. |
+| Own keys only (owner, 2026-12-29). The index and the search embed with the customer's own key and never with a platform key | An account without an embedding key of its own is searched by words. Both sides follow the rule, so neither has vectors that the other does not know of. |
 | "Index my chats" does not cover questions (owner, 2026-12-27). What a customer searches for is embedded with their own key, whatever the setting says, and the library does not store it | Memories can be found by their meaning, also by a customer whose chats are not embedded. |
 | The library asks the host for that setting at every step of an item's embedding: when it is saved, before it is sent, and before its vectors are stored | An item can wait a day in the queue, and the customer may change their mind meanwhile. The library knows no settings; the host answers (`may_embed`). |
 | A customer's trouble is judged by a real embed or a real write, never by a batch job that cannot be read | One unreadable job must not stop the customer's other items. |
@@ -471,6 +472,9 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
   A partition without a target or a key, a model that cannot be asked here (`can_embed` is `False`), and items
   that still wait to be embedded are no failure. An error of the text index or of the record store is raised, also
   when the search by meaning would have found something: without them it is not known what the searcher may see.
+- **Only a customer's own key embeds.** The index and the search never use a platform key. An account without an
+  embedding key of its own has no target: its texts are written without vectors and are found by their words. A host
+  passes no other key in `targets`, not even when it has one.
 - **A very long query** is read from its start: `RAG_QUERY_MAX_CHARS` characters of it are embedded, and
   `RAG_QUERY_MAX_WORDS` words of those are looked at for the words to search for.
 
