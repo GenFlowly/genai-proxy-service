@@ -8,7 +8,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from encoding_library.observability import JsonFormatter, describe_error
+from encoding_library.observability import ErrorWithoutText, JsonFormatter, describe_error
 from encoding_library.utils import model_registry, retry as retrying, voyage_batch
 
 SECRET = "zebra"
@@ -64,6 +64,17 @@ class FormatterTest(unittest.TestCase):
         self.assertTrue(told.startswith("Traceback (most recent call last):"))
         self.assertIn("test_a_traceback_keeps_its_frames", told)
         self.assertTrue(told.endswith("\nValueError"), told)
+
+
+class StandInTest(unittest.TestCase):
+    def test_a_stand_in_is_told_as_the_exception_it_stands_for(self):
+        for error, told in ((ValueError("zebra"), "ValueError"), (Refused(code=1100), "Refused (code 1100)")):
+            stand_in = ErrorWithoutText(describe_error(error))
+            with self.subTest(told=told):
+                self.assertEqual(describe_error(stand_in), told)
+                record = logging.LogRecord("x", logging.ERROR, "f", 1, "failed: %s", (stand_in,), (ErrorWithoutText, stand_in, None))
+                line = json.loads(JsonFormatter("test").format(record))
+                self.assertEqual((line["message"], line["exc_info"]), (f"failed: {told}", f"Traceback (most recent call last):\n{told}"))
 
 
 class LibraryLinesTest(unittest.TestCase):

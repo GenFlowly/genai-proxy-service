@@ -1189,6 +1189,7 @@ here, in the same commit.
 | `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
 | `get_embedding_model`, `get_embedding_model_for_customer` | They take `timeout_seconds`: the time a request to the vendor has, with its tries in `create_embeddings`. Without it nothing changes. |
+| `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
 | `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |
 | `import encoding_library` | It loads nothing else. The names it exports load when they are first used. `utils/embedding_utils.py` loads the text splitters with itself, no longer in the first request. |
