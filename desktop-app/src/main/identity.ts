@@ -1,6 +1,6 @@
 import { saysAccountGone } from '../facade/accountGone';
 import type { HostIdentity, HostUser } from '../facade/types';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import { Auth0Refused, Auth0Unreachable, decodeIdToken, IdClaims, SignInRefused, TokenSet } from './auth0';
 import { APP_SECRET_NAMES, AppSecretStore } from './appSecrets';
 
@@ -198,7 +198,7 @@ export class IdentityService {
       try {
         await this.deps.auth0.revoke(refreshToken);
       } catch (error) {
-        this.deps.log('sign-out: revoke failed', { reason: (error as Error).message });
+        this.deps.log('sign-out: revoke failed', { error: describeError(error) });
       }
     }
     this.forgetAccount();
@@ -232,7 +232,7 @@ export class IdentityService {
   /** The account's data on this Mac stays as a detached partition; its keys go, and the page hears of it (deps.accountGone). */
   private detach(user: HostUser): void {
     this.deps.log('account gone from the server');
-    void this.deps.accountGone?.(user).catch((error: Error) => this.deps.log('account gone: keys not removed', { reason: error.message }));
+    void this.deps.accountGone?.(user).catch((error: Error) => this.deps.log('account gone: keys not removed', { error: describeError(error) }));
   }
 
   /**

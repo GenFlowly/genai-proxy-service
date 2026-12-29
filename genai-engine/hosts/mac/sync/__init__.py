@@ -12,6 +12,7 @@ routes.py   /engine/sync/* for Electron
 blobs.py    the attachments' bytes both ways, through presigned URLs (UA-638)
 only_here.py  how much of an account the cloud doesn't have (UA-829)
 """
+import contextlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,11 @@ def changed(account_id: str, table: str, pk: str) -> None:
         _client.changed(account_id, table, pk)
 
 
-async def leave(account_id: str) -> None:
-    """The account's rows are about to go from this Mac: its sync ends first."""
-    if _client is not None:
-        await _client.leave(account_id)
+def leaving(account_id: str) -> contextlib.AbstractAsyncContextManager:
+    """Around the removal of the account's rows from this Mac (engine.SyncClient.leaving)."""
+    return _client.leaving(account_id) if _client is not None else contextlib.nullcontext()
+
+
+def is_leaving(account_id: str) -> bool:
+    """Whether the account's rows are going from this Mac: nothing is done for it."""
+    return _client is not None and _client.is_leaving(account_id)

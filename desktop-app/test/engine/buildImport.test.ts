@@ -32,6 +32,6 @@ describe('snapshotBuildStoreOnce', () => {
     const log = jest.fn();
     expect(snapshotBuildStoreOnce({ snapshotTo: () => { throw new Error('disk full'); } }, dataDir, log)).toBe(false);
     expect(fs.existsSync(path.join(dataDir, BUILD_IMPORT_DIR))).toBe(false);
-    expect(log).toHaveBeenCalledWith('build store copy failed', { error: 'disk full' });
+    expect(log).toHaveBeenCalledWith('build store copy failed', { error: expect.stringMatching(/^Error at (?!.*disk full)/) });
   });
 });

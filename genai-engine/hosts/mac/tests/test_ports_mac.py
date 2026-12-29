@@ -116,13 +116,16 @@ class EraseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.in_the_files(), self.database.meta(db.ERASE_DUE)), ([], None))
 
     async def test_what_is_noted_about_an_account_beside_its_rows_goes_with_them(self):
-        from hosts.mac.sync.keys import META_SINCE
+        from hosts.mac.sync.keys import META_AGAIN, META_SINCE
+        from hosts.mac.sync.settings import META_CONNECTOR_KEYS
 
+        noted = (META_SINCE, META_AGAIN, META_CONNECTOR_KEYS)
         for partition in ("cust-1", "cust-2"):
-            self.database.set_meta(META_SINCE.format(partition=partition), "x")
+            for key in noted:
+                self.database.set_meta(key.format(partition=partition), "x")
         self.store.remove_partition("cust-1", delete_workflows=lambda ids: None)
         left = [r[0] for r in self.database.conn().execute("SELECT key FROM engine_meta WHERE key LIKE '%cust-%'")]
-        self.assertEqual(left, [META_SINCE.format(partition="cust-2")])
+        self.assertEqual(sorted(left), sorted(key.format(partition="cust-2") for key in noted))
 
     async def test_a_removal_that_comes_while_the_file_is_written_anew_is_still_due(self):
         self.store.put_item("cust-1", "Message", {"messageId": "M1", "text": "x"})

@@ -37,7 +37,7 @@ def record_of(db, account: str, job_id: str) -> Optional[dict]:
 
 
 def add_jobs(storage, state, account: str, requeued: set, fits: Callable[[object, int], bool], body: dict,
-             pushed: list, max_events: int) -> None:
+             pushed: list, max_events: int, marks: dict) -> None:
     """The pending jobs into `body["jobs"]`, each with its pending events (at most `max_events`, in
     order) and, once it ended and every event is in, its pending diff chunks. A job whose events
     don't all fit ends the batch: the rest follow in the next push."""
@@ -84,7 +84,7 @@ def add_jobs(storage, state, account: str, requeued: set, fits: Callable[[object
         if not all_events:
             break
     if stale:
-        state.unmark(account, stale)
+        state.unmark(account, stale, marks)
 
 
 def of_job(key: tuple[str, str], job_id: str) -> bool:

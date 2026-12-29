@@ -108,7 +108,7 @@ describe('what the sync pushes and logs (probe 6)', () => {
     wireBuildHandlers(registry, h.store);
     const facadeLog = jest.fn();
     const fetch = jest.fn(async () => new Response('{}'));
-    const facade = createFacade({ routes: buildRoutes(knownIdsFrom(h.store)), registry, identity: () => SIGNED_IN, token: async () => 'tok', apiOrigin: 'https://api.example.test', fetch, log: facadeLog });
+    const facade = createFacade({ routes: buildRoutes(knownIdsFrom(h.store)), registry, identity: () => SIGNED_IN, token: async () => 'tok', apiOrigin: 'https://api.example.test', online: () => true, fetch, log: facadeLog });
     const read = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1/chat?conversationId=${encodeURIComponent(conversation.id)}`, { headers: { authorization: `Bearer ${hostToken(P)}` } }));
     expect(read.status).toBe(200);
     expect(await read.text()).toContain(typed.token);

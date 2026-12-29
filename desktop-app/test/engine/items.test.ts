@@ -45,6 +45,26 @@ function fakeEngine() {
 }
 
 describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
+  it('reads which connector keys the cloud has with an account\'s connectors, and does without where it can\'t (UA-890)', async () => {
+    const path = '/engine/partitions/cus%2F1/connector-keys';
+    const said: Record<string, unknown> = { [path]: { connectorKeys: { GITHUB: '2026-12-28T09:15:02.5Z', EMPTY: '', NONE: null } } };
+    const items = new EngineItems(async (request) => {
+      const answer = said[request.path] ?? ANSWERS[request.path];
+      return { status: answer ? 200 : 503, headers: {}, body: Buffer.from(JSON.stringify(answer ?? { code: 'ENGINE_STARTING' })) };
+    });
+    expect(items.cloudKeys('cus/1')).toBeNull();
+    await items.load('cus/1');
+    expect(items.cloudKeys('cus/1')).toEqual(new Map([['GITHUB', '2026-12-28T09:15:02.5Z']]));
+    said[path] = { connectorKeys: {} };
+    await items.load('cus/1');
+    expect(items.cloudKeys('cus/1')).toEqual(new Map());
+    for (const unknown of [{ connectorKeys: null }, undefined]) {
+      said[path] = unknown;
+      await items.load('cus/1');
+      expect([items.cloudKeys('cus/1'), items.connectors('cus/1').length]).toEqual([null, 2]);
+    }
+  });
+
   it('reads the connectors, Mac-run servers and saved levels as the app, for the partition', async () => {
     const engine = fakeEngine();
     const items = new EngineItems(engine.request);
@@ -58,6 +78,7 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     expect(items.localServer('local', 'files')).toMatchObject({ command: 'npx', secretNames: ['TOKEN'], askBeforeAgentUse: true });
     expect(items.resolvePreference('local', { conversationId: 'c1' })).toMatchObject({ level: 'edit', source: 'chat' });
     expect(items.connector('cus_1', 'linear')).toBeNull();
+    expect(items.cloudKeys('local')).toBeNull();
   });
 
   it('a job takes its level and servers from the engine, and a connector only while the vault holds its key', async () => {

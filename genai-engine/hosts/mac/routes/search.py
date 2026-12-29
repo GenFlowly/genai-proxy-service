@@ -13,10 +13,10 @@ from fastapi.responses import JSONResponse
 from encoding_library.core.search.terms import snippet
 from encoding_library.core.types import MODE_KEYWORD_ONLY
 
-from hosts.mac import keys, search
+from hosts.mac import keys, search, sync
 from hosts.mac.embed_gateway import ACCOUNT_VENDORS
 from hosts.mac.embedding import ModelRefused
-from hosts.mac.identity import PARTITION, identity_of
+from hosts.mac.identity import NOT_SIGNED_IN, PARTITION, identity_of
 from hosts.mac.indexer import PAUSE_REASONS
 from hosts.mac.rag import AGENT_DATA, AGENT_DATA_KINDS
 from hosts.mac.threads import in_thread
@@ -388,6 +388,8 @@ async def set_embedding_setting(account_id: str, request: Request):
     on = (await _json(request) or {}).get("useAccountKey")
     if not PARTITION.match(account_id) or not isinstance(on, bool):
         return message(400, "INVALID_BODY")
+    if sync.is_leaving(account_id):
+        return message(409, NOT_SIGNED_IN)
     try:
         await in_thread(search.index().models.use_account_key, account_id, on)
     except ModelRefused as e:

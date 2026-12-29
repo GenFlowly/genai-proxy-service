@@ -21,7 +21,7 @@ from encoding_library.adapters.onnx_vendor import OnnxVendor
 from encoding_library.core.embed.protocol import EmbeddingError
 from encoding_library.core.registry import spec_from_manifest
 from encoding_library.core.search.policy import GRANULARITY_CHUNK, search_policy
-from hosts.mac import hostclient, indexer, keys, rag, search
+from hosts.mac import hostclient, indexer, keys, rag, search, sync
 from hosts.mac.embed_gateway import GatewayTransport, account_vendors
 from hosts.mac.embedding import ACCOUNT_KEY, ModelRefused
 from hosts.mac.rag import AGENT_DATA, GRANITE
@@ -633,6 +633,10 @@ class RoutesTest(ModelsCase):
         self.assertEqual(self.index.models.of(ACCOUNT), GRANITE)
         for body in ({}, {"useAccountKey": "true"}, []):
             self.assertEqual(self.http.put(path, json=body).status_code, 400)
+        with mock.patch.object(sync, "is_leaving", side_effect=lambda account: account == ACCOUNT):
+            refused = self.http.put(path, json={"useAccountKey": True})
+            self.assertEqual((refused.status_code, refused.json()), (409, {"code": "ACCOUNT_NOT_SIGNED_IN"}))
+            self.assertFalse(self.index.models.uses_account_key(ACCOUNT), "nothing is noted of an account whose data is going")
         refused = self.http.put("/engine/partitions/local/embedding", json={"useAccountKey": True})
         self.assertEqual((refused.status_code, refused.json()), (409, {"code": "ACCOUNT_REQUIRED"}))
 

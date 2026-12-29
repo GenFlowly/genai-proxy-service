@@ -14,17 +14,17 @@ Vault names: `llm/<vendor>` for chat keys (openai, anthropic, google, xai,
 `search/tavily`. An OpenAI key serves chat and embeddings, as in the cloud.
 """
 import asyncio
-import datetime
 import logging
 import socket
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from hosts.mac.identity import identity_of
+from ports import clock
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def message(status: int, code: str, **params) -> JSONResponse:
 
 
 def now_iso() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return clock.now_iso("milliseconds")
 
 
 def gateway_vendor(ai_vendor: str) -> Optional[str]:
@@ -118,6 +118,11 @@ def _listed(partition: str) -> Optional[frozenset]:
         hit = _cache.get(partition)
         if hit and time.monotonic() - hit[0] < _CACHE_SEC:
             return hit[1]
+    return stored_now(partition) or frozenset()
+
+
+def stored_now(partition: str) -> frozenset | None:
+    """`stored`, past what was kept of an earlier call; None when the app doesn't say."""
     from hosts.mac import hostclient
 
     try:
@@ -179,6 +184,18 @@ async def vault_promote(partition: str, namespace: str, vendor: str) -> bool:
     return bool((await _host_call(partition, "POST", f"/host/keys/{namespace}/{vendor}/promote")).get("promoted"))
 
 
+async def _put_in_place(partition: str, namespace: str, vendor: str) -> None:
+    """Promotes the staged key. One the app gave no answer about is promoted once more: the app does that to one that
+    is still staged, and changes nothing where it already did. A hostclient.Refused says that it couldn't, and
+    that the key in use is the one before; after any other error nobody knows which one is."""
+    from hosts.mac import hostclient
+
+    try:
+        await vault_promote(partition, namespace, vendor)
+    except hostclient.NoAnswer:
+        await vault_promote(partition, namespace, vendor)
+
+
 async def vault_delete(partition: str, namespace: str, vendor: str, *, staged: bool = False) -> None:
     await _host_call(partition, "DELETE", f"/host/keys/{namespace}/{vendor}" + ("?staged=1" if staged else ""))
 
@@ -199,19 +216,116 @@ def meta(partition: str, namespace: str, vendor: str) -> dict:
     return _storage().get_item(partition, TABLE, {"keyName": _key_name(namespace, vendor)}) or {}
 
 
-def _write_meta(partition: str, namespace: str, vendor: str, **fields) -> dict:
-    row = {**meta(partition, namespace, vendor), "keyName": _key_name(namespace, vendor), "namespace": namespace,
-           "vendor": vendor, **fields}
-    _storage().put_item(partition, TABLE, row)
-    return row
+def set_at(partition: str, row: dict) -> str:
+    """When a key set here now was set: later than the cloud's copy, as which it would count by a clock that
+    is behind, and never go up; and later than the cloud's last answer, as one that was saved there before
+    that may still come. Not later than the row's own time: a clock here gave that, and one that was
+    ahead once would hold this key's against every newer one of the cloud's. But never that very time, nor
+    the one of a key that was sent, by which that one is known while it goes up."""
+    from hosts.mac.sync.keys import CLOUD_SENT_AT, CLOUD_UPDATED_AT, META_SINCE
+    from items import common
+
+    now = common.later_than(row.get(CLOUD_UPDATED_AT), _storage().db.meta(META_SINCE.format(partition=partition)))
+    while now in (row.get("updatedAt"), row.get(CLOUD_SENT_AT)):
+        now = common.just_after(now)
+    return now
 
 
-def _drop_meta(partition: str, namespace: str, vendor: str) -> None:
-    _storage().delete_item(partition, TABLE, {"keyName": _key_name(namespace, vendor)})
+def change_row(partition: str, namespace: str, vendor: str, change: Callable[[dict], Optional[dict]]) -> dict:
+    """The one way a key's row is written: `change` is given the row as it is now and says which fields are to
+    be what, None for no write; both in one transaction. The page, the cloud's answers and "Sync this Mac"
+    all write it, and one that wrote a row it had read before would put back what another wrote meanwhile."""
+    def write(_conn) -> dict:
+        row = meta(partition, namespace, vendor)
+        fields = change(row)
+        if fields is None:
+            return row
+        row = {**row, "keyName": _key_name(namespace, vendor), "namespace": namespace, "vendor": vendor, **fields}
+        _storage().put_item(partition, TABLE, row)
+        return row
+
+    return _storage().db.write(write)
+
+
+def _set_here(partition: str, namespace: str, vendor: str, **fields) -> None:
+    """The row of a key that was set on this Mac now."""
+    from hosts.mac.sync import keys as cloud_keys
+
+    change_row(partition, namespace, vendor, lambda row: {"updatedAt": set_at(partition, row), **cloud_keys.set_on_this_mac(), **fields})
+
+
+def _being_set(partition: str, namespace: str, vendor: str) -> Callable[[], None]:
+    """Before the value in the vault changes: the row says a key was set here since what the cloud has. Were the
+    sidecar or the app to end before `_set_here`, nobody could tell which key the vault has: it counts as one that
+    is only here, and goes up. By a moment only, so that a newer one of the cloud's still takes its place; and not
+    where the one before waits for such a newer one, which would go up over it. And a vector DB's token has no
+    address until it is known whose: none goes to the address of another. What it returns puts back what the row
+    said, for a value that turns out not to have changed."""
+    from hosts.mac.sync import keys as cloud_keys
+    from items import common
+
+    before: dict = {}
+
+    def change(row: dict) -> dict:
+        known = [at for at in (row.get("updatedAt"), row.get(cloud_keys.CLOUD_UPDATED_AT)) if at]
+        fields = {} if cloud_keys.waits_for_the_clouds(row) else {
+            "updatedAt": max(map(common.just_after, known)) if known else set_at(partition, row), **({} if known else cloud_keys.set_on_this_mac())}
+        if namespace == "vectordb":
+            fields["endpoint"] = None
+        if row.get(cloud_keys.REMOVED_AT) is not None:
+            fields.update(cloud_keys.NOT_REMOVED)
+        before.update({field: row.get(field) for field in fields})
+        return fields
+
+    marked = change_row(partition, namespace, vendor, change)
+
+    def put_back() -> None:
+        change_row(partition, namespace, vendor, lambda row: before if row.get("updatedAt") == marked.get("updatedAt") else None)
+
+    return put_back
+
+
+def _settings_set_here(partition: str, settings: dict) -> None:
+    """The web-search key's settings alone: the key stays as old as it was, and doesn't go up with them for that."""
+    from hosts.mac.sync.keys import SETTINGS_SET_AT
+    from items import common
+
+    change_row(partition, "search", WEB_SEARCH_VENDOR, lambda row: {
+        "settings": settings, SETTINGS_SET_AT: common.later_than(row.get(SETTINGS_SET_AT))})
+
+
+async def remove(partition: str, namespace: str, vendor: str) -> None:
+    """Takes a key off this Mac. The cloud keeps its copy and tells of it again, so the row says which one was
+    removed, before the vault has none, and nothing else any more. A removal the app gave no answer about is asked
+    for once more. After a hostclient.Refused the row says what it said before; after any other error nobody knows
+    whether the key is there, and the next ask of the cloud settles it (sync/keys.py `_settle_removals`)."""
+    from hosts.mac import hostclient
+    from hosts.mac.sync import keys as cloud_keys
+
+    marked_before = {}
+
+    def mark(row: dict) -> dict:
+        marked_before.update({field: row.get(field) for field in cloud_keys.NOT_REMOVED})
+        return cloud_keys.being_removed(row)
+
+    async with cloud_keys.value_and_row():
+        await asyncio.to_thread(change_row, partition, namespace, vendor, mark)
+        try:
+            try:
+                await vault_delete(partition, namespace, vendor)
+            except hostclient.NoAnswer:
+                await vault_delete(partition, namespace, vendor)
+        except hostclient.Refused:
+            await asyncio.to_thread(change_row, partition, namespace, vendor, lambda _row: marked_before)
+            raise
+        await asyncio.to_thread(change_row, partition, namespace, vendor, cloud_keys.gone)
 
 
 def device_name() -> str:
-    return socket.gethostname().removesuffix(".local") or "This Mac"
+    """The name the app registered this Mac under. The system's may be another by now: it changes with the network."""
+    from hosts.mac.sync import keys as cloud_keys
+
+    return cloud_keys.registered_name() or socket.gethostname().removesuffix(".local") or "This Mac"
 
 
 async def keep(partition: str, namespace: str, vendor: str, value: str, *, check: bool = True,
@@ -219,7 +333,8 @@ async def keep(partition: str, namespace: str, vendor: str, value: str, *, check
     """Stages the value, checks it with the vendor when `check`, and promotes
     it: "valid", "rejected" or "unavailable". A refused key leaves the key in
     use as it was."""
-    from hosts.mac import models
+    from hosts.mac import hostclient, models
+    from hosts.mac.sync import keys as cloud_keys
 
     await vault_put(partition, namespace, vendor, value, staged=True)
     try:
@@ -230,9 +345,14 @@ async def keep(partition: str, namespace: str, vendor: str, value: str, *, check
     if verdict != "valid":
         await vault_delete(partition, namespace, vendor, staged=True)
         return verdict
-    await vault_promote(partition, namespace, vendor)
-    await asyncio.to_thread(_write_meta, partition, namespace, vendor, updatedAt=now_iso(), setOn=device_name(),
-                            **fields)
+    async with cloud_keys.value_and_row():
+        put_back = await asyncio.to_thread(_being_set, partition, namespace, vendor)
+        try:
+            await _put_in_place(partition, namespace, vendor)
+        except hostclient.Refused:
+            await asyncio.to_thread(put_back)
+            raise
+        await asyncio.to_thread(_set_here, partition, namespace, vendor, **fields)
     _embedding_key_changed(partition, namespace, vendor)
     return verdict
 
@@ -256,8 +376,7 @@ def select_on_first_key(partition: str, vendor: str, ai_vendor: str) -> None:
     its model and place, and a model the profile already prefers is kept."""
     from hosts.mac import onboard
 
-    row = meta(partition, "llm", vendor)
-    if row.get("selectedModel"):
+    if meta(partition, "llm", vendor).get("selectedModel"):
         return
     preferred = next((m.get("model") for m in onboard.preferences(partition).get("preferredModels") or []
                       if isinstance(m, dict) and m.get("aiVendor") == ai_vendor and m.get("model")), None)
@@ -266,9 +385,9 @@ def select_on_first_key(partition: str, vendor: str, ai_vendor: str) -> None:
         return
     taken = [meta(partition, "llm", other).get("priority") or 0 for ns, other in stored(partition)
              if ns == "llm" and other != vendor]
-    _write_meta(partition, "llm", vendor, aiVendor=ai_vendor, selectedModel=model,
-                priority=row.get("priority") or max(taken, default=0) + 1)
-    if not preferred:
+    row = change_row(partition, "llm", vendor, lambda row: None if row.get("selectedModel") else {
+        "aiVendor": ai_vendor, "selectedModel": model, "priority": row.get("priority") or max(taken, default=0) + 1})
+    if not preferred and row["selectedModel"] == model:
         onboard.mirror_preferred_model(partition, ai_vendor, model, None)
 
 
@@ -305,9 +424,9 @@ def vector_db_statuses(partition: str) -> list[dict]:
     names = stored(partition)
     out = []
     for ns, vendor in sorted(names):
-        if ns != "vectordb":
+        row = meta(partition, ns, vendor) if ns == "vectordb" else {}
+        if not row.get("endpoint"):
             continue
-        row = meta(partition, ns, vendor)
         out.append({"vendor": row.get("webVendor") or vendor.upper(), "isConfigValid": True, "status": "PRESENT",
                     "updateSuccessful": False})
     return out
@@ -390,8 +509,8 @@ async def store_vendor_config(request: Request):
         return message(409, "KEY_VENDOR_KEY_MISSING", vendor=ai_vendor)
 
     def save():
-        _write_meta(ident.partition, "llm", vendor, aiVendor=ai_vendor, selectedModel=model.strip(),
-                    priority=priority, thinkingLevel=thinking)
+        change_row(ident.partition, "llm", vendor, lambda _row: {
+            "aiVendor": ai_vendor, "selectedModel": model.strip(), "priority": priority, "thinkingLevel": thinking})
         onboard.mirror_preferred_model(ident.partition, ai_vendor, model.strip(), thinking)
 
     await asyncio.to_thread(save)
@@ -432,8 +551,7 @@ async def delete_embedding_key(vendor: str, request: Request):
     ident = identity_of(request)
     if vendor.upper() != "HUGGINGFACE":
         return message(400, "KEY_EMBEDDING_KEY_NOT_DELETABLE", vendor="HUGGINGFACE")
-    await vault_delete(ident.partition, "embedding", "huggingface")
-    await asyncio.to_thread(_drop_meta, ident.partition, "embedding", "huggingface")
+    await remove(ident.partition, "embedding", "huggingface")
     _embedding_key_changed(ident.partition, "embedding", "huggingface")
     return Response(status_code=204)
 
@@ -494,10 +612,9 @@ async def store_web_search(partition: str, body: dict) -> JSONResponse | dict:
     else:
         if ("search", WEB_SEARCH_VENDOR) not in await stored_async(partition):
             return message(409, "KEY_VENDOR_KEY_MISSING", vendor=WEB_SEARCH_TOOL_TYPE)
-        await asyncio.to_thread(_write_meta, partition, "search", WEB_SEARCH_VENDOR, settings=settings)
+        await asyncio.to_thread(_settings_set_here, partition, settings)
     return {"toolCredentialStatus": await asyncio.to_thread(web_search_status, partition)}
 
 
 async def delete_web_search(partition: str) -> None:
-    await vault_delete(partition, "search", WEB_SEARCH_VENDOR)
-    await asyncio.to_thread(_drop_meta, partition, "search", WEB_SEARCH_VENDOR)
+    await remove(partition, "search", WEB_SEARCH_VENDOR)

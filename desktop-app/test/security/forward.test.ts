@@ -35,6 +35,7 @@ function setup(options: { identity?: HostIdentity; reply?: (call: Call) => Respo
     identity: () => options.identity ?? SIGNED_IN,
     token: async () => token,
     apiOrigin: API,
+    online: () => true,
     fetch,
     userAgent: 'GenflowlyDesktop/0.0.0 runner/r',
     log,

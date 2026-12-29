@@ -4,11 +4,11 @@ import path from 'path';
 import type { LocalServer } from '../runner/mcpServers';
 import { mcpSecretNames, mcpSecrets, MemoryVault } from '../runner/secrets';
 import { Workspaces } from '../runner/workspaces';
-import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, NOTICE_EVENT, registerSettingsBridge, sendIdentity, sendModelDownload, sendNotice, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
+import { announcedIdentity, APP_ORIGINS_SWITCH, BRIDGE_CHANNELS, BRIDGE_VERSION, BridgeEvent, fromSettingsPage, IDENTITY_EVENT, mainWindowPreferences, MODEL_DOWNLOAD_EVENT, NOTICE_EVENT, NOTICE_LISTENING_CHANNEL, NoticeListening, registerNoticeListening, registerSettingsBridge, sendIdentity, sendModelDownload, sendNotice, sendUpdate, settingsBridge, SettingsBridgeDeps, UPDATE_EVENT, UpdateTarget } from './bridge';
 import type { HostIdentity } from '../facade/types';
 import type { SearchStatus } from '../engine/search';
 import type { SyncStatus } from '../sync/syncEngine';
-import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_NOTICE_EVENT, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
+import { PRELOAD_CHANNELS, PRELOAD_MODEL_DOWNLOAD_EVENT, PRELOAD_NOTICE_EVENT, PRELOAD_NOTICE_LISTENING_CHANNEL, PRELOAD_ORIGINS_SWITCH, PRELOAD_UPDATE_EVENT } from './preload';
 import { WEB_PREFERENCES } from './security';
 import { UPDATE_ACTIONS, UpdateState } from './updater';
 
@@ -402,6 +402,7 @@ describe("the main window's page", () => {
     expect(PRELOAD_CHANNELS).toEqual(BRIDGE_CHANNELS);
     expect(PRELOAD_UPDATE_EVENT).toBe(UPDATE_EVENT);
     expect(PRELOAD_NOTICE_EVENT).toBe(NOTICE_EVENT);
+    expect(PRELOAD_NOTICE_LISTENING_CHANNEL).toBe(NOTICE_LISTENING_CHANNEL);
     expect(PRELOAD_ORIGINS_SWITCH).toBe(APP_ORIGINS_SWITCH);
   });
 
@@ -413,6 +414,24 @@ describe("the main window's page", () => {
     expect(send).toHaveBeenCalledWith(NOTICE_EVENT, notice);
     expect(sendNotice({ ...page, getURL: () => 'https://elsewhere.example' }, notice, ['https://genflowly.com'])).toBe(false);
     expect(sendNotice(null, notice, ['https://genflowly.com'])).toBe(false);
+  });
+
+  it('a page hears notices from when it says so until it stops or another page is there, and nobody else says it for it', () => {
+    const began = jest.fn();
+    const listening = new NoticeListening(began);
+    let say: (event: BridgeEvent, listens: unknown) => void = () => undefined;
+    const [ours, another] = [{ sender: 'ours', senderFrame: null }, { sender: 'another', senderFrame: null }] as unknown as BridgeEvent[];
+    registerNoticeListening({ on: (channel, listener) => { if (channel === NOTICE_LISTENING_CHANNEL) say = listener; } }, listening, (event) => event === ours);
+    say(another, true);
+    expect([listening.now, began.mock.calls.length]).toEqual([false, 0]);
+    for (const [end, calls] of [[() => say(ours, false), 1], [() => listening.pageLeft(), 2]] as const) {
+      say(ours, true);
+      expect([listening.now, began.mock.calls.length]).toEqual([true, calls]);
+      end();
+      expect(listening.now).toBe(false);
+    }
+    say(ours, 'yes');
+    expect(listening.now).toBe(false);
   });
 
   it('a sign-out answers what keys left this Mac, for the page to say so (UA-636)', async () => {

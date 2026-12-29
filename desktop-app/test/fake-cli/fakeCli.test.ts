@@ -32,6 +32,16 @@ describe('fake CLI', () => {
     expect(run.code).toBe(3);
   });
 
+  it('waits no longer than it is told to before a line', async () => {
+    write([{ stdout: 'a', delayMs: 600_000 }, { exit: 0 }]);
+    process.env.FAKE_CLI_LONGEST_DELAY_MS = '10';
+    try {
+      expect((await runFakeCli(fixture, { cwd: dir })).stdout).toEqual(['a']);
+    } finally {
+      delete process.env.FAKE_CLI_LONGEST_DELAY_MS;
+    }
+  });
+
   it('writes files inside its working folder', async () => {
     write([{ write: { path: 'docs/README.md', append: 'line\n' } }, { write: { path: 'docs/README.md', append: 'more\n' } }]);
     const run = await runFakeCli(fixture, { cwd: dir });

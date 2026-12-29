@@ -5,6 +5,7 @@ and the frames it streams, over an in-memory store and a scripted run.
 Run with `python -m unittest tests.test_engine_turn`.
 """
 import asyncio
+import datetime
 import importlib
 import json
 import pathlib
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import ports
 from items import conversations
 from turn_semantics import ids, results
 from turn_semantics import turn as turns
@@ -753,6 +755,18 @@ class DoneAfterTheSaveTest(EngineTurnCase):
                 self.run.add(name, events, at=ended)
                 await turns._finalizers[name]
                 self.assertEqual(self._message(started.response_message_id)["createdAt"], turns.iso(at))
+
+    async def test_a_reply_and_its_question_have_the_clouds_time_on_a_machine_whose_clock_is_wrong(self):
+        for off in (3600.0, -3600.0):
+            with self.subTest(off), patch.dict(ports._installed, {"clock": SimpleNamespace(ahead_s=lambda: off)}):
+                run, ended = f"off{off}", time.time()
+                started = await turns.start(self.store, turns.Identity("cust-1"), body(run), body("")["aiConfig"], run_id=run)
+                self.run.add(run, self.END, at=ended)
+                await turns._finalizers[run]
+                question, reply = (datetime.datetime.fromisoformat(self._message(message_id)["createdAt"]).timestamp()
+                                   for message_id in (started.message_id, started.response_message_id))
+                self.assertAlmostEqual(question, ended + off, delta=30)
+                self.assertAlmostEqual(reply, ended + off, places=3)
 
     async def test_a_reply_that_is_read_late_leaves_a_newer_one_with_its_id_and_is_not_lost(self):
         heard = []

@@ -3,6 +3,7 @@ the proxy's /api/v1 turn routes. Every request passes the token check first
 (auth.AuthMiddleware); until durable runs are up, turn routes answer 503
 ENGINE_STARTING with Retry-After."""
 import asyncio
+import contextlib
 import logging
 import os
 
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 RETRY_AFTER_MS = 1000
 EXIT_BOOT_FAILED = 70  # __main__.EXIT_STARTUP
 SAVED_WAIT_S = 10
-# Below what the app waits for a removal (desktop-app/src/engine/partitions.ts).
+# Below what the app waits for it (desktop-app/src/engine/partitions.ts).
 ERASE_WAIT_S = 30
 
 
@@ -82,8 +83,15 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     async def remove_partition(account_id: str):
         if not _partition_id(account_id):
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.remove_partition(account_id), before=lambda: _nothing_works_for(account_id),
-                                       after=_erased)
+        return await _partition_change(lambda store: store.remove_partition(account_id), around=lambda: _leaving(account_id), after=_erase)
+
+    @app.get("/engine/partitions/erased")
+    async def erased():
+        """Once the removed rows can't be read in the file any more (cleanup.erase), or after ERASE_WAIT_S: a big
+        file takes its time, it goes on, and what an exit cuts off is done at the next start."""
+        if _erasing is not None:
+            await asyncio.wait({_erasing}, timeout=ERASE_WAIT_S)
+        return {"erased": _erasing is None or _erasing.done()}
 
     @app.get("/engine/partitions/{account_id}/counts")
     async def partition_counts(account_id: str):
@@ -136,6 +144,27 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
             return _starting()
         return {"set": True} if await cloud_keys.set_here(account_id, namespace, vendor) else _starting()
 
+    @app.get("/engine/partitions/{account_id}/key-address/{vendor}")
+    async def partition_key_address(account_id: str, vendor: str):
+        from hosts.mac.sync import keys as cloud_keys
+
+        if not _partition_id(account_id) or not _vendor_key("vectordb", vendor):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return {"address": await cloud_keys.address_of(account_id, vendor)}
+
+    @app.get("/engine/partitions/{account_id}/connector-keys")
+    async def partition_connector_keys(account_id: str):
+        import ports
+        from hosts.mac.sync import settings
+
+        if not _partition_id(account_id):
+            return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
+        if not _ready():
+            return _starting()
+        return {"connectorKeys": await asyncio.to_thread(settings.connector_keys, ports.installed("storage"), account_id)}
+
     app.include_router(turns.router)
     from hosts.mac.sync import routes as sync_routes
 
@@ -170,15 +199,16 @@ async def _replies_saved() -> bool:
     return not saving or not (await asyncio.wait(saving, timeout=SAVED_WAIT_S))[1]
 
 
-async def _nothing_works_for(account_id: str) -> bool:
-    """What still writes for an account ends before its rows go: a reply that is being saved is waited for,
-    learning from it and the sync are ended."""
+@contextlib.asynccontextmanager
+async def _leaving(account_id: str):
+    """What still writes for an account ends before its rows go: the sync, a reply that is being saved
+    (waited for) and learning from it. Nothing begins for it meanwhile."""
     from hosts.mac import memory, sync
 
-    await _replies_saved()
-    await memory.learner().leave(account_id)
-    await sync.leave(account_id)
-    return True
+    async with sync.leaving(account_id):
+        await _replies_saved()
+        await memory.learner().leave(account_id)
+        yield
 
 
 async def _nothing_writes_for(partition: str) -> bool:
@@ -196,34 +226,36 @@ async def _nothing_writes_for(partition: str) -> bool:
     return await durable_runtime.pending_runs() == 0
 
 
-async def _erased() -> None:
-    """The deleted rows leave the file as well (cleanup.erase). A big file takes its time, and the answer waits
-    ERASE_WAIT_S for it at most: it goes on, and what an exit cuts off is done at the next start."""
+def _erase() -> None:
+    """The deleted rows leave the file as well, which the app waits for once it is signed out (`/engine/partitions/erased`)."""
     from hosts.mac import cleanup
 
     global _erasing
     _erasing = asyncio.create_task(cleanup.erase())
-    await asyncio.wait({_erasing}, timeout=ERASE_WAIT_S)
 
 
-async def _partition_change(change, before=None, after=None):
+async def _partition_change(change, before=None, around=contextlib.nullcontext, after=None):
     """Attach and remove rewrite or delete every row of a partition, so they wait
     for no run: a pending run's input, checkpoints and reply name its partition.
-    `before` is awaited once nothing is pending, ahead of the change, and says whether it can be made;
-    `after` is awaited once it is."""
+    `before` is awaited once nothing is pending, and says whether the change can be made. The change is
+    made inside `around`, and `after` is called once it is."""
     import durable_runtime
     import ports
 
     if not _ready():
         return _starting()
     async with _partition_lock:
+        # Writing the file anew keeps every other writer out.
+        if _erasing is not None:
+            await asyncio.wait({_erasing}, timeout=ERASE_WAIT_S)
         if await durable_runtime.pending_runs() > 0:
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
         if before is not None and not await before():
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
-        out = await asyncio.to_thread(change, ports.installed("storage"))
+        async with around():
+            out = await asyncio.to_thread(change, ports.installed("storage"))
         if after is not None:
-            await after()
+            after()
         return out
 
 

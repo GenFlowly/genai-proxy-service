@@ -21,11 +21,11 @@ import contextvars
 import json
 import logging
 import time
-from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
 from graph.coding_preferences import LEVELS, capped_preference  # noqa: F401
 from hosts.mac.config import env_int
+from ports import clock
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +78,6 @@ def _host():
     return hostclient.host().shared()
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _view(row) -> dict:
     record = json.loads(row["record"])
     return {**record, "status": row["status"], "lastSeq": int(row["last_seq"])}
@@ -129,7 +125,7 @@ async def create_job(customer_id: str, run_id: str, node_id: str, runner_id: str
     job_id = job_id or f"job_{uuid.uuid4().hex}"
     record = {
         "jobId": job_id, "runId": run_id, "nodeId": node_id, "status": QUEUED, "settings": settings or {},
-        "prompt": prompt or "", "preferences": preferences, "lastSeq": 0, "createdAt": _now(),
+        "prompt": prompt or "", "preferences": preferences, "lastSeq": 0, "createdAt": clock.now_iso(),
         "startedAt": None, "endedAt": None, "errorCode": None,
     }
 
@@ -238,7 +234,7 @@ async def _end(job_id: str, status: str, code: Optional[str] = None, result: Opt
 
     def end(conn):
         row = conn.execute("SELECT record, account_id FROM coding_jobs WHERE job_id = ?", (job_id,)).fetchone()
-        record = {**json.loads(row["record"]), **outcome, "status": status, "endedAt": _now(), "errorCode": code}
+        record = {**json.loads(row["record"]), **outcome, "status": status, "endedAt": clock.now_iso(), "errorCode": code}
         cur = conn.execute("UPDATE coding_jobs SET status = ?, record = ?, question = NULL,"
                            " updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE job_id = ? AND status NOT IN"
                            " ('finished', 'failed', 'stopped')", (status, json.dumps(record), job_id))

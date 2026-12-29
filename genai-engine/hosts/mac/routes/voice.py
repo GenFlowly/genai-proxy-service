@@ -176,7 +176,7 @@ async def attach(request: Request):
     except PermissionError as e:
         return {"attached": False, "error": str(e)}
     except Exception as e:
-        logger.warning("The sideband of call %s could not attach (%s: %s)", call_id, type(e).__name__, e)
+        logger.warning("The sideband of call %s could not attach (%s)", call_id, e)
         return {"attached": False, "error": "Could not attach to call"}
     return {"attached": True, **control.summary()}
 

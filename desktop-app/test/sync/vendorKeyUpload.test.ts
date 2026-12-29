@@ -38,6 +38,7 @@ function harness(values: Record<string, string>, held?: jest.Mock<Promise<boolea
   const tokenRejected = jest.fn(async () => undefined);
   let sealingReply: ApiReply = { status: 200, body: SEALING_KEY };
   const accounts: string[] = [];
+  const addressOf = jest.fn(async (_partition: string, vendor: string): Promise<string | null> => (vendor === 'zilliz' ? 'https://z.example' : null));
   const uploader = new VendorKeyUploader({
     client: {
       sealingKey: async (account) => {
@@ -51,12 +52,12 @@ function harness(values: Record<string, string>, held?: jest.Mock<Promise<boolea
       },
     },
     keys: vendorKeys(vault),
+    addressOf,
     ...(held && { held }),
     tokenRejected,
     log,
-    now: () => '2026-12-24T12:30:00.000Z',
   });
-  return { uploader, posts, accounts, replies, log, tokenRejected, noSealingKey: () => { sealingReply = { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }; } };
+  return { uploader, vault, addressOf, posts, accounts, replies, log, tokenRejected, noSealingKey: () => { sealingReply = { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } }; }, compares: () => { sealingReply = { status: 200, body: { ...SEALING_KEY, takesKnownSavedAt: true } }; } };
 }
 
 describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
@@ -66,15 +67,15 @@ describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
       item('llm', 'OPENAI', 'llm', 'openai', { aiVendor: 'OPENAI' }),
       item('llm', 'xai', 'llm', 'xai', { aiVendor: 'xai' }),
       item('embedding', 'VOYAGE', 'embedding', 'voyage'),
-      item('vectordb', 'Zilliz', 'vectordb', 'zilliz', { endpoint: 'https://z.example' }),
+      item('vectordb', 'Zilliz', 'vectordb', 'zilliz'),
       item('search', 'WEB_SEARCH', 'search', 'tavily', { settings: { maxResults: '5' } }),
     ]);
 
     expect(outcome.failed).toEqual([]);
     expect(outcome.uploaded).toEqual([
-      { kind: 'llm', vendor: 'OPENAI', uploadedAt: '2026-12-24T12:30:00.000Z' }, { kind: 'llm', vendor: 'xai', uploadedAt: '2026-12-24T12:30:00.000Z' },
-      { kind: 'embedding', vendor: 'VOYAGE', uploadedAt: '2026-12-24T12:30:00.000Z' }, { kind: 'vectordb', vendor: 'Zilliz', uploadedAt: '2026-12-24T12:30:00.000Z' },
-      { kind: 'search', vendor: 'WEB_SEARCH', uploadedAt: '2026-12-24T12:30:00.000Z' },
+      { kind: 'llm', vendor: 'OPENAI' }, { kind: 'llm', vendor: 'xai' },
+      { kind: 'embedding', vendor: 'VOYAGE' }, { kind: 'vectordb', vendor: 'Zilliz' },
+      { kind: 'search', vendor: 'WEB_SEARCH' },
     ]);
     expect(h.posts.map((p) => p.path)).toEqual(['/api/v1/store-api-key', '/api/v1/store-api-key', '/api/v1/store-embedding-key', '/api/v1/store-vector-db-config', '/api/v1/tool-credentials']);
     const [openai, xai, voyage, zilliz, tavily] = h.posts.map((p) => p.body);
@@ -104,7 +105,7 @@ describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
     h.replies['/api/v1/store-embedding-key'] = [{ status: 503, body: { code: 'SERVICE_UNAVAILABLE' } }];
     const outcome = await h.uploader.upload(P, [
       item('llm', 'OPENAI', 'llm', 'openai', { aiVendor: 'OPENAI' }), item('llm', 'xai', 'llm', 'xai', { aiVendor: 'xai' }),
-      item('embedding', 'VOYAGE', 'embedding', 'voyage'), item('vectordb', 'Zilliz', 'vectordb', 'zilliz', { endpoint: 'https://z' }),
+      item('embedding', 'VOYAGE', 'embedding', 'voyage'), item('vectordb', 'Zilliz', 'vectordb', 'zilliz'),
     ]);
     expect(outcome.uploaded).toEqual([]);
     expect(outcome.failed).toEqual([
@@ -119,6 +120,76 @@ describe('the vendor keys sealed to the cloud (UA-634, keys up)', () => {
     cold.noSealingKey();
     expect((await cold.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai')])).failed).toEqual([{ kind: 'llm', vendor: 'OPENAI', code: 'KEY_SEALING_KEY_UNAVAILABLE', permanent: false }]);
     expect(cold.posts).toEqual([]);
+  });
+
+  it('settings that changed alone go without the key, and none is read from the vault for them', async () => {
+    const h = harness({ 'search:cus_1/tavily': 'tvly-1' });
+    const read = jest.spyOn(h.vault, 'get');
+    const limit = item('search', 'WEB_SEARCH', 'search', 'tavily', { settings: { max_searches_per_turn: '3' }, settingsOnly: true });
+    expect(await h.uploader.upload(P, [limit])).toEqual({ uploaded: [{ kind: 'search', vendor: 'WEB_SEARCH' }], failed: [] });
+    expect(h.posts).toEqual([{ path: '/api/v1/tool-credentials', body: { toolType: 'WEB_SEARCH', authType: 'api_key', settings: { max_searches_per_turn: '3' } } }]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('a key says which of the cloud\'s it may replace, to a cloud that compares alone; one that has another by now is no refusal of the key (UA-890)', async () => {
+    const known = { knownSavedAt: '2026-12-24T12:00:00.123456Z' };
+    const items = [
+      item('llm', 'OPENAI', 'llm', 'openai', known), item('embedding', 'VOYAGE', 'embedding', 'voyage', { knownSavedAt: 'none' }), item('vectordb', 'Zilliz', 'vectordb', 'zilliz', known),
+      item('search', 'WEB_SEARCH', 'search', 'tavily', known), item('llm', 'xai', 'llm', 'xai'), item('search', 'WEB_SEARCH', 'search', 'tavily', { ...known, settings: { a: '1' }, settingsOnly: true }),
+    ];
+    const h = harness({ 'llm:cus_1/openai': 'sk-1', 'llm:cus_1/xai': 'xai-1', 'embedding:cus_1/voyage': 'pa-1', 'vectordb:cus_1/zilliz': 'token', 'search:cus_1/tavily': 'tvly-1' });
+    const sent = () => h.posts.splice(0).map(({ body }) => body.knownSavedAt);
+    await h.uploader.upload(P, items);
+    expect(sent()).toEqual(Array(6).fill(undefined));
+    h.compares();
+    h.replies['/api/v1/store-api-key'] = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }];
+    h.replies['/api/v1/store-embedding-key'] = [{ status: 409, body: { code: 'KEY_CHANGED_MEANWHILE', params: { name: 'VOYAGE' } } }];
+    const outcome = await h.uploader.upload(P, items);
+    expect(sent()).toEqual([known.knownSavedAt, known.knownSavedAt, 'none', known.knownSavedAt, known.knownSavedAt, undefined, undefined]);
+    expect(outcome.failed).toEqual([{ kind: 'embedding', vendor: 'VOYAGE', code: 'KEY_CHANGED_MEANWHILE', permanent: false }]);
+  });
+
+  it("a server that doesn't know `knownSavedAt` yet, or any more, refuses the save and not the key", async () => {
+    const answers: [ApiReply, boolean][] = [
+      [{ status: 400, body: { code: 'INVALID_REQUEST' } }, false], [{ status: 400, body: { code: 'INVALID_REQUEST_FORMAT' } }, false], [{ status: 400, body: null }, false],
+      [{ status: 400, body: { code: 'KEY_SEALED_INVALID' } }, true], [{ status: 403, body: null }, true],
+    ];
+    for (const [reply, permanent] of answers) {
+      for (const says of [true, false]) {
+        const h = harness({ 'llm:cus_1/openai': 'sk-1' });
+        if (says) h.compares();
+        h.replies['/api/v1/store-api-key'] = [reply];
+        const { failed } = await h.uploader.upload(P, [item('llm', 'OPENAI', 'llm', 'openai', { knownSavedAt: 'none' })]);
+        expect([reply, says, failed.map((f) => f.permanent)]).toEqual([reply, says, [permanent || !says]]);
+      }
+    }
+  });
+
+  it("a vector DB's token goes with the address it was saved with alone, asked for once the sealing key is there: one saved meanwhile, or whose address isn't known, waits", async () => {
+    const h = harness({ 'vectordb:cus_1/zilliz': 'old-token' });
+    const zilliz = [item('vectordb', 'Zilliz', 'vectordb', 'zilliz')];
+    const saved = async (): Promise<string> => {
+      h.vault.values.set('vectordb:cus_1/zilliz', 'new-token');
+      return 'https://new.example';
+    };
+    const waits = { uploaded: [], failed: [{ kind: 'vectordb', vendor: 'Zilliz', code: 'KEY_SET_MEANWHILE', permanent: false }] };
+    h.addressOf.mockImplementationOnce(saved);
+    expect(await h.uploader.upload(P, zilliz)).toEqual(waits);
+    h.addressOf.mockRejectedValueOnce(new SyncError('ENGINE_STARTING'));
+    expect(await h.uploader.upload(P, zilliz)).toEqual(waits);
+    h.addressOf.mockResolvedValueOnce(null);
+    expect(await h.uploader.upload(P, zilliz)).toEqual(waits);
+    expect(h.posts).toEqual([]);
+
+    h.addressOf.mockImplementationOnce(async () => {
+      expect(h.accounts.length).toBeGreaterThan(0);
+      return 'https://new.example';
+    });
+    h.accounts.length = 0;
+    h.replies['/api/v1/store-vector-db-config'] = [{ status: 409, body: { code: 'KEY_SEALING_KEY_CHANGED' } }];
+    expect((await h.uploader.upload(P, zilliz)).uploaded).toEqual([{ kind: 'vectordb', vendor: 'Zilliz' }]);
+    expect(h.posts.map(({ body }) => JSON.parse(open(body.sealed as Sealed, vectorDbAad(P, 'Zilliz'))))).toEqual(Array(2).fill({ endpoint: 'https://new.example', token: 'new-token' }));
+    expect(h.addressOf).toHaveBeenLastCalledWith(P, 'zilliz');
   });
 
   it('one that waits for a "Sync this Mac" is not sent and is tried again, also where the vault has none yet (UA-663)', async () => {

@@ -2,7 +2,8 @@
 
   POST /engine/sync/account {mode, partition, user, runnerId, deviceName}
       on every identity change: signedIn starts the account's loop, cached waits
-      offline and probes, local or none stops it (phase signedOut).
+      offline and probes, local or none stops it (phase signedOut). 409 for an account whose
+      data is being removed from this Mac.
   POST /engine/sync/now     a forced run (a halted client tries too); the status after it.
   POST /engine/sync/changed something of this Mac's the sidecar doesn't see changed (a server's
       secret kept or removed, its registration): a run follows as after a local write.
@@ -14,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from hosts.mac import sync
-from hosts.mac.identity import MODES
+from hosts.mac.identity import MODES, NOT_SIGNED_IN
 
 router = APIRouter(prefix="/engine/sync")
 _PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -43,9 +44,10 @@ async def account(request: Request):
     if mode not in (*MODES, "none") or (mode in ("signedIn", "cached") and (
             not isinstance(partition, str) or not _PARTITION.match(partition))):
         return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-    client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
-                   user=body.get("user") if isinstance(body.get("user"), dict) else None,
-                   runner_id=str(body.get("runnerId") or ""), device_name=str(body.get("deviceName") or ""))
+    if not client.account(mode=mode, partition=partition if isinstance(partition, str) else None,
+                          user=body.get("user") if isinstance(body.get("user"), dict) else None,
+                          runner_id=str(body.get("runnerId") or ""), device_name=str(body.get("deviceName") or "")):
+        return JSONResponse({"code": NOT_SIGNED_IN}, status_code=409)
     return client.status()
 
 

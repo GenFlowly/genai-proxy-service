@@ -1,9 +1,9 @@
-import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { HOLD_MS } from '../../src/main/jobDialogs';
 import { compileSources } from '../helpers/compiled';
+import { ELECTRON_TEST_MS, runElectron } from '../helpers/realElectron';
 
 interface Outcome {
   holdMs: number;
@@ -17,7 +17,7 @@ interface Outcome {
 
 /** The real dialogs, in Electron and hidden, pressed with real input events (test/helpers/dialogPresses.js). */
 describe('a press allows something only if it was meant for the dialog it lands on (UA-803)', () => {
-  jest.setTimeout(240_000);
+  jest.setTimeout(ELECTRON_TEST_MS);
   let out: Outcome;
   beforeAll(() => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dialog-presses-'));
@@ -26,7 +26,7 @@ describe('a press allows something only if it was meant for the dialog it lands 
       const spec = path.join(dir, 'spec.json');
       const result = path.join(dir, 'out.json');
       fs.writeFileSync(spec, JSON.stringify({ sources: dir, out: result }));
-      execFileSync(process.execPath, [path.join(__dirname, '../../node_modules/electron/cli.js'), path.join(__dirname, '../helpers/dialogPresses.js'), spec], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 200_000 });
+      runElectron('dialogPresses.js', spec);
       out = JSON.parse(fs.readFileSync(result, 'utf8')) as Outcome;
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

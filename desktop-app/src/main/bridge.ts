@@ -139,6 +139,9 @@ export const ATTACH_OFFER_EVENT = 'unbiase:attach-offer';
 /** The channel a notice for the person goes out on, main to page (onNotice): a message code the page translates (UA-633). */
 export const NOTICE_EVENT = 'unbiase:notice';
 
+/** The channel the page's bridge says on, page to main, whether anything on the page hears the notices: one that still loads doesn't. */
+export const NOTICE_LISTENING_CHANNEL = 'unbiase:notice-listening';
+
 /** Something the app has to tell the person, by a server message code (`serverMessages.<code>` in the page) and its params. */
 export interface HostNotice {
   code: string;
@@ -175,6 +178,8 @@ export interface SyncBridge {
   attachLocalData(): Promise<{ rows: number }>;
   dismissAttachOffer(): void;
   removeAccountData(accountId: string): Promise<void>;
+  /** Waits until what was removed can't be read in the engine's file any more, for a while at most. */
+  erased?(): Promise<void>;
   partitions(withinMs?: number): PartitionInfo[] | Promise<PartitionInfo[]>;
 }
 
@@ -698,6 +703,7 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
         await deps.addresses?.forgetPartition(id);
       });
       await pruneServerApprovals().catch(() => undefined);
+      await deps.sync.erased?.();
     },
     partitions: async () => deps.sync.partitions(),
     searchStatus: async () => search().status(),
@@ -783,6 +789,29 @@ export function sendNotice(target: UpdateTarget | null, notice: HostNotice, appO
   if (!target || target.isDestroyed() || !isAllowedUrl(target.getURL(), appOrigins)) return false;
   target.send(NOTICE_EVENT, notice);
   return true;
+}
+
+/** Whether the page in the main window hears a notice now. A notice that has to reach the person waits until one does: what goes to a page that doesn't is lost. */
+export class NoticeListening {
+  private heard = false;
+
+  /** `began` is told each time a page begins to listen. */
+  constructor(private readonly began: () => void) {}
+
+  get now(): boolean {
+    return this.heard;
+  }
+
+  /** What the page's own bridge says. */
+  said(listens: unknown): void {
+    this.heard = listens === true;
+    if (this.heard) this.began();
+  }
+
+  /** The window has another page, which hasn't said anything yet. */
+  pageLeft(): void {
+    this.heard = false;
+  }
 }
 
 /** Tells the main window's page whether this Mac reaches the internet and our cloud, while it shows our site. Whether it was sent. */
@@ -912,6 +941,13 @@ export function bridgeCallAllowed(event: BridgeEvent, call: BridgeCall, mainCont
 
 export interface BridgeIpc {
   handle(channel: string, listener: (event: BridgeEvent, ...args: unknown[]) => unknown): void;
+}
+
+/** Hears from our own page, and no other, whether it listens for notices. */
+export function registerNoticeListening(ipc: { on(channel: string, listener: (event: BridgeEvent, listens: unknown) => void): unknown }, listening: NoticeListening, ours: (event: BridgeEvent) => boolean): void {
+  ipc.on(NOTICE_LISTENING_CHANNEL, (event, listens) => {
+    if (ours(event)) listening.said(listens);
+  });
 }
 
 /** Answers the bridge's calls, refusing any that didn't come from our own page on a route that makes the call. */

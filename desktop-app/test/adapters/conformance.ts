@@ -51,16 +51,19 @@ const CLAUDE_FAILING_COMMAND = {
   lastEvent: { type: 'final', isError: true },
 };
 
+/** The longest a recording's CLI waits here: the model's own seconds say nothing about the adapter. */
+const LONGEST_DELAY_MS = 100;
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The recorded waits before a fixture's onStop step: from then on, a stop gets the CLI's way-out lines. */
+/** The waits before a fixture's onStop step, as they are replayed: from then on, a stop gets the CLI's way-out lines. */
 function waitsBeforeOnStop(fixture: string): number {
   let ms = 0;
   for (const line of fs.readFileSync(fixture, 'utf8').split('\n')) {
     if (!line.trim() || line.trim().startsWith('//')) continue;
     const step = JSON.parse(line) as { delayMs?: number; onStop?: unknown };
     if (step.onStop) return ms;
-    ms += step.delayMs ?? 0;
+    ms += Math.min(step.delayMs ?? 0, LONGEST_DELAY_MS);
   }
   throw new Error(`${fixture} has no onStop step`);
 }
@@ -100,6 +103,7 @@ export function describeConformance(spec: ConformanceSpec): void {
       process.env[spec.cliPathEnv] = FAKE_CLI_PATH;
       delete process.env.FAKE_CLI_ANSWERS;
       delete process.env.FAKE_CLI_FIXTURE;
+      process.env.FAKE_CLI_LONGEST_DELAY_MS = String(LONGEST_DELAY_MS);
       lookups = recordPsRuns();
     });
     afterEach(() => {
@@ -196,6 +200,7 @@ export function describeConformance(spec: ConformanceSpec): void {
     });
 
     it('unknown output: fails with the unsupported-version code and stops the CLI', async () => {
+      delete process.env.FAKE_CLI_LONGEST_DELAY_MS;
       // Timed from the unknown line's place in the recording: the CLI is stopped there, before the
       // recording's next step, a file edit seconds later, ever happens.
       const place = unknownLinePlace(fixturePath(spec.agent, 'unknown-output'));
@@ -233,7 +238,7 @@ export function describeConformance(spec: ConformanceSpec): void {
       const run = await spec.make().start({ prompt: 'p', folder, level: top });
       const events: AgentEvent[] = [];
       const reading = (async () => { for await (const e of run.events) events.push(e); })();
-      // The command has started, so the CLI is replaying: after the recording's waits it can give its way-out lines.
+      // The command has started, so the CLI is replaying: after the waits before that step it can give its way-out lines.
       // A CLI that runs no commands at its top level (Adapter.levels), or prints them only once ended, shows none to wait for.
       if (runsCommands && spec.differences?.reportsRunningCommand !== false) while (!events.some((e) => e.type === 'command' && e.status === 'started')) await sleep(50);
       await sleep(waitsBeforeOnStop(fixturePath(spec.agent, 'stopped')) + 1_000);

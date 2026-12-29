@@ -5,7 +5,7 @@ import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
-import { CALL_TOTAL_MS, CloudGateway, cloudRoutes, MAX_FILE_BYTES } from '../../src/engine/cloud';
+import { AHEAD_HEADER, aheadBy, CALL_TOTAL_MS, CloudGateway, cloudRoutes, MAX_FILE_BYTES } from '../../src/engine/cloud';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
@@ -232,6 +232,26 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     account = 'cus_1';
     expect((await call('GET', down)).status).toBe(404);
     expect(bucket.seen).toEqual([]);
+  });
+
+  it("says with each answer how far our API's clock is ahead of this Mac's, by the answer's own date", async () => {
+    for (const off of [3_600_000, -3_600_000, 0]) {
+      api.answerWith((seen, res) => json(200, {}, { date: new Date(Date.now() + off).toUTCString() })(seen, res));
+      const said = Number((await call('GET', '/cloud/api/v1/sync/build')).headers[AHEAD_HEADER]);
+      expect(Math.abs(said - off)).toBeLessThan(3_000);
+    }
+    api.answerWith((seen, res) => { res.sendDate = false; json(200, {})(seen, res); });
+    expect((await call('GET', '/cloud/api/v1/sync/build')).headers[AHEAD_HEADER]).toBeUndefined();
+    token = null;
+    expect((await call('GET', '/cloud/api/v1/sync/build')).headers[AHEAD_HEADER]).toBeUndefined();
+  });
+
+  it('an answer that took long, or during which the clock was set, says nothing of it', () => {
+    const [date, at] = ['Mon, 28 Dec 2026 12:00:00 GMT', Date.UTC(2026, 11, 28, 12)];
+    expect(aheadBy(date, at - 3_600_000, at - 3_599_000)).toBe(3_600_000);
+    expect(aheadBy(date, at, at + 5_000)).toBe(-2_000);
+    for (const now of [at + 5_001, at + 3_600_000, at - 1]) expect(aheadBy(date, at, now)).toBeNull();
+    expect([aheadBy(null, at, at), aheadBy('soon', at, at)]).toEqual([null, null]);
   });
 
   it('follows no redirect and says no address', async () => {

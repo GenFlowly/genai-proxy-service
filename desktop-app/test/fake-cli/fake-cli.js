@@ -41,7 +41,8 @@
  * fixtures (such as {"--version": "version.jsonl", "auth status": "auth-signed-in.jsonl"}), answers
  * those commands from their own fixtures, for an adapter's check. Every argument it was started
  * with is printed first, on stderr, as {"argv": [...]}, so tests can check the command line an
- * adapter built. With FAKE_CLI_SAY_ON_STOP set, an onStop step prints {"onStop": true} on stderr once
+ * adapter built. No delayMs is longer than FAKE_CLI_LONGEST_DELAY_MS, when set: a recording has the seconds
+ * its model thought, which most tests needn't wait for. With FAKE_CLI_SAY_ON_STOP set, an onStop step prints {"onStop": true} on stderr once
  * SIGTERM does what it says, so a test can stop it then, not after a guessed time. With
  * FAKE_CLI_RECORD_INPUT set to a file, every start appends a line to it: {"argv": [...],
  * "appendSystemPrompt": <the --append-system-prompt-file's text, or null>, "mcpConfig": <the
@@ -196,6 +197,7 @@ async function main() {
     .split('\n')
     .filter((line) => line.trim() && !line.trim().startsWith('//'))
     .map((line) => JSON.parse(line));
+  const longestDelay = Number(process.env.FAKE_CLI_LONGEST_DELAY_MS || Infinity);
 
   for (const step of steps) {
     if (step.onStop) {
@@ -206,7 +208,7 @@ async function main() {
       });
       if (process.env.FAKE_CLI_SAY_ON_STOP) process.stderr.write(JSON.stringify({ onStop: true }) + '\n');
     }
-    if (step.delayMs) await sleep(step.delayMs);
+    if (step.delayMs) await sleep(Math.min(step.delayMs, longestDelay));
     if (step.stdout !== undefined) process.stdout.write(step.stdout + '\n');
     if (step.stderr !== undefined) process.stderr.write(step.stderr + '\n');
     if (step.write) {

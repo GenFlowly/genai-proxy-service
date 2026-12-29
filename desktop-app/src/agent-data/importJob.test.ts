@@ -100,12 +100,13 @@ describe('the import job', () => {
 
   it('records a worker that failed, or died, as an import with one error', async () => {
     const done = job.start(['claude-code', 'codex']);
-    workers.get('claude-code')!.emit({ type: 'failed', message: 'No importer for claude-code.' });
+    workers.get('claude-code')!.emit({ type: 'failed', message: 'No importer for claude-code.', error: 'NO_IMPORTER' });
     workers.get('codex')!.exit(137);
     await done;
     const [claude, codex] = job.status().lastSummaries;
     expect(claude.errors).toEqual([{ path: '', code: 'No importer for claude-code.' }]);
     expect(codex.errors).toEqual([{ path: '', code: 'WORKER_EXIT_137' }]);
+    expect(log).toHaveBeenCalledWith('import failed', { vendor: 'claude-code', error: 'NO_IMPORTER' });
     expect(log).toHaveBeenCalledWith('import worker exited', { vendor: 'codex', code: 137 });
   });
 

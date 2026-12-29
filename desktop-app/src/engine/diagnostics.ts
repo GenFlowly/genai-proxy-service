@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import { cleanText } from '../main/crashScrub';
+import { exportedLine } from './engineLog';
 
 /** How much of each log the export carries: its last lines. */
 export const LOG_TAIL_LINES = 5_000;
@@ -36,8 +37,9 @@ async function dittoZip(folder: string, file: string): Promise<void> {
 
 /**
  * Export diagnostics (I-9 rules 13 and 43, UA-627): a zip with the app's facts and the tail of every log in the
- * logs folder, each line scrubbed again of the tokens and keys the app holds and of any key shape, though the logs
- * never carry one. Written to the file the person chose; returns it.
+ * logs folder, without the error texts an earlier version wrote (exportedLine) and each line scrubbed again of the
+ * tokens and keys the app holds and of any key shape, though the logs never carry one. Written to the file the person
+ * chose; returns it.
  */
 export async function exportDiagnostics(input: DiagnosticsInput): Promise<string> {
   const now = input.now ?? new Date();
@@ -50,7 +52,8 @@ export async function exportDiagnostics(input: DiagnosticsInput): Promise<string
     fs.writeFileSync(path.join(folder, 'about.txt'), `${cleanText(facts.join('\n'), context)}\n`, { mode: 0o600 });
     const logs = fs.existsSync(input.logsDir) ? fs.readdirSync(input.logsDir).filter((name) => name.endsWith('.log')).sort() : [];
     for (const name of logs) {
-      fs.writeFileSync(path.join(folder, name), `${cleanText(tail(path.join(input.logsDir, name), LOG_TAIL_LINES), context)}\n`, { mode: 0o600 });
+      const exported = tail(path.join(input.logsDir, name), LOG_TAIL_LINES).split('\n').map(exportedLine).filter((line) => line !== null);
+      fs.writeFileSync(path.join(folder, name), `${cleanText(exported.join('\n'), context)}\n`, { mode: 0o600 });
     }
     fs.mkdirSync(path.dirname(input.file), { recursive: true });
     fs.rmSync(input.file, { force: true });

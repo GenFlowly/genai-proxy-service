@@ -8,9 +8,9 @@ the proxy's message ids and rows, the thread within the model's budget, the
 frames and the X-* headers.
 """
 import asyncio
-import datetime
 import json
 import logging
+import time
 import uuid
 from typing import Optional
 
@@ -179,7 +179,7 @@ def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
     from turn_semantics import turn as turns
 
     storage = _storage()
-    started_at = turns.now_iso()
+    started_at, begun = turns.now_iso(), time.monotonic()
     version, draft = agents.test_run_version(storage, turn.account_id, graph_id)
 
     async def keep():
@@ -187,9 +187,8 @@ def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
         item = turns.reply_item(turn, collected, status, turns.cost.bundled_rates)
         activity = [json.loads(a) for a in collected.activity]
         end = next((a for a in reversed(activity) if a.get("type") == "turn.end"), None)
-        started = datetime.datetime.fromisoformat(started_at.replace("Z", "+00:00"))
         duration = end.get("duration_ms") if end and isinstance(end.get("duration_ms"), int) else int(
-            (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() * 1000)
+            (time.monotonic() - begun) * 1000)
         run = {
             "id": f"{started_at}#{turn.run_id}", "graphId": graph_id,
             "question": question[:MAX_SAVED_QUESTION_CHARS], "version": version, "draft": draft,

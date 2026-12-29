@@ -348,7 +348,7 @@ describe('the context pack (UA-391)', () => {
         dir: () => learnedDir,
         instruction: (dir) => `# Keeping notes\nWrite in ${dir}.`,
         snapshot: (dir) => ({ dir, files: 0 }),
-        check: (dir, before, jobId) => `Notes for next time: 1 learned note kept (${dir === learnedDir && (before as { files: number }).files === 0 && jobId}).`,
+        check: (dir, before, jobId) => ({ text: `Notes for next time: 1 learned note kept (${dir === learnedDir && (before as { files: number }).files === 0 && jobId}).`, kept: 1, setAside: 0 }),
       },
       recordRun: () => ({ push: (event) => void pushed.push(event.type), finish: (result) => { finished = result; } }),
     });
@@ -370,8 +370,10 @@ describe('the context pack (UA-391)', () => {
   it('follows a finished run with a review pass when the switch is on and the CLI can keep notes, recording it on its own (UA-404)', async () => {
     const learnedDir = path.join(os.tmpdir(), `learned-${Date.now()}`);
     const records: { review?: { prompt: string }; events: string[]; result?: unknown }[] = [];
+    const log = jest.fn();
     const t = setup([job()], {}, {}, {
-      learned: { dir: () => learnedDir, instruction: (dir) => `Write in ${dir}.`, snapshot: () => null, check: (_dir, _before, jobId) => `Notes for next time: 1 learned note kept (${jobId}).` },
+      log,
+      learned: { dir: () => learnedDir, instruction: (dir) => `Write in ${dir}.`, snapshot: () => null, check: (_dir, _before, jobId) => ({ text: `Notes for next time: 1 learned note kept (${jobId}).`, kept: 1, setAside: 0 }) },
       recordRun: (_job, _folder, _agent, review) => {
         const entry = { review, events: [] as string[] } as (typeof records)[number];
         records.push(entry);
@@ -392,6 +394,9 @@ describe('the context pack (UA-391)', () => {
       expect(records[1].review?.prompt).toBe(review.prompt);
       expect(records[1].events.at(-1)).toBe('message');
       expect(records[1].result).toMatchObject({ status: 'finished' });
+      // The notes' names are the person's: the log has how many there are.
+      await until(() => log.mock.calls.some(([event]) => event === 'review finished'));
+      expect(log).toHaveBeenCalledWith('review finished', { jobId: 'job_1', status: 'finished', notesKept: 1, notesSetAside: 0 });
       // The server heard of the run only: one finish, and the review's events never went to it.
       expect(t.finished).toHaveLength(1);
     } finally {
@@ -440,7 +445,7 @@ describe('the context pack (UA-391)', () => {
 
   it('gives a Read only run no learned folder and no note about it', async () => {
     const t = setup([job({}, { maxLevel: 'read' })], {}, { approval: { level: 'read', remember: 'run', servers: [] } }, {
-      learned: { dir: () => '/never', instruction: () => 'never', snapshot: () => null, check: () => 'never' },
+      learned: { dir: () => '/never', instruction: () => 'never', snapshot: () => null, check: () => ({ text: 'never', kept: 1, setAside: 0 }) },
     });
     try {
       t.loop.start();

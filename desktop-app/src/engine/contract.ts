@@ -34,6 +34,9 @@ export const PYTHON = 'bin/python3.11';
 export const EXIT_VERSION_MISMATCH = 65;
 export const EXIT_SCHEMA_TOO_NEW = 66;
 
+/** What each line the sidecar's own log writes to stderr starts with: such a line has no error's text. Whatever a library prints lacks it. */
+export const LOG_MARK = '\u001f';
+
 /** `X-Identity` on every api request: the mode, the partition the request reads and writes, and the user. */
 export interface IdentityHeader {
   mode: 'local' | 'cached' | 'signedIn';

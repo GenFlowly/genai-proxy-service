@@ -9,20 +9,22 @@ import shutil
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from hosts.mac import memory
 from hosts.mac.sync import blobs as blob_sync
-from hosts.mac.sync import only_here, usage
-from hosts.mac.tests import sandbox
+from hosts.mac.sync import only_here, rows, usage
+from hosts.mac.tests import fake_sync_server, sandbox
 from hosts.mac.tests.test_sync import P, RUNNER, THEIRS
 from hosts.mac.tests.test_sync_blobs import PNG, key_for, ref
-from hosts.mac.tests.test_sync_items import text
+from hosts.mac.tests.test_sync_items import part_block, text
 from hosts.mac.tests.test_sync_jobs import JobsHarness
 from hosts.mac.tests.test_sync_settings import SERVER_ID, SettingsHarness
 from turn_semantics.turn import PortTurnStore
 
 load_tests = sandbox.whole_module(__name__)
 
+MCP = "https://mcp.deepwiki.com/mcp"
 DAY = "2026-12-24#llm#OPENAI#gpt-5"
 # A code of the server's that no later pull settles.
 NO = "SYNC_BAD_ROW"
@@ -56,6 +58,9 @@ class OnlyHereHarness(JobsHarness, SettingsHarness):
 
     def use(self, requests: int = 1) -> None:
         self.turns.add_usage(P, [{"key": DAY, "vendor": "OPENAI", "model": "gpt-5", "add": {"requestCount": requests}}])
+
+    def refused_code(self, table: str, pk: str):
+        return self.database.conn().execute("SELECT refused FROM sync_marks WHERE account_id = ? AND tbl = ? AND pk = ?", (P, table, pk)).fetchone()[0]
 
     async def sync(self) -> None:
         await self.client.sync_now()
@@ -149,7 +154,8 @@ class Refused(OnlyHereTest):
         h.server.refuse[(table, item_id)] = NO
         h.sign_in()
         await h.settle()
-        self.assertEqual([r["code"] for r in h.server.refusals], [NO])
+        refusals = [(r["table"], r["code"]) for r in h.server.refusals]
+        self.assertEqual(refusals, [(table, NO)] + ([("pins", "SYNC_UNKNOWN_CONVERSATION")] if table == "conversations" else []))
         self.assertEqual((h.status()["phase"], h.status()["pendingCount"], h.status()["lastError"]), ("idle", 0, None),
                          "the status alone says all is well")
         self.assertEqual(h.count(), 1)
@@ -250,8 +256,10 @@ class Refused(OnlyHereTest):
         h.server.refuse[("conversations", chat)] = NO
         h.sign_in()
         await h.settle()
-        self.assertEqual([r["code"] for r in h.server.refusals], [NO, "SYNC_UNKNOWN_CONVERSATION"])
+        self.assertEqual([(r["table"], r["code"]) for r in h.server.refusals],
+                         [("conversations", NO), ("pins", "SYNC_UNKNOWN_CONVERSATION"), ("messages", "SYNC_UNKNOWN_CONVERSATION")])
         self.assertEqual(h.count(), 2, "the chat and its message")
+        self.assertEqual(h.refused_code("Conversation", chat), NO, "the chat's own refusal, not its pin's")
         h.server.refuse.clear()
         h.clock.now += 1
         h.edit(chat, title="Chat 2")
@@ -259,9 +267,54 @@ class Refused(OnlyHereTest):
         self.assertEqual(h.count(), 0, "the message went once its chat was there")
         self.assertEqual([m["text"] for m in h.server.messages.values()], ["look"])
 
-    async def test_a_row_too_large_for_any_push(self):
-        from hosts.mac.tests import fake_sync_server
+    async def test_a_chat_whose_id_another_account_has_stays_here_and_is_not_sent_again(self):
+        """The server refuses it with its pin, its messages and its coding jobs, for good."""
+        for code in ("SYNC_FORBIDDEN", "SYNC_UNKNOWN_CONVERSATION"):
+            with self.subTest(code):
+                h = OnlyHereHarness(self)
+                self.addAsyncCleanup(h.client.stop)
+                chat, mine = h.conversation("Theirs by its id"), h.conversation("Mine")
+                asked = h.message(chat, "user", "asked")
+                answered = h.message(chat, "assistant", "answered", previous=asked, sequence=2)
+                job = h.job(conversationId=chat)
+                await h.event(job, 1, {"type": "text", "text": "Looking"})
+                for named in (("conversations", chat), ("pins", chat), ("messages", asked), ("messages", answered), ("jobs", job)):
+                    h.server.refuse[named] = code
+                h.sign_in()
+                await h.settle()
+                status = h.status()
+                self.assertEqual((status["phase"], status["pendingCount"], status["lastError"], h.count()), ("idle", 0, None, 4),
+                                 "the chat, its two messages and its job")
+                self.assertEqual(list(h.server.conversations), [mine])
+                self.assertEqual((h.row(chat)["title"], {m["text"] for m in h.storage.conversation_messages(P, chat)}), ("Theirs by its id", {"asked", "answered"}))
+                pushes = len(h.server.pushes)
+                h.clock.now += 1
+                h.edit(mine, title="Mine too")
+                h.message(mine, "user", "more")
+                await h.sync()
+                sent = [row["id"] for push in h.server.pushes[pushes:] for table in ("conversations", "pins", "messages") for row in push.get(table, [])]
+                self.assertNotIn(chat, sent)
+                self.assertFalse({asked, answered} & set(sent))
+                self.assertFalse(any("jobs" in push for push in h.server.pushes[pushes:]))
+                self.assertEqual((h.status()["pendingCount"], h.count()), (0, 4))
 
+    async def test_whatever_the_code_a_row_refused_for_good_counts(self):
+        """A role taken away since, an id another account has, a job by another account's id."""
+        h = self.h
+        part, instruction = h.part("Citations", "Cite sources."), h.instruction("Analyst", [text("You are an analyst.")])
+        job, other_job, project = h.job(), h.job(), h.project()
+        refused = {("parts", part): "SYNC_FORBIDDEN", ("instructions", instruction): "SYNC_FORBIDDEN", ("projects", project): "SYNC_FORBIDDEN",
+                   ("jobs", job): "SYNC_BAD_ROW", ("jobs", other_job): "SYNC_UNKNOWN_CONVERSATION"}
+        h.server.refuse.update(refused)
+        h.sign_in()
+        await h.settle()
+        self.assertEqual({(r["table"], r["id"]): r["code"] for r in h.server.refusals}, refused)
+        self.assertEqual((h.status()["phase"], h.status()["pendingCount"], h.count()), ("idle", 0, len(refused)))
+        pushes = len(h.server.pushes)
+        await h.sync()
+        self.assertEqual((h.server.pushes[pushes:], h.count()), ([], len(refused)))
+
+    async def test_a_row_too_large_for_any_push(self):
         h = self.h
         h.conversation("x" * (fake_sync_server.MAX_BYTES + 1))
         h.sign_in()
@@ -289,6 +342,282 @@ class Refused(OnlyHereTest):
         h.client._wire.push = and_another
         await h.settle()
         self.assertIsNone(h.count())
+
+
+class BehindARefusedRow(OnlyHereTest):
+    """What names a row the cloud never gets is only here too: sent once, and again when that one is there."""
+    LARGE = "x" * (fake_sync_server.MAX_ROW_BYTES + 1)
+
+    def sent(self, table: str) -> list[str]:
+        return [row["id"] for push in self.h.server.pushes for row in push.get(table, [])]
+
+    async def quiet(self, only_here: int) -> None:
+        """Nothing is due, so many things are only here, and three more syncs send nothing."""
+        h = self.h
+        pushes = len(h.server.pushes)
+        for _ in range(3):
+            self.assertEqual((h.status()["phase"], h.status()["pendingCount"], h.status()["lastError"], h.count()), ("idle", 0, None, only_here))
+            await h.sync()
+        self.assertEqual(h.server.pushes[pushes:], [])
+
+    async def test_a_message_too_large_and_the_ones_after_it(self):
+        h = self.h
+        chat, other = h.conversation("Long"), h.conversation("Other")
+        thread = [h.message(chat, "user", self.LARGE)]
+        for n in range(1, 4):
+            thread.append(h.message(chat, "assistant" if n % 2 else "user", f"message {n}", previous=thread[-1], sequence=n))
+        h.message(other, "user", "short")
+        h.sign_in()
+        await h.settle()
+        self.assertEqual({(r["id"], r["code"]) for r in h.server.refusals}, {(thread[0], "SYNC_ROW_TOO_LARGE"), *((m, "SYNC_UNKNOWN_PARENT") for m in thread[1:])})
+        self.assertEqual([m["text"] for m in h.server.messages.values()], ["short"], "the rest of the push goes")
+        self.assertEqual(sorted(self.sent("messages")).count(thread[3]), 1)
+        await self.quiet(4)
+
+        h.clock.now += 1
+        h.edit(chat, title="Long, renamed")
+        thread.append(h.message(chat, "user", "one more", previous=thread[-1], sequence=4))
+        await h.sync()
+        self.assertEqual({m: self.sent("messages").count(m) for m in thread}, dict.fromkeys(thread, 1), "neither the chat's change nor the message after them sends one again")
+        await self.quiet(5)
+
+        pushes = len(h.server.pushes)
+        h.storage.update_item(P, "Message", {"messageId": thread[0]}, {"text": "short now"})
+        await h.sync()
+        self.assertEqual([len(p["messages"]) for p in h.server.pushes[pushes:] if "messages" in p], [1, 4], "the ones behind it go together")
+        self.assertEqual([m["id"] for m in h.server.messages.values() if m["conversationId"] == chat], thread)
+        await self.quiet(0)
+
+    async def test_an_instruction_whose_part_is_refused_and_the_one_whose_part_isnt(self):
+        h = self.h
+        part, fine = h.part("Too long", "Long."), h.part("Citations", "Cite sources.")
+        h.server.refuse[("parts", part)] = "SYNC_ROW_TOO_LARGE"
+        behind = h.instruction("Behind", [text("Intro."), part_block(part), part_block(fine)])
+        h.instruction("Fine", [part_block(fine)])
+        h.sign_in()
+        await h.settle()
+        self.assertEqual([(r["id"], r["code"]) for r in h.server.refusals], [(part, "SYNC_ROW_TOO_LARGE"), (behind, "SYNC_UNKNOWN_PART")])
+        self.assertEqual([i["name"] for i in h.server.instructions.values()], ["Fine"])
+        await self.quiet(2)
+        h.server.refuse.clear()
+        h.clock.now += 1
+        h.commit_part(part, "Short now.")
+        await h.sync()
+        self.assertEqual(sorted(i["name"] for i in h.server.instructions.values()), ["Behind", "Fine"])
+        await self.quiet(0)
+
+    async def test_an_agent_whose_instruction_is_refused_its_chat_and_what_that_holds(self):
+        from items import agents, versions
+
+        h = self.h
+        instruction = h.instruction("Analyst", [text("Long.")])
+        h.server.refuse[("instructions", instruction)] = "SYNC_ROW_TOO_LARGE"
+        agent = agents.create(h.storage, P, {"name": "Writer", "maxIterations": 3, "entryPoint": "a", "edges": '{"edges":[{"from":"a","to":"__end__"}]}',
+                                             "nodes": [{"tempId": "a", "nodeType": "RESPONSE_GENERATOR", "name": "Step", "config": json.dumps(
+                                                 {"instruction_id": instruction, "input_template": "{original_query}", "output_key": "generated_response"})}]}, author_id=P)["graphId"]
+        h.server.refuse[("agents", agent)] = "SYNC_AGENT_INVALID"
+        chat = h.conversation("Written", agentId=agent, space="build")
+        h.message(chat, "user", "Write")
+        h.preference("chat", chat)
+        h.preference("agent", agent)
+        h.sign_in()
+        await h.settle()
+        self.assertEqual({(r["table"], r["code"]) for r in h.server.refusals}, {
+            ("instructions", "SYNC_ROW_TOO_LARGE"), ("agents", "SYNC_AGENT_INVALID"), ("conversations", "SYNC_UNKNOWN_AGENT"), ("pins", "SYNC_UNKNOWN_CONVERSATION"),
+            ("messages", "SYNC_UNKNOWN_CONVERSATION"), ("codingPreferences", "CONVERSATION_NOT_FOUND"), ("codingPreferences", "AGENT_GRAPH_NOT_FOUND")})
+        await self.quiet(6)
+        h.server.refuse.clear()
+        h.clock.now += 1
+        versions.commit(h.storage, P, "instructions", instruction, {"name": "Analyst", "blocks": [text("Be brief.")]}, author_id=P, reason=versions.COMMITTED)
+        await h.sync()
+        self.assertEqual([m["text"] for m in h.server.messages.values()], ["Write"])
+        self.assertEqual((len(h.server.agents), len(h.server.preferences)), (1, 2))
+        await self.quiet(0)
+
+    async def test_a_preference_whose_connector_or_project_is_refused(self):
+        h = self.h
+        project, other = h.project(), h.project("Other")
+        h.mcp("deepwiki", MCP)
+        h.preference("project", project)
+        h.preference("project", other, servers=[{"kind": "connector", "id": "deepwiki"}])
+        h.server.refuse.update({("projects", project): "SYNC_ROW_TOO_LARGE", ("connectors", "deepwiki"): "SYNC_ROW_TOO_LARGE"})
+        h.sign_in()
+        await h.settle()
+        self.assertEqual({(r["table"], r["code"]) for r in h.server.refusals}, {
+            ("projects", "SYNC_ROW_TOO_LARGE"), ("connectors", "SYNC_ROW_TOO_LARGE"), ("codingPreferences", "PROJECT_NOT_FOUND"), ("codingPreferences", "CODING_MCP_SERVER_NOT_FOUND")})
+        await self.quiet(4)
+        h.server.refuse.clear()
+        h.clock.now += 1
+        h.storage.update_item(P, "CustomerProjects", {"projectId": project}, {"name": "Site 2", "updatedAt": h.stamp()})
+        h.mcp("deepwiki", MCP, label="Wiki")
+        await h.sync()
+        self.assertEqual(len(h.server.preferences), 2)
+        await self.quiet(0)
+
+    async def test_a_preference_whose_connector_was_refused_goes_once_the_cloud_has_all_it_names_from_elsewhere(self):
+        h = self.h
+        project, third, other = h.project(), h.project("Third"), h.project("Other")
+        h.mcp("deepwiki", MCP)
+        h.mac_server()
+        h.preference("project", project, servers=[{"kind": "connector", "id": "deepwiki"}])
+        h.preference("project", third, servers=[{"kind": "local", "id": SERVER_ID}])
+        h.preference("project", other, servers=[{"kind": "connector", "id": "deepwiki"}, {"kind": "local", "id": SERVER_ID}])
+        h.server.refuse.update({("connectors", "deepwiki"): "SYNC_ROW_TOO_LARGE", ("localMcpServers", SERVER_ID): "SYNC_ROW_TOO_LARGE"})
+        h.sign_in()
+        await h.settle()
+        await self.quiet(5)
+        h.clock.now += 1
+        h.server.tools["deepwiki"] = {"name": "deepwiki", "provider": "mcp", "origin": "manual", "originRef": MCP, "url": MCP, "label": "", "credentialRef": "",
+                                      "headers": {}, "tools": [{"name": "ask_question"}], "createdAt": h.stamp(), "updatedAt": h.stamp()}
+        await h.sync()
+        self.assertEqual([p["id"] for p in h.server.preferences.values()], [project], "the others name one the cloud lacks still")
+        await self.quiet(3)
+        h.clock.now += 1
+        h.server.local_servers[SERVER_ID] = {"id": SERVER_ID, "name": "Playwright", "command": "npx", "args": [], "secretNames": [], "tools": [], "toolsReportedAt": None,
+                                             "createdAt": h.stamp(), "updatedAt": h.stamp(), "devices": {}}
+        await h.sync()
+        self.assertEqual({p["id"] for p in h.server.preferences.values()}, {project, third, other})
+        await self.quiet(0)
+
+    async def test_a_preference_refused_for_want_of_a_connector_goes_though_the_run_that_brought_that_one_ended_early(self):
+        h = self.h
+        project = h.project()
+        h.mcp("deepwiki", MCP)
+        h.preference("project", project, servers=[{"kind": "connector", "id": "deepwiki"}])
+        h.server.refuse[("connectors", "deepwiki")] = "SYNC_ROW_TOO_LARGE"
+        h.sign_in()
+        await h.settle()
+        await self.quiet(2)
+        h.clock.now += 1
+        h.server.tools["deepwiki"] = {"name": "deepwiki", "provider": "mcp", "origin": "manual", "originRef": MCP, "url": MCP, "label": "", "credentialRef": "",
+                                      "headers": {}, "tools": [{"name": "ask_question"}], "createdAt": h.stamp(), "updatedAt": h.stamp()}
+        with mock.patch.object(rows, "page_brought", side_effect=RuntimeError("the app quit")) as ended:
+            await h.sync()
+        self.assertTrue(ended.called)
+        self.assertEqual(h.server.preferences, {})
+        await h.sync()
+        self.assertEqual([p["id"] for p in h.server.preferences.values()], [project])
+        await self.quiet(0)
+
+    async def test_every_kind_of_row_that_is_too_large(self):
+        h = self.h
+        self.one_of_each()
+        h.server.refuse[("jobs", h.storage.db.conn().execute("SELECT job_id FROM coding_jobs").fetchone()[0])] = "SYNC_ROW_TOO_LARGE"
+        everything = h.count()
+        with mock.patch.object(fake_sync_server, "MAX_ROW_BYTES", 10):
+            h.sign_in()
+            await h.settle()
+            await h.sync()
+            self.assertEqual({r["table"] for r in h.server.refusals if r["code"] == "SYNC_ROW_TOO_LARGE"}, {
+                "projects", "conversations", "pins", "messages", "parts", "instructions", "agents", "connectors", "localMcpServers", "macKeys",
+                "codingPreferences", "jobs", "memoryOps", "usage"})
+            await self.quiet(everything - 1)  # the message's file has a place of its own there
+
+
+class ARefusedEdit(OnlyHereTest):
+    """An edit of an instruction the cloud has, refused there. The cloud's copy moves on by itself when a part changes."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        h = self.h
+        self.cite, self.tone = h.part("Citations", "Cite sources."), h.part("Tone", "Be brief.")
+        h.instruction("Analyst", [text("Intro."), part_block(self.cite), part_block(self.tone)])
+        h.sign_in()
+        await h.settle()
+        self.cite, self.tone = (next(p["id"] for p in h.server.parts.values() if p["name"] == name) for name in ("Citations", "Tone"))
+        self.instruction = next(iter(h.server.instructions))
+        h.clock.now += 60
+        await self.edit([text("Mine."), part_block(self.cite), part_block(self.tone)], refused=True)
+
+    async def edit(self, blocks: list, refused: bool = False) -> None:
+        from items import versions
+
+        h = self.h
+        h.server.refuse = {("instructions", self.instruction): NO} if refused else {}
+        versions.commit(h.storage, P, "instructions", self.instruction, {"name": "Analyst", "blocks": blocks}, author_id=P, reason=versions.COMMITTED)
+        await h.sync()
+        h.clock.now += 60
+        await self.is_only_here(int(refused))
+
+    async def is_only_here(self, count: int) -> None:
+        self.assertEqual((self.h.status()["phase"], self.h.status()["pendingCount"], self.h.count()), ("idle", 0, count))
+
+    def here(self) -> str:
+        return self.h.latest_instruction(self.instruction)["instructions"]
+
+    async def test_stays_with_the_new_text_when_its_part_changes_on_the_website(self):
+        h = self.h
+        other = h.server.put_instruction(name="Other", blocks=[part_block(self.cite)])
+        await h.sync()
+        h.clock.now += 60
+        for said in ("Cite every source.", "Cite them all."):
+            h.server.put_part(id=self.cite, name="Citations", text=said)
+            h.clock.now += 5
+            await h.sync()
+            pulled = h.latest_instruction(other["id"])
+            self.assertEqual((pulled["instructions"], pulled["updatedAt"]), (said, other["updatedAt"]), "the cloud's own, with its time")
+            self.assertEqual((h.server.text_of(self.instruction), self.here()), (f"Intro.\n\n{said}\n\nBe brief.", f"Mine.\n\n{said}\n\nBe brief."))
+            await self.is_only_here(1)
+            h.clock.now += 60
+        await self.edit([text("Mine, shorter."), part_block(self.cite)])
+        self.assertEqual((h.server.text_of(self.instruction), self.here()), ("Mine, shorter.\n\nCite them all.",) * 2)
+
+    async def test_stays_with_the_text_of_a_part_that_was_deleted_on_the_website(self):
+        h = self.h
+        await self.edit([text("Mine, longer."), part_block(self.cite), part_block(self.tone)], refused=True)
+        h.server.web_delete_part(self.cite)
+        await h.sync()
+        self.assertEqual((h.server.text_of(self.instruction), self.here()), ("Intro.\n\nCite sources.\n\nBe brief.", "Mine, longer.\n\nCite sources.\n\nBe brief."))
+        self.assertEqual(json.loads(h.latest_instruction(self.instruction)["blocks"]),
+                         [{"type": "text", "text": "Mine, longer.\n\nCite sources."}, {"type": "part", "partId": self.tone, "version": None}])
+        self.assertEqual((h.followers(self.cite), h.followers(self.tone)), ([], [self.instruction]))
+        await self.is_only_here(1)
+        await self.edit([text("Mine, shorter."), part_block(self.tone)])
+        self.assertEqual((h.server.text_of(self.instruction), self.here()), ("Mine, shorter.\n\nBe brief.",) * 2)
+
+    async def test_a_part_only_the_edit_places_stays_a_part(self):
+        h = self.h
+        fresh = h.part("Fresh", "Say when.")
+        await h.sync()
+        fresh = next(p["id"] for p in h.server.parts.values() if p["clientId"] == fresh)
+        await self.edit([text("Mine."), part_block(fresh)], refused=True)
+        h.server.put_part(id=self.cite, name="Citations", text="Cite every source.")
+        await h.sync()
+        self.assertEqual((self.here(), h.followers(fresh)), ("Mine.\n\nSay when.", [self.instruction]))
+        await self.is_only_here(1)
+
+    async def test_a_part_the_edit_pins_stays_at_its_version(self):
+        h = self.h
+        await self.edit([text("Mine."), part_block(self.cite, 1)], refused=True)
+        h.server.put_part(id=self.cite, name="Citations", text="Cite every source.")
+        await h.sync()
+        self.assertEqual(self.here(), "Mine.\n\nCite sources.")
+        await self.is_only_here(1)
+
+    async def test_a_later_edit_on_the_website_wins(self):
+        h = self.h
+        for blocks in ([text("Theirs."), part_block(self.cite)], [text("Intro."), part_block(self.cite)]):
+            with self.subTest(blocks[0]["text"]):
+                h.server.put_instruction(id=self.instruction, name="Analyst", blocks=blocks)
+                await h.sync()
+                self.assertEqual(self.here(), h.server.text_of(self.instruction))
+                await self.is_only_here(0)
+                await self.edit([text("Mine."), part_block(self.cite), part_block(self.tone)], refused=True)
+
+    async def test_the_same_edit_on_the_website_settles_it(self):
+        h = self.h
+        h.server.put_instruction(id=self.instruction, name="Analyst", blocks=[text("Mine."), part_block(self.cite), part_block(self.tone)])
+        await h.sync()
+        self.assertEqual(self.here(), "Mine.\n\nCite sources.\n\nBe brief.")
+        await self.is_only_here(0)
+
+    async def test_an_edit_taken_back_here_is_settled_by_what_the_cloud_has(self):
+        h = self.h
+        await self.edit([text("Intro."), part_block(self.cite), part_block(self.tone)], refused=True)
+        h.server.put_part(id=self.cite, name="Citations", text="Cite every source.")
+        await h.sync()
+        self.assertEqual(self.here(), h.server.text_of(self.instruction))
+        await self.is_only_here(0)
 
 
 class NeverSent(OnlyHereTest):
@@ -567,13 +896,17 @@ class Leaving(OnlyHereTest):
         self.addCleanup(setattr, rows, "apply_page", apply_page)
         h.sign_in()
         await asyncio.to_thread(writing.wait, 10)
-        leaving = asyncio.ensure_future(h.client.leave(P))
+
+        async def removal():
+            async with h.client.leaving(P):
+                self.assertIsNotNone(h.row(THEIRS), "the write in flight landed before, not after")
+                h.storage.remove_partition(P, delete_workflows=lambda ids: None)
+
+        leaving = asyncio.ensure_future(removal())
         await asyncio.sleep(0.05)
         self.assertFalse(leaving.done(), "the page being written is waited for")
         go_on.set()
         await leaving
-        self.assertIsNotNone(h.row(THEIRS), "the write in flight landed before, not after")
-        h.storage.remove_partition(P, delete_workflows=lambda ids: None)
         await h.settle()
         self.assertIsNone(h.row(THEIRS))
         self.assertEqual(h.status()["phase"], "signedOut")
@@ -582,7 +915,8 @@ class Leaving(OnlyHereTest):
         h = self.h
         chat = h.conversation("Chat")
         h.sign_in()
-        await h.client.leave("cust-2")
+        async with h.client.leaving("cust-2"):
+            pass
         await h.settle()
         self.assertIn(chat, h.server.conversations)
 

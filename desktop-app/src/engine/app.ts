@@ -15,6 +15,7 @@ import { MemoryVault, Secrets, SecretStore, vendorKeys } from '../runner/secrets
 import { BuildStore, LOCAL_PARTITION } from '../store/buildStore';
 import { buildStoreImported, snapshotBuildStoreOnce } from './buildImport';
 import { exportDiagnostics } from './diagnostics';
+import { engineOutput } from './engineLog';
 import { CloudGateway, type CloudGatewayOptions } from './cloud';
 import { connectorCalls } from './connectorCalls';
 import { VendorGateway, vendorBases } from './gateway';
@@ -63,6 +64,8 @@ export interface EngineAppDeps {
   notice?(code: string, params: Record<string, string>): void;
   /** Keys set on this Mac go up (`POST /host/keys/upload`, UA-634): our API as the account, and the token's refusal. */
   vendorKeyUpload?: Pick<ConstructorParameters<typeof VendorKeyUploader>[0], 'client' | 'tokenRejected' | 'held'>;
+  /** The cloud keeps later keys of these vendors than the partition's own: the person is to be told (`POST /host/keys/not-taken`). */
+  keysNotTaken?(partition: string, names: string[]): void;
   /** Whether a "Sync this Mac" runs, while which no key comes down. */
   syncing(): boolean;
   /** Whether the partition is This Mac's own or that of the account in use, at this moment. */
@@ -267,8 +270,9 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       }),
     }),
     ...(deps.vendorKeyUpload && {
-      uploadKeys: (partition, items) => new VendorKeyUploader({ ...deps.vendorKeyUpload!, keys, log: deps.log }).upload(partition, items),
+      uploadKeys: (partition, items) => new VendorKeyUploader({ ...deps.vendorKeyUpload!, keys, addressOf: (of, vendor) => partitions.keyAddress(of, vendor), log: deps.log }).upload(partition, items),
     }),
+    ...(deps.keysNotTaken && { keysNotTaken: deps.keysNotTaken }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
     ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, engineVersion: pin.version, log: deps.log, allowLoopbackHttp: testHttp }) }),
     ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
@@ -302,7 +306,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     }),
     powerSave: deps.powerSave,
     log: deps.log,
-    output: (stream, line) => engineLog.write('engine output', { stream, line }),
+    output: (stream, line) => engineLog.write('engine output', engineOutput(stream, line)),
     online: deps.online,
     crashReports: () => deps.crashReports?.on() ?? false,
     onCrash: (code, signal) => deps.crashReports?.engineExited(code, signal),
@@ -313,6 +317,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     ready: (ms) => supervisor.whenReady(ms),
     open: (request, onResponse) => supervisor.open(request, onResponse),
   };
+  const partitions = enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log });
   return {
     pin,
     supervisor,
@@ -322,7 +327,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
     link,
     items,
     connectorsNow: async (partition) => (buildStoreImported(dataDir) ? items.connectorsNow(partition) : null),
-    partitions: enginePartitions({ link, request: (request) => supervisor.request(request), log: deps.log }),
+    partitions,
     vendorKeysInCloud: vendorKeysInCloud({ link, request: (request) => supervisor.request(request), log: deps.log }),
     secrets,
     exportDiagnostics: async (file) => exportDiagnostics({

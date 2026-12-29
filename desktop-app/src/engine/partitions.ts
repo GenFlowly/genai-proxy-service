@@ -1,5 +1,5 @@
 import type { EngineLink } from '../facade/relay';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { VendorKeyName } from '../runner/secrets';
 import type { Partition } from '../store/buildStore';
 import { SyncError, UnsureError } from '../sync/syncError';
@@ -26,13 +26,18 @@ export interface EngineCounts {
 export interface EnginePartitions {
   /** Moves the partition's rows, but for those of its vendor keys (`keySet`); answers how many item rows moved. */
   attach(from: Partition, to: Partition): Promise<{ rows: number }>;
+  /** The rows go; from then on the sidecar takes nobody as signed in to the partition's account until the app was signed out of it. */
   remove(partition: Partition): Promise<void>;
+  /** Waits until removed rows can't be read in the sidecar's file any more, for a while at most: what is left then goes later. */
+  erased(): Promise<void>;
   /** `withinMs` bounds the whole answer, a sidecar that is starting included. */
   counts(partition: Partition, withinMs?: number): Promise<EngineCounts>;
   /** Waits until none of the account's keys is on its way up or down. @throws ENGINE_STARTING when that takes too long. */
   keysQuiet(partition: Partition): Promise<void>;
   /** The partition's row of a vendor key takes over what This Mac's says of it and is set on this Mac now, once none of the account's keys is on its way up or down. */
   keySet(partition: Partition, key: VendorKeyName): Promise<void>;
+  /** The address the partition's vector DB token was saved with, once no save of the two is under way; null without one. */
+  keyAddress(partition: Partition, vendor: string): Promise<string | null>;
 }
 
 export interface VendorKeysInCloud {
@@ -86,7 +91,7 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
     try {
       reply = await deps.request({ ...request, headers: { 'content-type': 'application/json', ...request.headers }, timeoutMs: request.timeoutMs ?? 60_000 });
     } catch (error) {
-      deps.log('engine partition call failed', { what, reason: (error as Error).message });
+      deps.log('engine partition call failed', { what, error: describeError(error) });
       throw new UnsureError('ENGINE_STARTING');
     }
     const body = parseBody(reply);
@@ -106,6 +111,10 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
       await call('remove', { method: 'DELETE', path: `/engine/partitions/${encodeURIComponent(partition)}` });
       deps.log('engine partition removed', { partition });
     },
+    erased: async () => {
+      const said = await call('erased', { method: 'GET', path: '/engine/partitions/erased' }).catch(() => null);
+      if (said?.erased !== true) deps.log('engine partition not erased yet', {});
+    },
     counts: async (partition, withinMs) => {
       const request = { method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/counts`, timeoutMs: withinMs ?? COUNTS_TIMEOUT_MS };
       const answer = call('counts', request, withinMs);
@@ -119,6 +128,10 @@ export function enginePartitions(deps: EnginePartitionsDeps): EnginePartitions {
     },
     keySet: async (partition, { namespace, vendor }) => {
       await call('key set', { method: 'POST', path: `/engine/partitions/${encodeURIComponent(partition)}/key-set`, body: JSON.stringify({ namespace, vendor }), timeoutMs: KEY_SET_MS });
+    },
+    keyAddress: async (partition, vendor) => {
+      const { address } = await call('key address', { method: 'GET', path: `/engine/partitions/${encodeURIComponent(partition)}/key-address/${encodeURIComponent(vendor)}`, timeoutMs: COUNTS_TIMEOUT_MS });
+      return typeof address === 'string' && address ? address : null;
     },
   };
 }
@@ -141,7 +154,7 @@ export function vendorKeysInCloud({ link, request, log }: EnginePartitionsDeps):
       }
       log('engine vendor keys unknown', { status: reply.status });
     } catch (error) {
-      log('engine vendor keys unknown', { reason: (error as Error).message });
+      log('engine vendor keys unknown', { error: describeError(error) });
     }
     return null;
   };

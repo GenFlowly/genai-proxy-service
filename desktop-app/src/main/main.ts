@@ -29,11 +29,13 @@ import { createFacade } from '../facade/facade';
 import { EngineApp, engineApp } from '../engine/app';
 import { EngineSync } from '../engine/sync';
 import { diagnosticsFileName, exportDiagnostics } from '../engine/diagnostics';
+import { cleanEarlierLogs } from '../engine/engineLog';
 import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
 import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachableAddresses, forgetPartition, type KeptHere } from './forgetting';
 import { NetCache, uncached } from './netCache';
+import { endPageSessions } from './pageSessions';
 import { AskedSignOut, keysLeaving } from './signOut';
 import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
@@ -65,7 +67,7 @@ import { localServers, serverOptions } from '../runner/mcpServers';
 import { after, keychainOnly, LegacyKeychainSecrets, mcpSecretNames, mcpSecrets, MemorySecrets, moveLegacySecrets, SecretNames, Secrets, SECRETS_FILE, SecretStore, SecretVault, vendorKeysOf } from '../runner/secrets';
 import { cliEnv } from '../adapters/cliProcess';
 import { loginShellPath } from '../adapters/shellPath';
-import { LogFields, RunnerLog } from '../runner/log';
+import { describeError, LogFields, RunnerLog } from '../runner/log';
 import { Runner, RunnerState, stateLabel } from '../runner/runner';
 import { TokenCapture } from '../runner/tokenCapture';
 import { folderExists, Workspaces } from '../runner/workspaces';
@@ -86,7 +88,7 @@ import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
 import { type CallRecord, recorded } from './callRecord';
 import { Connectivity } from './connectivity';
-import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
+import { announcedIdentity, bridgeCallAllowed, fromSettingsPage, mainWindowPreferences, NoticeListening, registerNoticeListening, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
 import { readAttachmentOrigins, readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
 import { CrashReporter, CrashReportsSetting } from './crashReports';
 import { sentrySdk, startSentry } from './sentry';
@@ -188,6 +190,8 @@ let buildStore: BuildStore | null = null;
 let appearance: AppearanceSetting | null = null;
 // Makes the app menu again: the Go tick follows the window's page, Appearance its choice.
 let refreshAppMenu: (() => void) | null = null;
+// Whether the window's page hears the notices; another page in it hasn't said so yet.
+let noticeListening: NoticeListening | null = null;
 // The facade, once made: the main process's own calls as This Mac go through it, as the page's do (P-UA-41).
 let pageApi: ((raw: Request) => Promise<Response>) | null = null;
 // runner.log's writer, once the runner has started: for what the window does with the page's requests.
@@ -542,6 +546,7 @@ interface Started {
   orchestrator: LocalOrchestrator;
   /** The engine sidecar (P-UA-43); null in a build without one. */
   engine: EngineApp | null;
+  online: () => boolean;
 }
 
 /**
@@ -554,6 +559,7 @@ interface Started {
 function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegistry): Started | null {
   // The engine's token and the vendor keys its gateway has read are scrubbed from every line too.
   let engineSecrets = (): string[] => [];
+  cleanEarlierLogs(app.getPath('logs'));
   const log = new RunnerLog(path.join(app.getPath('logs'), 'runner.log'), () => [identityService.token(), ...engineSecrets()]);
   // The one vault (UA-463), opened before anything keeps or reads a secret: the identity's refresh token, the MCP servers' secrets.
   const vault = openVault(log);
@@ -563,7 +569,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // "Sync this Mac" of the sync that runs, the sidecar's or the app's own.
   let localAttach = (): LocalAttach | null => null;
   const identityService = startIdentity(config, log, runnerId, appSecrets, {
-    signedIn: (user) => void devices?.register(user).catch((error: Error) => log.write('device registration failed', { message: error.message.slice(0, 200) })),
+    signedIn: (user) => void devices?.register(user).catch((error: Error) => log.write('device registration failed', { error: describeError(error) })),
     signedOut: (user) => accountSignedOut(user.id, accountKeys(), localAttach()),
     // The account was deleted on the server: its keys go the same way, its data stays, and the page hears one sentence.
     accountGone: (user) => accountGone(localAttach(), () => accountDeleted({ ...accountKeys(), notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins), log: (event, fields) => log.write(event, fields) }, user)),
@@ -581,14 +587,21 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // The keys an earlier version kept for every account at once are listed for the partitions there are now, before anyone can sign in.
   const partitions = [LOCAL_PARTITION, ...store.accounts().map((account) => account.id).filter((id) => id !== LOCAL_PARTITION)];
   const oldKeysList = new OldKeysList(path.join(app.getPath('userData'), OLD_CONNECTOR_KEYS_FILE), oldKeyNames(vault), partitions);
-  const keys = new ConnectorKeys({ vault, addresses: path.join(app.getPath('userData'), CONNECTOR_KEY_ADDRESSES_FILE), old: oldKeysList });
+  // The connector keys' way to the cloud, of the sync that runs, the sidecar's or the app's own.
+  let keyUploader = (): KeyUploader | null => null;
+  const listening = new NoticeListening(() => keyUploader()?.tell());
+  noticeListening = listening;
+  const keys = new ConnectorKeys({
+    vault, addresses: path.join(app.getPath('userData'), CONNECTOR_KEY_ADDRESSES_FILE), old: oldKeysList,
+    inCloud: (partition, ref) => keyUploader()?.known(partition, ref) ?? null,
+  });
   const accountKeys = (): AccountKeys => ({ vault, connectorKeys: keys });
   const oldKeys = new OldConnectorKeys({
     vault, keys, list: oldKeysList, local: LOCAL_PARTITION,
     allowed: (partition, ref) => addressApprovals.originsFor(partition, ref),
     log: (event, fields) => log.write(event, fields ?? {}),
   });
-  void oldKeys.start().catch((error: Error) => log.write('old connector keys wait', { message: error.message.slice(0, 200) }));
+  void oldKeys.start().catch((error: Error) => log.write('old connector keys wait', { error: describeError(error) }));
   const connectorsLoaded: AfterLoad = (partition, connectors) => oldKeys.take(partition, connectors);
   // The Mac-run servers, connectors and saved levels the runs read (UA-613, UA-614): the Build store's, the engine's once it runs.
   const items = new SwitchedItems(storeItems(store, connectorsLoaded));
@@ -598,9 +611,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   };
   const readOldKeys = (): void => void Promise.all(oldKeysList.partitions().map(keysReady)).catch(() => undefined);
   const heldConnectors = new HeldConnectors(items, keys);
-  // The connector keys' way to the cloud, of the sync that runs, the sidecar's or the app's own.
-  let keyUploader = (): KeyUploader | null => null;
-  const uploadKeys = async (partition: string) => keyUploader()?.upload(partition).catch((error: Error) => log.write('connector keys not uploaded', { message: error.message.slice(0, 200) }));
+  const uploadKeys = async (partition: string) => keyUploader()?.upload(partition).catch((error: Error) => log.write('connector keys not uploaded', { error: describeError(error) }));
   const device = thisDevice(runnerId, os.hostname());
   devices = new DeviceRegistrar({
     apiOrigin: config.apiOrigin,
@@ -846,6 +857,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     runnerId,
     deviceKey: () => appSecrets.get(APP_SECRET_NAMES.deviceKey),
     notice: (code, params) => void sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins),
+    keysNotTaken: (partition, names) => {
+      for (const name of names) keys.tellOf(partition, name, true);
+      keyUploader()?.tell();
+    },
     syncKeys: (body) => engineSync?.keysPosted(body),
     // Keys set on this Mac go up sealed, as the sidecar names them; the sidecar never sees a value.
     vendorKeyUpload: {
@@ -919,7 +934,9 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       },
       load: (partition) => engine.items.load(partition),
       connectors: (partition) => engine.items.connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: c.inCloud })),
+      cloudKeys: (partition) => engine.items.cloudKeys(partition),
       held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,
+      notice: (code, params) => listening.now && sendNotice(mainWindow?.webContents ?? null, { code, params }, config.appOrigins),
       tokenRejected: (account) => identityService.accountTokenRejected(account),
       log: (event, fields) => log.write(event, fields),
     });
@@ -928,7 +945,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       void afterSidecarSync(posted, kept, engine.items, (account) => {
         uploader.forget(account);
         return uploadKeys(account);
-      }).catch((error: Error) => log.write('sync cleanup failed', { message: error.message.slice(0, 200) }));
+      }).catch((error: Error) => log.write('sync cleanup failed', { error: describeError(error) }));
     });
     sidecarSync.onStatus(afterEachRun((account) => void uploadKeys(account)));
     keys.onChange(({ partition }) => {
@@ -969,6 +986,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     log: (event, fields) => log.write(event, fields),
     ...(!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS && { onlineProbeMs: Number(process.env.GENFLOWLY_CONNECTIVITY_ONLINE_MS) }),
   });
+  // Whether a change can go out to our API at all: one that surely can't isn't tried, so it is no answer that was lost.
+  const online = () => net.isOnline() && connectivity.state.internet;
   crashSecrets = () => [identityService.token(), ...engineSecrets()];
   crashEngineVersion = engine?.pin.version ?? '';
   const runner: Runner = new Runner({
@@ -1053,6 +1072,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     const state = updates.state;
     if (state.kind === 'update-required' || state.kind === 'ready') requiredDialog.show(state);
   };
+  registerNoticeListening(ipcMain, listening, (event) => fromSettingsPage(event, mainWindow?.webContents ?? null, config.appOrigins));
   registerSettingsBridge(ipcMain, settingsBridge({
     localServers: async () => localServers(await lists.listLocalServers()),
     secrets: secretNames,
@@ -1188,7 +1208,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       void search.status();
       void searchFeed.run();
     });
-    void engine.supervisor.start().catch((error: Error) => log.write('engine start failed', { message: error.message.slice(0, 200) }));
+    void engine.supervisor.start().catch((error: Error) => log.write('engine start failed', { error: describeError(error) }));
   }
   // A live run is parked while the Mac sleeps and recovered on wake; an engine that couldn't be fetched is
   // tried again, and a Mac back from sleep may be back online.
@@ -1264,8 +1284,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       sync.stop();
       identityService.stop();
       search.stop();
-      await searchFeed.stop().catch((error: Error) => log.write('search stop failed', { message: error.message }));
-      await engine?.stop().catch((error: Error) => log.write('engine stop failed', { message: error.message }));
+      await searchFeed.stop().catch((error: Error) => log.write('search stop failed', { error: describeError(error) }));
+      await engine?.stop().catch((error: Error) => log.write('engine stop failed', { error: describeError(error) }));
       // Nothing of the run's MCP setup stays behind, even if the run's own cleanup didn't finish.
       if (hadJob) sweepRunFolders(runnerId);
       app.quit();
@@ -1347,12 +1367,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localSecrets: secrets,
     forgetApproval: (serverId) => void localServerGate.forget(serverId),
     addressGate,
-    server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account) }),
+    server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account), online }),
     remote,
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
   };
-  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, items, buildStore: store, catalog, orchestrator, engine };
+  return { updates, showUpdateRequired, identity: identityService, facadeLog: (event, fields) => log.write(event, fields), connectors, items, buildStore: store, catalog, orchestrator, engine, online };
 }
 
 function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWindow {
@@ -1414,7 +1434,10 @@ function createMainWindow(config: AppConfig, url = config.startUrl): BrowserWind
     if (updater?.installing || quitRequested) event.preventDefault();
   });
   // The tick on the open page's menu follows the page, whether a menu, a link or the page's router changed it (UA-521).
-  window.webContents.on('did-navigate', () => refreshAppMenu?.());
+  window.webContents.on('did-navigate', () => {
+    noticeListening?.pageLeft();
+    refreshAppMenu?.();
+  });
   window.webContents.on('did-navigate-in-page', () => refreshAppMenu?.());
   window.once('ready-to-show', () => presence.show(window));
   window.on('closed', () => {
@@ -1449,7 +1472,7 @@ function openBuildStore(log: (event: string, fields: LogFields) => void): BuildS
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (error instanceof BuildStoreTooNewError) log('build store refused', { code: error.code, found: error.found, supported: error.supported });
-    else log('build store failed', { error: message });
+    else log('build store failed', { error: describeError(error) });
     // The one native box the app shows; hidden mode (UA-466) has the log line alone.
     if (!presence.hidden) dialog.showErrorBox(error instanceof BuildStoreTooNewError ? 'Update Unbiase Code' : "Unbiase Code can't open its Build data", message);
     app.quit();
@@ -1457,7 +1480,8 @@ function openBuildStore(log: (event: string, fields: LogFields) => void): BuildS
   }
 }
 
-async function start(): Promise<void> {
+/** @param sessionsLeft why what the last run's pages kept is still in the profile, if it is */
+async function start(sessionsLeft: string | null): Promise<void> {
   const config = resolveConfig({
     target: BUILD_TARGET,
     isPackaged: app.isPackaged,
@@ -1491,8 +1515,9 @@ async function start(): Promise<void> {
   void adapters.models();
   const started = startRunner(config, runnerId, adapters);
   if (!started) return;
-  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, items, buildStore: store, catalog, orchestrator, engine } = started;
+  const { updates, showUpdateRequired, identity: who, facadeLog, connectors, items, buildStore: store, catalog, orchestrator, engine, online } = started;
   pageLog = facadeLog;
+  if (sessionsLeft) facadeLog('page sessions not cleared', { reason: sessionsLeft });
   app.on('will-quit', () => store.close());
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
@@ -1509,6 +1534,7 @@ async function start(): Promise<void> {
       token: (account) => who.accountToken(account),
       onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
+      online,
       fetch: appFetch,
       userAgent: desktopMarker(app.getVersion(), runnerId),
       accountGone: (account) => who.accountGone(account),
@@ -1541,5 +1567,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => showWindow());
-  void app.whenReady().then(start);
+  // Only the one app that runs on this profile, and before Chromium has a file of it open.
+  const sessionsLeft = endPageSessions(app.getPath('userData'));
+  void app.whenReady().then(() => start(sessionsLeft));
 }

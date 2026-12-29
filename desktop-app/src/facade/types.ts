@@ -110,11 +110,15 @@ export const FACADE_CODES = {
   VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
   /** A key set on this Mac lost to a newer one set elsewhere (I-9 rule 4). Params: `replacedAt`, a UTC instant. */
   KEY_REPLACED_ELSEWHERE: 'KEY_REPLACED_ELSEWHERE',
+  /** A connector key of this Mac's that the cloud didn't take: another one was stored since it was typed (UA-890). Params: `name`, the key's. */
+  KEY_CHANGED_MEANWHILE: 'KEY_CHANGED_MEANWHILE',
   /** Told while a sign-out waits for a "Sync this Mac". */
   SIGN_OUT_AFTER_SYNC: 'SIGN_OUT_AFTER_SYNC',
   /** An MCP server at a private address the person didn't allow on this Mac (UA-801). Params: `address`, its scheme, host and port. */
   CONNECTOR_ADDRESS_NOT_ALLOWED: 'CONNECTOR_ADDRESS_NOT_ALLOWED',
   CONNECTOR_KEY_NOT_ALLOWED: 'CONNECTOR_KEY_NOT_ALLOWED',
+  /** A connector's key with a name the engine and the cloud would each read as another. */
+  KEY_NAME_INVALID: 'KEY_NAME_INVALID',
 } as const;
 
 export type FacadeCode = (typeof FACADE_CODES)[keyof typeof FACADE_CODES];
