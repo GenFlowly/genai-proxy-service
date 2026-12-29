@@ -112,8 +112,15 @@ class CustomerCredentialsRepository(
         logger.info("Saved vendor config for $customerId/$aiVendor: model=$selectedModel priority=$priority thinking=${thinkingLevel ?: "default"}")
     }
 
-    /** Raw CustomerVendorApiKeys items for one customer (encrypted keys included): a Query on the table key (PK customerId). */
+    /**
+     * Raw CustomerVendorApiKeys items for one customer (encrypted keys included). A key under validation sits in its staging item;
+     * it is no vendor row yet.
+     */
     suspend fun getCustomerVendorItems(customerId: String): List<Map<String, AttributeValue>> =
+        vendorItemsAndStaged(customerId).filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
+
+    /** A Query on the table key (PK customerId), which sees every write before it. */
+    private suspend fun vendorItemsAndStaged(customerId: String): List<Map<String, AttributeValue>> =
         withContext(Dispatchers.IO) {
             val request = QueryRequest.builder()
                 .tableName(CUSTOMER_API_KEY_TABLE)
@@ -122,8 +129,7 @@ class CustomerCredentialsRepository(
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
                 .consistentRead(true)
                 .build()
-            // A key under validation sits in its staging item; it is no vendor row yet.
-            dynamoDbClient.queryAll(request).filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
+            dynamoDbClient.queryAll(request)
         }
 
     /**
@@ -241,18 +247,21 @@ class CustomerCredentialsRepository(
         false
     }
 
+    /**
+     * Deletes the vendor's key, and before it one that is being checked: [promoteStagedApiKey] would store that afterwards.
+     * Two DeleteItems by the table key.
+     */
     suspend fun deleteCustomerApiKey(customerId: String, aiVendor: String) =
         withContext(Dispatchers.IO) {
             try {
-                dynamoDbClient.deleteItem(
-                    DeleteItemRequest.builder()
-                        .tableName(CUSTOMER_API_KEY_TABLE)
-                        .key(mapOf(
-                            CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                            AI_VENDOR_KEY to AttributeValue.builder().s(aiVendor).build()
-                        ))
-                        .build()
-                )
+                for (row in listOf(aiVendor + STAGED_SUFFIX, aiVendor)) {
+                    dynamoDbClient.deleteItem(
+                        DeleteItemRequest.builder()
+                            .tableName(CUSTOMER_API_KEY_TABLE)
+                            .key(mapOf(CUSTOMER_ID_KEY to s(customerId), AI_VENDOR_KEY to s(row)))
+                            .build()
+                    )
+                }
                 logger.info("Deleted API key for $customerId / $aiVendor")
             } catch (e: Exception) {
                 logger.error("Failed to delete API key for $customerId / $aiVendor", e)
@@ -262,11 +271,12 @@ class CustomerCredentialsRepository(
 
     /**
      * Deletes every key row of the customer: AI vendors and the embedding
-     * rows (VOYAGE, HUGGINGFACE). Returns how many of them held a key.
+     * rows (VOYAGE, HUGGINGFACE), and every key that is being checked.
+     * Returns how many vendor rows held a key.
      */
     suspend fun deleteAllCustomerApiKeys(customerId: String): Int {
-        val rows = getCustomerVendorItems(customerId)
-        rows.mapNotNull { it[AI_VENDOR_KEY]?.s() }.forEach { deleteCustomerApiKey(customerId, it) }
+        val (staged, rows) = vendorItemsAndStaged(customerId).partition { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
+        (staged + rows).mapNotNull { it[AI_VENDOR_KEY]?.s()?.removeSuffix(STAGED_SUFFIX) }.distinct().forEach { deleteCustomerApiKey(customerId, it) }
         return rows.count { !it["apiKey"]?.s().isNullOrBlank() }
     }
 

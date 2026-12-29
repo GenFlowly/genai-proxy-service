@@ -230,6 +230,30 @@ class CustomerClassContractTest {
     }
 
     @Test
+    fun `a key that is being checked when it is removed is never stored, alone or with all others`() = runTest {
+        for (customerId in listOf("CU-all", "CU-one")) {
+            credentials.saveCustomerApiKey(customerId, "OPENAI", "ciphertext-old")
+            // One takes the place of a stored key, the other is that vendor's first.
+            for (vendor in listOf("OPENAI", "HUGGINGFACE")) {
+                credentials.saveStagedApiKey(customerId, vendor, "ciphertext-new")
+                credentials.saveStagedApiKey("$customerId-other", vendor, "ciphertext-new")
+            }
+
+            if (customerId == "CU-all") {
+                assertEquals(1, credentials.deleteAllCustomerApiKeys(customerId))
+            } else {
+                for (vendor in listOf("OPENAI", "HUGGINGFACE")) credentials.deleteCustomerApiKey(customerId, vendor)
+            }
+
+            for (vendor in listOf("OPENAI", "HUGGINGFACE")) {
+                assertNull(credentials.promoteStagedApiKey(customerId, vendor, "ciphertext-new"), "$customerId $vendor")
+                assertTrue(credentials.promoteStagedApiKey("$customerId-other", vendor, "ciphertext-new") is KeySave.Saved, "another account's")
+            }
+            assertFalse(credentials.hasStoredVendorKey(customerId))
+        }
+    }
+
+    @Test
     fun `the migration makes keyed customers BYOK, the rest PAYGO, and leaves classed rows alone`() = runTest {
         // Keyless: only the placeholders onboarding writes.
         putProfile("auth0|free", "CU-free")

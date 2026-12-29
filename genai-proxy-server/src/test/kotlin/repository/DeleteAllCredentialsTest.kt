@@ -51,10 +51,14 @@ class DeleteAllCredentialsTest {
             mapOf("customerId" to s("CU1"), "aiVendor" to s("OPENAI"), "apiKey" to s("enc-1")),
             mapOf("customerId" to s("CU1"), "aiVendor" to s("CLAUDE")),
             mapOf("customerId" to s("CU1"), "aiVendor" to s("VOYAGE"), "apiKey" to s("enc-2")),
+            mapOf("customerId" to s("CU1"), "aiVendor" to s("GEMINI#PENDING"), "apiKey" to s("enc-3")),
         )
 
         assertEquals(2, repo.deleteAllCustomerApiKeys("CU1"))
-        assertEquals(listOf("OPENAI", "CLAUDE", "VOYAGE"), deletes.map { it.key().getValue("aiVendor").s() })
+        // A key that is being checked goes first: the end of its check stores it.
+        assertEquals(
+            listOf("GEMINI", "OPENAI", "CLAUDE", "VOYAGE").flatMap { listOf("$it#PENDING", it) }, deletes.map { it.key().getValue("aiVendor").s() },
+        )
         assertTrue(deletes.all { it.key().getValue("customerId").s() == "CU1" })
     }
 
