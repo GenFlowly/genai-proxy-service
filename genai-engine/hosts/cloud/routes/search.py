@@ -154,7 +154,8 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
     """The chunks holding every query word, through Milvus's `like` over the
     chunk text (the same chunks the vectors are over): the keyword leg. A
     platform cluster refuses a filter that isn't the customer's own
-    (allow-listed instructions and parts), which leaves that type to vectors."""
+    (allow-listed instructions and parts), which leaves that type to vectors;
+    a refusal of the customer's own scope fails the search."""
     if not words:
         return
     try:
@@ -165,6 +166,8 @@ def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_t
             limit=_CHUNK_SEARCH_LIMIT,
         )
     except TenantIsolationError:
+        if data_type not in (req.allowed_keys or {}):
+            raise
         return
     except Exception as e:
         logger.warning("Keyword search over '%s' failed: %s", collection_name, e)
@@ -271,11 +274,12 @@ async def search(req: SearchRequest, request: Request):
                         output_fields=_OUTPUT_FIELDS,
                     )
                 except TenantIsolationError:
-                    # The guard of an earlier library takes no list of parts on an instructions
-                    # collection. A refusal of the customer's own scope is a fault, never an empty answer.
-                    if data_type not in (req.allowed_keys or {}):
-                        raise
-                    continue
+                    # Library 0.1.53's guard takes no list of parts on an instructions collection. Any
+                    # other refusal is a fault, never an empty answer.
+                    if (collection_type, data_type) == (cloud_vectors.INSTRUCTIONS, cloud_vectors.PARTS) and req.allowed_keys \
+                            and data_type in req.allowed_keys:
+                        continue
+                    raise
                 for hits in search_res:
                     for hit in hits:
                         distance = hit.get("distance", 0.0)
