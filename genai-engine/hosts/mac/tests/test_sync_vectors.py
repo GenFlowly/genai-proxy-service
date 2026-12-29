@@ -238,6 +238,18 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.server.vector_pushes), 2)
         self.assertEqual(self.rows_of(VOYAGE, P)[0][1], 1)
 
+    async def test_rows_the_cloud_leaves_out_of_a_push_are_not_sent_again(self):
+        conversation = self.h.conversation("Trip")
+        self.h.message(conversation, "user", "book the train")
+        self.sign_in()
+        await self.settled()
+        self.embed_all()
+        self.server.push_reply = (200, {"upserted": 0})
+        await self.pass_again()
+        self.assertEqual(self.rows_of(VOYAGE, P)[0][1], 1)
+        await self.pass_again()
+        self.assertEqual(len(self.server.vector_pushes), 1)
+
     async def test_the_model_is_kept_from_the_last_answer_when_the_proxy_cannot_say(self):
         self.sign_in()
         await self.settled()

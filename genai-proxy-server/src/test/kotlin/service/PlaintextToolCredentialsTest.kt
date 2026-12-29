@@ -6,6 +6,7 @@ import com.genflowly.messages.KeyMessage
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.KeySave
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import io.mockk.coEvery
@@ -29,7 +30,7 @@ class PlaintextToolCredentialsTest {
 
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
-        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns true
+        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns SAVED
     }
 
     private fun service(refuse: Boolean) = CustomerCredentialsService(
@@ -65,7 +66,7 @@ class PlaintextToolCredentialsTest {
         fun unlisted(result: String) = registry.find("connector_key_without_addresses_total").tags("result", result).counter()?.count() ?: 0.0
         suspend fun store(toolType: String, fromMac: Boolean) =
             service(refuse = false).storeToolCredentials("CU1", toolType, "api_key", mapOf("token" to "k"), fromMac = fromMac)
-        coEvery { repository.saveCustomerToolCredentials(any(), "CRM", any(), any(), any(), unlessListed = true) } returnsMany listOf(true, false)
+        coEvery { repository.saveCustomerToolCredentials(any(), "CRM", any(), any(), any(), unlessListed = true) } returnsMany listOf(SAVED, KeySave.Listed)
 
         store("CRM", fromMac = false)
         store("CRM", fromMac = true)
@@ -83,5 +84,9 @@ class PlaintextToolCredentialsTest {
         service(refuse = true).storeToolCredentials("CU1", "WEB_SEARCH", "api_key", credentials = null, settings = mapOf("max_searches_per_turn" to "5"))
 
         assertEquals(0.0, counted("accepted") + counted("refused"))
+    }
+
+    private companion object {
+        val SAVED = KeySave.Saved(emptyMap())
     }
 }

@@ -20,6 +20,7 @@ import com.genflowly.models.api.CustomerDevice
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.DeviceRecord
+import com.genflowly.repository.KeySave
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
 import io.ktor.http.HttpHeaders
@@ -96,6 +97,10 @@ class SealedVendorKeysTest {
             .build()
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
         coEvery { repository.saveStagedApiKey(any(), any(), capture(staged)) } returns Unit
+        coEvery { repository.deleteStagedApiKey(any(), any(), any()) } returns true
+        coEvery { repository.promoteStagedApiKey(any(), any(), any(), any()) } returns SAVED
+        coEvery { repository.saveCustomerApiKey(any(), any(), any(), any()) } returns SAVED
+        coEvery { repository.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns SAVED
         coEvery { retrieval.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = true)
         coEvery { devices.get(any(), any()) } returns null
     }
@@ -129,7 +134,7 @@ class SealedVendorKeysTest {
         assertFalse(secret in staged.captured)
         coVerify(exactly = 0) { kms.encrypt(any(), any()) }
         coVerify { retrieval.validateStoredKey("anthropic", "CU1", "CLAUDE", true, null) }
-        coVerify { repository.promoteStagedApiKey("CU1", "CLAUDE") }
+        coVerify { repository.promoteStagedApiKey("CU1", "CLAUDE", staged.captured) }
     }
 
     @Test
@@ -140,14 +145,14 @@ class SealedVendorKeysTest {
 
         assertFalse(status.updateSuccessful)
         assertEquals(KeyMessage.KEY_REJECTED.name, status.code)
-        coVerify(exactly = 0) { repository.promoteStagedApiKey(any(), any()) }
-        coVerify { repository.deleteStagedApiKey("CU1", "OPENAI") }
+        coVerify(exactly = 0) { repository.promoteStagedApiKey(any(), any(), any()) }
+        coVerify { repository.deleteStagedApiKey("CU1", "OPENAI", staged.captured) }
     }
 
     @Test
     fun `a sealed embedding key is staged as it came, and a sealed Hub token is stored as it came`() = runTest {
         val stored = slot<String>()
-        coEvery { repository.saveCustomerApiKey(any(), any(), capture(stored)) } returns Unit
+        coEvery { repository.saveCustomerApiKey(any(), any(), capture(stored)) } returns SAVED
 
         service.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, apiKey = null, sealed = seal(secret, "gfy-vendor-key:v1\nCU1\nVOYAGE"))
         coVerify { retrieval.validateStoredKey("voyage", "CU1", "VOYAGE", true, null) }
@@ -162,7 +167,7 @@ class SealedVendorKeysTest {
     fun `a sealed vector DB connection is one blob under the endpoint and no token`() = runTest {
         val endpoint = slot<String>()
         val token = slot<String?>()
-        coEvery { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", capture(endpoint), captureNullable(token)) } returns Unit
+        coEvery { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", capture(endpoint), captureNullable(token)) } returns SAVED
         val document = """{"endpoint":"https://in01.zillizcloud.com","token":"zt-not-real"}"""
 
         service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = null, token = null, sealed = seal(document, "gfy-vectordb:v1\nCU1\nZilliz"))
@@ -184,7 +189,7 @@ class SealedVendorKeysTest {
 
         assertTrue(refusing.validateAndStoreVendorKey("CU1", AIVendor.CLAUDE, apiKey = null, sealed = seal(secret, "gfy-vendor-key:v1\nCU1\nCLAUDE")).updateSuccessful)
         assertTrue(refusing.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, apiKey = null, sealed = seal(secret, "gfy-vendor-key:v1\nCU1\nVOYAGE")).updateSuccessful)
-        assertTrue(refusing.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = null, token = null, sealed = seal("{}", "gfy-vectordb:v1\nCU1\nZilliz")))
+        assertTrue(refusing.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = null, token = null, sealed = seal("{}", "gfy-vectordb:v1\nCU1\nZilliz")).updateSuccessful)
 
         storedJson(staged.captured)
         assertNull(registry.find("key_plaintext_received_total").counter())
@@ -221,7 +226,7 @@ class SealedVendorKeysTest {
         val embedding = Json.encodeToString(seal(secret, "gfy-vendor-key:v1\n$CUSTOMER\nVOYAGE"))
         val vectorDb = Json.encodeToString(seal("""{"endpoint":"e","token":"t"}""", "gfy-vectordb:v1\n$CUSTOMER\nZilliz"))
         val vectorDbEndpoint = slot<String>()
-        coEvery { repository.saveCustomerVectorDBConfig(CUSTOMER, "Zilliz", capture(vectorDbEndpoint), null) } returns Unit
+        coEvery { repository.saveCustomerVectorDBConfig(CUSTOMER, "Zilliz", capture(vectorDbEndpoint), null) } returns SAVED
 
         val (llmStatus, llmBody) = post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","sealed":$llm}""")
         val (embeddingStatus, embeddingBody) = post("/api/v1/store-embedding-key", """{"vendor":"VOYAGE","sealed":$embedding}""")
@@ -251,7 +256,7 @@ class SealedVendorKeysTest {
         assertEquals(HttpStatusCode.OK, post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","sealed":$llm}""", fromMac).first)
         assertEquals(HttpStatusCode.OK, post("/api/v1/store-embedding-key", """{"vendor":"HUGGINGFACE","sealed":$hub}""", fromMac).first)
         assertEquals(HttpStatusCode.OK, post("/api/v1/store-vector-db-config", """{"vendor":"Zilliz","sealed":$vectorDb}""", fromMac).first)
-        coVerify { repository.promoteStagedApiKey(CUSTOMER, "OPENAI", "Studio") }
+        coVerify { repository.promoteStagedApiKey(CUSTOMER, "OPENAI", any(), "Studio") }
         coVerify { repository.saveCustomerApiKey(CUSTOMER, "HUGGINGFACE", any(), "Studio") }
         coVerify { repository.saveCustomerVectorDBConfig(CUSTOMER, "Zilliz", any(), null, "Studio") }
 
@@ -259,7 +264,7 @@ class SealedVendorKeysTest {
         val unknownMac = "GenflowlyDesktop/0.4.3 runner/00000000-0000-4000-8000-000000000000"
         assertEquals(HttpStatusCode.OK, post("/api/v1/store-api-key", """{"aiVendor":"OPENAI","sealed":$llm}""", unknownMac).first)
         assertEquals(HttpStatusCode.OK, post("/api/v1/store-vector-db-config", """{"vendor":"Zilliz","sealed":$vectorDb}""").first)
-        coVerify(exactly = 1) { repository.promoteStagedApiKey(CUSTOMER, "OPENAI", "website") }
+        coVerify(exactly = 1) { repository.promoteStagedApiKey(CUSTOMER, "OPENAI", any(), "website") }
         coVerify(exactly = 1) { repository.saveCustomerVectorDBConfig(CUSTOMER, "Zilliz", any(), null, "website") }
     }
 
@@ -288,6 +293,7 @@ class SealedVendorKeysTest {
     }
 
     companion object {
+        val SAVED = KeySave.Saved(emptyMap())
         private const val CUSTOMER = "CU-sealed"
         val rsa: KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(4096) }.generateKeyPair()
         val OAEP = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)

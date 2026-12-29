@@ -611,11 +611,22 @@ class PartService(
         return Access(role, visibility)
     }
 
-    /** The latest version of each of [partIds] that [customerId] can see, without its text, by id. */
-    suspend fun seenBy(customerId: String, partIds: Collection<String>): Map<String, ItemHead> {
+    /** What [show] makes of the latest version of each of [partIds] that [customerId] can see, by id; about 1 MB of them is held at a time. */
+    suspend fun <T : Any> newest(customerId: String, partIds: Collection<String>, show: (Part) -> T?): Map<String, T> {
+        val shown = HashMap<String, T>()
         val reader = readerFor(customerId).also { it.load(partIds) }
-        return partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }.associateBy { it.id }
+        val heads = partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }
+        parts.rowsOf(heads).collect { part -> show(part)?.let { shown[part.id] = it } }
+        return shown
     }
+
+    /** Those of [partIds] that [customerId] can see, one made or shared a moment ago included: the shares' index lags, their table doesn't. */
+    suspend fun readable(customerId: String, partIds: Collection<String>): Set<String> =
+        parts.heads(partIds, consistent = true).mapConcurrently(PARALLEL_READS) { part ->
+            val shared = if (part.creator == customerId) emptyList()
+            else listOf(customerId, PUBLIC_CUSTOMER_ID).mapNotNull { with -> shares.getEntityShare(part.id, with)?.let { with to it } }
+            part.id.takeIf { accessFrom(customerId, part.creator, shared) { blocks.isBlockedEitherWay(customerId, part.creator) } != null }
+        }.filterNotNull().toSet()
 
     /** One reader's view of parts within a request (see [Reader]). */
     fun readerFor(readerId: String) = Reader(readerId)

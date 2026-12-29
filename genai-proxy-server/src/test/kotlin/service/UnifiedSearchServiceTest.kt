@@ -60,7 +60,7 @@ class UnifiedSearchServiceTest {
     fun `hits come in the engine's order, a keyword-only one marked so and without a score`() = runTest {
         ownConversation("C-words", "Taxes 2026")
         ownConversation("C-vector", "Old chat")
-        coEvery { retrieval.search("CU1", "home office", 10, listOf("conversation")) } returns
+        coEvery { retrieval.search("CU1", "home office", 10 + 50, listOf("conversation")) } returns
             SearchAnswer(listOf(hit("conversation", "C-words", 0.0, "keyword"), hit("conversation", "C-vector", 0.8)), "hybrid")
 
         val found = service.search("CU1", "home office", 10, listOf("conversation"))
@@ -138,10 +138,26 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
+    fun `hits that can't be shown make room for the next ones, which are looked up only then`() = runTest {
+        (1..30).forEach { ownConversation("C$it", "Chat $it") }
+        val found = (1..30).map { hit("conversation", "C$it", 1.0 / it) }
+        coEvery { retrieval.search(any(), any(), any(), any()) } returns SearchAnswer(found)
+
+        assertEquals((1..10).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).results.map { it.key })
+        coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
+
+        assertEquals(listOf("C1", "C2"), service.search("CU1", "taxes", 2, listOf("conversation")).results.map { it.key })
+        coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
+
+        (1..12).forEach { ownConversation("C$it", "Gone", archived = true) }
+        assertEquals((13..22).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).results.map { it.key })
+    }
+
+    @Test
     fun `an account without a key and a vector DB finds its items by words, and one without a key alone is told what it adds`() = runTest {
         ownConversation("C1", "Taxes 2026")
         entitlements = CustomerEntitlements()
-        coEvery { retrieval.search("CU1", "taxes", 10, service.kinds.toList()) } returns
+        coEvery { retrieval.search("CU1", "taxes", 10 + 50, service.kinds.toList()) } returns
             SearchAnswer(listOf(hit("conversation", "C1", 0.0, "keyword")), "keyword_only")
 
         val found = service.search("CU1", "taxes", 10)

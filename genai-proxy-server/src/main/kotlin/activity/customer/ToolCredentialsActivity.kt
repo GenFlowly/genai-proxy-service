@@ -45,7 +45,11 @@ fun Route.registerToolCredentialsRoutes(
                 "KEY_SEALING_UNAVAILABLE when the current key can't be read. A connector's key comes with the addresses it may " +
                 "be sent to (addresses), and goes nowhere else: 400 KEY_ADDRESS_INVALID for one that isn't a public https " +
                 "address in its exact form, 400 KEY_PLAINTEXT_REFUSED for a connector's key without any, once they are required, " +
-                "and before that 400 KEY_TYPE_ON_WEBSITE for one without any that the Mac app sends where the stored key has some."
+                "and before that 400 KEY_TYPE_ON_WEBSITE for one without any that the Mac app sends where the stored key has some. " +
+                "knownSavedAt says which stored key a key typed earlier may replace: the savedAt this API gave for it, or \"none\". " +
+                "Where another key is stored by then, nothing is written and the answer is 409 KEY_CHANGED_MEANWHILE (name: the toolType sent); the same " +
+                "sealed key sent again is taken, and keeps its savedAt. Without the field a key replaces whatever is stored. The answer's savedAt " +
+                "is the new key's."
             request {
                 body<StoreToolCredentialsRequest> {
                     description = "Tool type, auth type and the credential values"
@@ -72,6 +76,7 @@ fun Route.registerToolCredentialsRoutes(
                     sealed = request.sealed,
                     addresses = request.addresses,
                     fromMac = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]) != null,
+                    knownSavedAt = request.knownSavedAt,
                 )
             } catch (e: IllegalArgumentException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
@@ -105,7 +110,11 @@ fun Route.registerToolCredentialsRoutes(
             } catch (e: SealingUnavailableException) {
                 return@get call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
             }
-            call.respond(SealingKeyResponse(keyId = key.keyId, algorithm = key.algorithm, publicKey = key.publicKey, takesAddresses = true))
+            call.respond(
+                SealingKeyResponse(
+                    keyId = key.keyId, algorithm = key.algorithm, publicKey = key.publicKey, takesAddresses = true, takesKnownSavedAt = true,
+                )
+            )
         }
 
         get(Routes.TOOL_CREDENTIALS, {

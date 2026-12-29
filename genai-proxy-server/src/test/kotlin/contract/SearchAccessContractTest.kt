@@ -36,6 +36,7 @@ import com.genflowly.service.ContentFilter
 import com.genflowly.service.InstructionService
 import com.genflowly.service.PartService
 import com.genflowly.service.ReadableInstructions
+import com.genflowly.service.ReadableItems
 import com.genflowly.service.SharedUsersResolver
 import com.genflowly.service.UnifiedSearchService
 import io.mockk.coEvery
@@ -45,18 +46,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Search on DynamoDB Local: whatever the index still holds, an instruction or a part is shown only
- * to who may open it now, by the name it has now; a hit whose item is gone is no result of any kind.
+ * to who may open it now, by the name and with the text it has now; a hit whose item is gone is no result of any kind.
  */
 @Tag("contract")
 class SearchAccessContractTest {
@@ -75,18 +81,21 @@ class SearchAccessContractTest {
     private val conversations = mockk<ConversationRepository> { coEvery { getConversationById(any(), any()) } returns null }
     private val memories = mockk<MemoryRepository> { coEvery { getMemory(any(), any()) } returns null }
     private var found = emptyList<SearchVectorHit>()
+    private val readableInstructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) }
+    private val parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions)
+    private val readableItems = ReadableItems.by(readableInstructions, parts)
     private val search = UnifiedSearchService(
         mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found) } }, conversations, memories,
         mockk(relaxed = true),
-        instructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) },
-        parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions),
+        instructions = readableInstructions, parts = parts,
     )
 
     @BeforeTest
     fun setUp() = DynamoDbLocal.recreate(INSTRUCTION_TABLE, PART_TABLE, ENTITY_VERSIONS_TABLE, SHARED_INSTRUCTIONS_TABLE, CUSTOMER_BLOCKS_TABLE)
 
-    private fun hit(kind: String, key: String) = SearchVectorHit(
-        type = kind, key = key, title = "indexed title", score = 0.9, snippet = "indexed text", matchedChunks = 1, createdAt = "2026-11-05T10:00:00Z",
+    private fun hit(kind: String, key: String, indexed: String = "text", match: String = SearchResultItem.MATCH_SEMANTIC) = SearchVectorHit(
+        type = kind, key = key, title = "indexed title", score = 0.9, snippet = indexed, matchedChunks = 1, createdAt = "2026-11-05T10:00:00Z",
+        match = match,
     )
 
     /** What [who] is shown when the index answers every kind with a hit on [keys]. */
@@ -97,9 +106,9 @@ class SearchAccessContractTest {
 
     private suspend fun titles(who: String, id: String) = shownTo(who, "instructions" to "INS-$id", "parts" to "PRT-$id").map { it.type to it.title }
 
-    private suspend fun store(id: String, owner: String, name: String, version: Int = 1) {
-        instructionRows.saveInstruction(Instruction(id = "INS-$id", creator = owner, name = name, instructions = "text", version = version))
-        versions.transact(listOf(partRows.versionPut(Part("PRT-$id", owner, name, "text", version))), "part $id")
+    private suspend fun store(id: String, owner: String, name: String, version: Int = 1, text: String = "text") {
+        instructionRows.saveInstruction(Instruction(id = "INS-$id", creator = owner, name = name, instructions = text, version = version))
+        versions.transact(listOf(partRows.versionPut(Part("PRT-$id", owner, name, text, version))), "part $id")
     }
 
     private suspend fun share(id: String, with: String) =
@@ -115,11 +124,101 @@ class SearchAccessContractTest {
         store("1", "CU-owner", "New name", version = 2)
 
         assertEquals(both("New name"), titles("CU-owner", "1"))
-        assertEquals(listOf("indexed text", "indexed text"), shownTo("CU-owner", "instructions" to "INS-1", "parts" to "PRT-1").map { it.snippet })
+        assertEquals(listOf("text", "text"), shownTo("CU-owner", "instructions" to "INS-1", "parts" to "PRT-1").map { it.snippet })
 
         instructionRows.deleteInstruction("INS-1")
         partRows.delete("PRT-1")
         assertEquals(emptyList(), titles("CU-owner", "1"))
+    }
+
+    /** What [who] is shown of the text of item [id], an instruction and a part, for a search for [query] that found [indexed]. */
+    private suspend fun textShown(who: String, id: String, indexed: String, query: String = "holiday", match: String = SearchResultItem.MATCH_SEMANTIC): List<String> {
+        found = listOf(hit("instructions", "INS-$id", indexed, match), hit("parts", "PRT-$id", indexed, match))
+        return search.search(who, query, 50, null, Space.CHAT).results.map { it.snippet }
+    }
+
+    @Test
+    fun `an edited item shows its text of now, and isn't found by what was taken out`(): Unit = runBlocking {
+        val before = "The key is under the blue pot. Water the plants on Mondays."
+        store("1", "CU-owner", "House", text = before)
+        share("1", "CU-reader")
+        for (who in listOf("CU-owner", "CU-reader")) assertEquals(List(2) { before }, textShown(who, "1", before))
+
+        store("1", "CU-owner", "House", version = 2, text = "Water the plants on Mondays.")
+        for (who in listOf("CU-owner", "CU-reader")) {
+            assertEquals(List(2) { "Water the plants on Mondays." }, textShown(who, "1", before), who)
+            assertEquals(emptyList(), textShown(who, "1", "The key is under the blue pot."), who)
+            assertEquals(emptyList(), textShown(who, "1", before, query = "blue pot", match = SearchResultItem.MATCH_KEYWORD), who)
+            assertEquals(List(2) { "Water the plants on Mondays." }, textShown(who, "1", before, query = "plants", match = SearchResultItem.MATCH_KEYWORD), who)
+        }
+
+        unshare("1", "CU-reader")
+        assertEquals(emptyList(), textShown("CU-reader", "1", before))
+        assertEquals(emptyList(), textShown("CU-reader", "1", "Water the plants on Mondays."))
+        assertEquals(emptyList(), textShown("CU-else", "1", "Water the plants on Mondays."))
+    }
+
+    @Test
+    fun `an account may have in its index what it may read now, and nothing else`(): Unit = runBlocking {
+        suspend fun readable(who: String) = listOf(ReadableItems.INSTRUCTIONS to "INS", ReadableItems.PARTS to "PRT").map { (kind, prefix) ->
+            readableItems.of(who, kind, listOf("$prefix-mine", "$prefix-theirs", "$prefix-gone", "")).map { it.removePrefix("$prefix-") }.toSet()
+        }
+        fun each(vararg ids: String) = List(2) { ids.toSet() }
+        store("mine", "CU-owner", "Mine")
+        store("theirs", "CU-else", "Theirs")
+        assertEquals(each("mine"), readable("CU-owner"))
+        assertEquals(each("theirs"), readable("CU-else"))
+        assertEquals(each(), readable("CU-reader"))
+
+        for (with in listOf("CU-owner", "PUBLIC")) {
+            share("theirs", with)
+            assertEquals(each("mine", "theirs"), readable("CU-owner"), with)
+            unshare("theirs", with)
+            assertEquals(each("mine"), readable("CU-owner"), with)
+        }
+
+        share("theirs", "CU-owner")
+        blockRows.block(CustomerBlock("CU-else", "CU-owner", blockedUsername = null, blockedName = null, createdAt = "2026-12-28T00:00:00Z"))
+        assertEquals(each("mine"), readable("CU-owner"))
+        blockRows.unblock("CU-else", "CU-owner")
+        assertEquals(each("mine", "theirs"), readable("CU-owner"))
+
+        instructionRows.deleteInstruction("INS-theirs")
+        partRows.delete("PRT-theirs")
+        assertEquals(each("mine"), readable("CU-owner"))
+        assertEquals(emptySet(), readableItems.of("CU-owner", ReadableItems.PARTS, listOf("INS-mine")))
+        // Longer than a key of the database can be.
+        for (kind in ReadableItems.KINDS) assertEquals(emptySet(), readableItems.of("CU-owner", kind, listOf("x".repeat(5_000))), kind)
+    }
+
+    @Test
+    fun `what an account may read is asked with every write before it, and no name is looked up`(): Unit = runBlocking {
+        store("theirs", "CU-else", "Theirs")
+        share("theirs", "CU-owner")
+        val reads = mutableListOf<Triple<String, String?, Boolean?>>()
+        val watched = object : DynamoDbClient by ddb {
+            override fun getItem(request: GetItemRequest) = ddb.getItem(request.also { reads += Triple(it.tableName(), null, it.consistentRead()) })
+            override fun query(request: QueryRequest) = ddb.query(request.also { reads += Triple(it.tableName(), it.indexName(), it.consistentRead()) })
+            override fun batchGetItem(request: BatchGetItemRequest) =
+                ddb.batchGetItem(request.also { asked -> asked.requestItems().forEach { (table, keys) -> reads += Triple(table, null, keys.consistentRead()) } })
+        }
+        val shares = ShareRepository(watched, logger)
+        val blocks = BlockService(CustomerBlockRepository(watched, logger), shares, mockk(), mockk(), instructionRows, mockk())
+        val rows = InstructionRepository(watched, logger)
+        val service = InstructionService(
+            rows, shares, mockk(), SharedUsersResolver(shares, mockk()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(), blocks, ContentFilter(emptyList()),
+        )
+        val items = ReadableItems.by(
+            ReadableInstructions(rows) { reader, id, creator -> service.canRead(reader, id, creator) },
+            PartService(PartRepository(watched, logger), shares, blocks, ContentFilter(emptyList()), null, versions),
+        )
+
+        for ((kind, id, table) in listOf(Triple(ReadableItems.INSTRUCTIONS, "INS-theirs", INSTRUCTION_TABLE), Triple(ReadableItems.PARTS, "PRT-theirs", PART_TABLE))) {
+            reads.clear()
+            assertEquals(setOf(id), items.of("CU-owner", kind, listOf(id)), kind)
+            assertEquals(setOf(table, SHARED_INSTRUCTIONS_TABLE, CUSTOMER_BLOCKS_TABLE), reads.map { it.first }.toSet(), kind)
+            assertTrue(reads.all { it.second == null && it.third == true }, "$kind: $reads")
+        }
     }
 
     @Test
