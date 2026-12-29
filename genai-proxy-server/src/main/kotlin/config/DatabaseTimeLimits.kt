@@ -87,11 +87,14 @@ fun Application.configureDatabaseTimeLimits() {
 }
 
 /**
- * Holds every call of this client to [limits], and has it repeat what [DynamoDbRetries] says. Both are
- * set in one place: a builder's next overrideConfiguration replaces the one before it.
+ * Holds every call of this client to [limits], has it repeat what [DynamoDbRetries] says, and shows its
+ * writes to [writes]. All are set in one place: a builder's next overrideConfiguration replaces the one before it.
  */
-fun DynamoDbClientBuilder.timeLimited(limits: DatabaseTimeLimits): DynamoDbClientBuilder =
-    overrideConfiguration { it.addExecutionInterceptor(TimeLimiter(limits)).retryPolicy(DynamoDbRetries.policy()) }
+fun DynamoDbClientBuilder.timeLimited(limits: DatabaseTimeLimits, writes: IndexedWrites? = null): DynamoDbClientBuilder =
+    overrideConfiguration {
+        it.addExecutionInterceptor(TimeLimiter(limits)).retryPolicy(DynamoDbRetries.policy())
+        writes?.let(it::addExecutionInterceptor)
+    }
 
 /** Sets each call's limits, except those the call set itself. */
 private class TimeLimiter(private val limits: DatabaseTimeLimits) : ExecutionInterceptor {

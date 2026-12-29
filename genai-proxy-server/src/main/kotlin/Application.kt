@@ -405,7 +405,11 @@ fun Application.module() {
     // Cancel supervised background work (embedding sync, backfills, usage
     // tracking) when the server stops.
     val appScope = get<AppScope>()
-    monitor.subscribe(ApplicationStopping) { appScope.shutdown() }
+    val indexEvents = get<com.genflowly.service.IndexEvents>()
+    monitor.subscribe(ApplicationStopping) {
+        kotlinx.coroutines.runBlocking { indexEvents.flush() }
+        appScope.shutdown()
+    }
 
     val generationOrchestrator = get<GenerationOrchestrator>()
     val runsClient = get<com.genflowly.providers.RunsClient>()
@@ -465,6 +469,8 @@ fun Application.module() {
     // Deletion job sweep: resumes account and conversation deletions a restart
     // or failure interrupted, and runs each one's final sweep.
     get<com.genflowly.service.PurgeJobWorker>().start()
+    // Sends the index what the database client saw being saved.
+    indexEvents.start()
     // Part re-render sweep: finishes the re-renders a part commit left marked
     // (an instance stopped mid-cascade), so no follower serves stale text for long.
     get<com.genflowly.service.PartRenderSweep>().start()

@@ -14,6 +14,7 @@ class CustomerCase(unittest.TestCase):
 
         self.module = index_customers
         self.stored, self.keys, self.reads = {}, {"voyage": "v-key", "openai": "o-key"}, []
+        self.held = False
         client = mock.Mock()
         client.get_item.side_effect = self.read
         for name, value in (("dynamodb", lambda: client), ("get_customer_embedding_key", self.key),
@@ -32,11 +33,11 @@ class CustomerCase(unittest.TestCase):
             raise self.stored
         return {"Item": self.stored} if self.stored else {}
 
-    def key(self, customer_id, vendor):
+    def key(self, customer_id, vendor, *, for_deletion=False):
         self.assertEqual(CUSTOMER, customer_id)
         if isinstance(self.keys, Exception):
             raise self.keys
-        return self.keys.get(vendor)
+        return self.keys.get(vendor) if for_deletion or not self.held else None
 
     def chosen(self, **models):
         self.stored = {name: {"S": model} for name, model in models.items()}
@@ -122,8 +123,16 @@ class TargetTest(CustomerCase):
         self.keys = {}
         self.assertEqual(([], None), self.stored_targets())
 
+    def test_the_keys_of_a_deleted_account_are_for_its_deletion_alone(self):
+        self.held = True
+        self.assertIsNone(self.target())
+        self.assertIsNone(self.module.target_to_save(CUSTOMER))
+        targets, failure = self.stored_targets()
+        self.assertEqual(["v-key", "o-key"], [key for _, key in targets])
+        self.assertIsNone(failure)
+
     def test_a_stored_key_that_cannot_be_read_is_told_and_keeps_no_other_back(self):
-        def key(customer_id, vendor):
+        def key(customer_id, vendor, **_):
             if vendor == "voyage":
                 raise OSError("down")
             return "o-key"

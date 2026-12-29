@@ -63,7 +63,7 @@ Note: these are call-level retries. The Step Functions tasks themselves have no 
 
 ## The unified index: the write path
 
-A second way in, beside the pipeline above. Nothing sends it events yet and no search reads it, and a stage has it only once its
+A second way in, beside the pipeline above. The proxy sends the events (`genai-proxy-server/development.md`, "Telling the index") where its deploy has the queue's address, and no search reads it yet, and a stage has it only once its
 owner has switched it on (`postgres/README.md`). The design is in
 `encoding-library/README.md`; the Lambdas here (`handlers/index_*_lambda.py`) wire it up.
 
@@ -255,16 +255,17 @@ What already waits keeps the way it was queued with, until it is saved again or 
 The contract for the proxy (UA-766). It deletes the customer's records first, then sends `delete-customer`, and keeps
 their vendor keys and their `CustomerVectorDBConfig` row until the deletion is done: what is open needs both.
 
-**Today's proxy deletes the vendor keys before the vectors** (`CREDENTIAL_PARTITIONS` in `AccountDeletionService.kt`).
-UA-766 has to change that. A key that is not there is believed at once: the deletion would be done within minutes, while
-the texts in the customer's batch jobs stay at the vendor for up to 30 days.
+The proxy's side is `CustomerIndexDeletion.kt`. It keeps the vendor keys no longer than a day, also when the deletion is
+still open: a key that is not there is believed at once, so the deletion then ends, and what a vendor had not deleted by
+then stays there for up to 30 days. The keys it keeps are marked `heldForDeletion`. `get_customer_embedding_key` gives
+such a key only to a caller that says `for_deletion=True`, so nothing is embedded with it.
 
 1. **One `occurredAt` for each deletion.** The proxy makes it once, stores it with the deletion, and sends the same one
    every time it sends the event again. A new time is a new deletion, which starts from the beginning.
 2. **Done** is a row that is there, has this deletion's `occurredAt`, and has no `open`: a `GetItem` with
    `ConsistentRead` on `encoding-service-<stage>-embedding-queue`, `pk = deletion#<customerId>`, `sk = deletion`. The
-   proxy's identity has no right to that table yet. Give it `GetItem` only, and only for keys that begin with `deletion#`
-   (`dynamodb:LeadingKeys`). The row keeps the time to the microsecond, always with six digits
+   proxy's identity may read that table with `GetItem` only, and only keys that begin with `deletion#`
+   (`FlyioIamStack`). The row keeps the time to the microsecond, always with six digits
    (`2026-12-27T17:00:00.500000Z`): cut the stored time to that, do not round it, and compare the text.
 3. **A row with another `occurredAt`** says nothing about this deletion, whether it is `open` or not. If its time is
    later, that deletion has taken this one's place, and this one never gets a row again: follow the later one.

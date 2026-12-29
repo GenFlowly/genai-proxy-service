@@ -40,7 +40,8 @@ class ConversationIndexingService(
     private val vectorSyncPendingRepository: VectorSyncPendingRepository,
     private val encodingServerClient: EncodingServerClient,
     private val retrievalServerClient: RetrievalServerClient,
-    private val appScope: AppScope
+    private val appScope: AppScope,
+    private val index: IndexEvents? = null,
 ) {
     private val logger = LoggerFactory.getLogger(ConversationIndexingService::class.java)
 
@@ -209,9 +210,11 @@ class ConversationIndexingService(
     /**
      * "Delete indexed chats": removes every chat vector the customer has in
      * their vector DB, after the exchanges still waiting to be embedded, so a
-     * retry can't put one back. Returns how many vectors were deleted.
+     * retry can't put one back. The index is asked first: it does it even when
+     * the vector DB can't be reached here. Returns how many vectors were deleted.
      */
     suspend fun deleteIndexedChats(customerId: String): Int {
+        index?.run { request(deletedChatVectors(customerId)) }
         for (page in 1..MAX_PENDING_PAGES) {
             val pending = vectorSyncPendingRepository.listPending(customerId, PendingVectorType.CONVERSATION, PENDING_PAGE_SIZE)
             if (pending.isEmpty()) break

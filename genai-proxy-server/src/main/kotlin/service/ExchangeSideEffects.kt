@@ -18,7 +18,26 @@ class ExchangeSideEffects(
     private val memoryExtractionService: MemoryExtractionService,
     private val conversationIndexingService: ConversationIndexingService,
     private val appScope: AppScope,
+    private val index: IndexEvents? = null,
+    /** Whose a conversation is, for one who takes part in it. */
+    private val ownerOf: suspend (conversationId: String, askedBy: String) -> String = { _, askedBy -> askedBy },
 ) {
+    /**
+     * Called as the engine begins a reply, which it stores by itself: the database client here never sees it. Whoever waits
+     * for the reply says with [replySaved] that it is there; when nobody does, the index looks for it later.
+     */
+    fun expectReply(customerId: String, conversationId: String, responseMessageId: String): IndexEvents.ExpectedReply? =
+        index?.expectReply({ ownerOf(conversationId, customerId) }, conversationId, responseMessageId)
+
+    /** [expectReply] for a reply that is there already. */
+    fun replySaved(customerId: String, conversationId: String, responseMessageId: String) {
+        expectReply(customerId, conversationId, responseMessageId)?.let(::replySaved)
+    }
+
+    fun replySaved(reply: IndexEvents.ExpectedReply) {
+        index?.saved(reply)
+    }
+
     /**
      * [afterStream]: the reply stream of a streamed exchange whose client
      * disconnected mid-reply. Generation runs on without the client and closes

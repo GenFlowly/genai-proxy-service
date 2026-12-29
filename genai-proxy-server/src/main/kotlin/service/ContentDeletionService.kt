@@ -40,6 +40,9 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
  *
+ * The index is told of a conversation once its messages are gone, and again
+ * after the final sweep: that message is a job of its own ([IndexEvents]).
+ *
  * The vectors live in the customer's vector DB, which may be unreachable: the
  * job then stays open and retries until they are gone, and
  * [PurgeEscalation] tells support once it has taken too long; an admin can
@@ -78,6 +81,8 @@ class ContentDeletionService(
     private val codingJobs: CodingJobsClient? = null,
     /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
     private val escalation: PurgeEscalation? = null,
+    /** Has the index drop a conversation once its messages are gone. */
+    private val index: IndexEvents? = null,
     private val clock: () -> Instant = Instant::now
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(ContentDeletionService::class.java)
@@ -129,7 +134,7 @@ class ContentDeletionService(
         }
 
         if (stage < STAGE_HIDDEN) { hide(job); completed(STAGE_HIDDEN) }
-        if (stage < STAGE_CONTENT) { deleteContent(job); completed(STAGE_CONTENT) }
+        if (stage < STAGE_CONTENT) { deleteContent(job); tellIndex(job); completed(STAGE_CONTENT) }
         // A test run is listed only once it ended: no reply can add to it, and it has no vectors.
         if (job.type == PurgeJobType.TEST_RUN) return PurgeOutcome.Done
         if (stage < STAGE_VECTORS) { deleteVectors(job); completed(STAGE_VECTORS) }
@@ -138,9 +143,15 @@ class ContentDeletionService(
         if (clock().isBefore(finalSweepAt)) return PurgeOutcome.WaitUntil(finalSweepAt)
         hide(job)
         deleteContent(job)
+        tellIndex(job)
         deleteKeptFilesNoLongerUsed(job)
         deleteVectors(job)
         return PurgeOutcome.Done
+    }
+
+    /** Before the vectors: their vector DB being away doesn't keep the words. */
+    private suspend fun tellIndex(job: PurgeJob) {
+        if (job.type == PurgeJobType.CONVERSATION) index?.run { request(deletedConversation(job.customerId, job.itemId ?: return)) }
     }
 
     private suspend fun hide(job: PurgeJob) {

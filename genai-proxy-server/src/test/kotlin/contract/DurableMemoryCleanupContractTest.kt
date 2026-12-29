@@ -438,7 +438,7 @@ class DurableMemoryCleanupContractTest {
         assertTrue(server.jobs.leaveVectors(ada, "MEM#3", now))
         val job = server.jobs.get(PurgeJobType.MEMORY_VECTORS, ada)!!
         server.jobs.addWarningOnce(job, PurgeEscalation.VECTORS_UNREACHABLE)
-        assertTrue(server.jobs.waiveVectors(job.jobKey, PurgeEscalation.VECTORS_UNREACHABLE, "ADMIN-1", "cluster deleted", now))
+        assertTrue(server.jobs.waiveVectors(job.jobKey, PurgeEscalation.WAIVABLE, "ADMIN-1", "cluster deleted", now))
         val waived = Server(now.plusSeconds(3)).also { it.sweep() }
         assertEquals(0, waived.vectorCalls)
         assertTrue(rows(PURGE_JOBS_TABLE).none { "pendingShard" in it })

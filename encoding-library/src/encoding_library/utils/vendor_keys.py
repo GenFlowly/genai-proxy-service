@@ -47,6 +47,9 @@ _PROVIDER_TO_VENDOR = {"openai": "OPENAI", "voyage": "VOYAGE"}
 
 _HUGGINGFACE_VENDOR = "HUGGINGFACE"
 
+# On a row of an account that is being deleted (the proxy's AccountDeletionService): its key is there for the deletion alone.
+HELD_FOR_DELETION = "heldForDeletion"
+
 _dynamodb = None
 _kms = None
 
@@ -69,21 +72,23 @@ def provider_needs_key(model_type: Optional[str]) -> bool:
 
 def _has_own_key(customer_id: str, vendor: str) -> bool:
     """Whether the customer stored a key for `vendor`: one GetItem on the
-    table key (customerId, aiVendor), projected to apiKey, no decrypt."""
+    table key (customerId, aiVendor), no decrypt. One held for the account's
+    deletion is none."""
     dynamodb, _ = _clients()
     item = dynamodb.Table(CREDS_TABLE_NAME).get_item(
         Key={"customerId": customer_id, "aiVendor": vendor},
-        ProjectionExpression="apiKey",
-    ).get("Item")
-    return bool((item or {}).get("apiKey"))
+        ProjectionExpression=f"apiKey, {HELD_FOR_DELETION}",
+    ).get("Item") or {}
+    return bool(item.get("apiKey")) and not item.get(HELD_FOR_DELETION)
 
 
-def _get_decrypted_key(customer_id: str, vendor: str) -> Optional[str]:
+def _get_decrypted_key(customer_id: str, vendor: str, for_deletion: bool = False) -> Optional[str]:
     dynamodb, kms = _clients()
     table = dynamodb.Table(CREDS_TABLE_NAME)
     response = table.get_item(Key={"customerId": customer_id, "aiVendor": vendor})
-    encrypted = (response.get("Item") or {}).get("apiKey")
-    if not encrypted:
+    item = response.get("Item") or {}
+    encrypted = item.get("apiKey")
+    if not encrypted or (item.get(HELD_FOR_DELETION) and not for_deletion):
         return None
     return decrypt_vendor_key(encrypted, customer_id, vendor, kms) or None
 
@@ -98,10 +103,13 @@ def decrypt_vendor_key(stored: str, customer_id: str, vendor: str, kms_client=No
     return kms_decrypt(stored, kms_client, context=context)
 
 
-def get_customer_embedding_key(customer_id: str, model_type: Optional[str]) -> Optional[str]:
+def get_customer_embedding_key(customer_id: str, model_type: Optional[str], *, for_deletion: bool = False) -> Optional[str]:
     """
     The customer's decrypted API key for a hosted embedding provider, or None
     when the provider needs no key or the customer has not stored one.
+
+    A key held for the account's deletion is only for what deletes
+    (`for_deletion`), never for an embedding: to everyone else it is none.
 
     DynamoDB/KMS failures propagate — a missing key is a customer state, an
     unreachable credentials store is an infrastructure error.
@@ -109,7 +117,7 @@ def get_customer_embedding_key(customer_id: str, model_type: Optional[str]) -> O
     vendor = _PROVIDER_TO_VENDOR.get((model_type or "").lower())
     if not vendor:
         return None
-    return _get_decrypted_key(customer_id, vendor)
+    return _get_decrypted_key(customer_id, vendor, for_deletion)
 
 
 @dataclass(frozen=True)

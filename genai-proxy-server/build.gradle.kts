@@ -87,6 +87,8 @@ dependencies {
     implementation("software.amazon.awssdk:s3")
     // Emails content reports through the support topic
     implementation("software.amazon.awssdk:sns")
+    // Tells the keyword and vector index what changed
+    implementation("software.amazon.awssdk:sqs")
     // Core HTTP client (Netty works well in Ktor)
     implementation("software.amazon.awssdk:url-connection-client")
 

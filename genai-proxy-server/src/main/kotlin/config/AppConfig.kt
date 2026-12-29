@@ -114,6 +114,9 @@ data class AppConfig(
      */
     val vectorPurgeEscalationDays: Long = DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
+    /** The stage's index (IndexConfig.fromEnv); null where there is none, and then it is told of nothing. */
+    val index: IndexConfig? = null,
+
     /** How the API answers browsers and callers (ServingConfig.fromEnv). */
     val serving: ServingConfig = ServingConfig(),
     /** How long a database call may wait for an answer; each field names its variable. */
@@ -196,6 +199,7 @@ data class AppConfig(
                 ?: DEFAULT_CONTENT_REPORT_RETENTION_DAYS,
             vectorPurgeEscalationDays = positiveInt("VECTOR_PURGE_ESCALATION_DAYS")?.toLong() ?: DEFAULT_VECTOR_PURGE_ESCALATION_DAYS,
 
+            index = IndexConfig.fromEnv(),
             serving = ServingConfig.fromEnv(ServingConfig.environmentOf(System.getenv("APP_ENV"))),
             database = DatabaseTimeLimits.fromEnv(),
         )

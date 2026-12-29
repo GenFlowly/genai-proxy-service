@@ -149,7 +149,7 @@ class CredentialResolver:
             )
             raise
 
-        encrypted = item.get("apiKey") if item else None
+        encrypted = _usable(item)
         if not encrypted:
             logger.warning("No stored API key for customer=%s vendor=%s", customer_id, vendor_key)
             self._cache[cache_key] = None
@@ -270,6 +270,13 @@ def credentials_for(state) -> dict:
 
 
 STAGED_SUFFIX = "#PENDING"
+# As encoding_library.utils.vendor_keys has it: the key is there for its account's deletion alone.
+HELD_FOR_DELETION = "heldForDeletion"
+
+
+def _usable(item: Optional[dict]) -> Optional[str]:
+    """The stored key of a row; none when it is only held for its account's deletion."""
+    return item.get("apiKey") if item and not item.get(HELD_FOR_DELETION) else None
 
 
 def stored_customer_key(customer_id: str, stored_vendor: str, staged: bool = False) -> Optional[str]:
@@ -282,7 +289,7 @@ def stored_customer_key(customer_id: str, stored_vendor: str, staged: bool = Fal
     item = ddb.Table(CREDS_TABLE_NAME).get_item(
         Key={"customerId": customer_id, "aiVendor": sort_key}, ConsistentRead=True,
     ).get("Item")
-    encrypted = item.get("apiKey") if item else None
+    encrypted = _usable(item)
     return _decrypt_stored_key(encrypted, customer_id, stored_vendor, kms) if encrypted else None
 
 

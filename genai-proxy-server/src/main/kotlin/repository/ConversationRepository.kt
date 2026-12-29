@@ -1,5 +1,8 @@
 package com.genflowly.repository
 
+import com.genflowly.DynamoDBConstants.CONTEXT_SNAPSHOT_FLAG
+import com.genflowly.config.IndexWrite
+import com.genflowly.config.indexed
 import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.utils.HeapWeight
@@ -182,7 +185,6 @@ internal const val NEWEST_MESSAGES = 51
 private const val MAX_LISTING_QUERIES_PER_PAGE = 20
 
 /** Message attributes: a reply a context snapshot folds up to, and a fork copy's source message. */
-private const val CONTEXT_SNAPSHOT_FLAG = "contextSnapshot"
 private const val FORKED_FROM_MESSAGE_ID = "forkedFromMessageId"
 
 /**
@@ -1294,9 +1296,11 @@ class ConversationRepository(
         }
     }
 
+    /** Removes a message its conversation's deletion overtook; that deletion's job tells the index. */
     suspend fun deleteMessage(conversationId: String, messageId: String) = withContext(Dispatchers.IO) {
         dynamoDbClient.deleteItem(
             DeleteItemRequest.builder()
+                .overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }
                 .tableName(MESSAGE_TABLE)
                 .key(mapOf(
                     "conversationId" to AttributeValue.builder().s(conversationId).build(),
@@ -1812,16 +1816,17 @@ class ConversationRepository(
     /**
      * Stores copies of messages that were saved before: they keep their times and count no usage. What DynamoDB has no capacity for at the
      * moment is written again, more and more slowly, until all are there; it gives up once [COPY_ATTEMPTS] in a row stored none.
+     * Their conversation is [owner]'s, whoever wrote them.
      */
-    suspend fun createCopies(copies: List<Message>) =
-        writeMessages(copies) { copy -> WriteRequest.builder().putRequest(PutRequest.builder().item(copyItem(copy)).build()).build() }
+    suspend fun createCopies(owner: String, copies: List<Message>) =
+        writeMessages(copies, IndexWrite.Of(owner)) { copy -> WriteRequest.builder().putRequest(PutRequest.builder().item(copyItem(copy)).build()).build() }
 
-    /** Deletes the copies [messageIds] of [conversationId], as many as there are, in the way [createCopies] writes them. */
-    suspend fun deleteCopies(conversationId: String, messageIds: List<String>) = writeMessages(messageIds) { id ->
+    /** Deletes the copies [messageIds] of [conversationId], whose deletion overtook them, as many as there are, in the way [createCopies] writes them. */
+    suspend fun deleteCopies(conversationId: String, messageIds: List<String>) = writeMessages(messageIds, IndexWrite.DeletedByJob) { id ->
         WriteRequest.builder().deleteRequest { it.key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(id))) }.build()
     }
 
-    private suspend fun <T> writeMessages(all: List<T>, request: (T) -> WriteRequest) = withContext(Dispatchers.IO) {
+    private suspend fun <T> writeMessages(all: List<T>, index: IndexWrite, request: (T) -> WriteRequest) = withContext(Dispatchers.IO) {
         for (batch in all.chunked(MAX_BATCH_WRITE)) {
             var left = batch.map(request)
             var attempts = 0
@@ -1829,7 +1834,9 @@ class ConversationRepository(
                 if (attempts > 0) delay((COPY_PAUSE * (1 shl minOf(attempts, 6))))
                 val before = left.size
                 try {
-                    left = dynamoDbClient.batchWriteItem(BatchWriteItemRequest.builder().requestItems(mapOf(MESSAGE_TABLE to left)).build())
+                    left = dynamoDbClient.batchWriteItem(
+                        BatchWriteItemRequest.builder().requestItems(mapOf(MESSAGE_TABLE to left)).overrideConfiguration { it.indexed(index) }.build()
+                    )
                         .unprocessedItems()[MESSAGE_TABLE].orEmpty()
                 } catch (e: DynamoDbException) {
                     if (!e.isThrottlingException) throw e

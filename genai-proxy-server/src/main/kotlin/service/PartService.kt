@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.models.IndexKind
 import com.genflowly.DynamoDBConstants
 import com.genflowly.EmbeddingConstants
 import com.genflowly.config.ConversationReads
@@ -91,6 +92,7 @@ class PartService(
     private val purge: com.genflowly.repository.PurgeRepository? = null,
     private val reads: ConversationReads = ConversationReads(),
     limits: ItemLimits = ItemLimits(),
+    private val index: IndexEvents? = null,
 ) {
     private val publicItems = PublicItems(shares, ID_PREFIX, limits)
     private val readers = ItemReaders(shares, cacheVersions, syncChanges)
@@ -451,12 +453,13 @@ class PartService(
 
     /** Deletes [creator]'s part [partId] with all that is stored of it, its shares last: they say who is to be told of it. */
     private suspend fun remove(partId: String, creator: String) {
-        readers.removing(partId, creator) {
+        index.deleting(creator, IndexKind.PART, partId) { readers.removing(partId, creator) {
             parts.delete(partId)
             versions.deleteItem(VersionedType.PART, partId)
             followers?.deleteForPart(partId)
             shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
-        }
+            true
+        } }
         logger.info { "Deleted part $partId for $creator" }
         deleteVectorsAsync(creator, partId)
     }

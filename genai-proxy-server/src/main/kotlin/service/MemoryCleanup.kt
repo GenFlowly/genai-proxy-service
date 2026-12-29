@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.models.IndexKind
 import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.PurgeJob
@@ -40,6 +41,8 @@ class MemoryCleanup(
     private val appScope: AppScope,
     /** What an unreachable vector DB leads to; without it the job just keeps retrying. */
     private val escalation: PurgeEscalation? = null,
+    /** Has the index drop the memory. */
+    private val index: IndexEvents? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(MemoryCleanup::class.java)
@@ -102,6 +105,7 @@ class MemoryCleanup(
                 }
                 step(STEP_HISTORY) { deleteHistory(customerId, memoryId) }
             },
+            { step(STEP_INDEX) { tellIndex(customerId, memoryId) } },
             { step(STEP_VECTORS) { deleteVectors(customerId, memoryId) } },
         )
 
@@ -109,9 +113,14 @@ class MemoryCleanup(
         allOf(
             { forgetIn(places, customerId, memoryId) },
             { deleteHistory(customerId, memoryId) },
+            { tellIndex(customerId, memoryId) },
             { deleteVectors(customerId, memoryId) },
         )
         return PurgeOutcome.Done
+    }
+
+    private suspend fun tellIndex(customerId: String, memoryId: String) {
+        index?.run { request(deleted(customerId, IndexKind.MEMORY, memoryId)) }
     }
 
     /** When what was still in flight at the request has been written; null once that is past. */
@@ -215,6 +224,7 @@ class MemoryCleanup(
         const val STEP_SHOWN = "shown"
         const val STEP_HISTORY = "history"
         const val STEP_VECTORS = "vectors"
+        const val STEP_INDEX = "index"
         private const val VECTORS_AT_ONCE = 10
         /** How long one attempt goes on before it lets other accounts' jobs run. */
         private val VECTORS_SHARE: Duration = Duration.ofMinutes(1)

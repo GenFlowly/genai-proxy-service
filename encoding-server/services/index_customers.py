@@ -189,7 +189,7 @@ def stored_targets(customer_id: str) -> tuple[list[EmbedTarget], Optional[Except
     targets, failure = [], None
     for vendor in VENDORS:
         try:
-            key = get_customer_embedding_key(customer_id, vendor)
+            key = get_customer_embedding_key(customer_id, vendor, for_deletion=True)
             if key:
                 targets.append(EmbedTarget(f"{vendor}/{_default_model(vendor)}", key))
         except Exception as e:

@@ -1,5 +1,8 @@
 package com.genflowly.repository
 
+import com.genflowly.config.IndexWrite
+import com.genflowly.models.EmbeddingVendor
+import com.genflowly.config.indexed
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.models.api.CodingScope
@@ -626,6 +629,31 @@ class PurgeRepository(
     suspend fun deleteCustomerPartition(customerId: String, table: String, sortKey: String?): Int =
         deletePartition(table, CUSTOMER_ID_KEY, customerId, sortKey)
 
+    /**
+     * Leaves of [customerId]'s vendor keys only those that embed, marked [DynamoDBConstants.HELD_FOR_DELETION_KEY]: every
+     * reader but the deletion takes a marked key for none.
+     */
+    suspend fun holdEmbeddingKeys(customerId: String) {
+        val table = DynamoDBConstants.CUSTOMER_API_KEY_TABLE
+        val (embedding, others) = keys(table, CUSTOMER_ID_KEY, customerId, listOf(CUSTOMER_ID_KEY, DynamoDBConstants.AI_VENDOR_KEY))
+            .partition { row -> EmbeddingVendor.entries.any { it.embeds && it.name == row[DynamoDBConstants.AI_VENDOR_KEY]?.s() } }
+        for (key in embedding) withContext(Dispatchers.IO) {
+            try {
+                dynamoDbClient.updateItem(
+                    UpdateItemRequest.builder().tableName(table).key(key)
+                        .updateExpression("SET #held = :yes")
+                        .conditionExpression("attribute_exists(#id)")
+                        .expressionAttributeNames(mapOf("#held" to DynamoDBConstants.HELD_FOR_DELETION_KEY, "#id" to CUSTOMER_ID_KEY))
+                        .expressionAttributeValues(mapOf(":yes" to AttributeValue.builder().bool(true).build()))
+                        .build()
+                )
+            } catch (e: ConditionalCheckFailedException) {
+                logger.debug { "A key to hold is gone already" }
+            }
+        }
+        deleteKeys(table, others)
+    }
+
     /** Every provider stats row of [customerId]'s agents: the table's partition key holds the customerId. */
     suspend fun deleteProviderStats(customerId: String): Int =
         deletePartition(
@@ -754,7 +782,8 @@ class PurgeRepository(
 
     /**
      * Deletes [keys] from [table] in BatchWriteItem requests of 25, retrying
-     * whatever DynamoDB leaves unprocessed. Returns how many it deleted.
+     * whatever DynamoDB leaves unprocessed. Returns how many it deleted. The job this
+     * runs for tells the index what is gone.
      */
     private suspend fun deleteKeys(table: String, keys: List<Map<String, AttributeValue>>): Int {
         val distinct = keys.distinct()
@@ -764,7 +793,7 @@ class PurgeRepository(
             while (pending.isNotEmpty()) {
                 val response = withContext(Dispatchers.IO) {
                     dynamoDbClient.batchWriteItem(
-                        BatchWriteItemRequest.builder().requestItems(mapOf(table to pending)).build()
+                        BatchWriteItemRequest.builder().requestItems(mapOf(table to pending)).overrideConfiguration { it.indexed(IndexWrite.DeletedByJob) }.build()
                     )
                 }
                 pending = response.unprocessedItems()[table].orEmpty()

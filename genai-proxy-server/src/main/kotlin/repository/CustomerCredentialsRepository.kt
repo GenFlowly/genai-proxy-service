@@ -3,6 +3,7 @@ package com.genflowly.repository
 import com.genflowly.DynamoDBConstants
 import com.genflowly.DynamoDBConstants.AI_VENDOR_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_API_KEY_TABLE
+import com.genflowly.DynamoDBConstants.HELD_FOR_DELETION_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_ID_KEY
 import com.genflowly.DynamoDBConstants.CUSTOMER_VECTOR_DB_CONFIG_TABLE
 import com.genflowly.DynamoDBConstants.KEY_SET_ON
@@ -51,8 +52,11 @@ class CustomerCredentialsRepository(
                 .build()
 
         val response = dynamoDbClient.getItem(request)
-            return@withContext response.item()?.get("apiKey")?.s()
+            return@withContext response.item()?.takeUnless(::isHeld)?.get("apiKey")?.s()
     }
+
+    /** A key kept only until its account is deleted ([PurgeRepository.holdEmbeddingKeys]) is nobody's key any more. */
+    private fun isHeld(row: Map<String, AttributeValue>): Boolean = row[HELD_FOR_DELETION_KEY]?.bool() == true
 
     /**
      * Stores the key of an AI or embedding provider; [known] as in [StoredKeys]. The model and the priority on the row stay.
@@ -120,7 +124,7 @@ class CustomerCredentialsRepository(
      * it is no vendor row yet.
      */
     suspend fun getCustomerVendorItems(customerId: String): List<Map<String, AttributeValue>> =
-        vendorItemsAndStaged(customerId).filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
+        vendorItemsAndStaged(customerId).filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) || isHeld(it) }
 
     /** A Query on the table key (PK customerId), which sees every write before it. */
     private suspend fun vendorItemsAndStaged(customerId: String): List<Map<String, AttributeValue>> =
@@ -219,7 +223,7 @@ class CustomerCredentialsRepository(
      * Pages on until a match, since a filter applies after each page.
      */
     suspend fun hasStoredVendorKey(customerId: String): Boolean =
-        anyRowWithSecret(CUSTOMER_API_KEY_TABLE, customerId, "apiKey", AI_VENDOR_KEY, excludeFlagged = STAGED_FLAG)
+        anyRowWithSecret(CUSTOMER_API_KEY_TABLE, customerId, "apiKey", AI_VENDOR_KEY, excludeFlagged = listOf(STAGED_FLAG, HELD_FOR_DELETION_KEY))
 
     /**
      * Whether the customer stored credentials for the tool [toolType]: Query
@@ -238,7 +242,7 @@ class CustomerCredentialsRepository(
         secretAttribute: String,
         sortKey: String,
         sortKeyEquals: String? = null,
-        excludeFlagged: String? = null,
+        excludeFlagged: List<String> = emptyList(),
     ): Boolean = withContext(Dispatchers.IO) {
         val values = mutableMapOf(
             ":cid" to AttributeValue.builder().s(customerId).build(),
@@ -251,9 +255,9 @@ class CustomerCredentialsRepository(
         }
         val names = mutableMapOf("#cid" to CUSTOMER_ID_KEY, "#sk" to sortKey, "#secret" to secretAttribute)
         var filter = "attribute_exists(#secret) AND size(#secret) > :zero"
-        if (excludeFlagged != null) {
-            filter += " AND attribute_not_exists(#flag)"
-            names["#flag"] = excludeFlagged
+        excludeFlagged.forEachIndexed { i, flag ->
+            filter += " AND attribute_not_exists(#flag$i)"
+            names["#flag$i"] = flag
         }
         var startKey: Map<String, AttributeValue>? = null
         do {

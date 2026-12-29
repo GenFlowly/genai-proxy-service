@@ -197,6 +197,23 @@ class ItemTest(DeletesCase):
         self.assertIn("instruction", self.words(self.ann))
         self.assertIn("instruction", self.keys(self.ann))
 
+    def test_a_save_that_is_told_of_after_the_deletion_brings_nothing_back(self):
+        """The proxy may send a stored event of a save long after the item is gone (its IndexEvents)."""
+        for entry in self.items(self.ann):
+            with self.subTest(kind=entry.kind, key=entry.key):
+                self.forget_records(self.ann, entry.key)
+                late = self.upsert(entry)
+                delete = self.event("delete", self.ann, entry.kind, entry.key, entry.parent)
+                # In either order, twice, and with the deletion's own event not there yet.
+                for order in ([late], [delete, late], [late, delete], [late, late]):
+                    self.sent.clear()
+                    self.assertEqual([], self.deliver(*order))
+                    self.assertEqual([], self.second_pass())
+                    self.assertNotIn(entry.key, self.words(self.ann))
+                    self.assertNotIn(entry.key, self.keys(self.ann))
+                    self.assertNotIn(entry.key, [key for _, key, _ in self.queued(self.ann)])
+        self.assertEqual(self.bens, self.state(self.ben))
+
     def test_a_read_or_a_store_that_fails_deletes_nothing_and_comes_again(self):
         before = self.state(self.ann)
         self.breaks("GetItem", self.source.tables.memories)
@@ -456,6 +473,23 @@ class CustomerTest(DeletesCase):
             account.settle(cancelled[0])
         self.assertEqual((0, {}), (minutes, account.files))
         self.assertNotIn("jobs", self.progress(self.ann)["open"])
+
+    def test_a_key_held_for_the_deletion_deletes_at_the_vendor_and_embeds_nothing(self):
+        from conformance import library
+
+        self.work("sweep")
+        self.dynamodb.update_item(
+            TableName="CustomerVendorApiKeys", Key={"customerId": {"S": self.ann}, "aiVendor": {"S": "VOYAGE"}},
+            UpdateExpression="SET heldForDeletion = :yes", ExpressionAttributeValues={":yes": {"BOOL": True}})
+        account = self.vendors.accounts[self.key_of(self.ann)]
+        asked = len(account.requests)
+        self.save(library.versioned(self.ann, "instruction", "late", "Shopping", "Compare the kettles."))
+        self.assertIn("late", self.words(self.ann))
+        self.assertNotIn("late", self.keys(self.ann))
+        self.assertEqual(asked, len(account.requests))
+
+        self.assertEqual([], self.deliver(self.deleted_now(self.ann)))
+        self.assertTrue([job_id for job_id, batch in account.batches.items() if batch["status"] == "cancelling"])
 
     def test_without_the_key_nobody_can_ask_the_vendor(self):
         self.work("sweep")

@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -28,6 +29,8 @@ enum class PurgeJobType {
      * itemId is the item's id, "#" and when it changed; its customerId whom to tell, or System for everyone who has it.
      */
     READERS,
+    /** One event the index-events queue doesn't have yet ([com.genflowly.service.IndexEvents]); its itemId is the event's subject. Its row goes once it is sent. */
+    INDEX_EVENT,
 }
 
 /**
@@ -120,6 +123,11 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
         } catch (e: ConditionalCheckFailedException) {
             false
         }
+    }
+
+    /** Stores [job], in the place of one of the same key. */
+    suspend fun store(job: PurgeJob, dueAt: Instant): Unit = withContext(Dispatchers.IO) {
+        dynamoDbClient.transactWriteItems { it.transactItems(put(job, dueAt)) }
     }
 
     suspend fun get(type: PurgeJobType, customerId: String, itemId: String? = null): PurgeJob? =
@@ -241,12 +249,12 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
 
     /**
      * Waives the vectors of the open job [jobKey] on [adminCustomerId]'s word,
-     * with [reason]: only a job flagged [flag] (its vector DB unreachable past
-     * the escalation period), and once. Makes it due at [at], so it finishes
+     * with [reason]: only a job flagged with one of [flags] (its vector DB
+     * unreachable past the escalation period), and once. Makes it due at [at], so it finishes
      * the rest of its stages. Returns false when there is no such open job,
      * it isn't flagged, or its vectors were waived already.
      */
-    suspend fun waiveVectors(jobKey: String, flag: String, adminCustomerId: String, reason: String, at: Instant): Boolean =
+    suspend fun waiveVectors(jobKey: String, flags: List<String>, adminCustomerId: String, reason: String, at: Instant): Boolean =
         withContext(Dispatchers.IO) {
             try {
                 dynamoDbClient.updateItem(
@@ -255,10 +263,11 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
                         .key(mapOf(JOB_KEY to s(jobKey)))
                         .updateExpression("SET $VECTORS_WAIVED_AT = :at, $VECTORS_WAIVED_BY = :by, $VECTORS_WAIVED_REASON = :why, $DUE_AT = :at")
                         .conditionExpression(
-                            "attribute_exists($PENDING_SHARD) AND contains($WARNINGS, :flag) AND attribute_not_exists($VECTORS_WAIVED_AT)"
+                            "attribute_exists($PENDING_SHARD) AND (${flags.indices.joinToString(" OR ") { "contains($WARNINGS, :flag$it)" }}) AND attribute_not_exists($VECTORS_WAIVED_AT)"
                         )
                         .expressionAttributeValues(
-                            mapOf(":at" to s(at.toString()), ":by" to s(adminCustomerId), ":why" to s(reason), ":flag" to s(flag))
+                            mapOf(":at" to s(at.toString()), ":by" to s(adminCustomerId), ":why" to s(reason)) +
+                                flags.withIndex().associate { (i, flag) -> ":flag$i" to s(flag) }
                         )
                         .build()
                 )
@@ -322,13 +331,29 @@ class PurgeJobRepository(private val dynamoDbClient: DynamoDbClient) {
     }
 
     private suspend fun markDone(job: PurgeJob, at: Instant) =
-        update(
+        if (job.type == PurgeJobType.INDEX_EVENT) remove(job) else update(
             job,
             "SET #state = :done, $COMPLETED_AT = :at REMOVE $PENDING_SHARD, $DUE_AT, #sub, $CLIENT, $USERNAME, $LAST_ERROR",
             mapOf(":done" to s(STATE_DONE), ":at" to s(at.toString())),
             mapOf("#state" to STATE, "#sub" to SUB),
             condition = " AND attribute_not_exists($MEMORY_IDS)",
         )
+
+    /** Deletes the row of [job], while it is still that request's. */
+    private suspend fun remove(job: PurgeJob): Unit = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.deleteItem(
+                DeleteItemRequest.builder()
+                    .tableName(TABLE)
+                    .key(mapOf(JOB_KEY to s(job.jobKey)))
+                    .conditionExpression(sameRequest(job))
+                    .expressionAttributeValues(requestOf(job).ifEmpty { null })
+                    .build()
+            )
+        } catch (e: ConditionalCheckFailedException) {
+            throw PurgeJobReplacedException(job.jobKey)
+        }
+    }
 
     private suspend fun update(
         job: PurgeJob,
