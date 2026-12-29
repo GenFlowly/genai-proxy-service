@@ -50,7 +50,7 @@ ALLOWED = [
 
 # (path pattern, pattern of the offence's text, what ends it): pins that name another version yet.
 PENDING = [
-    (re.compile(r"^genai-engine/(Dockerfile|requirements(\.lock)?\.txt)$|^\.github/workflows/((dev|prod)-proxy-server|engine-contract-tests)\.yml$"),
+    (re.compile(r"^genai-engine/(Dockerfile|requirements(\.lock)?\.txt)$|^\.github/workflows/(dev|prod)-proxy-server\.yml$"),
      re.compile(r" names 3\.11;"), "the engine's image moves to the repository's Python"),
     (re.compile(r"^genai-engine/hosts/mac/|^desktop-app/|^\.github/workflows/mac-engine-tests\.yml$"),
      re.compile(r" names 3\.11;"), "a Mac release carries the repository's Python"),

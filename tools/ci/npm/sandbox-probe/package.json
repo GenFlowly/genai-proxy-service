@@ -1,9 +1,0 @@
-{
-  "name": "ci-sandbox-probe",
-  "description": "The coding agents' sandboxes that desktop-app/test/security/sandboxProbe.test.ts probes.",
-  "private": true,
-  "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.84",
-    "@openai/codex": "0.177.4"
-  }
-}

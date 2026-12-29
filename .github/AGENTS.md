@@ -31,10 +31,17 @@ tracked in UA-694, UA-697, UA-716, UA-717 and UA-722.
     interpreter came with (without the last flag a source distribution's build fetches its backend
     unchecked). The lint's lock is `tools/ci/requirements-lint.lock.txt`.
   - A release's file: its version and sha256 in the step's `env:`, `sha256sum -c` right after the
-    `curl` (`.github/actions/flyctl`). Never a download into a shell.
+    `curl` (`.github/actions/flyctl`), with nothing behind it that hides a failure. Never a download
+    into a shell. Nobody proposes an update of these: flyctl's version, actionlint's
+    (`security-checks.yml`) and gitleaks' (`gitleaks.yml`) are moved by hand, version and sha256
+    together.
   - An action that downloads a tool gets its exact `version:`; an image is named by digest.
   - What doesn't meet this yet is in the check's `PENDING`, line by line, with what ends it. Nothing
     is added there: an entry goes with the change that ends it, and the tests fail on one left behind.
+  - The check reads text and doesn't run it. It misses, so a review has to see: an address held in a
+    variable, `docker run <image>` or `docker pull` without a digest, `uses: docker://`, `corepack`,
+    a tool that downloads another when it runs, `continue-on-error: true` on the step that tests a
+    checksum, and a command put together from pieces.
 - A job that sets up Python names `python-version-file: .python-version`
   (`tools/ci/check-python-version.py`; its own `PENDING` lists what still runs 3.11).
 - Cloud access through OIDC (`aws-actions/configure-aws-credentials` with a role), not stored
@@ -57,6 +64,6 @@ tools/security/run-tool.sh actionlint -shellcheck= -config-file .github/actionli
 
 The commit hook runs zizmor and actionlint on the workflows a commit changes (new findings block)
 and the workflow policy on the staged `.github` tree, with HEAD's script and the staged one;
-`security-checks.yml` runs all three on the whole tree, the policy with the base's script beside
-the head's. A known violation is listed in `KNOWN` in
+`security-checks.yml` runs all three on the whole tree, the policy and the `tools/ci` checks with
+the base's script beside the head's. A known violation is listed in `KNOWN` in
 the policy script with the issue that removes it, and deleted when it is fixed.

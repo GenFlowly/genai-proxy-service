@@ -134,6 +134,10 @@ jobs:
           "$RUNNER_TEMP/lint/bin/flake8" . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
+      # Before the first stack deploys: a download that fails must not leave new stacks with old apps.
+      - name: Set up Fly.io CLI
+        uses: ./.github/actions/flyctl
+
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
       # AWS_DEPLOY_ROLE_ARN_<STAGE>; no workflow holds an AWS access key (UA-694).
       - name: Configure AWS credentials (OIDC role)
@@ -190,9 +194,6 @@ jobs:
       - name: Deploy FlyioIamStack
         working-directory: ${{ env.CDK_APP_PATH }}
         run: node_modules/.bin/cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
-
-      - name: Set up Fly.io CLI
-        uses: ./.github/actions/flyctl
 
       # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
       # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
