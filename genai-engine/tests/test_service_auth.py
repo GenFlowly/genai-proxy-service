@@ -550,7 +550,7 @@ class RunScopingTest(unittest.TestCase):
         self.runs_route = runs_route
         self.client = signed_client(guarded_app(runs_route.router))
         status = SimpleNamespace(status="PENDING", created_at=1, updated_at=2, error=None)
-        for p in (patch.object(runs_route, "_require_ready", lambda: None),
+        for p in (patch.object(runs_route.durable_runtime, "is_ready", lambda: True),
                   patch.object(runs_route, "_owner", AsyncMock(return_value="CU-1")),
                   patch.object(runs_route, "_status", AsyncMock(return_value=status)),
                   patch.object(runs_route.run_events, "latest_seq", AsyncMock(return_value=3))):
@@ -787,7 +787,7 @@ class AttachmentKeyTest(unittest.TestCase):
         client = signed_client(guarded_app(runs_route.router))
         body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "llm_provider": "openai", "llm_model": "m",
                 "raw_data": {"query_data": "q", "images": [{"s3_key": "customers/CU-2/attachments/a", "media_type": "image/png"}]}}
-        with patch.object(runs_route, "_require_ready", lambda: None), \
+        with patch.object(runs_route.durable_runtime, "is_ready", lambda: True), \
                 patch.object(runs_route.runs_module, "start_run", AsyncMock()) as start:
             refused = client.post("/runs", json=body)
             body["raw_data"]["images"][0]["s3_key"] = "customers/CU-1/attachments/a"

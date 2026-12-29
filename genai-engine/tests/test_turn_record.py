@@ -3,6 +3,8 @@ Whose a turn is, on the engine's side (runs.start_run, routes/turns.py): the row
 withdrawal that meet, and for the reply of a run whose engine was restarted (hosts/cloud/replies_due.py). On a real DBOS
 over SQLite, in processes of its own (tests/turn_record_child.py).
 
+The tests of a Postgres that is away need CODING_TEST_DATABASE_URL, a throwaway Postgres on which they make databases.
+
 Run with `python -m unittest tests.test_turn_record`."""
 import json
 import os
@@ -14,7 +16,9 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from contextlib import closing
+from urllib.parse import urlsplit
 
 CHILD = pathlib.Path(__file__).resolve().parent / "turn_record_child.py"
 RUN = f"eng_cust-1_{1:032x}"
@@ -23,13 +27,15 @@ ELEVEN_MINUTES = 11 * 60
 
 
 class RecordCase(unittest.TestCase):
+    settings: dict = {}
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.dir = pathlib.Path(directory.name)
 
     def _child(self, machine: str, release: str, mode: str) -> subprocess.Popen:
-        env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "ENGINE_RELEASE", "FLY_MACHINE_ID")}
+        env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "ENGINE_RELEASE", "FLY_MACHINE_ID")} | self.settings
         return subprocess.Popen([sys.executable, "-B", str(CHILD), str(self.dir), machine, release, mode],
                                 env={**env, "PYTHONUNBUFFERED": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -153,10 +159,71 @@ class NoRowTest(RecordCase):
         self.assertEqual([a["no second ask"] for a in seen["started"]], [False, True])
         self.assertEqual((len(seen["given up in time"]), seen["waited for again"], seen["chats made"]), (2, 0, 0),
                          "a turn refused at once waits for no row and leaves nothing behind")
+        self.assertEqual(seen["asked while it is away"], [204, 204], "the engine knows that it runs neither")
         self.assertEqual(seen["their rows"], ["never_ran"] * 2)
         self.assertEqual((seen["started again"], seen["asked"]), ([409, 409], [204, 204]))
         self.assertEqual((seen["taken up while they start"], seen["taken up"], seen["models"], seen["replies"], seen["marks"]), (0, 0, [], 0, []))
         self.assertEqual((seen["back"], seen["replies then"]), ([200, 200], ["Hello Ada"]))
+
+
+    def test_a_run_that_was_given_up_runs_no_model_after_a_restart_either(self):
+        """The engine ends when the rows have come and nothing else is noted: neither that the runs were given up, nor
+        that the chat waits for no reply. The next one looks at them while they are to run again, or after that."""
+        for look in ("take-up", "take-up-late"):
+            with self.subTest(look):
+                self.setUp()
+                self.assertEqual(self._run("m1", "r1", "given-up"), {"statuses": [503, 503], "models": [], "marks": 1})
+                self._run("m1", "r2", look)
+                seen = self._run("m1", "r2", "take-up-late")
+                self.assertEqual((seen["models"], seen["replies"], seen["usage"], seen["marks"]), ([], [], [], []))
+                self.assertEqual((seen["row"], seen["server's row"]), ("never_ran", "never_ran"))
+
+
+@unittest.skipUnless(os.getenv("CODING_TEST_DATABASE_URL"), "set CODING_TEST_DATABASE_URL to a throwaway Postgres")
+class PostgresAwayTest(RecordCase):
+    """On a real Postgres, which refuses, says nothing or is slow."""
+
+    def setUp(self):
+        import psycopg
+
+        super().setUp()
+        server, name = os.environ["CODING_TEST_DATABASE_URL"], f"runs_test_{uuid.uuid4().hex[:8]}"
+
+        def ask(statement: str):
+            with psycopg.connect(server, autocommit=True) as database:
+                database.execute(statement)
+
+        ask(f"CREATE DATABASE {name}")
+        self.addCleanup(ask, f"DROP DATABASE {name} WITH (FORCE)")
+        self.settings = {"RUNS_DATABASE_URL": urlsplit(server)._replace(path=f"/{name}").geturl()}
+
+    def test_every_turn_is_refused_in_time_and_leaves_nothing_behind(self):
+        """In time: RUN_START_WAIT_SEC, 3 s here, for the first, and less after that."""
+        for how in ("refuse", "hang"):
+            with self.subTest(how):
+                self.setUp()
+                seen = self._run("m1", how, "away")
+                self.assertEqual((seen["before"], seen["after"]), (200, [200, 200]), self.log[-2000:])
+                for first, next_ in (seen["turns"], seen["runs"]):
+                    self.assertEqual((first[0], next_[0]), (503, 503))
+                    self.assertLess(first[2], 4.5)
+                    self.assertLess(next_[2], 3)
+                self.assertEqual([told for _, told, _ in seen["runs"]], [True, True])
+                self.assertEqual((seen["chats made"], seen["marks"]), (0, []))
+                self.assertEqual(seen["models"], sorted((RUN, f"eng_cust-1_{6:032x}", f"run_{7:032x}")))
+
+    def test_an_engine_that_starts_while_it_is_away_has_runs_once_it_is_back(self):
+        seen = self._run("m1", "r1", "late")
+        self.assertEqual((seen["started"], seen["run"]), (False, [503, True]), "the proxy doesn't ask again")
+        self.assertLess(seen["requests held up"], 1)
+        self.assertEqual((seen["later"], seen["replies"]), ([200, 200], ["Hello Ada"]))
+
+    def test_a_run_that_a_restart_cut_off_goes_on_where_the_requests_are_answered(self):
+        """On the loop of the database's pool."""
+        self._killed()
+        seen = self._run("m1", "r2", "take-up")
+        self.assertEqual(([r["text"] for r in seen["replies"]], seen["row"]), (["Hello Ada"], "saved"))
+        self.assertEqual(self._world("SELECT id FROM log WHERE what = 'loop'"), [("True",)] * 2)
 
 
 class RestartTest(RecordCase):
@@ -219,9 +286,12 @@ class RestartTest(RecordCase):
         seen = self._run("m1", "r1", "odd-rows")
         self.assertEqual(seen, {"taken": 3, "replies": 3, "rows": ["saved", "saved", "saved", "lost", "due"]})
 
-    def test_a_run_that_names_no_machine_is_ended_and_not_run_again(self):
+    def test_a_run_that_names_no_machine_is_ended_once_it_can_be_live_nowhere_and_not_run_again(self):
         self._killed(release="-")
         self._later(3 * 24 * 3600)
+        self.assertEqual(self._run("m1", "r2", "nameless"), {"models": [RUN], "status": "PENDING", "machine": "local"},
+                         "it was heard of just now: a machine still runs the earlier release")
+        self._world("UPDATE events SET at = at - ?", THREE_HOURS)
         self.assertEqual(self._run("m1", "r2", "nameless"), {"models": [RUN], "status": "CANCELLED", "machine": "local"})
 
     def test_a_reply_that_comes_after_its_chat_was_deleted_leaves_only_its_cost(self):
@@ -233,6 +303,25 @@ class RestartTest(RecordCase):
                     world.execute("DELETE FROM items WHERE tab IN ('Conversation', 'Message')")
                 seen = self._run("m1", "r2", "take-up")
                 self.assertEqual((seen["taken"], seen["replies"], seen["usage"], seen["row"]), (1, [], ["1"], "saved"))
+
+    def test_the_cost_of_a_refused_reply_counts_once_when_the_refusal_is_noted_late(self):
+        (self.dir / "unnoted").touch()
+        child = self._child("m1", "r1", "start")
+        try:
+            self.assertIsNotNone(json.loads(child.stdout.readline() or "null"))
+            self._world("DELETE FROM items WHERE tab IN ('Conversation', 'Message')")
+            (self.dir / "go").touch()
+            deadline = time.monotonic() + 60
+            while not self._world("SELECT 1 FROM log WHERE what = 'unnoted'"):
+                self.assertLess(time.monotonic(), deadline, "the refusal was never to be noted")
+                time.sleep(0.05)
+            time.sleep(0.5)
+        finally:
+            child.kill()
+            child.communicate(timeout=10)
+        (self.dir / "unnoted").unlink()
+        seen = self._run("m1", "r2", "take-up")
+        self.assertEqual((seen["taken"], seen["replies"], seen["usage"], seen["row"]), (1, [], ["1"], "saved"))
 
     def test_a_run_that_nobody_brings_to_its_end_is_counted_and_logged_without_its_text(self):
         self._killed()

@@ -133,7 +133,7 @@ async def generate_text_stream(request: Request, runId: Optional[str] = None):
         return _refused(403, unowned)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
-    if not await runs.can_start():
+    if not await runs.can_start(writes_first=True):
         return _refused(503, RUNS_AWAY)
     try:
         started = await _start(ident, body, body.get("aiConfig") or {}, run_id=runId)
@@ -168,7 +168,7 @@ async def generate_text(request: Request, runId: Optional[str] = None):
         return JSONResponse(turns.TurnRefused(400, "GENERATION_TOO_MANY_MODELS", max=MAX_TURN_MODELS).body(), status_code=400)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
-    if not await runs.can_start():
+    if not await runs.can_start(writes_first=True):
         return _refused(503, RUNS_AWAY)
     try:
         first = await _start(ident, body, configs[0], run_id=runId)

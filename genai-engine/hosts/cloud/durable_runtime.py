@@ -28,7 +28,6 @@ defaults an idle process runs ~26 statements/s, enough to exhaust the free
 plan's egress; _quiet_idle_polling() brings that to about one.
 """
 import asyncio
-import itertools
 import logging
 import os
 import stat
@@ -122,6 +121,10 @@ _CHECKPOINTER_POOL_MAX = int(os.getenv("CHECKPOINTER_POOL_MAX", "3"))
 # server from answering /health, and Fly's health-check grace period is 30 s, so
 # an unreachable database must give up well before that.
 _CONNECT_TIMEOUT_SEC = float(os.getenv("DATABASE_CONNECT_TIMEOUT_SEC", "10"))
+# The pause between two tries to start the durable runs while the database is away.
+START_AGAIN_SEC = 30.0
+# Longer than a run waits for a person's answer, and so than it is silent.
+LEFT_AFTER_SEC = 2 * 3600.0
 # How long an ended run's DBOS rows and events outlive it (status reads and
 # reattach right after it ends), and how often the cleanup sweep runs. Their
 # sum bounds how long a run's content, its coding jobs included, stays in
@@ -180,6 +183,9 @@ _ready = False             # checkpointer setup + DBOS.launch() succeeded -> run
 _checkpointer = None
 _pool = None
 _cleanup_task = None       # background run cleanup loop
+_late_start = None         # starts the durable runs once the database is back
+_launch_begun = False      # DBOS launches once in a process, also when that fails
+_asking = None             # the open question to the database (answers)
 _coding_sweep_task = None  # fails coding jobs whose Mac app went offline
 _queue_list_cache: dict = {}
 
@@ -200,16 +206,40 @@ def is_ready() -> bool:
 
 
 async def answers(within: float) -> bool:
-    """Whether the runs' database answers within this many seconds."""
-    async def ask():
+    """Whether the runs' database answers within this many seconds. All who ask at once share one question. The end
+    of one given up isn't waited for: psycopg leaves a server that says nothing only some seconds after it is told to."""
+    global _asking
+    if _asking is None or _asking.done() or _asking.cancelling():
+        _asking = asyncio.create_task(_ask(), name="ask-database")
+    asked = _asking
+    await asyncio.wait({asked}, timeout=within)
+    if not asked.done():
+        asked.cancel()
+        return False
+    return not asked.cancelled() and asked.result()
+
+
+async def _ask() -> bool:
+    try:
         async with _pool.connection() as conn:
             await conn.execute("SELECT 1")
-
-    try:
-        await asyncio.wait_for(ask(), within)
         return True
     except Exception:
         return False
+
+
+async def last_heard(row) -> float:
+    """The time of the last event of a run, by its DBOS row, which for one that has ended is its reply's too (turn.follow)."""
+    import run_events
+
+    events = await run_events.read_since(row.workflow_id, await run_events.latest_seq(row.workflow_id) - 1)
+    return events[-1]["at"] if events else (row.completed_at or row.created_at) / 1000
+
+
+async def is_left(row) -> bool:
+    """Whether a run that hasn't ended goes on nowhere: it was silent for longer than a run is."""
+    now = time.time()
+    return now - row.created_at / 1000 > LEFT_AFTER_SEC and now - await last_heard(row) > LEFT_AFTER_SEC
 
 
 def get_checkpointer():
@@ -334,14 +364,30 @@ async def _publish_coding_question(job: dict, request: dict) -> None:
 
 
 async def startup() -> None:
-    """FastAPI startup hook. Fail-safe: on any error durable runs stay disabled
-    and the server continues serving /retrieve normally."""
-    global _ready, _checkpointer, _pool, _cleanup_task, _coding_sweep_task
+    """FastAPI startup hook. Fail-safe: on any error the server continues serving /retrieve normally, and the
+    durable runs start later, once the database is back."""
+    global _late_start
     if not _dbos_constructed:
         logger.info("Durable runs disabled (DATABASE_URL unset or DBOS init failed)")
         return
+    await _start()
+    if not _ready:
+        _late_start = asyncio.create_task(_start_later(), name="durable-runs-late-start")
+
+
+async def _start_later() -> None:
+    while not _ready and not _launch_begun:
+        await asyncio.sleep(START_AGAIN_SEC)
+        await _start()
+    if not _ready:
+        logger.error("Durable runs stay disabled until this process is started again: DBOS didn't launch")
+
+
+async def _start() -> None:
+    global _ready, _checkpointer, _pool, _cleanup_task, _coding_sweep_task, _launch_begun
     try:
         from dbos import DBOS
+        from dbos._dbos import _get_dbos_instance
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
         from graph import durable_serializer
@@ -373,7 +419,11 @@ async def startup() -> None:
         await _enable_row_level_security()
         await _expire_unreadable_runs()
 
-        DBOS.launch()  # runs migrations + recovers any interrupted workflows
+        # Runs migrations and recovers any interrupted workflows, in a thread: a late start holds no request up.
+        # The runs themselves belong on this loop, where the pool is.
+        _launch_begun = True
+        _get_dbos_instance()._background_event_loop.set_main_loop()
+        await asyncio.to_thread(DBOS.launch)
         await _enable_dbos_row_level_security()
         if ENGINE_RELEASE:
             try:
@@ -388,7 +438,7 @@ async def startup() -> None:
         _ready = True
         logger.info("Durable runs ENABLED (checkpointer ready, DBOS launched)")
     except Exception:
-        logger.exception("Durable runtime startup failed — durable runs disabled")
+        logger.exception("Durable runtime startup failed: no durable runs for now")
         _ready = False
         _checkpointer = None
         # An open pool keeps reconnecting in the background forever.
@@ -406,16 +456,17 @@ def _own_executor_ids() -> list[str]:
 async def _end_shared_runs() -> None:
     """Ends, CANCELLED, what a release without ENGINE_RELEASE left pending: it
     may be days old, nobody waits for it, and run again it would call its models
-    and tools again. Its runs name no machine, so at start-up one of them may
-    still be live on a machine that the deploy hasn't reached; one
-    RUN_CLEANUP_INTERVAL_SEC later none is."""
+    and tools again. Its runs name no machine, so one of them may still be live
+    on a machine that the deploy hasn't reached, or that went back to that
+    release: only one that is_left ends."""
     from dbos import DBOS
 
     if not ENGINE_RELEASE or _own_executor_ids() == [_SHARED_EXECUTOR_ID]:
         return
-    while left := await DBOS.list_workflows_async(
-            status=["PENDING", "ENQUEUED"], executor_id=_SHARED_EXECUTOR_ID, limit=500, load_input=False, load_output=False):
-        await DBOS.cancel_workflows_async([w.workflow_id for w in left])
+    unnamed = await DBOS.list_workflows_async(
+        status=["PENDING", "ENQUEUED"], executor_id=_SHARED_EXECUTOR_ID, load_input=False, load_output=False)
+    if left := [row.workflow_id for row in unnamed if await is_left(row)]:
+        await DBOS.cancel_workflows_async(left)
         logger.warning("Ended %d run(s) that an earlier release left without a machine", len(left))
 
 
@@ -537,10 +588,9 @@ async def _cleanup_loop() -> None:
     Every delete is idempotent, so each process running its own loop is safe."""
     import run_cleanup
 
-    for look in itertools.count():
+    while True:
         try:
-            if look == 1:
-                await _end_shared_runs()
+            await _end_shared_runs()
         except Exception:
             logger.exception("Could not end the runs that name no machine")
         try:
@@ -556,12 +606,11 @@ async def _cleanup_loop() -> None:
 
 
 async def shutdown() -> None:
-    global _cleanup_task, _coding_sweep_task
-    for task in (_cleanup_task, _coding_sweep_task):
+    global _cleanup_task, _coding_sweep_task, _late_start
+    for task in (_late_start, _cleanup_task, _coding_sweep_task):
         if task is not None:
             task.cancel()
-    _cleanup_task = None
-    _coding_sweep_task = None
+    _late_start = _cleanup_task = _coding_sweep_task = None
     try:
         if _dbos_constructed:
             from dbos import DBOS

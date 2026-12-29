@@ -26,11 +26,20 @@ def client():
     return signed_client(guarded_app(route.router))
 
 
+def _database_is_there(case: unittest.TestCase) -> None:
+    there = patch.object(runs.durable_runtime, "answers", AsyncMock(return_value=True))
+    there.start()
+    case.addCleanup(there.stop)
+
+
 BODY = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-5.4-nano"}, "prompt": {"prompt": "hi"},
         "conversationId": "", "client": "REACT_APP"}
 
 
 class TurnsRouteTest(unittest.TestCase):
+    def setUp(self):
+        _database_is_there(self)
+
     def test_no_identity_is_refused(self):
         self.assertEqual(client().post("/turns/generate-text-stream", json=BODY).status_code, 400)
 
@@ -223,6 +232,9 @@ class TurnsRouteTest(unittest.TestCase):
 
 class LongAnswerTest(unittest.IsolatedAsyncioTestCase):
     """The proxy gives a silent connection up after 300 s, and Fly after 60: the answer of a long turn stays open."""
+
+    def setUp(self):
+        _database_is_there(self)
 
     async def test_the_answer_starts_at_once_and_is_never_silent_for_long(self):
         self.assertLessEqual(turns.KEEPALIVE_SEC, 15)

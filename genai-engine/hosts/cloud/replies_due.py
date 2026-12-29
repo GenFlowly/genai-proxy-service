@@ -15,6 +15,9 @@ that it isn't following:
   * a run that has ended and whose reply nobody can save any more, since whoever took it up is gone, or its
     row doesn't tell of it: it is counted and logged too.
 
+A run that never ran (runs.NEVER_RAN) has no reply. Its own machine takes it out of its chat's pending runs, for the
+process that gave its start up may have ended before that.
+
 Of all who take up a reply one does: before OTHERS_AFTER_SEC / 2 only its own machine may, and after
 that it takes an id that is given once (runs.take). A reply saved here is saved as any other: with the
 time its run ended, never over a newer one, and never in a deleted conversation. One that was saved
@@ -38,15 +41,14 @@ logger = logging.getLogger(__name__)
 INTERVAL_SEC = durable_runtime.RUN_CLEANUP_INTERVAL_SEC
 # Longer than a machine tries to save a reply and takes to come back from a deploy.
 OTHERS_AFTER_SEC = 600.0
-# Longer than a run waits for a person's answer, and so than it is silent.
-LEFT_AFTER_SEC = 2 * 3600.0
 _BATCH = 500
 _TAKEN, _LEFT = "taken", "left"
 _left_behind = 0
 
 
 async def _due() -> list:
-    """The rows of the turns' runs whose reply is still due."""
+    """The rows of the turns' runs whose reply is still due, and of those that never ran."""
+    import runs
     from dbos import DBOS
 
     from turn_semantics.turn import REPLY_DUE
@@ -55,7 +57,7 @@ async def _due() -> list:
     while True:
         rows = await DBOS.list_workflows_async(name="agent_run", workflow_id_prefix=ENGINE_RUN_PREFIX, limit=_BATCH,
                                                offset=offset, load_input=False, load_output=False)
-        due += [row for row in rows if (row.attributes or {}).get("reply") == REPLY_DUE]
+        due += [row for row in rows if (row.attributes or {}).get("reply") in (REPLY_DUE, runs.NEVER_RAN)]
         if len(rows) < _BATCH:
             return due
         offset += _BATCH
@@ -93,9 +95,12 @@ async def _look_at(row) -> Optional[str]:
     if run_id in turns._finalizers or runs.given_up(run_id):
         return None
     mine = row.attributes.get("keeper") == KEEPER
+    if row.attributes["reply"] == runs.NEVER_RAN:
+        turn = turns.Turn.of_record(run_id, row.attributes) if mine else None
+        return await turns.let_go(store(), turn) if turn else None
     since = now - row.completed_at / 1000 if row.completed_at else None
     if since is None and not (mine and row.app_version == DBOS.application_version):
-        silent = mine or now - row.created_at / 1000 > LEFT_AFTER_SEC and now - await _last_heard(row) > LEFT_AFTER_SEC
+        silent = mine or await durable_runtime.is_left(row)
         return _LEFT if silent else None
     if since is not None and not mine and since < OTHERS_AFTER_SEC:
         return None
@@ -103,7 +108,7 @@ async def _look_at(row) -> Optional[str]:
     if turn is None:
         return await turns.give_up(store(), run_id, None)
     if since is not None:
-        if await turns.already_saved(store(), turn, await _last_heard(row)):
+        if await turns.already_saved(store(), turn, await durable_runtime.last_heard(row)):
             return None
         name = f"{run_id}_reply"
         if since >= OTHERS_AFTER_SEC / 2 and not await runs.take(name):
@@ -115,19 +120,12 @@ async def _look_at(row) -> Optional[str]:
     return _TAKEN
 
 
-async def _last_heard(row) -> float:
-    """The time of the run's last event, which for one that has ended is its reply's too (turn.follow)."""
-    import run_events
-
-    events = await run_events.read_since(row.workflow_id, await run_events.latest_seq(row.workflow_id) - 1)
-    return events[-1]["at"] if events else (row.completed_at or row.created_at) / 1000
-
-
 async def loop() -> None:
     gauge("turn_runs_left_behind", lambda: float(_left_behind))
     while True:
         try:
-            await take_up()
+            if durable_runtime.is_ready():
+                await take_up()
         except Exception:
             logger.exception("The replies that are due could not be taken up")
-        await asyncio.sleep(INTERVAL_SEC)
+        await asyncio.sleep(INTERVAL_SEC if durable_runtime.is_ready() else durable_runtime.START_AGAIN_SEC)

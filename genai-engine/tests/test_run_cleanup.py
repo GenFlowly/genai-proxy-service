@@ -433,39 +433,24 @@ class ReleasePinTest(unittest.TestCase):
         self.assertIsNone(config["application_version"])
         self.assertIsNone(config["executor_id"])
 
-    def test_runs_that_name_no_machine_are_ended_once_and_only_when_the_deploy_has_reached_every_machine(self):
-        """At its start a machine adopts what it left itself: a run without a machine's name may be live on the other one."""
+    def test_of_the_runs_that_name_no_machine_only_those_are_ended_that_go_on_nowhere(self):
+        """At its start a machine adopts what it left itself: a run without a machine's name may be live on another one."""
         from dbos._utils import GlobalParams
 
-        def ended(release, executor_id, looks):
-            seen, waits, there = [], [], [SimpleNamespace(workflow_id="old")]
-
-            async def pending(executor_id, **_):
-                self.assertEqual(executor_id, "local")
-                return list(there)
-
-            async def cancel(ids):
-                seen.append((len(waits), ids))
-                there.clear()
-
-            async def sleep(seconds):
-                waits.append(seconds)
-                if len(waits) == looks:
-                    raise asyncio.CancelledError
-
+        def ended(release, executor_id):
+            pending = AsyncMock(return_value=[SimpleNamespace(workflow_id=name) for name in ("old", "live")])
+            cancel = AsyncMock()
             with patch.object(GlobalParams, "executor_id", executor_id), patch.object(durable_runtime, "ENGINE_RELEASE", release), \
                     patch.object(DBOS, "list_workflows_async", pending), patch.object(DBOS, "cancel_workflows_async", cancel), \
-                    patch.object(run_cleanup, "sweep", AsyncMock()), patch.object(durable_runtime.asyncio, "sleep", sleep):
+                    patch.object(durable_runtime, "is_left", AsyncMock(side_effect=lambda row: row.workflow_id == "old")):
                 self.assertEqual(durable_runtime._own_executor_ids(), [executor_id])
-                asyncio.run(durable_runtime._cleanup_loop())
-            self.assertEqual(set(waits), {durable_runtime.RUN_CLEANUP_INTERVAL_SEC})
-            return seen
+                asyncio.run(durable_runtime._end_shared_runs())
+            self.assertLessEqual({call.kwargs["executor_id"] for call in pending.await_args_list}, {"local"})
+            return [call.args for call in cancel.await_args_list]
 
-        self.assertGreaterEqual(durable_runtime.RUN_CLEANUP_INTERVAL_SEC, 600)
-        self.assertEqual(ended("abc123", "machine-1", 1), [])
-        self.assertEqual(ended("abc123", "machine-1", 4), [(1, ["old"])])
-        self.assertEqual(ended("abc123", "local", 3), [], "a single machine has adopted them at its start")
-        self.assertEqual(ended(None, "local", 3), [])
+        self.assertEqual(ended("abc123", "machine-1"), [(["old"],)])
+        self.assertEqual(ended("abc123", "local"), [], "a single machine has adopted them at its start")
+        self.assertEqual(ended(None, "local"), [])
 
     def test_the_queue_poll_follows_its_setting(self):
         import importlib

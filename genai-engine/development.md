@@ -390,11 +390,19 @@ text), the machine that saves it, and whether that is `due`, `saved` or `lost`.
 **A start without a row is given up.** DBOS writes a run's row again and again for as long as its database is
 away, and no answer could say in that time whose the turn is. So a start waits `RUN_START_WAIT_SEC` (10) for its
 row, then the engine answers 503 `ENGINE_RUNS_AWAY` and the proxy runs the turn itself, without the run. A row that
-comes later in that process ends without a model call and says `never_ran`, so nothing runs twice
-(`runs.start_run`). After that every new start asks the database first (`runs.can_start`): while that doesn't
-answer, a turn is refused at once and before anything of it is written. For `POST /runs` the answer has the header
-`X-Engine-Runs-Away`, which tells the proxy not to ask again as it asks an engine that is starting.
-`agent_run_start_given_up_total` counts these starts.
+comes later ends without a model call and says `never_ran`, so nothing runs twice (`runs.start_run`). After a restart only
+the row is left: a run whose start had that limit says so in it (`start_limited`), and another process runs it only
+if it has published an event, as a run does with its first step. So a run whose engine crashes in its first moments
+isn't run again: its stream ends as interrupted.
+
+A turn asks the database before anything of it is written (`runs.can_start`), so one that is refused leaves no chat
+behind; only a database that goes away between that and the start does. After a start without a row every start
+asks it, for 2 s at most. For `POST /runs` the refusal has the header `X-Engine-Runs-Away`, which tells the proxy not
+to ask again. `agent_run_start_given_up_total` counts the starts that were given up.
+
+An engine that starts while its database is away answers the same way, and tries again every `START_AGAIN_SEC`
+(30 s, `durable_runtime.py`). DBOS launches once in a process: if that itself fails, the runs stay off until the
+next restart, and an error says so.
 
 **A reply outlives the machine that waits for it.** `replies_due.py` looks at the runs' rows at start-up
 and then every `RUN_CLEANUP_INTERVAL_SEC`, and saves a reply that is due and that nobody waits for: a
@@ -452,9 +460,9 @@ machine shared `local` and a booting machine re-ran its peer's live runs), and s
 runs a different release left pending on this machine
 (`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
 and recover like a crash. The runs under `local`, which a release without the setting left, name no
-machine and can be of any age: they are never run again. They end `CANCELLED` `RUN_CLEANUP_INTERVAL_SEC`
-after a machine's start, when the deploy has reached all of them and none can still be running one. A replay that reaches a different step than the old release recorded ends
-in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
+machine and can be of any age: they are never run again. One ends `CANCELLED` once it was silent for 2 hours,
+longer than any run is, so a machine that the deploy hasn't reached, or that went back, keeps its live ones. A
+replay that reaches a different step than the old release recorded ends in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
 than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
 polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
 

@@ -39,11 +39,13 @@ start_run raises — routes/runs.py surfaces that as 503.
 """
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
 import os
 import threading
 import time
+from collections import Counter
 from typing import Optional
 
 from dbos._error import DBOSWorkflowCancelledError
@@ -85,10 +87,13 @@ logger = logging.getLogger(__name__)
 _RESUME_TOPIC = "resume"
 _WITHDRAWN = "withdrawn_run"
 # What the row of a run says of its reply when the run was given up before it had that row: no model was called.
-_NEVER_RAN = "never_ran"
+NEVER_RAN = "never_ran"
+# In the row of a run whose start had a limit: its caller may have been told that the engine doesn't run it.
+_LIMITED = "start_limited"
 # How long a start waits for the run's row where the caller runs the turn itself otherwise (the cloud's proxy).
 START_WAIT_SEC = float(os.getenv("RUN_START_WAIT_SEC", "10"))
 _DATABASE_ASK_SEC = 2.0
+_starting: Counter = Counter()  # this process's starts with a limit, by run, until the run begins
 _given_up: set[str] = set()  # the runs whose start was over without a row: one that comes later is of no run
 _row_missed = False  # the last start had no row in time
 # How long a run durably waits on POST /runs/{id}/resume before giving up.
@@ -549,8 +554,9 @@ if durable_runtime.dbos_constructed():
 
     @DBOS.workflow(name="agent_run")
     async def agent_run(run_id: str, run_input: dict) -> dict:
-        if given_up(run_id):
-            await note_reply(run_id, _NEVER_RAN)
+        started_here = _starting.pop(run_id, 0) > 0
+        if given_up(run_id) or not started_here and await _may_be_given_up(run_id):
+            await note_reply(run_id, NEVER_RAN)
             return {}
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _run_agent_graph(run_id, run_input)
@@ -583,12 +589,12 @@ class StartGivenUp(Exception):
     """The run has no row yet, and calls no model if it gets one: the caller may run the turn itself."""
 
 
-async def can_start() -> bool:
-    """Whether a run would get its row now. After a start that didn't in time the database is asked first, so that
-    while it is away no turn waits and none leaves anything behind."""
+async def can_start(writes_first: bool = False) -> bool:
+    """Whether a run would get its row now. The database is asked after a start that got none in time, so that while
+    it is away no turn waits, and always for a caller that `writes_first`, so that a turn it is away for leaves nothing."""
     global _row_missed
-    if _row_missed:
-        _row_missed = not await durable_runtime.answers(_DATABASE_ASK_SEC)
+    if writes_first or _row_missed:
+        _row_missed = not await durable_runtime.answers(_DATABASE_ASK_SEC if _row_missed else START_WAIT_SEC)
     return not _row_missed
 
 
@@ -602,7 +608,8 @@ async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None, 
     latency. Returns the DBOS handle.
 
     DBOS writes the row again and again while its database is away. `within` seconds later the start raises
-    StartGivenUp, and a row that comes after that ends without a model call."""
+    StartGivenUp, and a row that comes after that ends without a model call, in this process or, after a restart,
+    in another (_may_be_given_up)."""
     global _row_missed
     if not durable_runtime.is_ready():
         raise RuntimeError("durable runs not ready")
@@ -610,7 +617,7 @@ async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None, 
         raise StartGivenUp(run_id)
     if within is None:
         return await _claim(run_id, reply, agent_run, run_id, run_input)
-    begun = asyncio.create_task(_claim(run_id, reply, agent_run, run_id, run_input), name=f"start-{run_id}")
+    begun = asyncio.create_task(_claim_limited(run_id, reply, run_input), name=f"start-{run_id}")
     if not (await asyncio.wait({begun}, timeout=within))[0]:
         _given_up.add(run_id)
         _row_missed = True
@@ -621,6 +628,16 @@ async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None, 
     return begun.result()
 
 
+async def _claim_limited(run_id: str, reply: Optional[dict], run_input: dict):
+    _starting[run_id] += 1
+    try:
+        return await _claim(run_id, {**(reply or {}), _LIMITED: True}, agent_run, run_id, run_input)
+    except RunIdTaken:  # after any other failure the row may be there, and its run begin
+        if _starting[run_id] > 0:
+            _starting[run_id] -= 1
+        raise
+
+
 def _started_late(run_id: str, begun: asyncio.Task) -> None:
     if begun.cancelled() or begun.exception() is not None:  # it gets no row any more
         _given_up.discard(run_id)
@@ -629,6 +646,15 @@ def _started_late(run_id: str, begun: asyncio.Task) -> None:
 def given_up(run_id: str) -> bool:
     """Whether this process answered that it doesn't run `run_id`, whatever its row says by now."""
     return run_id in _given_up
+
+
+async def _may_be_given_up(run_id: str) -> bool:
+    """For a run that another process started: whether that may have answered that it doesn't run it. It published
+    nothing, as a run does with its first step, and only that process knew what it had answered.
+    Read outside the workflow, whose recorded steps must be the same in every process."""
+    if await run_events.latest_seq(run_id):
+        return False
+    return bool((await asyncio.create_task(record_of(run_id), context=contextvars.Context())).get(_LIMITED))
 
 
 async def withdraw(run_id: str) -> Optional[dict]:
@@ -686,7 +712,7 @@ async def _claim(run_id: str, reply: Optional[dict], workflow, *args):
             return await DBOS.start_workflow_async(workflow, *args)
     except error.DBOSWorkflowIDInUseError as e:
         record = {} if e.workflow_name == _WITHDRAWN else await record_of(run_id)
-        raise RunIdTaken(run_id, e.workflow_name == _WITHDRAWN or record.get("reply") == _NEVER_RAN, record) from None
+        raise RunIdTaken(run_id, e.workflow_name == _WITHDRAWN or record.get("reply") == NEVER_RAN, record) from None
 
 
 async def run_request_agent(run_id: str, run_input: dict) -> dict:

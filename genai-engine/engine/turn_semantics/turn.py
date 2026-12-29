@@ -614,7 +614,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         else:
             await runs.start_run(run_id, run_input)
     except runs.StartGivenUp:
-        _in_background(_let_go(store, turn), f"not-started-{run_id}")
+        _in_background(let_go(store, turn), f"not-started-{run_id}")
         raise
     except BaseException as e:
         mine = not isinstance(e, runs.RunIdTaken) or e.withdrawn
@@ -971,8 +971,12 @@ def finalize_in_background(store: TurnStore, turn: Turn, rates: Optional[cost.Ra
 
 async def _followed(turn: Turn, ended: Optional[asyncio.Event]) -> tuple[Collected, str]:
     """follow(), with the outcome on the turn for whoever waits for no more than that (finalized)."""
+    import runs
+
     try:
         collected, status = await follow(turn.run_id, ended)
+        if status == STOP_REASON_INTERRUPTED and turn.kept_in_row() and (await runs.record_of(turn.run_id)).get("reply") == runs.NEVER_RAN:
+            status = runs.NEVER_RAN
         # When it ended, not when that was read: of two replies with one id the store keeps the one that ended last.
         turn.ended_at = turn.ended_at or (now_iso() if collected.at is None else iso(collected.at))
         _run_over.add(turn.run_id)
@@ -1027,19 +1031,32 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
     with its id that ended later is there, only the usage is recorded: the model was paid. So is
     that of a reply the store doesn't take, which raises ReplyNotSaved once the rest is done, as
     does a run that can't be followed to its end: where its row keeps the reply due, it is taken up later.
+    A run that never ran has no reply, and its row says so already.
     Whatever this raises, the run is in _unsaved first."""
+    import runs
+
     try:
         collected, status = await _followed(turn, ended)
     except Exception as e:
         if not turn.kept_in_row():
-            await _let_go(store, turn)
+            await let_go(store, turn)
         raise ReplyNotSaved(turn.response_message_id) from e
     item, dropped, failure = None, False, None
     answered = bool(collected.text or collected.tool_calls or status == "interrupted")
     kept = status == "cancelled" or answered or collected.error is not None
     if not kept:
         _saving.discard(turn.run_id)
-        await _over(turn, REPLY_SAVED)
+        if status != runs.NEVER_RAN:
+            await _over(turn, REPLY_SAVED)
+
+    async def add_usage() -> None:
+        try:
+            from turn_semantics.usage import llm_rollup
+
+            await asyncio.to_thread(store.add_usage, turn.account_id, llm_rollup(item, _shares_of(item), now_iso()[:10]))
+        except Exception:
+            logger.warning("Usage of reply %s not recorded", turn.response_message_id, exc_info=True)
+
     try:
         if kept:
             try:
@@ -1057,14 +1074,12 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
             _saving.discard(turn.run_id)
             if failure is None:
                 _unsaved.pop(turn.run_id, None)
-            await _over(turn, REPLY_SAVED if failure is None else REPLY_LOST)
-            try:
-                from turn_semantics.usage import llm_rollup
-
-                shares = _shares_of(item)
-                await asyncio.to_thread(store.add_usage, turn.account_id, llm_rollup(item, shares, now_iso()[:10]))
-            except Exception:
-                logger.warning("Usage of reply %s not recorded", turn.response_message_id, exc_info=True)
+            if dropped or failure is not None:
+                # One that is stored nowhere is taken up again for as long as its row says that it is due.
+                await _over(turn, REPLY_SAVED if failure is None else REPLY_LOST, add_usage)
+            else:
+                await _over(turn, REPLY_SAVED)
+                await add_usage()
             if not dropped and failure is None:
                 try:
                     await asyncio.to_thread(store.touch_conversation, turn.account_id, turn.conversation_id,
@@ -1072,7 +1087,7 @@ async def finalize(store: TurnStore, turn: Turn, rates: Optional[cost.RateLookup
                 except Exception:
                     logger.warning("Conversation %s not marked replied", turn.conversation_id, exc_info=True)
     finally:
-        await _let_go(store, turn)
+        await let_go(store, turn)
     if failure is not None:
         raise ReplyNotSaved(turn.response_message_id) from failure
     if not turn.test_run and not dropped and collected.text and collected.error is None and status not in ("cancelled", "error"):
@@ -1117,15 +1132,22 @@ async def _let_go_unless_started(store: TurnStore, turn: Turn, rates: Optional[c
         except Exception:
             logger.warning("Whether run %s has started can't be read", turn.run_id, exc_info=True)
     if record is None or record.get("reply") in (REPLY_SAVED, REPLY_LOST):
-        await _let_go(store, turn)
+        await let_go(store, turn)
     elif mine and not turn.test_run:
         finalize_in_background(store, turn, rates)
 
 
-async def _over(turn: Turn, reply: str) -> None:
-    """Notes in the run's row that its reply is nobody's to save any more, in the background when that fails."""
-    if turn.kept_in_row() and not await _noted(turn, reply):
-        _in_background(_again(lambda: _noted(turn, reply)), f"note-end-{turn.run_id}")
+async def _over(turn: Turn, reply: str, then: Optional[Callable[[], Awaitable[None]]] = None) -> None:
+    """Notes in the run's row that its reply is nobody's to save any more, in the background when that fails. `then`
+    is done after that: until it is noted another may take the reply up, and do the same."""
+    async def noted() -> bool:
+        done = not turn.kept_in_row() or await _noted(turn, reply)
+        if done and then is not None:
+            await then()
+        return done
+
+    if not await noted():
+        _in_background(_again(noted), f"note-end-{turn.run_id}")
 
 
 async def _noted(turn: Turn, reply: str) -> bool:
@@ -1145,7 +1167,7 @@ async def already_saved(store: TurnStore, turn: Turn, at: float) -> bool:
     if await asyncio.to_thread(store.reply_time, turn.account_id, turn.conversation_id, turn.response_message_id) != iso(at):
         return False
     await _over(turn, REPLY_SAVED)
-    await _let_go(store, turn)
+    await let_go(store, turn)
     return True
 
 
@@ -1157,10 +1179,10 @@ async def give_up(store: TurnStore, run_id: str, turn: Optional[Turn]) -> None:
     count("turn_reply_lost_total")
     logger.error("The reply of run %s was not saved: nobody can any more", run_id)
     if turn is not None:
-        await _let_go(store, turn)
+        await let_go(store, turn)
 
 
-async def _let_go(store: TurnStore, turn: Turn) -> None:
+async def let_go(store: TurnStore, turn: Turn) -> None:
     """Takes the run out of its conversation's pending set, in the background when the store refuses: one left
     there shows on every reload as a reply still being written."""
     if turn.pending_entry and not await _pending_dropped(store, turn):

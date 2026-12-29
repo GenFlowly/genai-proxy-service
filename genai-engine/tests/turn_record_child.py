@@ -4,6 +4,8 @@ Not a test module.
 
     python tests/turn_record_child.py <directory> <machine> <release> <mode>
 
+With RUNS_DATABASE_URL the rows and the events are on that Postgres, reached through tests/database_way.py.
+
 What outlives the process stands in <directory>: DBOS's rows (dbos.sqlite), and in world.sqlite the runs'
 events, the database's rows and a log of what was done. The model is a script: it says "Hello", waits for a file "go"
 in the directory when the prompt says so, says " Ada" and ends. The database takes no reply while there is a file "away",
@@ -14,25 +16,36 @@ Modes; each prints a JSON object at its end:
   start     starts a turn whose model waits, prints its marks and goes on until it is killed
   take-up   the engine after a restart; looks at the replies that are due, waits for what it took up and prints what
             the chat has
+  take-up-late  the same, once no run goes on any more
   take      takes the reply of the first run up and dies
   nameless  ends the runs that name no machine, as the cleanup does
   odd-rows  looks at replies that are due of which some have a row of another release
   no-rows   starts turns while the runs' database is away, and after that
+  given-up  gives a turn and a run of the server's up, and dies when their rows are there, before anything else is noted
+  away      starts turns while Postgres refuses (<release> "refuse") or says nothing ("hang"), and after that
+  late      starts the engine while Postgres is away
 """
 import asyncio
+import contextlib
 import json
 import os
 import pathlib
 import sqlite3
 import sys
+import threading
 import time
 
 DIR, MACHINE, RELEASE, MODE = sys.argv[1:5]
 DIR = pathlib.Path(DIR)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-os.environ.update({"DATABASE_URL": f"sqlite:///{DIR / 'dbos.sqlite'}", "FLY_MACHINE_ID": MACHINE,
-                   "DBOS_INTERNAL_QUEUE_POLL_SEC": "0.2", "RUN_START_WAIT_SEC": "1" if MODE == "no-rows" else "60", "LITELLM_LOCAL_MODEL_COST_MAP": "True"})
+POSTGRES = os.environ.get("RUNS_DATABASE_URL")
+if POSTGRES:
+    from tests.database_way import Way
+
+    way = Way(POSTGRES)
+os.environ.update({"DATABASE_URL": way.url if POSTGRES else f"sqlite:///{DIR / 'dbos.sqlite'}", "FLY_MACHINE_ID": MACHINE,
+                   "DBOS_INTERNAL_QUEUE_POLL_SEC": "0.2", "RUN_START_WAIT_SEC": "1" if MODE in ("no-rows", "given-up") else "3" if POSTGRES else "60", "DATABASE_CONNECT_TIMEOUT_SEC": "2", "LITELLM_LOCAL_MODEL_COST_MAP": "True"})
 if RELEASE != "-":
     os.environ["ENGINE_RELEASE"] = RELEASE
 
@@ -49,7 +62,16 @@ from routes import turns as route  # noqa: E402
 from tests.service_auth_support import Signer, guarded_app, httpx  # noqa: E402
 from turn_semantics import turn as turns  # noqa: E402
 
-world = sqlite3.connect(DIR / "world.sqlite", timeout=30, isolation_level=None, check_same_thread=False)
+
+
+class World(threading.local):
+    """world.sqlite; each thread has its own connection, for one connection answers one thread at a time."""
+
+    def __init__(self):
+        self.execute = sqlite3.connect(DIR / "world.sqlite", timeout=30, isolation_level=None).execute
+
+
+world = World()
 world.execute("PRAGMA journal_mode=WAL")
 world.execute("CREATE TABLE IF NOT EXISTS events (run_id, seq, event, terminal, at, PRIMARY KEY (run_id, seq))")
 world.execute("CREATE TABLE IF NOT EXISTS items (account, tab, pk, item, PRIMARY KEY (account, tab, pk))")
@@ -127,6 +149,7 @@ noting = runs.note_reply
 
 async def note_reply(run_id, reply):
     if (DIR / "unnoted").exists():
+        note("unnoted", run_id)
         raise ConnectionError("no database")
     await noting(run_id, reply)
 
@@ -135,11 +158,16 @@ async def nothing(*_args):
     return None
 
 
+async def there(*_args) -> bool:
+    return True
+
+
 async def model(run_id, run_input):
-    note("model", run_id)
-    if noted("model").count(run_id) > 1:
+    if run_id in noted("model"):
         await publish(run_id, {"run_restarted": True})
     await publish(run_id, {"content": "Hello"})
+    note("model", run_id)
+    note("loop", str(asyncio.get_running_loop() is main_loop))
     while "wait" in run_input["raw_data"]["query_data"] and not (DIR / "go").exists():
         await asyncio.sleep(0.05)
     await publish(run_id, {"content": " Ada"})
@@ -148,8 +176,12 @@ async def model(run_id, run_input):
     return {}
 
 
-run_events.publish, run_events.read_since, run_events.latest_seq = publish, read_since, latest_seq
-run_events.elapsed_ms = run_events.awaiting_input = nothing
+if POSTGRES:
+    publish = run_events.publish
+else:
+    run_events.publish, run_events.read_since, run_events.latest_seq = publish, read_since, latest_seq
+    run_events.elapsed_ms = run_events.awaiting_input = nothing
+    durable_runtime.answers = there
 runs._run_agent_graph, runs.note_reply = model, note_reply
 storage = Storage()
 route._store = Store(storage)
@@ -169,6 +201,13 @@ def client(customer: str = "cust-1"):
                              base_url="http://engine", auth=Signer(), headers={"X-Customer-Id": customer}, timeout=60)
 
 
+def server_run(proxy, run_id):
+    """The start of a run by the server, for a turn of its own path."""
+    return proxy.post("/runs", json={
+        "customer_id": "cust-1", "client": "REACT_APP", "data_type": "text", "raw_data": {"query_data": "hi"},
+        "llm_provider": "openai", "llm_model": "gpt-5.4-nano", "run_id": run_id})
+
+
 async def ask(proxy, run_id, prompt="hi"):
     answer = await proxy.post(f"/turns/generate-text-stream?runId={run_id}", json=body(prompt))
     return {"status": answer.status_code, "ids": {k: v for k, v in answer.headers.items() if k.startswith("x-")}, "text": answer.text}
@@ -186,6 +225,10 @@ async def settled():
 
 def chats() -> list[dict]:
     return [json.loads(raw) for (raw,) in world.execute("SELECT item FROM items WHERE tab = 'Conversation'")]
+
+
+def marks() -> list[str]:
+    return [entry for chat in chats() for entry in chat.get("pendingRuns") or []]
 
 
 def replies() -> list[dict]:
@@ -220,10 +263,7 @@ async def claims() -> dict:
             return [started["status"], taken_back["status"], noted("model").count(run_id_of(i))]
 
         async def of_the_server(run_id):
-            answer = await proxy.post("/runs", json={
-                "customer_id": "cust-1", "client": "REACT_APP", "data_type": "text", "raw_data": {"query_data": "hi"},
-                "llm_provider": "openai", "llm_model": "gpt-5.4-nano", "run_id": run_id})
-            return answer.status_code
+            return (await server_run(proxy, run_id)).status_code
 
         mine, back = (run_id_of(n).replace("eng_cust-1_", "run_") for n in (1, 2))
         out["server's"] = [await of_the_server(mine), await of_the_server(mine), (await take_back(proxy, mine))["status"],
@@ -291,7 +331,7 @@ async def claims() -> dict:
         await settled()
         out["asked about that"] = (await take_back(proxy, run_id_of(41)))["status"]
         await settled()
-        out["marks"] = [entry for chat in chats() for entry in chat.get("pendingRuns") or []]
+        out["marks"] = marks()
         out["rows"] = sorted({(await runs.record_of(run_id_of(i))).get("reply", "-") for i in (1, 2, 3, 40, 41, 42, 43)})
     return out
 
@@ -310,8 +350,13 @@ async def take_up() -> dict:
     async with asyncio.timeout(60):
         await settled()
     return {"taken": taken, "again": again, "left": replies_due._left_behind, "replies": replies(), "stored": noted("reply"),
-            "usage": noted("usage"), "models": noted("model"), "marks": [m for chat in chats() for m in chat.get("pendingRuns") or []],
-            "row": (await runs.record_of(run_id_of(1))).get("reply")}
+            "usage": noted("usage"), "models": noted("model"), "marks": marks(), "row": (await runs.record_of(run_id_of(1))).get("reply")}
+
+
+async def take_up_late() -> dict:
+    while await DBOS.list_workflows_async(status=["PENDING", "ENQUEUED"], load_input=False, load_output=False):
+        await asyncio.sleep(0.05)
+    return {**await take_up(), "server's row": (await runs.record_of(f"run_{2:032x}")).get("reply")}
 
 
 async def nameless() -> dict:
@@ -359,7 +404,7 @@ async def no_rows() -> dict:
         return write(*args, **kwargs)
 
     async def answers(_within):
-        return there
+        return there or not runs._given_up  # it went away between the question and the first starts
 
     async def told(asked):
         answer = await asked
@@ -370,9 +415,7 @@ async def no_rows() -> dict:
         return proxy.post(f"/turns/generate-text-stream?runId={run_id_of(n)}", json=body(f"hi {n}"))
 
     def the_servers(n):
-        return proxy.post("/runs", json={
-            "customer_id": "cust-1", "client": "REACT_APP", "data_type": "text", "raw_data": {"query_data": "hi"},
-            "llm_provider": "openai", "llm_model": "gpt-5.4-nano", "run_id": f"run_{n:032x}"})
+        return server_run(proxy, f"run_{n:032x}")
 
     rows._insert_workflow_status, durable_runtime.answers, runs.note_reply = insert, answers, after_a_look
     async with client() as proxy:
@@ -383,9 +426,11 @@ async def no_rows() -> dict:
         out["at once"] = [await told(turn(1)), await told(turn(3)), await told(the_servers(4))]
         out["waited for again"] = len(runs._given_up) - len(out["given up in time"])
         out["chats made"] = len(chats()) - chats_before
+        given_up = (run_id_of(1), f"run_{2:032x}")
+        async with asyncio.timeout(10):
+            out["asked while it is away"] = [(await take_back(proxy, run_id))["status"] for run_id in given_up]
         there = True
         async with asyncio.timeout(60):
-            given_up = (run_id_of(1), f"run_{2:032x}")
             while (await runs.record_of(given_up[0])).get("reply") != "due":
                 await asyncio.sleep(0.05)
             out["taken up while they start"] = await replies_due.take_up()
@@ -399,17 +444,117 @@ async def no_rows() -> dict:
         out["asked"] = [(await take_back(proxy, run_id))["status"] for run_id in given_up]
         out["taken up"] = await replies_due.take_up()
         await settled()
-        out["models"], out["replies"] = noted("model"), len(replies())
-        out["marks"] = [m for chat in chats() for m in chat.get("pendingRuns") or []]
+        out["models"], out["replies"], out["marks"] = noted("model"), len(replies()), marks()
         out["back"] = [answer.status_code for answer in (await turn(5), await the_servers(6))]
         await settled()
         out["replies then"] = [r["text"] for r in replies()]
     return out
 
 
+async def given_up() -> dict:
+    back, hangs = False, asyncio.Event()
+    rows = _get_dbos_instance()._sys_db
+    write = rows._insert_workflow_status
+
+    def insert(*args, **kwargs):
+        if not back:
+            raise sqlalchemy.exc.TimeoutError("no connection")
+        return write(*args, **kwargs)
+
+    async def never(*_args):
+        await hangs.wait()
+
+    rows._insert_workflow_status, runs.note_reply, turns.let_go = insert, never, never
+    async with client() as proxy:
+        statuses = [(await ask(proxy, run_id_of(1)))["status"]]
+        runs._row_missed = False
+        statuses.append((await server_run(proxy, f"run_{2:032x}")).status_code)
+        back = True
+        async with asyncio.timeout(60):
+            while not (await runs.record_of(run_id_of(1)) and await runs.record_of(f"run_{2:032x}")):
+                await asyncio.sleep(0.05)
+    return {"statuses": statuses, "models": noted("model"), "marks": len(marks())}
+
+
+async def timed(asked) -> list:
+    begun = time.monotonic()
+    answer = await asked
+    return [answer.status_code, "x-engine-runs-away" in answer.headers, round(time.monotonic() - begun, 1)]
+
+
+async def longest_pause() -> float:
+    """How long this loop did nothing at a time, until it is cancelled."""
+    longest, last = 0.0, time.monotonic()
+    with contextlib.suppress(asyncio.CancelledError):
+        while True:
+            await asyncio.sleep(0.01)
+            longest, last = max(longest, time.monotonic() - last), time.monotonic()
+    return longest
+
+
+async def until_ready(ready) -> None:
+    async with asyncio.timeout(60):
+        while not await ready():
+            await asyncio.sleep(0.1)
+
+
+async def away() -> dict:
+    out = {}
+    async with client() as proxy:
+        out["before"] = (await ask(proxy, run_id_of(1)))["status"]
+        await settled()
+        made = len(chats())
+        way.set(RELEASE)
+        out["turns"] = [await timed(proxy.post(f"/turns/generate-text-stream?runId={run_id_of(n)}", json=body("hi"))) for n in (2, 3)]
+        runs._row_missed = False
+        out["runs"] = [await timed(server_run(proxy, f"run_{n:032x}")) for n in (4, 5)]
+        out["chats made"], out["others wait"] = len(chats()) - made, await asyncio.to_thread(lambda: False)
+        way.set("open")
+
+        await until_ready(lambda: durable_runtime.answers(2))
+        out["after"] = [(await ask(proxy, run_id_of(6)))["status"], (await server_run(proxy, f"run_{7:032x}")).status_code]
+        await settled()
+        async with asyncio.timeout(60):
+            while (await runs.record_of(f"run_{4:032x}")).get("reply") != "never_ran":
+                await asyncio.sleep(0.1)
+        out["models"], out["marks"] = sorted(noted("model")), marks()
+    return out
+
+
+async def late() -> dict:
+    durable_runtime.START_AGAIN_SEC = 0.5
+    way.set("refuse")
+    await durable_runtime.startup()
+    async with client() as proxy:
+        out = {"started": durable_runtime.is_ready(), "run": (await timed(server_run(proxy, f"run_{1:032x}")))[:2]}
+        pause = asyncio.create_task(longest_pause())
+        way.pause = 0.05  # each answer of the database takes this long
+
+        async def ready():
+            return durable_runtime.is_ready()
+
+        way.set("open")
+        await until_ready(ready)
+        pause.cancel()
+        out["requests held up"], way.pause = await pause, 0.0
+        out["later"] = [(await ask(proxy, run_id_of(1)))["status"], (await server_run(proxy, f"run_{1:032x}")).status_code]
+        await settled()
+        await (await DBOS.retrieve_workflow_async(f"run_{1:032x}")).get_result()
+        out["replies"] = [r["text"] for r in replies()]
+    return out
+
+
 async def main():
-    DBOS.launch()
-    durable_runtime._ready = True
+    global main_loop
+    main_loop = asyncio.get_running_loop()
+    if MODE == "late":
+        print(json.dumps(await late()), flush=True)
+        os._exit(0)
+    if POSTGRES:
+        await durable_runtime.startup()
+    else:
+        DBOS.launch()
+        durable_runtime._ready = True
     if durable_runtime.ENGINE_RELEASE:
         durable_runtime.adopt_earlier_releases(durable_runtime.ENGINE_RELEASE, durable_runtime._own_executor_ids())
     if MODE == "start":
@@ -418,7 +563,7 @@ async def main():
     if MODE == "take":
         print(json.dumps(await runs.take(f"{run_id_of(1)}_reply")), flush=True)
         os._exit(0)
-    does = {"claims": claims, "take-up": take_up, "nameless": nameless, "odd-rows": odd_rows, "no-rows": no_rows}[MODE]
+    does = {"claims": claims, "take-up": take_up, "take-up-late": take_up_late, "given-up": given_up, "away": away, "nameless": nameless, "odd-rows": odd_rows, "no-rows": no_rows}[MODE]
     print(json.dumps(await does()), flush=True)
     os._exit(0)
 

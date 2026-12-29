@@ -410,6 +410,39 @@ class RecoveredRunStateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, [(0, {}, {}), (0, {}, {})])
 
 
+class FirstEventTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_run_publishes_while_its_first_step_works(self):
+        """A run that published nothing and was cut off isn't run again when its start may have been given up (_may_be_given_up)."""
+        from langgraph.checkpoint.memory import MemorySaver
+        from langgraph.graph import END, StateGraph
+
+        from graph.state import RetrievalState
+
+        published, heard, saver = [], asyncio.Event(), MemorySaver()
+
+        async def step(_state):
+            await asyncio.wait_for(heard.wait(), 30)
+            return {"generated_response": "Hello"}
+
+        async def publish(_run_id, event, terminal=False):
+            published.append(event)
+            heard.set()
+            return len(published)
+
+        builder = StateGraph(RetrievalState)
+        builder.add_node("n", step)
+        builder.set_entry_point("n")
+        builder.add_edge("n", END)
+        graph = builder.compile(checkpointer=saver)
+        resolved = (graph, {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10)
+        with patch.object(runs, "_resolve_durable_graph", return_value=resolved), \
+             patch.object(runs.durable_runtime, "get_checkpointer", lambda: saver), \
+             patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", AsyncMock(return_value=0)), \
+             patch.object(runs.allocator, "release_soon"):
+            await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
+        self.assertEqual(published[-1]["status"], "completed")
+
+
 class _SlowGraph(_FakeGraph):
     """Counts how many runs are inside the graph at once."""
     inside = 0

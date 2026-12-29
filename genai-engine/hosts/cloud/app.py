@@ -147,7 +147,7 @@ async def lifespan(app: FastAPI):
         await durable_runtime.startup()
     threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
     tasks = [asyncio.create_task(allocator.release_periodically(_purge_expired_caches))]
-    if turns_router is not None and durable_runtime is not None and durable_runtime.is_ready():
+    if turns_router is not None and durable_runtime is not None and durable_runtime.dbos_constructed():
         import replies_due
 
         tasks.append(asyncio.create_task(replies_due.loop()))

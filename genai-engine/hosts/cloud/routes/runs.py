@@ -89,7 +89,8 @@ def _require_ready() -> None:
 
 
 def _runs_away() -> HTTPException:
-    """No run can be recorded now. Other than from an engine that starts, the proxy doesn't wait for that."""
+    """No run can be recorded now, and the proxy doesn't wait for that: this engine answers nothing before it has
+    started, so its database is away, or it has none."""
     return HTTPException(status_code=503, detail={"code": "ENGINE_RUNS_AWAY"}, headers={RUNS_AWAY_HEADER: "1"})
 
 
@@ -157,8 +158,7 @@ async def start_run(req: RunRequest, request: Request):
     attachment_keys.refuse_unowned(req.customer_id, *attachment_keys.request_keys(req))
     if req.run_id and not caller_may_name(req.customer_id, req.run_id):
         raise HTTPException(status_code=400, detail={"code": "RUN_ID_NOT_ALLOWED"})
-    _require_ready()
-    if not await runs_module.can_start():
+    if not durable_runtime.is_ready() or not await runs_module.can_start():
         raise _runs_away()
     run_id = req.run_id or f"run_{uuid.uuid4().hex}"
     run_input = req.model_dump(exclude={"run_id"})
