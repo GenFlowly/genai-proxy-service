@@ -26,8 +26,10 @@ class InstructionProcessor(DataProcessor):
     The vector schema mirrors NoteProcessor's field names
     (note_value/title/client/created_at) so unified search surfaces
     instruction hits without retrieval-server schema changes; instruction_key
-    is the grouping/deletion handle. Only the latest version is indexed — the
-    store step deletes prior chunks for the instruction before inserting.
+    is the grouping/deletion handle, never empty: the collection holds parts
+    too, and an empty one marks a part's row (PartProcessor). Only the latest
+    version is indexed — the store step deletes prior chunks for the
+    instruction before inserting.
     """
 
     HEAVY_RAW_FIELDS = frozenset({'instructions'})

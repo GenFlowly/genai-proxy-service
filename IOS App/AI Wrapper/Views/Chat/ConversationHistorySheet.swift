@@ -96,7 +96,7 @@ struct ConversationHistoryPanel: View {
             }
             deleteTarget = nil
         } catch {
-            deleteError = L("conversation.conversationHistory.deleteFailed")
+            deleteError = error.changeFailure(L("conversation.conversationHistory.deleteFailed"))
         }
     }
 
@@ -106,13 +106,14 @@ struct ConversationHistoryPanel: View {
         deleteProjectError = nil
         defer { isDeletingProject = false }
         do {
-            try await history.deleteProject(target)
-            memories.projectDeleted(target.projectId)
-            // A new chat waiting to start in the project starts outside it instead
-            if conversation.pendingProjectId == target.projectId { conversation.pendingProjectId = nil }
+            if try await history.deleteProject(target) {
+                memories.projectDeleted(target.projectId)
+                // A new chat waiting to start in the project starts outside it instead
+                if conversation.pendingProjectId == target.projectId { conversation.pendingProjectId = nil }
+            }
             deleteProjectTarget = nil
         } catch {
-            deleteProjectError = L("conversation.conversationHistory.deleteProjectFailed")
+            deleteProjectError = error.changeFailure(L("conversation.conversationHistory.deleteProjectFailed"))
         }
     }
 

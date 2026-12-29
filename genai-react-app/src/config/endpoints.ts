@@ -43,7 +43,10 @@ export const endpoints = {
     search: `${BASE}${API_PREFIX}/search`,
     getRecentInstructions: `${BASE}${API_PREFIX}/instructions/recent`,
     createConversationTitle: `${BASE}${API_PREFIX}/conversation/title`,
-    getConversation: (conversationId: string) => `${BASE}${API_PREFIX}/chat?conversationId=${encodeURIComponent(conversationId)}`,
+    // A page of a chat, up to `limit` messages: its newest one, or the one before a page's cursor
+    getConversation: (conversationId: string, limit: number, cursor?: string) =>
+        `${BASE}${API_PREFIX}/chat?conversationId=${encodeURIComponent(conversationId)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+    getConversationOutline: (conversationId: string) => `${BASE}${API_PREFIX}/chat?conversationId=${encodeURIComponent(conversationId)}&view=outline`,
     conversationShare: `${BASE}${API_PREFIX}/conversation/share`,
     conversationSharedUsers: (conversationId: string) => `${BASE}${API_PREFIX}/conversation/shared?conversationId=${encodeURIComponent(conversationId)}`,
     getCustomerConversations: `${BASE}${API_PREFIX}/conversations`,

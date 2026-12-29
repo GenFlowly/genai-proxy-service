@@ -8,6 +8,7 @@ import { getLlmUsage } from '../../../../services/getUsageService'
 import { APIKeyStatus } from '../../../../models/storeCustomerVendorAPIKeys.models'
 import { withQueryClient } from '../../../../test/utils/queryWrapper'
 import { renderSettingsPage } from '../../settingsTestUtils'
+import { answerCalls } from '../../../../test/utils/answerCalls'
 
 jest.mock('../../../../context/AuthContext')
 jest.mock('../../../../services/getUsageService')
@@ -40,6 +41,7 @@ describe('LlmUsageSettings', () => {
     const renderPage = () => renderSettingsPage(withQueryClient(<LlmUsageSettings />))
 
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] } })
         jest.clearAllMocks()
         getAccessTokenSilently.mockResolvedValue('test-token')
         auth()

@@ -275,7 +275,7 @@ export function useAgentTestRuns(
         if (!waiting || !runId) return false
         const ok = await resumeRun(await getToken(), runId, '', value)
         if (!ok) {
-            patch(waiting.id, () => ({ error: i18n.t('agentsPage.graphEditorPage.tryIt.replyFailed') }))
+            if (ok === false) patch(waiting.id, () => ({ error: i18n.t('agentsPage.graphEditorPage.tryIt.replyFailed') }))
             return false
         }
         patch(waiting.id, r => r.awaiting?.request_id === waiting.awaiting?.request_id

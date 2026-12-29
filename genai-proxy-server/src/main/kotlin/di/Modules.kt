@@ -11,7 +11,6 @@ import com.genflowly.repository.DeveloperApiKeyRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ModelCatalogRepository
-import com.genflowly.repository.NotesRepository
 import com.genflowly.repository.ShareRepository
 import com.genflowly.repository.RequestAgentMapRepository
 import com.genflowly.service.AgentResolutionService
@@ -215,7 +214,6 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.SystemApiKeyUsageRepository(get()) }
     single { com.genflowly.repository.UsageRollupRepository(get(), get(), keyUsage = get(), paygoEnabled = get<AppConfig>().paygoEnabled) }
     single { com.genflowly.repository.UsageRateCardRepository(get(), get()) }
-    single { NotesRepository(get(), get()) }
     single { com.genflowly.repository.MemoryOpLog(get(), get()) }
     single { com.genflowly.repository.MemoryRepository(get(), get(), get(), ops = get()) }
     single { com.genflowly.repository.UsageSyncRepository(get()) }
@@ -423,7 +421,7 @@ fun appModule(): Module = module {
         )
     }
     single { com.genflowly.service.ExchangeSideEffects(get(), get(), get()) }
-    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.UnifiedSearchService(get(), get(), get(), get()) }
     single { com.genflowly.service.AgentSpaces(get()) }
     single { GenerationOrchestrator(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), testRunStore = get(), activityDetails = get(), codingPreferences = get(), paygoCaps = get(), chatKeys = get(), agentSpaces = get(), contextSnapshots = get(), contextBudgetTokenCap = get<AppConfig>().contextBudgetTokenCap, reads = get()) }
     single { com.genflowly.service.ChatKeyResolver(get(), get(), get()) }
@@ -439,7 +437,6 @@ fun appModule(): Module = module {
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get(), reads = get(), modelCatalog = get()) }
     single { AIModelsService(get(), get()) }
-    single { com.genflowly.service.NotesService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.genflowly.service.DeveloperApiKeyService(get(), get(), get(), get()) }
     single { com.genflowly.service.PlatformKeyPool(get(), get(), cacheVersionService = get()) }
     single { com.genflowly.service.PlatformKeyUsageRecorder(get(), get(), get()) }

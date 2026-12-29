@@ -257,12 +257,10 @@ struct AgentsPageView: View {
 
     private func useInChat(_ agent: Agent) {
         isDetailsOpen = false
-        Task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            ai.selectAgent(id: agent.graphId, token: token) { toasts.showToast(L("sidebar.agentPickerWidget.failedToSave")) }
-            auth.mergePreferences(preferredAgentId: agent.graphId)
-            router.navigate(.chat)
-        }
+        guard auth.isAuthenticated else { return }
+        ai.selectAgent(id: agent.graphId) { toasts.showToast(L("sidebar.agentPickerWidget.failedToSave")) }
+        auth.mergePreferences(preferredAgentId: agent.graphId)
+        router.navigate(.chat)
     }
 
     private func stateContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -292,8 +290,7 @@ struct AgentsPageView: View {
         let stillLoading = await Self.loadAgents(
             signedIn: auth.isAuth0Authenticated,
             customerId: auth.customerId,
-            token: { try? await auth.getAccessTokenSilently() },
-            fetch: { await ai.fetchAgents(token: $0, version: auth.cacheVersions?["agents"], force: true) }
+            fetch: { await ai.fetchAgents(version: auth.cacheVersions?["agents"], force: true) }
         )
         // A load for an account that has since changed leaves the state to the newer one.
         if !Task.isCancelled { isLoading = stillLoading }
@@ -302,11 +299,10 @@ struct AgentsPageView: View {
     /// Loads the signed-in account's agents. Without the account id yet it loads nothing and the
     /// page stays loading, for the page's task to run again once the id arrives. Returns whether
     /// the page is still loading.
-    static func loadAgents(signedIn: Bool, customerId: String?, token: () async -> String?, fetch: (String) async -> Void) async -> Bool {
+    static func loadAgents(signedIn: Bool, customerId: String?, fetch: () async -> Void) async -> Bool {
         guard signedIn else { return false }
         guard customerId != nil else { return true }
-        guard let token = await token() else { return false }
-        await fetch(token)
+        await fetch()
         return false
     }
 }

@@ -4,28 +4,33 @@ from typing import Any, Dict, List, Tuple
 
 from encoding_library.models.encoding.part_model import PartModel
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.utils.vector_db import (
-    CUSTOMER_ID_MAX_LENGTH,
-    add_customer_id_field,
-    shared_collection_name,
-)
+from encoding_library.utils.vector_db import CUSTOMER_ID_MAX_LENGTH
 
 from .data_processor import DataProcessor
+from .instruction_processor import InstructionProcessor
 
 logger = logging.getLogger()
+
+# In front of a part's chunk ids. Milvus deletes a filter's matches by their
+# primary key, so a part and an instruction must never share one.
+PART_ID_PREFIX = "part:"
 
 
 class PartProcessor(DataProcessor):
     """
     Processor for parts, the named pieces of prompt text instructions place.
 
-    Shaped like InstructionProcessor: note_value/title/client/created_at as
-    unified search reads them, part_key as the grouping and deletion handle.
-    Only a part's latest version is indexed; the store step deletes its prior
-    chunks before inserting.
+    A part's rows live in the instructions collection of its model. The row
+    says what it is: a part's instruction_key is empty, which no lookup of an
+    instruction can name, and part_key, a dynamic field no instruction has,
+    is its grouping and deletion handle. Only a part's latest version is
+    indexed; the store step deletes its prior chunks before inserting.
     """
 
     HEAVY_RAW_FIELDS = frozenset({'text'})
+
+    def __init__(self):
+        self._instructions = InstructionProcessor()
 
     def validate(self, state: MemoryRequestInternalState) -> bool:
         data = state.raw_data
@@ -55,13 +60,15 @@ class PartProcessor(DataProcessor):
         part = PartModel.from_dict(state.raw_data)
         return [
             {
-                "id": f"{part.part_id}_{i}",
+                "id": f"{PART_ID_PREFIX}{part.part_id}_{i}",
                 "customer_id": state.customer_id[:CUSTOMER_ID_MAX_LENGTH],
                 "vector": chunk_data['vector'],
                 "note_value": chunk_data['text'][:65535],
                 "title": (part.name or "")[:500],
+                "instruction_key": "",
                 "part_key": part.part_id[:256],
                 "version": part.version,
+                "category": "",
                 "client": state.client[:100],
                 "created_at": part.created_at,
             }
@@ -74,23 +81,7 @@ class PartProcessor(DataProcessor):
         return f"{part.name}\n\n{part.text}" if part.name else part.text
 
     def get_collection_name(self, state: MemoryRequestInternalState) -> str:
-        return shared_collection_name("parts", state.model_name)
+        return self._instructions.get_collection_name(state)
 
     def get_collection_schema(self, dim: int = 384, description: str = "") -> Any:
-        from pymilvus import DataType, MilvusClient
-
-        schema = MilvusClient.create_schema(auto_id=False, enable_dynamic_field=True, description=description)
-        schema.add_field(field_name="id", datatype=DataType.VARCHAR, max_length=256, is_primary=True)
-        schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=dim)
-        schema.add_field(field_name="note_value", datatype=DataType.VARCHAR, max_length=65535)
-        schema.add_field(field_name="title", datatype=DataType.VARCHAR, max_length=512)
-        schema.add_field(field_name="part_key", datatype=DataType.VARCHAR, max_length=256)
-        schema.add_field(field_name="version", datatype=DataType.INT64)
-        schema.add_field(field_name="client", datatype=DataType.VARCHAR, max_length=100)
-        schema.add_field(field_name="created_at", datatype=DataType.VARCHAR, max_length=64)
-        add_customer_id_field(schema)
-
-        index_params = MilvusClient.prepare_index_params()
-        index_params.add_index(field_name="vector", index_type="AUTOINDEX", metric_type="COSINE")
-
-        return schema, index_params
+        return self._instructions.get_collection_schema(dim=dim, description=description)

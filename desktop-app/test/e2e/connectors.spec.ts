@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { connectorAddressTitle } from '../../src/main/jobDialogs';
 import { plant, scan } from '../helpers/secretScan';
@@ -20,7 +20,7 @@ const { startFakeMcpHttp } = require('../fake-mcp/http-server.js') as { startFak
  */
 
 const TURN_MS = 90_000;
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'Content-Type': 'application/json' };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}`, 'Content-Type': 'application/json' };
 const MCP_AUTH = { Authorization: 'Bearer {{credential.token}}' };
 
 /** One of the page's API calls, made from the page as the web app makes it. */

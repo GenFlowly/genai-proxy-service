@@ -32,8 +32,8 @@ export interface KeyUploaderDeps {
   held?(partition: string, credentialRef: string): Promise<boolean>;
   /** The cloud took the key: the connector keeps that (the store's `inCloud`), so it isn't sent again. */
   uploaded?(partition: string, credentialRef: string): void;
-  /** Our API refused the token. */
-  tokenRejected(): Promise<void>;
+  /** Our API refused the account's token. */
+  tokenRejected(account: string): Promise<void>;
   log(event: string, fields?: LogFields): void;
 }
 
@@ -113,7 +113,7 @@ export class KeyUploader {
   private async run(partition: string): Promise<void> {
     const due = await this.due(partition);
     if (!due.length) return;
-    let sealing = await this.sealingKey();
+    let sealing = await this.sealingKey(partition);
     if (!sealing) return;
     let uploaded = 0;
     for (const ref of due) {
@@ -126,12 +126,12 @@ export class KeyUploader {
       const stillGoes = () => this.deps.account() === partition && this.goesUp(partition, ref, this.deps.connectors(partition)) && held.unchanged();
       const send = (key: SealingKey) => storeForAddresses(
         key, this.deps.keys.addressesOf(partition, ref),
-        async (addresses) => (stillGoes() ? this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref), ...(addresses && { addresses }) }) : null),
+        async (addresses) => (stillGoes() ? this.deps.client.storeSealed({ toolType: ref, authType: KEY_AUTH_TYPE, sealed: seal(credentials, key, partition, ref), ...(addresses && { addresses }) }, partition) : null),
         (answer) => refusedAddress(answer?.body),
       );
       let reply = await send(sealing);
       if (reply?.status === 409 && codeOf(reply) === KEY_SEALING_KEY_CHANGED) {
-        const fresh = await this.sealingKey();
+        const fresh = await this.sealingKey(partition);
         if (!fresh) return;
         sealing = fresh;
         reply = await send(sealing);
@@ -149,7 +149,7 @@ export class KeyUploader {
         continue;
       }
       if (reply.status === 401) {
-        await this.deps.tokenRejected();
+        await this.deps.tokenRejected(partition);
         throw new SyncError(SYNC_CODES.UNAUTHORIZED);
       }
       this.deps.log('connector key waits', { status: reply.status, code: codeOf(reply) ?? '' });
@@ -163,11 +163,11 @@ export class KeyUploader {
   }
 
   /** The cloud's sealing key, or null (logged) when the cloud can't give one now. */
-  private async sealingKey(): Promise<SealingKey | null> {
-    const reply = await this.deps.client.sealingKey();
+  private async sealingKey(account: string): Promise<SealingKey | null> {
+    const reply = await this.deps.client.sealingKey(account);
     if (reply.status === 200 && isSealingKey(reply.body)) return reply.body;
     if (reply.status === 401) {
-      await this.deps.tokenRejected();
+      await this.deps.tokenRejected(account);
       throw new SyncError(SYNC_CODES.UNAUTHORIZED);
     }
     this.deps.log('connector keys wait: no sealing key', { status: reply.status, code: codeOf(reply) ?? '' });

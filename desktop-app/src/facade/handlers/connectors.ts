@@ -251,16 +251,16 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
   };
 
   /** The key a connector only the cloud has names, from the cloud's list; empty when it names none or can't be found. */
-  const cloudCredentialRef = async (id: string): Promise<string> => {
-    const reply = await deps.server?.('GET', '/v1/connectors');
+  const cloudCredentialRef = async (partition: Partition, id: string): Promise<string> => {
+    const reply = await deps.server?.(partition, 'GET', '/v1/connectors');
     const body = reply?.ok ? ((await reply.json().catch(() => null)) as { connectors?: { id?: unknown; kind?: unknown; credentialRef?: unknown }[] } | null) : null;
     const entry = Array.isArray(body?.connectors) ? body!.connectors!.find((c) => c && c.id === id && c.kind !== 'local') : undefined;
     return entry && isString(entry.credentialRef) ? entry.credentialRef : '';
   };
 
   /** The names the cloud holds a key under, for a cloud that doesn't say `cloud` on its connectors itself; null when it can't say. */
-  const cloudKeyRefs = async (): Promise<string[] | null> => {
-    const reply = await deps.server?.('GET', '/v1/tool-credentials');
+  const cloudKeyRefs = async (partition: Partition): Promise<string[] | null> => {
+    const reply = await deps.server?.(partition, 'GET', '/v1/tool-credentials');
     const body = reply?.ok ? ((await reply.json().catch(() => null)) as { toolCredentialStatuses?: { toolType?: unknown; connected?: unknown }[] } | null) : null;
     return Array.isArray(body?.toolCredentialStatuses) ? body!.toolCredentialStatuses!.filter((s) => s?.connected === true && isString(s.toolType)).map((s) => s.toolType as string) : null;
   };
@@ -270,7 +270,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     const seen = new Set<string>();
     const out: Record<string, unknown>[] = [];
     // A remote connector is in the cloud when it needs no key or the cloud holds its key.
-    const refsInCloud = cloud.some((entry) => entry && entry.kind !== 'local' && typeof entry.cloud !== 'boolean') ? await cloudKeyRefs() : [];
+    const refsInCloud = cloud.some((entry) => entry && entry.kind !== 'local' && typeof entry.cloud !== 'boolean') ? await cloudKeyRefs(partition) : [];
     for (const entry of cloud) {
       if (!entry || typeof entry !== 'object' || !isString(entry.id)) continue;
       const local = entry.kind === 'local';
@@ -292,8 +292,8 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
   };
 
   /** The cloud's key for sealing, or null when it can't be had. */
-  const sealingKey = async (): Promise<SealingKey | null> => {
-    const reply = await deps.server?.('GET', '/v1/tool-credentials/sealing-key');
+  const sealingKey = async (partition: Partition): Promise<SealingKey | null> => {
+    const reply = await deps.server?.(partition, 'GET', '/v1/tool-credentials/sealing-key');
     if (!reply?.ok) return null;
     const body: unknown = await reply.json().catch(() => null);
     return isSealingKey(body) ? body : null;
@@ -313,9 +313,9 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     const vendor = isString(body[vendorField]) ? body[vendorField].trim() : '';
     if (!vendor) return refuse(400, 'MISSING_PARAMETER', { name: vendorField });
     if (hostOnly(request)) return forward();
-    const key = await sealingKey();
+    const key = await sealingKey(request.partition);
     if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
-    const cloud = await deps.server?.('POST', path, { [vendorField]: vendor, sealed: sealText(text, key, aad(request.partition, vendor)) });
+    const cloud = await deps.server?.(request.partition, 'POST', path, { [vendorField]: vendor, sealed: sealText(text, key, aad(request.partition, vendor)) });
     return cloud ?? offline('account');
   };
 
@@ -427,7 +427,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
     /** GET /connectors */
     'connectors.list': async (request) => {
       if (!hostOnly(request) && deps.server) {
-        const cloud = await deps.server('GET', '/v1/connectors');
+        const cloud = await deps.server(request.partition, 'GET', '/v1/connectors');
         if (cloud && !cloud.ok) return cloud;
         if (cloud) {
           const body = (await cloud.json().catch(() => null)) as { connectors?: unknown } | null;
@@ -446,8 +446,8 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       if (!connector && !server) {
         if (hostOnly(request)) return refuse(404, 'CONNECTOR_NOT_FOUND', { id });
         // Signed in, one only the cloud has: the cloud removes it, and this Mac its copy of the key.
-        const credentialRef = await cloudCredentialRef(id);
-        const cloud = await deps.server?.('DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
+        const credentialRef = await cloudCredentialRef(partition, id);
+        const cloud = await deps.server?.(partition, 'DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
         if (!cloud) return forward();
         if (cloud.ok) {
           deps.addressGate?.forget(partition, id);
@@ -471,7 +471,7 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       }
       log('connector removed', { connector: id });
       if (!hostOnly(request) && deps.server) {
-        const cloud = await deps.server('DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
+        const cloud = await deps.server(request.partition, 'DELETE', `/v1/connectors/${encodeURIComponent(id)}`);
         if (cloud?.ok) return cloud;
       }
       return json(answer);
@@ -542,11 +542,11 @@ export function connectorHandlers(store: BuildStore, deps: ConnectorHandlerDeps 
       const here = () => json({ toolCredentialStatus: { toolType, authType, connected: true, connectedAt: null, settings: null } });
       if (hostOnly(request) || waits) return here();
       const held = await keys.read(partition, toolType);
-      const key = await sealingKey();
+      const key = await sealingKey(partition);
       if (!key) return refuse(503, 'CONNECTOR_SERVICE_UNREACHABLE');
       const sealed = seal(credentials, key, request.partition, toolType);
       const sent = await storeForAddresses(key, keys.addressesOf(partition, toolType), async (addresses) => ({
-        cloud: await deps.server?.('POST', '/v1/tool-credentials', {
+        cloud: await deps.server?.(partition, 'POST', '/v1/tool-credentials', {
           toolType, authType, sealed, ...(addresses && { addresses }), ...(body.settings !== undefined && body.settings !== null && { settings }),
         }),
       }), async ({ cloud }) => (cloud?.status === 400 ? refusedAddress(await cloud.clone().json().catch(() => null)) : null));

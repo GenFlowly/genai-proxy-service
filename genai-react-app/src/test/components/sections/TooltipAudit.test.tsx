@@ -27,6 +27,7 @@ jest.mock('../../../hooks/useConversationOutline', () => ({
         ],
         currentId: 'b1',
         scrollToTurn: jest.fn(),
+        openOutline: jest.fn(),
     }),
 }))
 jest.mock('../../../context/AuthContext', () => ({ useAuth: () => ({ entitlements: { canShare: true }, getAccessTokenSilently: jest.fn() }) }))

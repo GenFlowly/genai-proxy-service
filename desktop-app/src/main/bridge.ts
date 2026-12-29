@@ -173,7 +173,7 @@ export interface SyncBridge {
   attachLocalData(): Promise<{ rows: number }>;
   dismissAttachOffer(): void;
   removeAccountData(accountId: string): Promise<void>;
-  partitions(): PartitionInfo[] | Promise<PartitionInfo[]>;
+  partitions(withinMs?: number): PartitionInfo[] | Promise<PartitionInfo[]>;
 }
 
 /** A local server or a connector no agent may use until then, since the person chose Deny for one. */
@@ -273,27 +273,33 @@ export interface ModelsBridgeDeps {
   remove(id: string): Promise<void>;
 }
 
+/** How long the removal question waits to hear what the account has here; after that it says it can't tell. */
+const REMOVAL_ANSWER_MS = 3_000;
+
 /** What the person reads before an account's data leaves this Mac: what goes, its keys with it, and what of it the cloud doesn't have, which takes its own yes (UA-830). */
 function removalRequest({ displayName, counts, current, unsynced }: PartitionInfo, leaving: readonly KeyLeaving[]): ConfirmRequest {
   const name = displayName ? named(displayName) : 'this account';
   const { message: typeAgain, details } = toTypeAgain(leaving);
+  const goes = counts
+    ? `Its ${counts.conversations} conversations, ${counts.projects} projects, ${counts.agents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted`
+    : 'All of its data on this Mac is deleted';
   const keys = leaving.length ? `, and ${theKeys(leaving.length)} this Mac keeps for the account too` : '';
   const request = {
     title: `Remove ${name}'s data from this Mac?`,
-    message: `Its ${counts.conversations} conversations, ${counts.agents} agents, ${counts.jobs} coding jobs, ${counts.instructions} instructions and ${counts.connectors} connectors on this Mac are deleted${keys}.${typeAgain} ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${current ? ' You are signed out.' : ''}`,
+    message: `${goes}${keys}.${typeAgain} ${unsynced === 0 ? "What is in Unbiase AI's cloud stays." : "Only what is in Unbiase AI's cloud stays."}${current ? ' You are signed out.' : ''}`,
     ...(details && { details }),
     action: 'Remove',
   };
   if (unsynced === 0) return request;
-  const one = unsynced === 1;
   return {
     ...request,
-    loss: unsynced === null
-      ? { warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back." }
-      : {
-        warning: `${unsynced} ${one ? 'change exists' : 'changes exist'} only on this Mac: ${one ? 'it' : 'they'} never reached Unbiase AI's cloud.`,
-        choice: `Also delete the ${one ? 'change that exists' : `${unsynced} changes that exist`} only on this Mac. ${one ? 'It' : 'They'} can't be brought back.`,
-      },
+    loss: {
+      // "At least": more can be written while the window is open.
+      warning: unsynced === null
+        ? "This Mac can't tell whether all of it is in Unbiase AI's cloud."
+        : `At least ${unsynced === 1 ? '1 change exists only on this Mac: it' : `${unsynced} changes exist only on this Mac: they`} never reached Unbiase AI's cloud.`,
+      choice: "Also delete what exists only on this Mac. It can't be brought back.",
+    },
   };
 }
 
@@ -672,8 +678,8 @@ export function settingsBridge(deps: SettingsBridgeDeps): Record<BridgeCall, (..
     removeAccountData: async (accountId) => {
       const id = idArg(accountId, 'an account');
       deps.log('remove account data asked', { account: id });
+      const held = async () => (await deps.sync.partitions(REMOVAL_ANSWER_MS)).find((p) => p.id === id);
       await (deps.apart ?? ((step) => step()))(async () => {
-        const held = async () => (await deps.sync.partitions()).find((p) => p.id === id);
         // Asked again while what goes changed under the question: a yes to removing what the cloud has too is none to deleting the only copy, of data or of a key.
         let asked: { partition: PartitionInfo; keys: KeyLeaving[] } | null = null;
         for (;;) {

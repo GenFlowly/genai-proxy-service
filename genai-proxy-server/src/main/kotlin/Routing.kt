@@ -87,7 +87,6 @@ import com.genflowly.activity.account.registerAccountRoutes
 import com.genflowly.activity.indexing.registerIndexingRoutes
 import com.genflowly.activity.memory.registerMemoryAdminRoutes
 import com.genflowly.activity.memory.registerMemoryRoutes
-import com.genflowly.activity.notes.registerNotesRoutes
 import com.genflowly.activity.voice.registerGetVoiceModelsRoutes
 import com.genflowly.activity.voice.registerVoiceCallControlRoutes
 import com.genflowly.activity.voice.registerVoiceClientSecretRoutes
@@ -352,7 +351,6 @@ fun Application.configureRouting(
     graphService: GraphService,
     attachmentService: AttachmentService,
     voiceSessionService: VoiceSessionService,
-    notesService: com.genflowly.service.NotesService,
     developerApiKeyService: DeveloperApiKeyService,
     systemApiKeyService: com.genflowly.service.SystemApiKeyService,
     modelCatalogService: com.genflowly.service.ModelCatalogService,
@@ -505,7 +503,6 @@ fun Application.configureRouting(
         registerModerationRoutes(contentReportService, blockService, customerProfileService)
         registerGetProfileRoutes(customerProfileService)
         registerAttachmentRoutes(attachmentService, customerProfileService)
-        registerNotesRoutes(notesService, customerProfileService)
         registerMemoryRoutes(memoryService, customerProfileService, conversationService, conversationReads)
         registerAccountRoutes(accountDeletionService, customerCredentialsService, customerProfileService)
         registerIndexingRoutes(conversationIndexingService, customerProfileService)

@@ -1,4 +1,15 @@
-import { parseJwt } from '../../utils/parseJwt';
+import { parseJwt, tokenSubject } from '../../utils/parseJwt';
+
+describe('tokenSubject', () => {
+    test("is whose token it is, and null without a word for one that isn't a JWT or names nobody", () => {
+        const errors = jest.spyOn(console, 'error').mockImplementation();
+        const jwt = (claims: unknown) => `h.${btoa(JSON.stringify(claims))}.s`;
+        expect(tokenSubject(jwt({ sub: 'auth0|a' }))).toBe('auth0|a');
+        for (const token of ['', 'opaque', 'a.b.c', jwt({}), jwt({ sub: 7 }), jwt({ sub: '' }), jwt(null)]) expect(tokenSubject(token)).toBeNull();
+        expect(errors).not.toHaveBeenCalled();
+        errors.mockRestore();
+    });
+});
 
 describe('parseJwt', () => {
     test('parses a valid JWT token', () => {

@@ -90,6 +90,7 @@ struct DeveloperSettingsView: View {
             }
         }
         .task { await load() }
+        .onReceive(NotificationCenter.default.publisher(for: .changeUnconfirmed)) { _ in Task { await load() } }
     }
 
     private var keysTable: some View {
@@ -185,7 +186,7 @@ struct DeveloperSettingsView: View {
             newKeyName = ""
             await load()
         } catch {
-            toasts.showToast(L("settingsPage.developerSettings.createErrorToast"))
+            toasts.showToast(error.changeFailure(L("settingsPage.developerSettings.createErrorToast")))
         }
     }
 
@@ -201,7 +202,7 @@ struct DeveloperSettingsView: View {
             toasts.showToast(L("settingsPage.developerSettings.revokedToast"))
             await load()
         } catch {
-            toasts.showToast(L("settingsPage.developerSettings.revokeErrorToast"))
+            toasts.showToast(error.changeFailure(L("settingsPage.developerSettings.revokeErrorToast")))
         }
     }
 }

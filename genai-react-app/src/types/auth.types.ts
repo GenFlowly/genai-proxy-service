@@ -30,6 +30,9 @@ export interface AuthContextType {
     // No Auth0 session once the SDK has loaded: nothing account-specific can
     // load, so UI asks the user to log in instead of reporting it empty.
     isSignedOut: boolean;
+    // The host announced another account and the page still holds the one before:
+    // nothing of an account is on the page until it is forgotten.
+    isSwitchingAccount: boolean;
     // True while the background /onboard sync is in flight for an
     // authenticated user; strict isAuthenticated stays false until it succeeds
     isOnboarding: boolean;

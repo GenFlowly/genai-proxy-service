@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftData
 import SwiftUI
 import UIKit
 @testable import AI_Wrapper
@@ -2024,6 +2025,8 @@ struct StartupTests {
             view as? ComposerUITextView ?? view.subviews.lazy.compactMap(editor).first
         }
         let view = try #require(editor(in: host.view))
+        // It takes the focus: no keyboard over the pages that other tests measure.
+        view.inputView = UIView()
         for typed in ["ggh", "\n", "\n", "hhhj", "\n", "\n", "\n", "ghhhhj", "\n", "\n"] {
             view.selectedTextRange = view.textRange(from: view.endOfDocument, to: view.endOfDocument)
             view.insertText(typed)
@@ -2056,7 +2059,7 @@ struct StreamRecoveryTests {
             try GenerateTextStreamService.processLine(#"{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":2}"#, callbacks)
         }
         #expect(text == "The whole answer.")
-        #expect(error.message == "This response couldn't be saved. Copy it if you want to keep it: it won't be here the next time you open this chat.")
+        #expect(error.message == "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat.")
         #expect(ConversationStore.recoveryAttempts(after: error, streamedText: true) == 0)
     }
 
@@ -2130,7 +2133,7 @@ struct RefreshModelsTests {
         #expect(store.modelsByVendor[.openai] == ["stale"])
         store.setSelectedModel(for: .openai, model: "gpt-saved")
 
-        await store.refreshModels(token: "t", vendors: [])
+        await store.refreshModels(vendors: [])
 
         #expect(store.modelsByVendor.isEmpty)
         #expect(CacheStore.shared.read([AIVendorModelList].self, key: key) == nil)
@@ -2141,6 +2144,22 @@ struct RefreshModelsTests {
 @Suite("Logout wipe")
 @MainActor
 struct LogoutWipeTests {
+    /// The app's store is every other test's too. `wipe` can't wait, so none of them runs before its rows are back.
+    private func leavingTheStoreToTheOthers(_ wipe: () -> Void) {
+        let rows = (try? CacheStore.shared.context.fetch(FetchDescriptor<CacheEntry>()))?.map { ($0.key, $0.data, $0.version) } ?? []
+        wipe()
+        for (key, data, version) in rows { CacheStore.shared.context.insert(CacheEntry(key: key, data: data, version: version)) }
+        CacheStore.shared.save()
+    }
+
+    @Test func theRowsOfTheOtherTestsAreBackAfterAWipe() {
+        let key = "LogoutWipeTests-\(UUID().uuidString)"
+        CacheStore.shared.write("theirs", key: key, version: 7)
+        leavingTheStoreToTheOthers { CacheStore.shared.reset() }
+        #expect(CacheStore.shared.readEnvelope(String.self, key: key).map { $0.value == "theirs" && $0.version == 7 } == true)
+        CacheStore.shared.remove(key)
+    }
+
     @Test(.timeLimit(.minutes(1))) func leavesOnlyTheTheme() async throws {
         let domain = "LogoutWipeTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: domain))
@@ -2154,19 +2173,23 @@ struct LogoutWipeTests {
         try Data("picked".utf8).write(to: temporary.appendingPathComponent("picked.pdf"))
 
         let cacheKey = "CU-wipe-\(UUID().uuidString)_instructions"
-        CacheStore.shared.writeString("cached", key: cacheKey)
+        var kept: String? = "not wiped"
         let url = try #require(URL(string: "https://example.test/api/v1/chat"))
         let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
         URLCache.shared.storeCachedResponse(CachedURLResponse(response: response, data: Data("conversation".utf8)), for: URLRequest(url: url))
         #expect(URLCache.shared.cachedResponse(for: URLRequest(url: url)) != nil)
 
         await withCheckedContinuation { wiped in
-            LocalSessionData.wipe(defaults: defaults, domain: domain, temporaryDirectory: temporary) { wiped.resume() }
+            leavingTheStoreToTheOthers {
+                CacheStore.shared.writeString("cached", key: cacheKey)
+                LocalSessionData.wipe(defaults: defaults, domain: domain, temporaryDirectory: temporary) { wiped.resume() }
+                kept = CacheStore.shared.readString(cacheKey)
+            }
         }
 
         #expect(defaults.string(forKey: "theme") == "dark")
         #expect(defaults.string(forKey: "anything") == nil)
-        #expect(CacheStore.shared.readString(cacheKey) == nil)
+        #expect(kept == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path).isEmpty)
         #expect(URLCache.shared.cachedResponse(for: URLRequest(url: url)) == nil)
     }
@@ -2484,6 +2507,7 @@ struct TapOutsideEndsEditingTests {
     @Test func aTapAnywhereElseStillEndsEditing() throws {
         let text = readOnlyText()
         let input = UITextView(frame: CGRect(x: 0, y: 120, width: 300, height: 40))
+        input.inputView = UIView()
         let elsewhere = UIView(frame: CGRect(x: 0, y: 200, width: 300, height: 40))
         let window = try window(with: text, input, elsewhere)
         defer { window.isHidden = true }
@@ -2613,16 +2637,19 @@ struct MenuFlowTests {
         #expect(!router.isMobileMenuOpen)
     }
 
-    @Test func signingOutReturnsToTheLandingPage() {
-        let router = AppRouter()
-        router.openWithL2Menu(.settings(.account))
+    @Test func anInstructionIsAwaitedWhileAPartIsPickedAndUntilItGoesIn() {
+        let router = AppRouter(signedIn: true)
+        #expect(!router.isAwaited(instruction: "i"))
+        router.addingPartTo = .instruction("i")
+        #expect(router.isAwaited(instruction: "i"))
+        #expect(!router.isAwaited(instruction: "j"))
 
-        router.showLanding()
-
-        #expect(router.route == .chat)
-        #expect(!router.hasEnteredPage)
-        #expect(router.isAppMenuOpen)
-        #expect(!router.isMobileMenuOpen)
+        let part = PartResponse(id: "p", version: 1, name: "Tone", text: "", role: "OWNER", creatorId: "CU", visibility: .private)
+        router.partToAdd = AppRouter.PartToAdd(target: .instruction("i"), part: part, library: false)
+        router.addingPartTo = nil
+        #expect(router.isAwaited(instruction: "i"))
+        router.partToAdd = nil
+        #expect(!router.isAwaited(instruction: "i"))
     }
 
     @Test func theL1MenuIsADrawerOverAPageAndTheWholeScreenSignedOut() {
@@ -2632,9 +2659,6 @@ struct MenuFlowTests {
         router.openWithL2Menu(.chat)
         router.isAppMenuOpen = true
         #expect(router.l1MenuIsDrawer)
-
-        router.showLanding()
-        #expect(!router.l1MenuIsDrawer)
     }
 
     @Test func aTapBesideTheDrawerLeavesTheL2MenuUnderneathOpen() {

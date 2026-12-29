@@ -15,6 +15,16 @@ import { serverMessageErrorFrom } from '../utils/serverMessage'
  */
 export const UNKNOWN_ATTACHMENT_MEDIA_TYPE = 'application/octet-stream'
 
+/** Whether the address is one of the page's own origin, as the Mac app's answers are. */
+function isOwnAddress(url: string): boolean {
+    try {
+        const { protocol, host } = new URL(url, window.location.href)
+        return protocol === window.location.protocol && host === window.location.host
+    } catch {
+        return false
+    }
+}
+
 /**
  * Uploads an image for use as a message attachment:
  * 1. asks the proxy server for a presigned S3 PUT URL, declaring the file's
@@ -37,6 +47,7 @@ export const UNKNOWN_ATTACHMENT_MEDIA_TYPE = 'application/octet-stream'
 export async function uploadAttachment(token: string, file: File): Promise<AttachmentRef> {
     const presignResponse = await fetchWithRetry(endpoints.attachments, {
         method: HttpMethod.POST,
+        safeToRepeat: 'file-upload',
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -56,10 +67,13 @@ export async function uploadAttachment(token: string, file: File): Promise<Attac
 
     const uploadResponse = await fetchWithRetry(presign.uploadUrl, {
         method: HttpMethod.PUT,
+        safeToRepeat: 'file-upload',
         headers: {
             // The server's effective (normalized) type — it is bound into the
             // presigned signature and may differ from file.type
             'Content-Type': presign.mediaType,
+            // The Mac app takes the bytes itself, for the account the upload is for. A storage host never gets the token.
+            ...(isOwnAddress(presign.uploadUrl) && { Authorization: `Bearer ${token}` }),
         },
         body: file,
     })

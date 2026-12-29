@@ -2,9 +2,9 @@
 place of a key, and the gateway puts the partition's real key in its place.
 Whether a key exists is the vault's to answer: has_key asks Electron for the
 partition's key names (hosts/mac/keys.py), never a value. A tool's credential is the marker
-too: web search sends it to the gateway's tavily route; connectors reach the
-gateway as `connector:<id>` once the item layer serves them (phase 3). The marker
-goes to any address and any place in a request: the gateway checks where the real key goes."""
+too: web search sends it to the gateway's tavily route. A connector's tool asks
+for none: Electron makes its call (hosts/mac/mcp.py). The marker goes to any
+address and any place in a request: the gateway checks where the real key goes."""
 from graph_tools.providers.keys import StoredKey
 from ports.credentials import GATEWAY
 

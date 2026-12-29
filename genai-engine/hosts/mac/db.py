@@ -12,6 +12,7 @@ import os
 import sqlite3
 import threading
 import time
+from typing import Optional
 
 from hosts.mac.config import env_int
 
@@ -164,9 +165,22 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         PRIMARY KEY (account_id, usage_date)
     );
     """),
+    # A row the cloud refused keeps its mark, with the code: it isn't tried again until it changes, and it
+    # exists only on this Mac (hosts/mac/sync/only_here.py). And an account that was never pulled has deletions
+    # of what only ever was here: under a name it may have something else of its own by, as a connector's
+    # (hosts/mac/sync/state.py NAMED_TABLES), such a one doesn't go up.
+    (8, """
+    ALTER TABLE sync_marks ADD COLUMN refused TEXT;
+    DELETE FROM items WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
+        AND account_id != 'local' AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
+    DELETE FROM sync_marks WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
+        AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
+# In engine_meta while an account was removed whose rows can still be read in the file (cleanup.erase).
+ERASE_DUE = "erase_due"
 # Our tables that hold account rows (vector tables are listed in vector_collections).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
                   "vector_deletes", "usage_sync")
@@ -288,6 +302,17 @@ class Database:
     def set_meta(self, key: str, value: str) -> None:
         self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?)"
                             " ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def forget_meta(self, key: str, was: Optional[str]) -> None:
+        """Removes the value, but not one written since `was` was read."""
+        self.conn().execute("DELETE FROM engine_meta WHERE key = ? AND value = ?", (key, was))
+
+    def swap_meta(self, key: str, was: Optional[str], value: str) -> None:
+        """Sets the value, but not over what another write made of it since `was` was read."""
+        if was is None:
+            self.conn().execute("INSERT INTO engine_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", (key, value))
+        else:
+            self.conn().execute("UPDATE engine_meta SET value = ? WHERE key = ? AND value = ?", (value, key, was))
 
     def close(self) -> None:
         with self._lock:

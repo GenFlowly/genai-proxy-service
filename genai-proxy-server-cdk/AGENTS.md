@@ -8,8 +8,9 @@ the attachments bucket, the KMS keys) and the identities that can read it.
 `dynamodb-stack.ts` (tables via `createDefaultDynamoDbTable` from `@genflowly/cdk-commons`; a new
 table is also added to `dynamoDbTableList`), `kms-stack.ts`, `s3-stack.ts`, `flyio-iam-stack.ts`
 (the Fly apps' AWS identities), `oneTimeDeploymentPerStage-stack.ts`, `support-stack.ts`,
-`audit-stack.ts` (CloudTrail with PHI data events), `github-oidc-stack.ts` (the GitHub deploy
-roles), `nag.ts` (the cdk-nag packs every synth runs, and their acknowledgments).
+`audit-stack.ts` (production's CloudTrail trail with data events, in a locked bucket for a year),
+`github-oidc-stack.ts` (the GitHub deploy roles), `nag.ts` (the cdk-nag packs every synth runs,
+and their acknowledgments).
 
 ## Rules
 
@@ -46,4 +47,4 @@ npm run ddb-schema:check
 
 Deploys run in CI only; never `cdk deploy` from a workstation or an agent session. The exceptions
 are the stacks no workflow deploys, which the owner deploys by hand once per account:
-`BootstrapStack`, `gen-ai-proxy-service-AuditStack` and `gen-ai-proxy-service-GitHubOidcStack`.
+`BootstrapStack` and `gen-ai-proxy-service-GitHubOidcStack`.

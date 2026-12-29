@@ -55,6 +55,12 @@ export function dropPartFromLists(client: QueryClient, partId: string): void {
     }
 }
 
+/** The ids of every part a cached list holds. */
+export function listedPartIds(client: QueryClient): ReadonlySet<string> {
+    return new Set(client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })
+        .flatMap(([, data]) => data?.parts.map(item => item.id) ?? []))
+}
+
 /** A part as a cached list holds it, for a change that knows only what changed. */
 export function cachedPart(client: QueryClient, partId: string): PartResponse | undefined {
     for (const [, data] of client.getQueriesData<PartListResponse>({ queryKey: [PARTS_QUERY_KEY] })) {

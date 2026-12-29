@@ -17,7 +17,7 @@ const mockFetchWithRetry = fetchWithRetry as jest.Mock;
 describe('conversationService', () => {
     const mockToken = 'mock-token';
     const mockConversationId = 'conv-123';
-    const mockUrl = `${config.backend.baseUrl}/api/v1/chat?conversationId=${mockConversationId}`;
+    const mockUrl = `${config.backend.baseUrl}/api/v1/chat?conversationId=${mockConversationId}&limit=50`;
 
     beforeEach(() => {
         jest.clearAllMocks();
@@ -448,6 +448,9 @@ describe('conversationService', () => {
 
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.conversationShare, {
             method: 'POST',
+            safeToRepeat: 'share',
+            changes: expect.anything(),
+            access: { thing: `access:conversation:${mockConversationId}:cust-9`, gives: 'EDIT' },
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${mockToken}`,

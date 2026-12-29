@@ -152,7 +152,9 @@ struct InstructionDetailView: View {
     @StateObject private var model: InstructionEditorModel
     @State private var opened = false
     @State private var usage: InstructionUsageResponse?
-    @State private var people: [SearchUserResponse]?
+    @State private var people: Result<[SearchUserResponse], Error>?
+    /// How often they were asked for: only the last answer counts.
+    @State private var peopleReads = 0
     @State private var past: InstructionResponse?
     @State private var pastFailed = false
     @State private var showShare = false
@@ -181,7 +183,8 @@ struct InstructionDetailView: View {
     private var canShare: Bool { canEdit && auth.canShare && committed }
     private var older: Int? { version.flatMap { $0 != latest?.version ? $0 : nil } }
     private var sharedItem: SharedItem? { latest != nil && role != "OWNER" ? currentId.map(SharedItem.instruction) : nil }
-    private var sharing: String { InstructionLabels.sharingSummary(role: role, shares: people) }
+    /// One that isn't committed yet can't be shared.
+    private var sharing: String { InstructionLabels.sharingSummary(role: role, shares: committed ? people : .success([])) }
 
     private static func published(_ instruction: InstructionResponse?) -> InstructionSnapshot {
         guard let instruction, instruction.version > 0 else { return empty }
@@ -232,6 +235,7 @@ struct InstructionDetailView: View {
             await auth.refreshInstructions()
             await load()
         }
+        .task(id: "\(auth.customerId ?? "")#\(canEdit && committed)") { await loadPeople() }
         .task(id: "\(latest != nil || isNew)#\(auth.isAuthenticated)") { await open() }
         .task(id: older) { await loadPast() }
         .onAppear { if let currentId { InstructionsPageView.remember(currentId, customerId: auth.customerId) } }
@@ -249,7 +253,7 @@ struct InstructionDetailView: View {
                 onNew: { model.newPart(named: $0) },
                 onBrowse: {
                     model.picker = nil
-                    model.draft.leave()
+                    model.draft.save()
                     router.addingPartTo = partTarget
                     router.navigate(.parts(.library))
                 },
@@ -278,10 +282,7 @@ struct InstructionDetailView: View {
         }
         .webModal(isPresented: $showShare, title: L("common.shareModal.title")) {
             if let currentId {
-                ShareModal(target: .instruction(currentId), onClose: {
-                    showShare = false
-                    Task { await loadPeople() }
-                })
+                ShareModal(target: .instruction(currentId), isOwner: role == "OWNER", onPeopleChange: { Task { await loadPeople() } }, onClose: { showShare = false })
             }
         }
         .webConfirm(L("instructionsPage.sheet.deleteConfirm"), isPresented: $confirmDelete) {
@@ -361,16 +362,28 @@ struct InstructionDetailView: View {
         guard !opened else { return }
         let auth = auth
         let router = router
-        model.getToken = { try await auth.getAccessTokenSilently() }
+        model.getToken = auth.tokenSource()
         model.toast = { [toasts] in toasts.showToast($0) }
-        model.onPartCreated = { auth.updatePart($0) }
+        let session = auth.session
+        model.onPartCreated = { if session == auth.session { auth.updatePart($0) } }
+        model.listedParts = { Set(auth.myParts.map(\.id)) }
+        model.draft.onLeftEmpty = { if session == auth.session { auth.removeInstruction($0) } }
+        model.draft.isKept = router.isAwaited(instruction:)
         if isNew {
             guard auth.isAuthenticated else { return }
+            var listedBefore: Set<String> = []
             model.draft.create = { snapshot in
-                let token = try await auth.getAccessTokenSilently()
-                return try await InstructionService.createInstructionDraft(token: token, request: CreateInstructionDraftRequest(name: snapshot.name, blocks: snapshot.blocks)).id
+                listedBefore = Set(auth.customerInstructions.map(\.id))
+                return try await auth.askOrThrow {
+                    try await InstructionService.createInstructionDraft(token: $0, request: CreateInstructionDraftRequest(name: snapshot.name, blocks: snapshot.blocks))
+                }.id
+            }
+            model.draft.findCreated = { sent in
+                let listed = try await auth.askOrThrow { try await InstructionService.getCustomerInstructions(token: $0) }.instructions
+                return InstructionService.created(sent, in: listed, before: listedBefore)?.id
             }
             model.draft.onCreated = { [model] id in
+                guard session == auth.session else { return }
                 let snapshot = model.snapshot
                 auth.updateInstruction(InstructionResponse(
                     id: id, version: 0, name: snapshot.name, instruction: "", role: "OWNER", blocks: snapshot.blocks,
@@ -379,7 +392,7 @@ struct InstructionDetailView: View {
                 InstructionsPageView.remember(id, customerId: auth.customerId)
                 if router.addingPartTo == .newInstruction { router.addingPartTo = .instruction(id) }
             }
-            model.draft.start(published: Self.empty) { try await auth.getAccessTokenSilently() }
+            model.draft.start(published: Self.empty, getToken: auth.tokenSource())
             model.sync(model.draft.snapshot)
             opened = true
             takePartToAdd()
@@ -388,9 +401,7 @@ struct InstructionDetailView: View {
         guard let latest, latest.role != "VIEW", auth.isAuthenticated else { return }
         model.learn(latest.parts ?? [])
         model.draft.onStale = { Task { await auth.refreshInstructions(force: true) } }
-        await model.draft.load(published: Self.published(latest), version: latest.version, restoreFrom: restoreFrom) {
-            try await auth.getAccessTokenSilently()
-        }
+        await model.draft.load(published: Self.published(latest), version: latest.version, restoreFrom: restoreFrom, getToken: auth.tokenSource())
         model.sync(model.draft.snapshot)
         opened = true
         takePartToAdd()
@@ -410,8 +421,8 @@ struct InstructionDetailView: View {
         guard let id = model.instructionId else { return }
         let first = !committed
         Task {
-            if let token = try? await auth.getAccessTokenSilently(),
-               var fresh = try? await InstructionService.getInstructionVersion(token: token, instructionId: id, version: version) {
+            guard let answer = await auth.ask({ try await InstructionService.getInstructionVersion(token: $0, instructionId: id, version: version) }) else { return }
+            if case .success(var fresh) = answer {
                 fresh.draft = nil
                 auth.updateInstruction(fresh)
             } else {
@@ -431,7 +442,7 @@ struct InstructionDetailView: View {
     /// The part's page, where its text changes.
     private var openPart: ((String) -> Void)? {
         { partId in
-            model.draft.leave()
+            model.draft.save()
             router.navigate(.partDetail(partId))
         }
     }
@@ -477,7 +488,7 @@ struct InstructionDetailView: View {
     // MARK: Loading and actions
 
     private func useInNewChat(_ instruction: InstructionResponse) {
-        model.draft.leave()
+        model.draft.save()
         ai.selectedInstructionId = instruction.id
         ai.systemPrompt = instruction.instruction
         conversation.resetConversation()
@@ -487,7 +498,6 @@ struct InstructionDetailView: View {
     private func load() async {
         guard committed, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
         usage = try? await InstructionService.usage(token: token, instructionId: currentId)
-        await loadPeople()
     }
 
     private func loadPast() async {
@@ -502,19 +512,22 @@ struct InstructionDetailView: View {
     }
 
     private func loadPeople() async {
-        guard canEdit, committed, let currentId, let token = try? await auth.getAccessTokenSilently() else { return }
-        people = try? await InstructionService.getInstructionSharedUsers(token: token, instructionId: currentId)
+        guard canEdit, committed, let currentId else { return }
+        peopleReads += 1
+        let read = peopleReads
+        let answer = await auth.ask { try await InstructionService.getInstructionSharedUsers(token: $0, instructionId: currentId) }
+        guard let answer, read == peopleReads, !Task.isCancelled else { return }
+        people = answer
     }
 
     private func delete() async {
         guard let currentId else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await InstructionService.deleteInstruction(token: token, instructionId: currentId)
+            guard try await auth.ask({ try await InstructionService.deleteInstruction(token: $0, instructionId: currentId) })?.get() != nil else { return }
             auth.removeInstruction(currentId)
             router.navigate(.instructions)
         } catch {
-            toasts.showToast(L("instructionsPage.sheet.deleteFailed"))
+            toasts.showToast(error.changeFailure(L("instructionsPage.sheet.deleteFailed")))
         }
     }
 }

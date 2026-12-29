@@ -25,8 +25,11 @@ export interface VaultHalfDeps {
 /** A removal of one connector or Mac-run server, by its id. */
 const REMOVAL = /^\/v1\/(?:connectors|local-mcp-servers)\/([^/]+)$/;
 
-/** A relayed call as the sidecar gets it: the body to send and the headers, or the page's refusal. */
-export type Prepared = { body: Buffer | null; headers: Headers } | Response;
+/**
+ * A relayed call as the sidecar gets it: the body to send and the headers, or the page's refusal. `commit` is what
+ * Electron does of it itself, run once the sidecar can take the call: one answered ENGINE_STARTING has changed nothing.
+ */
+export type Prepared = { body: Buffer | null; headers: Headers; commit?: () => Promise<void> } | Response;
 
 const AUTH_TYPE = 'api_key';
 const CONNECTOR_PATHS = ['/v1/connectors', '/v1/connectors/mcp/connect', '/v1/connectors/openapi/import'];
@@ -85,18 +88,23 @@ export function vaultHalf(deps: VaultHalfDeps) {
       if (CONNECTOR_PATHS.includes(request.path)) headers.set('x-device', JSON.stringify(deps.device));
       const removed = request.method === 'DELETE' ? REMOVAL.exec(request.path) : null;
       if (removed) {
-        deps.forgetApproval?.(decodeURIComponent(removed[1]));
-        deps.addressGate?.forget(request.partition, decodeURIComponent(removed[1]));
-        await deps.items.load(request.partition);
-        removing.set(request, deps.items.connector(request.partition, decodeURIComponent(removed[1]))?.credentialRef ?? '');
+        const id = decodeURIComponent(removed[1]);
+        const commit = async () => {
+          deps.forgetApproval?.(id);
+          deps.addressGate?.forget(request.partition, id);
+          await deps.items.load(request.partition);
+          removing.set(request, deps.items.connector(request.partition, id)?.credentialRef ?? '');
+        };
+        return { body: bytes, headers, commit };
       }
       if (request.method === 'DELETE' && request.path.startsWith('/v1/tool-credentials/')) {
         const toolType = decodeURIComponent(request.path.slice('/v1/tool-credentials/'.length));
-        if (toolType && !toolType.includes('/') && !builtIn(toolType)) {
+        if (!toolType || toolType.includes('/') || builtIn(toolType)) return { body: bytes, headers };
+        const commit = async () => {
           await deps.keys.delete(request.partition, toolType);
           deps.log?.('connector key removed', { credentialRef: toolType });
-        }
-        return { body: bytes, headers };
+        };
+        return { body: bytes, headers, commit };
       }
       if (request.method !== 'POST' || request.path !== '/v1/tool-credentials') return { body: bytes, headers };
       const body = bodyObject(bytes);
@@ -113,19 +121,18 @@ export function vaultHalf(deps: VaultHalfDeps) {
       const credentials = stringMap(body.credentials);
       const settings = stringMap(body.settings);
       if (!credentials || !settings) return message(400, 'INVALID_REQUEST_FORMAT');
-      if (Object.keys(credentials).length) {
+      const typed = Object.keys(credentials).length > 0;
+      if (!typed && (body.settings === undefined || body.settings === null)) return message(400, 'KEY_TOOL_CREDENTIALS_EMPTY');
+      if (!typed && !deps.keys.has(request.partition, toolType)) return message(409, 'KEY_VENDOR_KEY_MISSING', { vendor: toolType });
+      const commit = async () => {
         await deps.items.load(request.partition);
         await deps.keys.set(request.partition, toolType, credentials, savedOrigins(deps.keys, request.partition, toolType, body, deps.items));
         deps.log?.('connector key kept', { credentialRef: toolType });
-      } else if (body.settings === undefined || body.settings === null) {
-        return message(400, 'KEY_TOOL_CREDENTIALS_EMPTY');
-      } else if (!deps.keys.has(request.partition, toolType)) {
-        return message(409, 'KEY_VENDOR_KEY_MISSING', { vendor: toolType });
-      }
+      };
       const authType = isString(body.authType) && body.authType ? body.authType : AUTH_TYPE;
       const metadata = { toolType, authType, ...(Object.keys(settings).length && { settings }) };
       headers.set('content-type', 'application/json');
-      return { body: Buffer.from(JSON.stringify(metadata), 'utf8'), headers };
+      return { body: Buffer.from(JSON.stringify(metadata), 'utf8'), headers, ...(typed && { commit }) };
     },
 
     /** The sidecar's answer as the page gets it: a connector list or a new connector with this Mac's part laid over. */

@@ -4,11 +4,12 @@ import { MemoryRouter, useLocation, useNavigationType } from 'react-router';
 import { ConversationProvider, useConversation } from '../../context/ConversationContext';
 import { generateTextStream } from '../../services/generateTextStreamService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
-import { forkConversation } from '../../services/conversationHistoryService';
+import { forkConversation, markConversationRead } from '../../services/conversationHistoryService';
 import { CONVERSATION_LIST_CHANGED_EVENT } from '../../constants/events';
 import { customerAgentsCache } from '../../services/defaultsCacheService';
 import { getConversation } from '../../services/conversationService';
 import { ServerMessageError } from '../../utils/serverMessage';
+import { noteEngineReady } from '../../stores/engineStore';
 
 const mockAuth = { customerId: 'user123' };
 jest.mock('../../context/AuthContext', () => ({
@@ -336,7 +337,10 @@ describe('ConversationContext on Build', () => {
             conversationId: id, title: 'Trip', role: 'OWNER', pendingRuns: [], space: 'chat', contentWithheld: false,
             blocks: [{ conversationBlockId: 'b1', prompt: 'Hi', responseMessages: [], isLoading: false, status: 'resolved' }],
         });
-        beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+        beforeEach(() => {
+            mockGetConversation.mockReset();
+            jest.spyOn(console, 'error').mockImplementation(() => {});
+        });
         afterEach(() => jest.restoreAllMocks());
 
         test.each([
@@ -352,7 +356,7 @@ describe('ConversationContext on Build', () => {
             mockGetConversation.mockRejectedValueOnce(new ServerMessageError(message, status, 'X'));
             await act(async () => { getByTestId('load').click(); });
 
-            expect(JSON.parse(getByTestId('failure').textContent!)).toEqual({ message, canRetry });
+            expect(JSON.parse(getByTestId('failure').textContent!)).toMatchObject({ message, canRetry });
             expect(getByTestId('blocks')).toHaveTextContent('0');
             expect(getByTestId('shown')).toHaveTextContent(/^c-9\|$/);
             // Whose chat it is isn't known, so nothing offers to change it.
@@ -363,6 +367,37 @@ describe('ConversationContext on Build', () => {
             expect(getByTestId('failure')).toHaveTextContent('null');
             expect(getByTestId('role')).toHaveTextContent('OWNER');
             expect(getByTestId('blocks')).toHaveTextContent('1');
+        });
+
+        test('one the engine was starting for opens by itself once it is ready, whichever came first; one too long is not asked again (UA-823)', async () => {
+            (markConversationRead as jest.Mock).mockResolvedValue(undefined);
+            const starting = () => new ServerMessageError('Starting the engine…', 503, 'ENGINE_STARTING');
+            mockGetConversation.mockRejectedValueOnce(starting()).mockRejectedValueOnce(starting()).mockResolvedValueOnce(opened('c-9'));
+            const { getByTestId } = renderAt('/chat/c-9');
+            await act(async () => { getByTestId('load').click(); });
+            expect(mockGetConversation).toHaveBeenCalledTimes(1);
+
+            // Ready, but gone again before it answered.
+            await act(async () => noteEngineReady());
+            expect(mockGetConversation).toHaveBeenCalledTimes(2);
+            expect(getByTestId('blocks')).toHaveTextContent('0');
+            await act(async () => noteEngineReady());
+            expect(getByTestId('shown')).toHaveTextContent('c-9|Trip');
+            expect(getByTestId('failure')).toHaveTextContent('null');
+
+            // The refusal lands after the engine got ready.
+            let refuse: (error: Error) => void = () => {};
+            mockGetConversation.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; })).mockResolvedValueOnce(opened('c-9'));
+            await act(async () => { getByTestId('load').click(); });
+            await act(async () => noteEngineReady());
+            await act(async () => refuse(starting()));
+            expect(mockGetConversation).toHaveBeenCalledTimes(5);
+            expect(getByTestId('failure')).toHaveTextContent('null');
+
+            mockGetConversation.mockRejectedValueOnce(new ServerMessageError('Too long', 413));
+            await act(async () => { getByTestId('load').click(); });
+            await act(async () => noteEngineReady());
+            expect(mockGetConversation).toHaveBeenCalledTimes(6);
         });
 
         test('New Chat leaves the refusal behind', async () => {

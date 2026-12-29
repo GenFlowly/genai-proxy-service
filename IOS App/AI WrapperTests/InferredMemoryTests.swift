@@ -55,6 +55,16 @@ struct TurnLearnedMemoryTests {
         #expect(memory.facts.map(\.text) == ["Plays the cello."])
     }
 
+    /// Its line is there in the first layout, so it doesn't push the text below down later.
+    @Test func aLoadedTurnStartsWithItsOutcome() {
+        let known = TurnLearnedMemory(messages: [reply("m1", facts: .known([fact("MEM#1", "Is vegetarian.")]))])
+        #expect(known.status == .done)
+        #expect(known.facts.map(\.memoryId) == ["MEM#1"])
+        #expect(TurnLearnedMemory(messages: [reply("m1", facts: .unknown)]).status == .done)
+        #expect(TurnLearnedMemory(messages: [reply("m1", facts: .fresh)]).status == .hidden, "the server is asked first")
+        #expect(TurnLearnedMemory(messages: [reply("m1", facts: .known([]), loading: true)]).status == .hidden)
+    }
+
     @Test func aTurnFromBeforeTheFeatureSaysNothingWasAdded() async {
         let memory = TurnLearnedMemory()
         await memory.update(conversationId: "C1", messages: [reply("m1", facts: .unknown)], auth: auth)

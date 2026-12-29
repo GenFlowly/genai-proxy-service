@@ -447,3 +447,9 @@ jobs:
           ENGINE_APP: genai-retrieval-server-${{ env.STAGE }}
           PROXY_HEALTH_URL: https://genai-proxy-server-${{ env.STAGE }}.fly.dev/health
         run: bash .github/scripts/engine_auth_mode.sh restore
+
+      # The account's CloudTrail trail, in production only. Last, so a failure here can't hold back
+      # a release; after the S3 stack, whose access-logs bucket it logs to.
+      - name: Deploy the audit trail
+        working-directory: ${{ env.CDK_APP_PATH }}
+        run: cdk deploy gen-ai-proxy-service-AuditStack --require-approval never

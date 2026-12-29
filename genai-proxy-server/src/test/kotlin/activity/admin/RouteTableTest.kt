@@ -64,7 +64,7 @@ class RouteTableTest {
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-                mockk(relaxed = true), mockk(relaxed = true), guard, mockk(relaxed = true),
+                mockk(relaxed = true), guard, mockk(relaxed = true),
                 customerAccounts = mockk(relaxed = true), paygoCaps = mockk(relaxed = true),
                 customerUsage = mockk(relaxed = true),
             )

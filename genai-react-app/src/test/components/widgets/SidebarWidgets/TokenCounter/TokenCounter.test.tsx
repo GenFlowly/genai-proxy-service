@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, act } from '@testing-library/react';
 import TokenCounter from '../../../../../components/widgets/SidebarWidgets/TokenCounter/TokenCounter';
 import { useSidebarWidget } from '../../../../../hooks/useSidebarWidget';
+import { OlderTurnsContext, OlderTurnsContextValue } from '../../../../../context/OlderTurnsContext';
 import '@testing-library/jest-dom';
 
 // Mocks
@@ -199,5 +200,37 @@ describe('TokenCounter', () => {
         expect(xai).toHaveTextContent('1,000');
         expect(xai).toHaveTextContent('178');
         expect(xai).toHaveTextContent('1,178');
+    });
+
+    test('the turns that are not loaded count too, also of a vendor only they used', () => {
+        mockUseSidebarWidget.mockReturnValue({
+            conversation: {
+                activeBlockId: '',
+                conversationBlockList: [{ ...draftBlock, conversationBlockId: 'b9', status: 'resolved', responseMessages: [
+                    { messageId: 'm9', text: 'answer', aiVendor: 'OPENAI', isLoading: false,
+                        inputTokens: 1000, outputTokens: 100, totalTokens: 1100, tokensReadFromCache: 10, costUsd: 0.5 },
+                ] }],
+            },
+        });
+        const usage = [
+            { aiVendor: 'OPENAI', inputTokens: 5000, outputTokens: 700, totalTokens: 5700, tokensReadFromCache: 20, costUsd: 1.25 },
+            { aiVendor: 'CLAUDE', inputTokens: 40, outputTokens: 2, totalTokens: 42, tokensReadFromCache: 0, costUsd: 0.75 },
+        ];
+        const card = (older: unknown) => (
+            <OlderTurnsContext.Provider value={{ older } as OlderTurnsContextValue}><TokenCounter /></OlderTurnsContext.Provider>
+        );
+        const { rerender } = render(card({ cursor: 'c', turns: 8, usage }));
+
+        const openai = screen.getByTestId('token-usage-OPENAI');
+        expect(openai).toHaveTextContent('6,000');
+        expect(openai).toHaveTextContent('800');
+        expect(openai).toHaveTextContent('6,800');
+        expect(openai).toHaveTextContent('30');
+        expect(openai).toHaveTextContent('$1.75');
+        expect(screen.getByTestId('token-usage-CLAUDE')).toHaveTextContent('$0.75');
+
+        rerender(card(null));
+        expect(screen.getByTestId('token-usage-OPENAI')).toHaveTextContent('1,100');
+        expect(screen.queryByTestId('token-usage-CLAUDE')).not.toBeInTheDocument();
     });
 });

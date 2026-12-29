@@ -1,0 +1,10 @@
+[
+  "GET /health",
+  "GET /api/v1/sync/build",
+  "POST /api/v1/sync/build",
+  "POST /api/v1/sync/blobs",
+  "GET /api/v1/sync/embedding-model",
+  "POST /api/v1/sync/vectors",
+  "POST /api/v1/sync/vectors/delete",
+  "GET /api/v1/devices/{device}/keys"
+]

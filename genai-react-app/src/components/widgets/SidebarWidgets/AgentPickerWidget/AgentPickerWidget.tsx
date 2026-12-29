@@ -10,6 +10,7 @@ import { ICONS } from '../../../../constants/icons'
 import { useSidebarWidget } from '../../../../hooks/useSidebarWidget'
 import { useSpace } from '../../../../hooks/useSpace'
 import { effectiveSpaceAgentId, spaceAgents } from '../../../../hooks/useSpaceAgents'
+import { isReplaced } from '../../../../utils/changeOrder'
 import CodeAgentNeeded from '../../../common/CodeAgentNeeded/CodeAgentNeeded'
 
 /**
@@ -63,6 +64,7 @@ export default function AgentPickerWidget({ 'data-testid': testId }: { 'data-tes
                     aiConfigPreferences: building ? { preferredCodeAgentId: graphId } : { preferredAgentId: graphId },
                 })
             } catch (err) {
+                if (isReplaced(err)) return
                 console.error('Failed to save agent preference:', err)
                 showToast(t('sidebar.agentPickerWidget.failedToSave'))
             }

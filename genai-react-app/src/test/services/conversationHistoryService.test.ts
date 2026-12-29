@@ -72,7 +72,7 @@ describe('conversationHistoryService', () => {
 
             expect(fetchWithRetry).toHaveBeenCalledWith(
                 endpoints.markConversationRead(mockConversationId),
-                { method: HttpMethod.POST, headers: { Authorization: `Bearer ${mockToken}` } }
+                { method: HttpMethod.POST, safeToRepeat: 'read-mark', background: true, headers: { Authorization: `Bearer ${mockToken}` } }
             );
         });
 
@@ -95,6 +95,8 @@ describe('conversationHistoryService', () => {
                 endpoints.pinConversation(mockConversationId),
                 {
                     method: HttpMethod.POST,
+                    safeToRepeat: 'pin',
+                    changes: expect.anything(),
                     headers: {
                         Authorization: `Bearer ${mockToken}`,
                     },
@@ -124,6 +126,8 @@ describe('conversationHistoryService', () => {
                 endpoints.unpinConversation(mockConversationId),
                 {
                     method: HttpMethod.POST,
+                    safeToRepeat: 'pin',
+                    changes: expect.anything(),
                     headers: {
                         Authorization: `Bearer ${mockToken}`,
                     },
@@ -310,6 +314,8 @@ describe('conversationHistoryService', () => {
 
             expect(fetchWithRetry).toHaveBeenCalledWith(endpoints.renameProject('p1'), {
                 method: HttpMethod.POST,
+                safeToRepeat: 'project-name',
+                changes: expect.anything(),
                 headers: {
                     Authorization: `Bearer ${mockToken}`,
                     'Content-Type': 'application/json',

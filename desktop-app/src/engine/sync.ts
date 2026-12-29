@@ -14,16 +14,14 @@ export const SYNC_NOW_PATH = '/engine/sync/now';
 export const SYNC_CHANGED_PATH = '/engine/sync/changed';
 export const SYNC_STATUS_PATH = '/engine/sync/status';
 
-/** What `POST /engine/sync/account` carries on every identity change: who the app is, this Mac, and how the sidecar reaches our API as it. */
+/** What `POST /engine/sync/account` carries on every identity change: who the app is, and this Mac. The sidecar reaches our API through the host socket alone (cloud.ts). */
 export interface SyncAccountBody {
   mode: HostIdentity['mode'];
   partition: string | null;
   user: { id: string; name: string; email?: string | null } | null;
-  appVersion: string;
   runnerId: string;
   /** This Mac's name, for the server's `macKeys` (which Mac holds a Mac-run server's secrets). */
   deviceName: string;
-  apiOrigin: string;
 }
 
 /** What a sync run leaves for the vault (`POST /host/sync-keys`): the account, the keys and server secrets removed there, and whether a settings snapshot came. */
@@ -38,10 +36,8 @@ export interface EngineSyncDeps {
   identity(): HostIdentity;
   /** The account in use is gone from the server: nothing is attached to it. */
   detached?(): boolean;
-  appVersion: string;
   runnerId: string;
   deviceName: string;
-  apiOrigin: string;
   log(event: string, fields?: LogFields): void;
   /** The sidecar's side of attach, removal and counts; with the store below, the bridge's attach, remove and partitions. */
   partitions?: EnginePartitions;
@@ -67,10 +63,10 @@ const SIGNED_OUT: SyncStatus = {
   local: { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 }, offer: null, detached: false,
 };
 
-export function accountBody(identity: HostIdentity, deps: Pick<EngineSyncDeps, 'appVersion' | 'runnerId' | 'deviceName' | 'apiOrigin'>): SyncAccountBody {
+export function accountBody(identity: HostIdentity, deps: Pick<EngineSyncDeps, 'runnerId' | 'deviceName'>): SyncAccountBody {
   const partition = identity.mode === 'none' ? null : identity.mode === 'local' ? 'local' : identity.user.id;
   const user = identity.mode === 'signedIn' || identity.mode === 'cached' ? { id: identity.user.id, name: identity.user.name, email: identity.user.email ?? null } : null;
-  return { mode: identity.mode, partition, user, appVersion: deps.appVersion, runnerId: deps.runnerId, deviceName: deps.deviceName, apiOrigin: deps.apiOrigin };
+  return { mode: identity.mode, partition, user, runnerId: deps.runnerId, deviceName: deps.deviceName };
 }
 
 function parseJson(text: string): unknown {
@@ -280,37 +276,27 @@ export class EngineSync {
     this.emit();
   }
 
-  /** Every account with data on this Mac, with how much the sidecar holds for it. */
-  async partitions(): Promise<PartitionInfo[]> {
+  /**
+   * Every account with data on this Mac, with what the sidecar holds for it and how much of that the
+   * cloud doesn't have; both null when it doesn't answer (`withinMs`: for a question someone waits for).
+   */
+  async partitions(withinMs?: number): Promise<PartitionInfo[]> {
     const current = this.accountPartition();
     const accounts = (this.deps.store?.accounts() ?? []).filter((account: Account) => account.kind === 'customer');
-    const unsynced = accounts.some((account) => account.id === current) ? await this.unsynced(current!) : null;
     return Promise.all(accounts.map(async (account) => {
-      const counts = await this.counts(account.id);
+      const counts = await this.counts(account.id, withinMs);
       return {
         id: account.id,
         displayName: account.displayName,
         attachedAt: account.attachedAt,
         current: account.id === current,
-        counts: { conversations: counts.conversations, messages: 0, agents: counts.agents, localAgents: counts.agents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors },
-        unsynced: account.id === current ? unsynced : null,
+        counts: counts && { conversations: counts.conversations, projects: counts.projects, messages: 0, agents: counts.agents, localAgents: counts.agents, jobs: counts.jobs, instructions: counts.instructions, parts: counts.parts, connectors: counts.connectors },
+        unsynced: counts && counts.onlyHere,
       };
     }));
   }
 
-  /**
-   * How many changes of the account in use the cloud doesn't have. The sidecar tells it of no other
-   * account, and that nothing waits proves something only after a sync that ended well.
-   */
-  private async unsynced(accountId: string): Promise<number | null> {
-    const reply = await this.call('GET', SYNC_STATUS_PATH);
-    if (!reply?.taken || this.current.account !== accountId) return null;
-    const { pendingCount, phase, lastSyncAt, lastError } = this.current;
-    if (pendingCount > 0) return pendingCount;
-    return phase === 'idle' && lastSyncAt && !lastError ? 0 : null;
-  }
-
-  /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first, then the store's; the account in use is signed out before. */
+  /** Removes an account's data from this Mac (design rule 3): the sidecar's rows first (it ends the account's sync before), then the account in use is signed out, then the store's go. */
   async removeAccountData(accountId: string): Promise<void> {
     const account = this.deps.store?.account(accountId);
     if (!account || account.kind !== 'customer' || !this.deps.partitions) throw new Error('Not an account on this Mac.');
@@ -326,12 +312,13 @@ export class EngineSync {
     return identity.mode === 'signedIn' || identity.mode === 'cached' ? identity.user.id : null;
   }
 
-  private async counts(partition: Partition): Promise<EngineCounts> {
+  private async counts(partition: Partition, withinMs?: number): Promise<EngineCounts | null> {
+    if (!this.deps.partitions) return null;
     try {
-      return await this.deps.partitions!.counts(partition);
+      return await this.deps.partitions.counts(partition, withinMs);
     } catch (error) {
       this.deps.log('engine counts unavailable', { partition, reason: (error as Error).message });
-      return { conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 };
+      return null;
     }
   }
 

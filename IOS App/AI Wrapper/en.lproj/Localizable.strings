@@ -717,6 +717,8 @@
 "editor.toolbar.examplesAlt" = "Examples";
 "editor.toolbar.stepsAlt" = "Steps";
 "errors.ai.generateTextFailed" = "Error generating text.";
+"common.changeReplaced" = "A newer change took the place of this one.";
+"errors.answerLost" = "Something went wrong. This may have been done, so check before you try again.";
 "errors.ai.generateTextStreamFailed" = "Error generating text stream.";
 "errors.user.updateUsernameFailed" = "Update Username failed: {{status}} {{statusText}}";
 "errors.user.usernameTaken" = "Username is already taken";
@@ -1013,12 +1015,12 @@
 "onboarding.llm.keyPlaceholder" = "sk-...";
 "onboarding.llm.pickVendorError" = "Pick a provider before saving a key.";
 "onboarding.zilliz.title" = "Connect your vector database";
-"onboarding.zilliz.description" = "Zilliz Cloud stores your conversation and note embeddings so you can search and recall them later.";
+"onboarding.zilliz.description" = "Zilliz Cloud stores the embeddings of your conversations and memories so you can search and recall them later.";
 "onboarding.zilliz.linkLabel" = "Create a free Zilliz Cloud cluster";
 "onboarding.zilliz.invalidEndpoint" = "That doesn't look like a valid Zilliz Cloud endpoint.";
 "onboarding.zilliz.invalidToken" = "That doesn't look like a valid Zilliz Cloud token.";
 "onboarding.voyage.title" = "Connect Voyage AI";
-"onboarding.voyage.description" = "Voyage AI generates the embeddings used to index and search your conversations and notes.";
+"onboarding.voyage.description" = "Voyage AI generates the embeddings used to index and search your conversations and memories.";
 "onboarding.voyage.linkLabel" = "Get a Voyage AI API key";
 "onboarding.voyage.keyPlaceholder" = "pa-...";
 "onboarding.voyage.hfTokenHint" = "Hugging Face token (optional)";
@@ -1516,7 +1518,10 @@
 "toasts.ai.selectValidModelForVendor" = "Please select a valid model for {{vendor}} first.";
 "toasts.ai.selectVendorAndModel" = "Select at least one vendor and model.";
 "toasts.auth.loginFirst" = "Please log in first.";
-"toasts.auth.sessionExpiredDraftSaved" = "Session expired. Your draft is saved — log in to continue.";
+"toasts.auth.sessionExpiredMessageLost" = "Session expired. Your message wasn't sent and is no longer on this device. Log in to write it again.";
+"toasts.auth.sessionExpiredMessageSent" = "Session expired before every model answered. Your message is in the chat. Log in to see it.";
+"toasts.auth.sessionExpiredMessageUnsure" = "Session expired. Your message may not have been sent. Log in to check, and write it again if it isn't there.";
+"toasts.auth.sessionExpiredNotRegenerated" = "Session expired. The response wasn't regenerated. Log in to try again.";
 "toasts.conversation.noAccess" = "You do not have access to this conversation";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyHint" = "API Key";
 "vendorSettings.configureAIVendorSettingsWidget.apiKeyPlaceholder" = "sk-...";
@@ -1863,6 +1868,9 @@
 "versionDraft.keepDraft" = "Keep my draft";
 "versionDraft.nothingToCommit" = "Nothing to commit: your draft is the same as v{{version}}.";
 "versionDraft.commitFailed" = "Couldn't commit your draft. Try again.";
+"versionDraft.discardedForOther" = "What you typed here is discarded. This is your draft as it was saved somewhere else.";
+"versionDraft.notSaved" = "This isn't saved yet. What you typed is still here.";
+"versionDraft.tryAgain" = "Try again";
 "versionHistory.title" = "History";
 "versionHistory.intro" = "Every committed version, newest first. Tick two to compare them, or restore one into your draft.";
 "versionHistory.message" = "Message";
@@ -2001,6 +2009,15 @@
 "common.shareModal.blockConfirm" = "Block {{name}}? Shares between you are removed.";
 "common.shareModal.blocked" = "Blocked {{name}}.";
 "common.shareModal.blockFailed" = "Couldn't block {{name}}. Please try again.";
+"common.shareModal.loadFailed" = "Couldn't load who can open this.";
+"common.shareModal.tryAgain" = "Try again";
+"common.shareFailure.canStillOpen" = "Can still open it: {{names}}.";
+"common.shareFailure.mayStillOpen" = "May still be able to open it: {{names}}.";
+"common.shareFailure.notSaved" = "Access not saved: {{names}}.";
+"common.shareFailure.mayNotBeSaved" = "Access may not be saved: {{names}}.";
+"common.shareFailure.everyone" = "everyone";
+"common.shareFailure.ownersOnly" = "Only the owner can change that.";
+"common.shareFailure.partGone" = "This part doesn't exist any more, or you can't see it.";
 "common.shareModal.rulesNote" = "By sharing you agree to the <rules>content rules</rules>.";
 "moderation.postRefusedByFilter" = "This can't be posted because it contains language that breaks our content rules.";
 
@@ -2029,6 +2046,11 @@
 "conversation.outline.responses_one" = "{{count}} response";
 "conversation.outline.responses_other" = "{{count}} responses";
 "conversation.outline.openFor" = "Outline: {{title}}";
+"conversation.olderTurns.loading" = "Loading earlier messages";
+"conversation.olderTurns.failed" = "Couldn't load earlier messages.";
+"conversation.openFailure.title" = "Couldn't open this chat";
+"conversation.openFailure.noToken" = "Your sign-in couldn't be checked. Check your connection and try again.";
+"conversation.openFailure.retry" = "Try again";
 "sidebar.tokenCounter.title" = "Tokens";
 "sidebar.tokenCounter.promptEstimated" = "Prompt, estimated";
 "sidebar.tokenCounter.thisConversation" = "This conversation";
@@ -2687,8 +2709,8 @@
 "serverMessages.CONVERSATION_UNPIN_FORBIDDEN" = "Customer {{customerId}} cannot unpin conversation {{conversationId}}";
 "serverMessages.CONVERSATION_ASSIGN_PROJECT_FORBIDDEN" = "Customer {{customerId}} cannot assign-project conversation {{conversationId}}";
 "serverMessages.CONVERSATION_UNASSIGN_PROJECT_FORBIDDEN" = "Customer {{customerId}} cannot unassign-project conversation {{conversationId}}";
-"serverMessages.CONVERSATION_SHARE_FORBIDDEN" = "Customer {{customerId}} cannot share conversation {{conversationId}}";
-"serverMessages.CONVERSATION_UNSHARE_FORBIDDEN" = "Customer {{customerId}} cannot unshare conversation {{conversationId}}";
+"serverMessages.CONVERSATION_SHARE_FORBIDDEN" = "Only the chat's owner can do this.";
+"serverMessages.CONVERSATION_UNSHARE_FORBIDDEN" = "Only the chat's owner can do this.";
 "serverMessages.CONVERSATION_LIST_SHARES_FORBIDDEN" = "Customer {{customerId}} cannot list-shares conversation {{conversationId}}";
 "serverMessages.CONVERSATION_WRITE_FORBIDDEN" = "You can read this chat but not add to it.";
 "serverMessages.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED" = "Conversation not found or access denied";
@@ -2790,7 +2812,7 @@
 "serverMessages.VECTORS_TOO_MANY_ROWS" = "A vectors push or delete can carry at most {{max}} rows.";
 "serverMessages.VECTOR_DB_NOT_CONFIGURED" = "Connect a vector database in Settings first.";
 "serverMessages.EMBEDDING_KEY_MISSING" = "Add an embedding key in Settings first.";
-"serverMessages.VECTORS_COLLECTION_STALE" = "Your search index is being rebuilt for the current embedding model. Search keeps working meanwhile.";
+"serverMessages.VECTORS_COLLECTION_STALE" = "Your search index was made with another version of the embedding model, so new items can't be added to it.";
 "serverMessages.SYNC_CURSOR_INVALID" = "The sync cursor isn't one of this account's. Start the pull again.";
 "serverMessages.SYNC_BAD_ROW" = "A {{table}} row is missing {{field}} or carries it in a shape the server doesn't read.";
 "serverMessages.SYNC_UNKNOWN_PARENT" = "Message '{{id}}' names a parent the server doesn't have yet. Pull first, then push it again.";
@@ -2941,10 +2963,6 @@
 "serverMessages.CONTENT_BLOCKED" = "This can't be shared because it contains language that breaks our content rules.";
 "serverMessages.MESSAGE_CONTENT_BLOCKED" = "This can't be posted because it contains language that breaks our content rules.";
 "serverMessages.BLOCKED" = "You can't share with this user.";
-"serverMessages.NOTE_FETCH_FAILED" = "Failed to fetch notes";
-"serverMessages.NOTE_SAVE_FAILED" = "Failed to save note";
-"serverMessages.NOTE_NOT_FOUND" = "Note not found";
-"serverMessages.NOTE_DELETE_FAILED" = "Failed to delete note";
 "serverMessages.PAYGO_CUSTOMER_NOT_FOUND" = "No customer has the id {{customerId}}";
 "serverMessages.PAYGO_CUSTOMER_ID_INVALID" = "customerId must be a customer id of at most {{max}} characters";
 "serverMessages.PAYGO_ACCOUNT_CLASS_INVALID" = "accountClass must be BYOK or PAYGO";
@@ -3230,8 +3248,11 @@
 "serverMessages.OFFLINE" = "Unbiase AI can't be reached right now, and {{feature}} needs it.";
 "serverMessages.NOT_IMPLEMENTED_LOCALLY" = "This isn't available on this Mac yet.";
 "serverMessages.ENGINE_STARTING" = "Starting the engine…";
+"serverMessages.ENGINE_STOPPED" = "The engine stopped before it answered. This may have been done, so check before you try again.";
+"serverMessages.ANSWER_LOST" = "Something went wrong. This may have been done, so check before you try again.";
 "serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
-"serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search, memory and notes still work here.";
+"serverMessages.ACCOUNT_CHANGED" = "You switched accounts, so this wasn't done.";
+"serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search and memory still work here.";
 "serverMessages.VENDOR_UNREACHABLE" = "Your model provider couldn't be reached. Check the connection and try again.";
 "serverMessages.SIGN_OUT_AFTER_SYNC" = "This Mac is still syncing. Signing out goes on as soon as that is done.";
 "serverMessages.KEY_REPLACED_ELSEWHERE" = "Your {{vendor}} key was replaced on {{setOn}} ({{replacedAt}}). The newer key is the one in use.";

@@ -5,6 +5,7 @@ import { ConversationProvider, useConversation } from '../../context/Conversatio
 import { generateTextStream } from '../../services/generateTextStreamService';
 import { cancelGeneration } from '../../services/cancelGenerationService';
 import { createConversationTitle } from '../../services/createConversationTitleService';
+import { answerCalls } from '../utils/answerCalls';
 
 jest.mock('../../context/AuthContext', () => ({
     useAuth: () => ({
@@ -131,6 +132,7 @@ const sendHeadersAndLaunchTheRest = async (stream: PendingStream, conversationId
 
 describe('ConversationContext Stop', () => {
     beforeEach(() => {
+        answerCalls({ 'POST /api/v1/conversation/read': {} });
         mockConfig = [{ aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }];
         mockCreateTitle.mockResolvedValue({ title: 'A title' });
         mockCancel.mockResolvedValue(true);

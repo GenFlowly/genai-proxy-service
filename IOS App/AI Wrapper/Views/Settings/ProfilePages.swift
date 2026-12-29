@@ -22,8 +22,7 @@ final class ProfileLoader: ObservableObject {
             profile = cached
         }
         defer { isLoading = false }
-        guard let token = try? await auth.getAccessTokenSilently(),
-              let fresh = await UserService.getUserProfile(token: token) else { return }
+        guard case .success(let fresh?)? = await auth.ask({ await UserService.getUserProfile(token: $0) }) else { return }
         profile = fresh
         persist(auth: auth)
     }
@@ -134,12 +133,11 @@ struct AccountSettingsView: View {
     }
 
     private func save() async {
-        guard let profile = loader.profile, !username.trimmingCharacters(in: .whitespaces).isEmpty, username != profile.username,
-              let token = try? await auth.getAccessTokenSilently() else { return }
+        guard let profile = loader.profile, !username.trimmingCharacters(in: .whitespaces).isEmpty, username != profile.username else { return }
         saving = true
         defer { saving = false }
         do {
-            try await UserService.updateUsername(token: token, username: username)
+            guard try await auth.ask({ try await UserService.updateUsername(token: $0, username: username) })?.get() != nil else { return }
             loader.profile?.username = username
             seeded = username
             loader.persist(auth: auth)
@@ -217,8 +215,7 @@ struct PrivacySettingsView: View {
         saving = true
         defer { saving = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await UserService.updateDiscoverability(token: token, isDiscoverable: checked)
+            guard try await auth.ask({ try await UserService.updateDiscoverability(token: $0, isDiscoverable: checked) })?.get() != nil else { return }
             loader.profile?.isDiscoverable = checked
             loader.persist(auth: auth)
         } catch {
@@ -360,6 +357,7 @@ struct BlockedUsersSettingsView: View {
             try await ModerationService.unblock(token: token, user: user)
             users.removeAll { $0.id == user.id }
             message = (L("moderation.blockedUsers.unblocked", ["name": user.label]), false)
+        } catch where error.isReplaced {
         } catch {
             message = (L("moderation.blockedUsers.unblockFailed", ["name": user.label]), true)
         }

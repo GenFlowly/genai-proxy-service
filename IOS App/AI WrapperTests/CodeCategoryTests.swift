@@ -56,7 +56,7 @@ struct CodeCategoryTests {
         let store = AIStore()
         store.attach(customerId: customer)
         #expect(store.selectedAgentId == coder.graphId)
-        await store.fetchAgents(token: "t", version: 1)
+        await store.fetchAgents(version: 1)
         #expect(store.selectedAgentId == nil)
         #expect(CacheStore.shared.readString(selectedKey) == nil)
         #expect(store.effectiveAgentId != coder.graphId)
@@ -64,13 +64,13 @@ struct CodeCategoryTests {
         // And when the account has no other agent
         store.selectedAgentId = coder.graphId
         CacheStore.shared.write(GetCustomerAgentsResponse(agents: [coder]), key: agentsKey, version: 2)
-        await store.fetchAgents(token: "t", version: 2)
+        await store.fetchAgents(version: 2)
         #expect(store.selectedAgentId == nil)
 
         // A conversation agent's pick stays
         store.selectedAgentId = AgentFixtures.deepResearch.graphId
         CacheStore.shared.write(GetCustomerAgentsResponse(agents: AgentFixtures.all), key: agentsKey, version: 3)
-        await store.fetchAgents(token: "t", version: 3)
+        await store.fetchAgents(version: 3)
         #expect(store.selectedAgentId == AgentFixtures.deepResearch.graphId)
     }
 

@@ -84,7 +84,7 @@ class SearchKnowledgeBaseTool(GraphTool):
     name = "search_knowledge_base"
     credential_ref = None
     description = (
-        "Search this customer's private knowledge base (their stored notes, "
+        "Search this customer's private knowledge base (their stored "
         "documents, records, and past conversation history) for information "
         "relevant to the user's question. Call this whenever the answer may "
         "depend on the customer's own data rather than general knowledge, "

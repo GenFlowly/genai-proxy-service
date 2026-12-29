@@ -5,7 +5,7 @@ import { newToken } from '../../src/engine/auth';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { accountBody, EngineSync, type EngineSyncDeps, REGISTER_AGAIN_MS, SYNC_ACCOUNT_PATH, SYNC_CHANGED_PATH, SYNC_NOW_PATH, SYNC_STATUS_PATH } from '../../src/engine/sync';
-import type { VendorKeysInCloud } from '../../src/engine/partitions';
+import type { EngineCounts, VendorKeysInCloud } from '../../src/engine/partitions';
 import { MemoryVault, STAGED_KEY_SUFFIX, type VendorKeyName, vendorKeysOf } from '../../src/runner/secrets';
 import { type AttachableKeys, attachableVendorKeys } from '../../src/sync/attachKeys';
 import { SyncError } from '../../src/sync/syncError';
@@ -33,24 +33,24 @@ function fakeEngine(answer: (request: EngineRequest) => { status: number; body?:
 }
 
 function sync(engine: ReturnType<typeof fakeEngine>, identity: HostIdentity, log = jest.fn()) {
-  return new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log });
+  return new EngineSync({ request: engine.request, identity: () => identity, runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', log });
 }
 
 describe('the sync client in the sidecar, as the app drives it (UA-630)', () => {
-  it('sends who the app is on every identity change, with the app version, the runner and our API origin', async () => {
+  it('sends who the app is on every identity change, with this Mac\'s runner and name, and no address of ours', async () => {
     const engine = fakeEngine();
     let identity: HostIdentity = { mode: 'signedIn', user: USER };
-    const client = new EngineSync({ request: engine.request, identity: () => identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example', log: jest.fn() });
+    const client = new EngineSync({ request: engine.request, identity: () => identity, runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', log: jest.fn() });
     await client.identityChanged();
     expect(engine.seen.map((r) => [r.method, r.path])).toEqual([['POST', SYNC_ACCOUNT_PATH]]);
     expect(JSON.parse(String(engine.seen[0].body))).toEqual({
-      mode: 'signedIn', partition: 'cus_1', user: { id: 'cus_1', name: 'Ana', email: 'ana@example.com' }, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Ana\u2019s Mac', apiOrigin: 'https://api.example',
+      mode: 'signedIn', partition: 'cus_1', user: { id: 'cus_1', name: 'Ana', email: 'ana@example.com' }, runnerId: 'r-1', deviceName: 'Ana\u2019s Mac',
     });
     expect(client.status()).toEqual(STATUS);
     identity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
     await client.identityChanged();
     expect(JSON.parse(String(engine.seen[1].body))).toMatchObject({ mode: 'local', partition: 'local', user: null });
-    expect(accountBody({ mode: 'none' }, { appVersion: '1', runnerId: 'r', deviceName: 'd', apiOrigin: 'o' })).toMatchObject({ mode: 'none', partition: null, user: null });
+    expect(accountBody({ mode: 'none' }, { runnerId: 'r', deviceName: 'd' })).toMatchObject({ mode: 'none', partition: null, user: null });
   });
 
   it('a sidecar that came up hears the identity again, and Sync now and the status are its routes', async () => {
@@ -104,7 +104,7 @@ describe('the sync client in the sidecar, as the app drives it (UA-630)', () => 
 
 describe('the bridge with the engine on: the offer, attach, removal and the accounts go to the sidecar, never the TypeScript engine (UA-630)', () => {
   const LOCAL: HostIdentity = { mode: 'local', user: { id: 'local', name: 'This Mac' } };
-  const COUNTS = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
+  const COUNTS: EngineCounts = { onlyHere: null, conversations: 2, projects: 4, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
 
   function fakes(identity: HostIdentity, more: Partial<EngineSyncDeps> = {}) {
     const calls: string[] = [];
@@ -129,7 +129,8 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
         return { rows: 5 };
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
-      counts: jest.fn(async () => counts),
+      counts: jest.fn(async (_partition: string, _withinMs?: number) => counts),
+      keysQuiet: jest.fn(async () => undefined),
       keySet: jest.fn(async () => undefined),
     };
     const engine = fakeEngine();
@@ -138,12 +139,12 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     const who = { identity };
     let cloud: VendorKeysInCloud | null = { keys: [], answered: true };
     const vault = new MemoryVault();
-    const vendors = attachableVendorKeys(vault, { inCloud: async () => cloud, setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
+    const vendors = attachableVendorKeys(vault, { quiet: async () => undefined, inCloud: async () => cloud, setHere: async (partition, { vendor }) => void calls.push(`set here ${partition} ${vendor}`) });
     /** One connector of This Mac's that needs no key moved. */
     const connectors: AttachableKeys = { offer: async () => [{ name: 'GitHub', replaces: false }], named: () => [], ofRows: true, inUse: async () => new Set(), text: async () => undefined, copy: async () => true, delete: async () => undefined };
     const attachEnded = jest.fn((account: string) => { calls.push(`ended ${account}`); });
     const client = new EngineSync({
-      request: engine.request, identity: () => who.identity, appVersion: '0.4.2', runnerId: 'r-1', deviceName: 'Mac', apiOrigin: 'https://api.example', log,
+      request: engine.request, identity: () => who.identity, runnerId: 'r-1', deviceName: 'Mac', log,
       partitions, store, signOut, attachEnded,
       vendorKeysHere: () => vendorKeysOf(vault, 'local').length,
       attachable: {
@@ -156,7 +157,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       },
       ...more,
     });
-    return { client, connectors, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; }, cloudHas: (keys: VendorKeyName[], answered: boolean | null = true) => { cloud = { keys, answered }; } };
+    return { client, connectors, attachEnded, calls, store, partitions, engine, signOut, log, who, vault, setCounts: (c: typeof COUNTS) => { counts = c; }, refuseWith: (code: string) => { refuse = code; }, cloudHas: (keys: VendorKeyName[], answered: boolean | null = true) => { cloud = { keys, answered }; } };
   }
 
   it("a sign-in from This Mac raises the offer from the sidecar's counts, carried in the status the page sees, until Not now or the attach", async () => {
@@ -169,10 +170,11 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(offers).toEqual([]);
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
-    expect(offers).toEqual([{ account: USER, ...COUNTS, keys: [{ name: 'GitHub', replaces: false }] }]);
+    const offered = { conversations: 2, agents: 1, jobs: 3, instructions: 0, parts: 0, connectors: 1 };
+    expect(offers).toEqual([{ account: USER, ...offered, keys: [{ name: 'GitHub', replaces: false }] }]);
     expect(h.client.status().offer).toEqual(offers[0]);
     expect(h.store.upsertAccount).toHaveBeenCalledWith({ id: 'cus_1', kind: 'customer', displayName: 'Ana' });
-    expect(h.log).toHaveBeenCalledWith('attach offered', { ...COUNTS, from: 'engine' });
+    expect(h.log).toHaveBeenCalledWith('attach offered', { ...offered, from: 'engine' });
     // The sidecar's own posts keep the offer; the page reads the sidecar's local counts, not the store's.
     h.client.statusPosted({ ...STATUS, local: { ...COUNTS } });
     expect(h.client.status()).toMatchObject({ offer: offers[0], local: COUNTS });
@@ -183,7 +185,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     // Nothing of This Mac's: no offer; a sidecar restart (engineReady) raises none either.
     h.who.identity = LOCAL;
     await h.client.identityChanged();
-    h.setCounts({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
+    h.setCounts({ onlyHere: null, conversations: 0, projects: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
     expect(offers).toHaveLength(1);
@@ -212,6 +214,41 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     await expect(h.client.attachLocalData()).rejects.toMatchObject({ code: 'PARTITION_BUSY' });
     expect(h.calls.slice(3)).toEqual(['engine attach local cus_1', 'ended cus_1']);
     expect(h.client.status().offer).not.toBeNull();
+  });
+
+  it("nothing of This Mac's moves and no run is asked for before the person said yes: not while the question waits or shows, nor after Not now, and with a yes only once rows and keys moved (UA-663)", async () => {
+    const h = fakes(LOCAL);
+    await h.vault.set('llm', 'local/openai', 'sk-local');
+    h.cloudHas([], null);
+    const runs = () => h.engine.seen.filter((r) => r.path === SYNC_NOW_PATH).length;
+    const untouched = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect([h.calls, runs(), h.vault.names('llm')]).toEqual([[], 0, ['local/openai']]);
+    };
+    h.client.statusPosted({ ...STATUS, keysAsked: false });
+    h.who.identity = { mode: 'signedIn', user: USER };
+    await h.client.identityChanged();
+    await untouched();
+    h.cloudHas([]);
+    h.client.statusPosted({ ...STATUS, keysAsked: true });
+    await untouched();
+    expect(h.client.status().offer).not.toBeNull();
+    h.client.dismissAttachOffer();
+    h.client.statusPosted({ ...STATUS, keysAsked: true });
+    await h.client.engineReady();
+    await expect(h.client.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+    await untouched();
+    await h.client.offerAttach();
+    await untouched();
+
+    const runsWhileMoving: number[] = [];
+    for (const move of [h.partitions.attach, h.store.attachPartition, h.attachEnded] as jest.Mock[]) {
+      const moves = move.getMockImplementation()!;
+      move.mockImplementation((...args: unknown[]) => { runsWhileMoving.push(runs()); return moves(...args) as unknown; });
+    }
+    await h.client.attachLocalData();
+    expect([runsWhileMoving, h.calls.at(-1)]).toEqual([[0, 0, 0], 'ended cus_1']);
+    expect([h.vault.names('llm'), runs()]).toEqual([['cus_1/openai'], 1]);
   });
 
   it("the question of a first sign-in waits until the cloud was asked for the account's keys, and then names the one it replaces (UA-663)", async () => {
@@ -331,7 +368,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
 
   it("vendor keys a stopped Sync left under This Mac without data are counted, asked about when the person presses the button, never by themselves (UA-663)", async () => {
     const h = fakes(LOCAL);
-    h.setCounts({ conversations: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
+    h.setCounts({ onlyHere: null, conversations: 0, projects: 0, agents: 0, jobs: 0, instructions: 0, parts: 0, connectors: 0 });
     h.connectors.offer = async () => [];
     await h.client.identityChanged();
     h.who.identity = { mode: 'signedIn', user: USER };
@@ -388,7 +425,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.log).toHaveBeenCalledWith('attach not offered yet', expect.objectContaining({ reason: expect.any(String) }));
     await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
     // The accounts' list does without the numbers.
-    expect((await h.client.partitions()).map((p) => p.counts.conversations)).toEqual([0]);
+    expect((await h.client.partitions()).map((p) => [p.id, p.counts])).toEqual([['cus_1', null]]);
 
     h.partitions.counts.mockResolvedValue(COUNTS);
     await h.vault.set('llm', 'local/openai', 'sk-local');
@@ -484,7 +521,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.store.upsertAccount({ id: 'cus_2', kind: 'customer', displayName: 'Bo' });
     h.store.upsertAccount({ id: 'local', kind: 'local', displayName: 'This Mac' });
     const listed = await h.client.partitions();
-    expect(listed.map((p) => [p.id, p.current, p.counts.conversations, p.counts.jobs, p.counts.connectors])).toEqual([['cus_1', true, 2, 3, 1], ['cus_2', false, 2, 3, 1]]);
+    expect(listed.map((p) => [p.id, p.current, p.counts?.conversations, p.counts?.projects, p.counts?.jobs, p.counts?.connectors])).toEqual([['cus_1', true, 2, 4, 3, 1], ['cus_2', false, 2, 4, 3, 1]]);
 
     await h.client.removeAccountData('cus_2');
     expect(h.calls).toEqual(['engine remove cus_2', 'store remove cus_2']);
@@ -499,30 +536,19 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.store.removePartition).not.toHaveBeenCalledWith('cus_3');
   });
 
-  it('how much exists only on this Mac: what waits for the account in use, nothing after a sync that ended well, and unknown whenever that proves nothing (UA-830)', async () => {
+  it('how much exists only on this Mac is what the sidecar counted, of any account; with no answer neither that nor what the account has here is known (UA-829)', async () => {
     const h = fakes({ mode: 'signedIn', user: USER });
     h.store.upsertAccount({ id: 'cus_1', kind: 'customer', displayName: 'Ana' });
     h.store.upsertAccount({ id: 'cus_2', kind: 'customer', displayName: 'Bo' });
-    const unsynced = async (status: unknown, code = 200) => {
-      h.engine.answerWith(() => ({ status: code, body: status }));
-      const listed = await h.client.partitions();
-      // The sidecar tells of the account in use alone.
-      expect(listed[1].unsynced).toBeNull();
-      return listed[0].unsynced;
-    };
-    expect(await unsynced(STATUS)).toBe(0);
-    expect(await unsynced({ ...STATUS, phase: 'offline', lastSyncAt: null, lastError: 'SYNC_UNREACHABLE', pendingCount: 25 })).toBe(25);
-    for (const status of [
-      { ...STATUS, lastSyncAt: null }, { ...STATUS, lastError: 'SYNC_REFUSED' }, { ...STATUS, account: 'cus_2' },
-      ...(['offline', 'syncing', 'backoff', 'halted', 'signedOut'] as const).map((phase) => ({ ...STATUS, phase })),
-    ]) expect([status, await unsynced(status)]).toEqual([status, null]);
-    // The last status said that all was synced; an answer that can't be read, or none, doesn't.
-    await unsynced(STATUS);
-    expect(await unsynced({ code: 'ENGINE_STARTING' }, 503)).toBeNull();
-    expect(await unsynced({ nonsense: true })).toBeNull();
-    await unsynced(STATUS);
-    h.engine.down();
-    expect((await h.client.partitions())[0].unsynced).toBeNull();
+    h.partitions.counts.mockImplementation(async (partition) => ({ ...COUNTS, onlyHere: partition === 'cus_1' ? 25 : 0 }));
+    expect((await h.client.partitions()).map((p) => p.unsynced)).toEqual([25, 0]);
+    // The status says that nothing waits: a row the cloud refused doesn't wait either.
+    expect(h.client.status().pendingCount).toBe(0);
+    h.partitions.counts.mockImplementation(async () => COUNTS);
+    expect((await h.client.partitions()).map((p) => [p.unsynced, p.counts?.conversations])).toEqual([[null, 2], [null, 2]]);
+    h.partitions.counts.mockRejectedValue(new SyncError('ENGINE_STARTING'));
+    expect((await h.client.partitions(3_000)).map((p) => [p.unsynced, p.counts])).toEqual([[null, null], [null, null]]);
+    expect(h.partitions.counts).toHaveBeenLastCalledWith('cus_2', 3_000);
   });
 
   it("what a run left for the vault reaches the keys listener; a Mac-run server's secret kept here tells the sidecar to run", () => {
@@ -545,17 +571,15 @@ describe('the host routes the sync client calls (UA-630)', () => {
   const token = newToken();
   const statuses: Record<string, unknown>[] = [];
   const keys: Record<string, unknown>[] = [];
-  const rejected: string[] = [];
   const stub = <T>() => new Proxy({}, { get: () => () => { throw new Error('not in this test'); } }) as T;
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-sync-'));
     socket = path.join(dir, 'host.sock');
     host = new EngineHost({
-      gateway: new VendorGateway({ key: async () => null, connector: async () => null, log: () => undefined }),
+      gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: stub<CodingPort>(),
       mcp: stub<McpPort>(),
-      tokenRejected: (partition) => void rejected.push(partition),
       syncStatus: (status) => void statuses.push(status),
       syncKeys: (body) => void keys.push(body),
       macKeys: async (_partition, servers) => servers.filter((s) => s.secretNames.every((name) => name === 'TOKEN')).map((s) => s.id),
@@ -571,7 +595,6 @@ describe('the host routes the sync client calls (UA-630)', () => {
     fs.rmSync(dir, { recursive: true, force: true });
     statuses.length = 0;
     keys.length = 0;
-    rejected.length = 0;
   });
 
   const call = async (method: string, urlPath: string, partition: string | null, body?: unknown) => {
@@ -595,10 +618,4 @@ describe('the host routes the sync client calls (UA-630)', () => {
     expect((await call('POST', '/host/mac-keys', 'cus_other', { servers })).status).toBe(403);
   });
 
-  it('POST /host/account/token-rejected needs the partition and tells the identity', async () => {
-    expect(await call('POST', '/host/account/token-rejected', 'cus_1', {})).toEqual({ status: 200, body: { rejected: true } });
-    expect(rejected).toEqual(['cus_1']);
-    expect((await call('POST', '/host/account/token-rejected', null, {})).status).toBe(400);
-    expect((await call('POST', '/host/account/token-rejected', 'cus_other', {})).status).toBe(403);
-  });
 });

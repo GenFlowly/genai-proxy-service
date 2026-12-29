@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import { Route, Navigate, useLocation, useNavigate } from 'react-router'
 import { useAuth } from './context/AuthContext'
 import { useDefaultsPrefetch } from './hooks/useDefaultsPrefetch'
@@ -11,7 +11,7 @@ import { useMacEngine } from './hooks/useMacEngine'
 import { OPEN_L2_MENU_STATE } from './hooks/useAppMenu'
 import { spacePath } from './hooks/useSpace'
 import { isDesktopApp } from './utils/desktopApp'
-import { isHostIdentity } from './utils/macBridge'
+import { HostIdentity, hostToken, isHostIdentity } from './utils/macBridge'
 import ChatPage from './pages/ChatPage'
 import LandingPage from './pages/LandingPage/LandingPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
@@ -39,13 +39,14 @@ import AppFooter from './components/AppFooter/AppFooter'
 import ServiceWorkerUpdateNotifier from './components/common/ServiceWorkerUpdateNotifier/ServiceWorkerUpdateNotifier'
 import CodingAgentModelGuard from './components/common/CodingAgentModelGuard/CodingAgentModelGuard'
 import { HostRefusalNotice } from './components/common/HostRefusalNotice/HostRefusalNotice'
+import { TakenOverNotice } from './components/common/TakenOverNotice/TakenOverNotice'
 import { ConnectivityNotice } from './components/common/ConnectivityNotice/ConnectivityNotice'
 
 import { AIProvider } from './context/AIContext'
 import { ConversationProvider } from './context/ConversationContext'
 import { EdgeSwipeProvider } from './context/EdgeSwipeContext'
 import { LayoutProvider } from './context/LayoutContext'
-import { ToastProvider } from './context/ToastContext'
+import { PageToasts, ToastProvider } from './context/ToastContext'
 import { SentryRoutes } from './observability/SentryRoutes'
 
 /**
@@ -70,8 +71,21 @@ function HomeRoute(): React.ReactElement {
 function MacAppUpdates(): null {
     useMacAppUpdates()
     useMacEngine()
+    return null
+}
+
+/** Whose toasts a page's are (PageToasts). */
+const accountOf = (identity: HostIdentity | null) => isHostIdentity(identity) ? hostToken(identity.user.id) : ''
+
+function MacNotices(): null {
     useMacNotices()
     return null
+}
+
+/** What the app has to tell, over whichever screen stands. It is for the account on the page: with it, it goes. */
+function AccountNotices(): React.ReactElement {
+    const account = accountOf(useAuth().hostIdentity)
+    return <PageToasts key={account} account={account}><HostRefusalNotice /><MacNotices /></PageToasts>
 }
 
 /**
@@ -85,10 +99,21 @@ function NewChatRoute(): React.ReactElement {
     return toLanding ? <Navigate to="/" replace /> : <ChatPage />
 }
 
-export default function AppContent(): React.ReactElement | null {
+/** The pages whose addresses name something of an account. */
+const ACCOUNT_PAGES = ['chat', 'build', 'memory', 'agents', 'instructions']
+
+/**
+ * The toasts stand around everything the app shows: the consent screen and the wizard take the place of the pages, and
+ * what became of a sign-out is said over them too.
+ */
+export default function AppContent(): React.ReactElement {
+    return <ToastProvider><AccountNotices /><Screens /></ToastProvider>
+}
+
+function Screens(): React.ReactElement | null {
     const {
         isLoading, isOnboarding, isAuthenticated, onboardingCompleted, completeOnboarding,
-        aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity,
+        aiDataConsentRequired, acceptAiDataConsent, logout, hostIdentity, isSwitchingAccount,
     } = useAuth()
     const onThisMac = isHostIdentity(hostIdentity)
     const { isNarrow } = useResponsiveBreakpoints()
@@ -96,6 +121,12 @@ export default function AppContent(): React.ReactElement | null {
     const { pathname } = useLocation()
     useDefaultsPrefetch()
     useTapOutsideEndsEditing()
+
+    // What was open is the account's before: its page starts afresh. Settings, where a person signs in and out, stays.
+    useEffect(() => {
+        const [, page, item] = pathname.split('/')
+        if (isSwitchingAccount && item && ACCOUNT_PAGES.includes(page)) navigate(`/${page}`, { replace: true })
+    }, [isSwitchingAccount, pathname, navigate])
 
     // The boot splash (public/index.html) covers this until SplashScreenDismisser lifts it.
     if (isLoading) return null
@@ -128,12 +159,12 @@ export default function AppContent(): React.ReactElement | null {
 
     return (
         <LayoutProvider>
-            <ToastProvider>
+            <PageToasts account="">
                 <ServiceWorkerUpdateNotifier />
                 <MacAppUpdates />
-                <HostRefusalNotice />
+                <TakenOverNotice />
                 <ConnectivityNotice />
-                <AIProvider>
+                {!isSwitchingAccount && <PageToasts account={accountOf(hostIdentity)}><AIProvider>
                     <CodingAgentModelGuard />
                     <ConversationProvider>
                         <EdgeSwipeProvider>
@@ -180,8 +211,8 @@ export default function AppContent(): React.ReactElement | null {
                         </EdgeSwipeProvider>
                         {!isNarrow && pathname !== '/' && <AppFooter />}
                     </ConversationProvider>
-                </AIProvider>
-            </ToastProvider>
+                </AIProvider></PageToasts>}
+            </PageToasts>
         </LayoutProvider>
     )
 }

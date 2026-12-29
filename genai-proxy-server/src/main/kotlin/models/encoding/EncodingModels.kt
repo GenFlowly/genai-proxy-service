@@ -5,23 +5,6 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
- * Wire format the encoding server expects for a note. Carries both snake_case
- * and camelCase copies of every field for compatibility with the server's
- * mixed readers — do not trim without coordinating with encoding-server.
- */
-@Serializable
-data class EncodingNoteData(
-    val note_key: String,
-    val noteKey: String,
-    val note_id: String,
-    val note_value: String,
-    val noteValue: String,
-    val title: String,
-    val created_at: String,
-    val createdAt: String
-)
-
-/**
  * Body for /create-collections. The model determines the vector dimension the
  * collections are created with, so it must match the model used for encoding.
  */
@@ -32,8 +15,9 @@ data class EncodingCreateCollectionsRequest(
 )
 
 /**
- * Wire format for a memory pushed into the embedding pipeline. Same dual-case
- * convention as [EncodingNoteData] for the server's mixed readers.
+ * Wire format for a memory pushed into the embedding pipeline. Carries both
+ * snake_case and camelCase copies of every field for the server's mixed
+ * readers: don't trim them without encoding-server.
  */
 @Serializable
 data class EncodingMemoryData(
@@ -58,7 +42,7 @@ data class EncodingSaveMemoryRequest(
 
 /**
  * Wire format for a conversation exchange pushed into the embedding pipeline.
- * Same dual-case convention as [EncodingNoteData] for the server's mixed
+ * Same dual-case convention as [EncodingMemoryData] for the server's mixed
  * readers. conversation_key groups all of a conversation's chunk rows;
  * message_key (the assistant message id) keys this exchange's chunks.
  */
@@ -86,7 +70,7 @@ data class EncodingSaveConversationRequest(
 
 /**
  * Wire format for an instruction (persona) version pushed into the embedding
- * pipeline. Same dual-case convention as [EncodingNoteData] for the server's
+ * pipeline. Same dual-case convention as [EncodingMemoryData] for the server's
  * mixed readers. Only the latest version is indexed — the encoding server
  * replaces the instruction's prior chunks on every push.
  */
@@ -137,17 +121,4 @@ data class EncodingSavePartRequest(
     val modelType: String? = null,
     val modelName: String? = null,
     val data: EncodingPartData,
-)
-
-@Serializable
-data class EncodingSaveNoteRequest(
-    val dataType: String,
-    val client: String,
-    val modelType: String? = null,
-    val modelName: String? = null,
-    // Optional chunking overrides (tokens); unset means the encoding server
-    // resolves per-model values from its EmbeddingModelRegistry table
-    val chunkSize: Int? = null,
-    val chunkOverlap: Int? = null,
-    val data: EncodingNoteData
 )

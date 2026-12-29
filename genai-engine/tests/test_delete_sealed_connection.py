@@ -34,6 +34,13 @@ ROUTES = {
                      notes.DeleteConversationVectorsRequest(customer_id="CU1", conversation_key=KEY)),
     "account": (notes.delete_customer_vectors, notes.DeleteCustomerVectorsRequest(customer_id="CU1")),
 }
+KINDS = ("notes", "memory", "instructions", "parts", "conversation")
+# Where a kind's rows can be, and the field that names one of them: an instructions collection holds parts too.
+HELD_IN = {**{kind: {f"{kind}_voyage_4_large"} for kind in KINDS},
+           "parts": {"instructions_voyage_4_large", "parts_voyage_4_large"},
+           "account": {f"{kind}_voyage_4_large" for kind in KINDS}}
+KEY_FIELDS = {"notes": "note_key", "memory": "memory_key", "instructions": "instruction_key", "parts": "part_key",
+              "conversation": "conversation_key"}
 
 
 class _Milvus:
@@ -44,7 +51,7 @@ class _Milvus:
     def list_collections(self):
         if self.down:
             raise RuntimeError("cluster unavailable")
-        return [f"{kind}_voyage_4_large" for kind in ("notes", "memory", "instructions", "parts", "conversation")]
+        return [f"{kind}_voyage_4_large" for kind in KINDS]
 
     def delete(self, collection_name, filter):
         self.deleted.append((collection_name, filter))
@@ -77,11 +84,8 @@ class SealedConnectionDeleteTests(unittest.TestCase):
         return answer, own.deleted, ours.deleted
 
     def _assert_only_theirs(self, name, deleted):
-        self.assertEqual(len(deleted), 5 if name == "account" else 1)
-        for collection, scope in deleted:
-            self.assertIn('customer_id == "CU1"', scope)
-            if name != "account":
-                self.assertTrue(collection.startswith(name))
+        theirs = f'customer_id == "CU1" and ({KEY_FIELDS[name]} == "{KEY}")' if name != "account" else 'customer_id == "CU1"'
+        self.assertEqual(sorted(deleted), sorted((collection, theirs) for collection in HELD_IN[name]))
 
     def test_the_vectors_are_deleted_and_only_this_customers(self):
         for name in ROUTES:

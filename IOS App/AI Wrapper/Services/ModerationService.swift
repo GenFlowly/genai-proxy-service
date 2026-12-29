@@ -30,6 +30,9 @@ enum SharedItem: Equatable, Hashable {
         }
     }
 
+    /// What the server says for the customer id of an item's owner to someone who may not learn it (BlockedItem.standInId).
+    var standInId: String { "item:\(entityType):\(entityId)" }
+
     var isConversation: Bool {
         if case .conversation = self { return true }
         return false
@@ -74,7 +77,7 @@ struct BlockedUser: Decodable, Identifiable, Equatable {
         self.entityId = entityId
     }
 
-    var id: String { customerId ?? "\(entityType ?? ""):\(entityId ?? "")" }
+    var id: String { customerId ?? "item:\(entityType ?? ""):\(entityId ?? "")" }
 
     var label: String {
         if let username, !username.isEmpty { return "@\(username)" }
@@ -151,7 +154,9 @@ enum ModerationService {
             URLQueryItem(name: "entityType", value: item.entityType),
             URLQueryItem(name: "entityId", value: item.entityId),
         ]
-        return try await APIClient.requestJSON(components.url!, token: token, as: SharedItemOwner.self)
+        let owner = try await APIClient.requestJSON(components.url!, token: token, as: SharedItemOwner.self)
+        if let customerId = owner.ownerCustomerId, customerId != item.standInId { APIClient.transport.changes.learnOwner(customerId, of: item) }
+        return owner
     }
 
     static func report(token: String, item: SharedItem, reason: ReportReason, details: String?) async throws {
@@ -164,24 +169,24 @@ enum ModerationService {
     }
 
     static func block(token: String, customerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: BlockRequest(targetCustomerId: customerId))
+        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: BlockRequest(targetCustomerId: customerId), safeToRepeat: .block, change: .ofBlock(customerId))
     }
 
     /// Blocks the owner of an item this person can see; the server finds who that is.
     static func blockOwner(token: String, item: SharedItem) async throws {
         let body = BlockItemOwnerRequest(entityType: item.entityType, entityId: item.entityId)
-        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: body)
+        _ = try await APIClient.request(Endpoints.blocks, method: .post, token: token, body: body, change: .ofBlock(item.standInId))
     }
 
     static func unblock(token: String, customerId: String) async throws {
-        _ = try await APIClient.request(Endpoints.blocks.appendingPathComponent(customerId), method: .delete, token: token)
+        _ = try await APIClient.request(Endpoints.blocks.appendingPathComponent(customerId), method: .delete, token: token, safeToRepeat: .block, change: .ofBlock(customerId))
     }
 
     /// Lifts either kind of block: by the person, or by the item a block by item was made from.
     static func unblock(token: String, user: BlockedUser) async throws {
         if let customerId = user.customerId { return try await unblock(token: token, customerId: customerId) }
         guard let url = unblockByItemURL(user) else { throw APIError(status: 400, message: L("moderation.blockedUsers.unblockFailed", ["name": user.label])) }
-        _ = try await APIClient.request(url, method: .delete, token: token)
+        _ = try await APIClient.request(url, method: .delete, token: token, safeToRepeat: .block, change: .ofBlock(user.id))
     }
 
     nonisolated static func unblockByItemURL(_ user: BlockedUser) -> URL? {

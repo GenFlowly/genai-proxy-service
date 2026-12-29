@@ -22,9 +22,8 @@ final class SharedItemModeration: ObservableObject {
             return
         }
         #endif
-        guard let item, let token = try? await auth.getAccessTokenSilently() else { return }
-        let loaded = try? await ModerationService.owner(token: token, item: item)
-        if self.item == item { owner = loaded }
+        guard let item, let answer = await auth.ask({ try await ModerationService.owner(token: $0, item: item) }) else { return }
+        if self.item == item { owner = try? answer.get() }
     }
 
     var menuItems: [MobileHeaderMenuItem] {
@@ -43,38 +42,44 @@ final class SharedItemModeration: ObservableObject {
 
     func block(auth: AuthStore, toasts: ToastCenter, onGone: @escaping () -> Void) async {
         guard let owner, let item else { return }
+        let session = auth.session
         isBlocking = true
         blockError = nil
         defer { isBlocking = false }
+        guard let answer = await auth.ask({ try await ModerationService.blockOwner(token: $0, item: item) }) else { return }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ModerationService.blockOwner(token: token, item: item)
+            try answer.get()
             toasts.showToast(L("moderation.block.done", ["name": owner.label]))
             isReportPresented = false
             await auth.refreshInstructions(force: true)
-            onGone()
+            if session == auth.session { onGone() }
+        } catch where error.isReplaced {
         } catch {
-            blockError = L("moderation.block.failed", ["name": owner.label])
+            blockError = error.changeFailure(L("moderation.block.failed", ["name": owner.label]))
             if !isReportPresented { toasts.showToast(blockError ?? "") }
         }
     }
 
     func remove(auth: AuthStore, toasts: ToastCenter, onGone: @escaping () -> Void) async {
         guard let item, let customerId = auth.customerId else { return }
-        do {
-            let token = try await auth.getAccessTokenSilently()
+        let session = auth.session
+        guard let answer = await auth.ask({ token in
             switch item {
             case .conversation(let id): try await ConversationHistoryService.deleteConversation(token: token, conversationId: id)
             case .instruction(let id): try await InstructionService.unshareInstruction(token: token, instructionId: id, targetCustomerId: customerId)
             case .part(let id): try await PartService.unshare(token: token, partId: id, targetCustomerId: customerId)
             }
-            if case .part = item { await auth.refreshParts(force: true) }
+        }) else { return }
+        do {
+            try answer.get()
             toasts.showToast(L("moderation.report.removed"))
             isReportPresented = false
+            if case .part = item { await auth.refreshParts(force: true) }
             await auth.refreshInstructions(force: true)
-            onGone()
+            if session == auth.session { onGone() }
+        } catch where error.isReplaced {
         } catch {
-            toasts.showToast(L("moderation.report.removeFailed"))
+            toasts.showToast(error.changeFailure(L("moderation.report.removeFailed")))
         }
     }
 }

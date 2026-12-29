@@ -3,13 +3,15 @@ import Combine
 
 /// Mirrors src/context/ToastContext.tsx — stacked auto-dismissing toasts.
 @MainActor
-final class ToastCenter: ObservableObject {
+class ToastCenter: ObservableObject {
     struct Toast: Identifiable, Equatable {
         let id = UUID()
         let message: String
     }
 
     @Published var toasts: [Toast] = []
+
+    func clear() { toasts = [] }
 
     func showToast(_ message: String, duration: TimeInterval = 3) {
         let toast = Toast(message: message)
@@ -18,6 +20,24 @@ final class ToastCenter: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
             toasts.removeAll { $0.id == toast.id }
         }
+    }
+}
+
+/// The toasts of the pages of whoever is signed in now. What a page still says after they have signed out isn't the next
+/// person's to read. When the server ended their session, they are still there to read it.
+final class PageToasts: ToastCenter {
+    private let app: ToastCenter
+    private let auth: AuthStore
+    private let session: Int
+
+    init(app: ToastCenter, auth: AuthStore) {
+        self.app = app
+        self.auth = auth
+        session = auth.session
+    }
+
+    override func showToast(_ message: String, duration: TimeInterval = 3) {
+        if session == auth.session || auth.hasExpired(session) { app.showToast(message, duration: duration) }
     }
 }
 

@@ -10,7 +10,6 @@ import com.genflowly.repository.DeveloperApiKeyRepository
 import com.genflowly.repository.GraphRepository
 import com.genflowly.repository.LIVE_ROW
 import com.genflowly.repository.LIVE_ROW_NAMES
-import com.genflowly.repository.NotesRepository
 import com.genflowly.service.DeveloperApiKeyCheck
 import com.genflowly.service.DeveloperApiKeyService
 import com.sun.net.httpserver.HttpServer
@@ -503,13 +502,11 @@ class DatabaseTimeLimitsTest {
     fun `a read without an answer is never taken for a missing row`() = runBlocking {
         val db = mockk<DynamoDbClient>()
         val graphs = GraphRepository(db, mockk(relaxed = true))
-        val notes = NotesRepository(db, mockk(relaxed = true))
         val chats = ConversationRepository(db, mockk(relaxed = true), mockk(relaxed = true))
         val reads: Map<String, suspend () -> Any?> = mapOf(
             "agent" to { graphs.getCustomerGraph("GRP-1") },
             "step" to { graphs.getCustomerGraphNode("NOD-1") },
             "default agent" to { graphs.getDefaultCustomerGraph("CU-1") },
-            "note" to { notes.getNote("CU-1", "note-1") },
             "title" to { chats.getConversationTitle("C-1", "CU-1") },
             "archived" to { chats.isConversationArchived("C-1", "CU-1") },
         )

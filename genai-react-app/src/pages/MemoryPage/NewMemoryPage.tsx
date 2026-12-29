@@ -16,6 +16,7 @@ import { createMemory } from '../../services/memoriesService'
 import KindToggle from './components/KindToggle'
 import { kindHelp, projectNames, scopeTitle } from './memoryLabels'
 import { memoryPath } from './MemoryPage'
+import { noticeSaid } from '../../stores/hostRefusalStore'
 import styles from './MemoryPage.module.scss'
 
 const MAX_TEXT_CHARS = 500
@@ -59,7 +60,7 @@ export default function NewMemoryPage(): React.ReactElement {
             navigate(memoryPath(memory.memoryId, projectId ? { type: 'project', projectId } : { type: 'profile', kind }), { replace: true })
         } catch (error) {
             console.error('Failed to add memory:', error)
-            showToast(t('memoryPage.newMemory.failed'))
+            if (!noticeSaid(error)) showToast(t('memoryPage.newMemory.failed'))
             setSaving(false)
         }
     }

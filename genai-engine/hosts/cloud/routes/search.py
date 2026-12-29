@@ -19,6 +19,7 @@ from encoding_library.utils.vector_db import (
 from graph import messages
 from graph.fusion import fuse_items, like_filter, query_words
 from graph.nodes.retrieval import customer_embedding_model
+from ports.cloud import vectors as cloud_vectors
 import service_auth
 from routes.paygo_refusals import refusal_response
 
@@ -32,25 +33,29 @@ _CHUNK_SEARCH_LIMIT = 50
 
 # Collections are shared across tenants, named '{type}_{model_name}' with a
 # customer_id partition key (encoding_library.utils.vector_db); the first
-# name segment is the data type. Per-type grouping key: chunk hits sharing
+# name segment is the data type, but for an instructions collection, which
+# holds parts too (ports.cloud.vectors). Per-type grouping key: chunk hits sharing
 # this entity field collapse into one result. Types absent from this map
 # (including future ones) group by the row id — one result per vector —
 # which is always safe; add an entry here when a new chunked type ships.
 _GROUP_FIELD_BY_TYPE = {
     "conversation": "conversation_key",
-    "notes": "note_key",
     "memory": "memory_key",
     "instructions": "instruction_key",
     "parts": "part_key",
     # "email": rows are one-per-email already (id = message_id)
 }
 
+# No app has notes, but vectors made from old ones can still be in a vector DB
+# until they are deleted: their collections are never searched.
+_NOT_SEARCHED = {"notes"}
+
 # Requested across all collections; schemas have enable_dynamic_field=True so
 # fields a given schema lacks are tolerated (same convention as the RAG
 # retrieval node's fixed output_fields list).
 _OUTPUT_FIELDS = [
     "note_value", "title", "subject", "client", "created_at", "date",
-    "conversation_key", "message_key", "note_key", "memory_key",
+    "conversation_key", "message_key", "memory_key",
     "instruction_key", "part_key", "version", "category",
     "from_email", "folder",
 ]
@@ -60,7 +65,7 @@ class SearchRequest(BaseModel):
     customer_id: str
     query: str
     top_n: int = 10
-    # Data types to search (e.g. ["conversation", "notes"]); None = everything
+    # Data types to search (e.g. ["conversation", "memory"]); None = everything
     types: list[str] | None = None
     similarity_threshold: float = 0.0
     # Per-type allow-list of group-key values, e.g.
@@ -73,23 +78,29 @@ class SearchRequest(BaseModel):
     allowed_keys: dict[str, list[str]] | None = None
 
 
-def _row_filter(req: SearchRequest, data_type: str) -> str | None:
+def _row_filter(req: SearchRequest, collection_type: str, data_type: str, also: str = "") -> str | None:
     """
-    Milvus row filter for one collection: the caller's own partition by
-    default; types listed in allowed_keys are matched by group key instead
-    (losing partition pruning — the allow-list IS the access control).
-    None means nothing can match — skip the collection. Types without a
-    group field can't be key-filtered, so an allow-list on them skips too
-    rather than silently widening to customer scope.
+    Milvus filter for one data type's rows in one collection: the caller's own
+    partition by default; types listed in allowed_keys are matched by group
+    key instead (losing partition pruning — the allow-list IS the access
+    control). `also` is a further condition. None means nothing can match —
+    skip the collection. Types without a group field can't be key-filtered, so
+    an allow-list on them skips too rather than silently widening to customer
+    scope. An empty key is no item's: as an instruction_key it would match
+    every customer's parts.
     """
     allowed = (req.allowed_keys or {}).get(data_type)
     if allowed is None:
-        return customer_filter(req.customer_id)
+        # One group behind the customer's term, the only shape a platform cluster's tenant guard accepts.
+        conditions = [c for c in (cloud_vectors.rows_of(collection_type, data_type), also) if c]
+        return customer_filter(req.customer_id, " and ".join(conditions))
     group_field = _GROUP_FIELD_BY_TYPE.get(data_type)
-    if not group_field or not allowed:
+    keys = [key for key in allowed if key]
+    if not group_field or not keys:
         return None
-    quoted = ", ".join(f'"{escape_filter_value(key)}"' for key in allowed)
-    return f"{group_field} in [{quoted}]"
+    quoted = ", ".join(f'"{escape_filter_value(key)}"' for key in keys)
+    keyed = f"{group_field} in [{quoted}]"
+    return f"{keyed} and ({also})" if also else keyed
 
 
 def _snippet(entity: dict) -> str:
@@ -141,27 +152,32 @@ def _group(by_item: dict, item: dict) -> None:
         existing.update(score=item["score"], snippet=item["snippet"], title=item["title"], created_at=item["created_at"])
 
 
-def _keyword_hits(client, collection_name: str, data_type: str, row_filter: str, words: list[str], by_item: dict) -> None:
+def _keyword_hits(client, req: SearchRequest, collection_name: str, collection_type: str, data_type: str,
+                  words: list[str], by_item: dict) -> None:
     """The chunks holding every query word, through Milvus's `like` over the
     chunk text (the same chunks the vectors are over): the keyword leg. A
     platform cluster refuses a filter that isn't the customer's own
-    (allow-listed instructions and parts), which leaves that type to vectors."""
+    (allow-listed instructions and parts), which leaves that type to vectors;
+    a refusal of the customer's own scope fails the search."""
     if not words:
         return
     try:
-        # customer_filter(customer, extra)'s shape, which a platform cluster's tenant guard accepts.
         rows = client.query(
             collection_name=collection_name,
-            filter=f"{row_filter} and ({like_filter('note_value', words)})",
+            filter=_row_filter(req, collection_type, data_type, like_filter("note_value", words)),
             output_fields=_OUTPUT_FIELDS,
             limit=_CHUNK_SEARCH_LIMIT,
         )
     except TenantIsolationError:
+        if data_type not in (req.allowed_keys or {}):
+            raise
         return
     except Exception as e:
         logger.warning("Keyword search over '%s' failed: %s", collection_name, e)
         return
     for row in rows:
+        if cloud_vectors.row_data_type(collection_type, row) != data_type:
+            continue
         item = _item_of(data_type, collection_name, row.get("id"), row, 0.0)
         if item is not None:
             _group(by_item, item)
@@ -171,18 +187,18 @@ def _keyword_hits(client, collection_name: str, data_type: str, row_filter: str,
 @track("vector_retrieval", source="search")
 async def search(req: SearchRequest, request: Request):
     """
-    Hybrid search over all of a customer's vector collections — conversations,
-    notes, memories, emails and any future data type (I-9 rule 31). Two legs
+    Hybrid search over a customer's vector collections — conversations,
+    memories, emails and any future data type, never notes (I-9 rule 31). Two legs
     over the same chunks: the nearest by vector, and those holding every query
     word (Milvus `like` over the chunk text), fused by reciprocal rank; an item
     found both ways answers once, with its vector score and `match: semantic`,
     a keyword-only one with `match: keyword` and no score. Chunk hits are
-    grouped per source item (conversation, note, ...); each item returns once
+    grouped per source item (conversation, memory, ...); each item returns once
     with its best-matching snippet. Without an embedding key the vector leg is
     skipped and the answer is keyword-only over whatever chunks the account's
     vector DB holds (a web-only account without a key holds none). Callers own
-    enrichment and visibility filtering (archived conversations, soft-deleted
-    notes) — the index knows only chunk text and keys.
+    enrichment and visibility filtering (archived conversations, forgotten
+    memories) — the index knows only chunk text and keys.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.query.strip():
@@ -205,13 +221,13 @@ async def search(req: SearchRequest, request: Request):
         # distinct model — same convention as the RAG retrieval node.
         grouped: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
         for name in client.list_collections():
-            data_type = collection_data_type(name)
-            if data_type is None:
+            collection_type = collection_data_type(name)
+            if collection_type is None or collection_type in _NOT_SEARCHED:
                 continue
-            if wanted_types is not None and data_type not in wanted_types:
-                continue
-            row_filter = _row_filter(req, data_type)
-            if row_filter is None:
+            data_types = [t for t in cloud_vectors.data_types_in(collection_type)
+                          if (wanted_types is None or t in wanted_types)
+                          and _row_filter(req, collection_type, t) is not None]
+            if not data_types:
                 continue
             model = resolve_model(None, None)
             try:
@@ -220,7 +236,7 @@ async def search(req: SearchRequest, request: Request):
                     model = resolve_model(meta.get("model_type"), meta.get("model_name"))
             except Exception as e:
                 logger.warning("Could not read metadata for collection '%s': %s", name, e)
-            grouped.setdefault(model, []).append((name, data_type, row_filter))
+            grouped.setdefault(model, []).extend((name, collection_type, t) for t in data_types)
 
         if not grouped:
             logger.info("No matching collections for customer %s", req.customer_id)
@@ -232,8 +248,8 @@ async def search(req: SearchRequest, request: Request):
         words = query_words(req.query)
         keyless = False
         for (model_type, model_name), collections in grouped.items():
-            for collection_name, data_type, row_filter in collections:
-                _keyword_hits(client, collection_name, data_type, row_filter, words, by_keyword)
+            for collection_name, collection_type, data_type in collections:
+                _keyword_hits(client, req, collection_name, collection_type, data_type, words, by_keyword)
             try:
                 encoder = customer_embedding_model(req.customer_id, model_type, model_name)
                 query_embeddings = create_embeddings([req.query], encoder, customer_id=req.customer_id)
@@ -249,22 +265,33 @@ async def search(req: SearchRequest, request: Request):
                 continue
             query_vector = query_embeddings[0].get("vector")
 
-            for collection_name, data_type, row_filter in collections:
-                search_res = client.search(
-                    collection_name=collection_name,
-                    data=[query_vector],
-                    # Customer partition by default; allow-listed types match
-                    # by group key across partitions (see _row_filter).
-                    filter=row_filter,
-                    limit=_CHUNK_SEARCH_LIMIT,
-                    output_fields=_OUTPUT_FIELDS,
-                )
+            for collection_name, collection_type, data_type in collections:
+                try:
+                    search_res = client.search(
+                        collection_name=collection_name,
+                        data=[query_vector],
+                        # Customer partition by default; allow-listed types match
+                        # by group key across partitions (see _row_filter).
+                        filter=_row_filter(req, collection_type, data_type),
+                        limit=_CHUNK_SEARCH_LIMIT,
+                        output_fields=_OUTPUT_FIELDS,
+                    )
+                except TenantIsolationError:
+                    # Library 0.1.53's guard takes no list of parts on an instructions collection. Any
+                    # other refusal is a fault, never an empty answer.
+                    if (collection_type, data_type) == (cloud_vectors.INSTRUCTIONS, cloud_vectors.PARTS) and req.allowed_keys \
+                            and data_type in req.allowed_keys:
+                        continue
+                    raise
                 for hits in search_res:
                     for hit in hits:
                         distance = hit.get("distance", 0.0)
                         if distance < req.similarity_threshold:
                             continue
-                        item = _item_of(data_type, collection_name, hit.get("id"), hit.get("entity", {}), distance)
+                        entity = hit.get("entity", {})
+                        if cloud_vectors.row_data_type(collection_type, entity) != data_type:
+                            continue
+                        item = _item_of(data_type, collection_name, hit.get("id"), entity, distance)
                         if item is not None:
                             _group(by_vector, item)
 

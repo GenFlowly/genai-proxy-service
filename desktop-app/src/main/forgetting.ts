@@ -10,6 +10,7 @@ import type { ConnectorsNow } from '../sync/attachKeys';
 import { SyncError } from '../sync/syncError';
 import type { ThisMac } from '../sync/syncEngine';
 import { type AccountKeys, removeAccountKeys } from './devices';
+import type { NetCache } from './netCache';
 
 /** What this Mac keeps beside the account's connectors and local servers: nothing of it outlives them. */
 export interface KeptHere {
@@ -75,8 +76,12 @@ export async function accountGone<T>(attach: Pick<LocalAttach, 'idle'> | null, d
   return deleted();
 }
 
-/** The account's data left this Mac: its keys and everything allowed for them go too, also those of an account that isn't signed in. */
-export async function forgetPartition(partition: Partition, keys: AccountKeys, addresses: Pick<ConnectorAddressGate, 'forgetPartition'>): Promise<void> {
+/** The account's data left this Mac: its keys, everything allowed for them and what was answered for it go too, also those of an account that isn't signed in. */
+export async function forgetPartition(partition: Partition, keys: AccountKeys, addresses: Pick<ConnectorAddressGate, 'forgetPartition'>, cache: Pick<NetCache, 'clear'>): Promise<void> {
   addresses.forgetPartition(partition);
-  await removeAccountKeys(keys, partition);
+  try {
+    await removeAccountKeys(keys, partition);
+  } finally {
+    await cache.clear();
+  }
 }

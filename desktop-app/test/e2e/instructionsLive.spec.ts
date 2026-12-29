@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { closeApp, launchApp, LaunchedApp, pressRun, screenshot, screenshotOnFailure, windowPresence, windowTitled } from './app';
@@ -20,7 +20,7 @@ import { contractProblems, facadeCalls, hasWebBuild, identityOf, launchLog, page
 
 const LIVE_RUN = process.env.E2E_INSTRUCTIONS_LIVE === '1';
 const RUN_MS = 6 * 60_000;
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}` };
 const MARKER = 'MARKER-UA-547';
 const AGENTS = {
   codex: { name: 'UA-550 Codex on gpt-5.6-sol', cli: 'codex', model: 'gpt-5.6-sol low', dialog: 'Run Codex?' },

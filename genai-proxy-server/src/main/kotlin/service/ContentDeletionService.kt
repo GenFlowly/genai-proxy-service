@@ -19,21 +19,23 @@ import org.slf4j.LoggerFactory
 import software.amazon.awssdk.services.s3.model.S3Exception
 
 /**
- * Permanent deletion of one conversation or note, everywhere we store it, and
- * of the coding records of an agent's deleted test run.
+ * Permanent deletion of one conversation, everywhere we store it, and of the
+ * coding records of an agent's deleted test run.
  *
  * A request removes what makes the item reachable before it returns, so no
  * listing, link or search can show it again: a conversation's row and every
- * share of it (its public link included), or a note's row. A job in
- * PurgeJobs ([PurgeJobWorker] resumes it after a restart or failure) then
- * deletes the rest in stages:
+ * share of it (its public link included). A job in PurgeJobs
+ * ([PurgeJobWorker] resumes it after a restart or failure) then deletes the
+ * rest in stages:
  *
  * - Conversation: the files its messages reference and its replies' step
  *   texts, then the messages and the rows about it (vector-DB queue,
  *   memory-extraction bookkeeping, instruction usage, the coding jobs its
  *   runs made, whoever ran them, the excerpt and title of reports on it),
  *   then its vectors.
- * - Note: its batch-mode document, every version, then its vectors.
+ * - Note: its row, its batch-mode document, every version, then its vectors.
+ *   Nothing starts such a job any more: this finishes the deletions asked for
+ *   while the apps had notes, which stay open until the vectors are gone.
  * - Test run: [AgentTestRunRepository] has deleted its row and record; the
  *   job deletes its coding jobs' audit records and the retrieval server's
  *   copies of them.
@@ -44,9 +46,9 @@ import software.amazon.awssdk.services.s3.model.S3Exception
  * waive the vectors of a vector DB that is gone for good ([PurgeJob.vectorsWaived]).
  *
  * A deleted conversation takes no message, but an encoding run still in
- * flight, or a note's late save, can write after a stage ran, so
- * [FINAL_SWEEP_DELAY] after the request every stage runs once more. Deleting
- * the same thing after that starts the job again. Facts learned from the item stay: they are managed in
+ * flight can write after a stage ran, so [FINAL_SWEEP_DELAY] after the
+ * request every stage runs once more. Deleting the same thing after that
+ * starts the job again. Facts learned from the item stay: they are managed in
  * Settings, and other conversations may have taught them too.
  *
  * Files are shared along the owner's own forks (a fork copies the file
@@ -87,10 +89,6 @@ class ContentDeletionService(
      */
     suspend fun requestConversationDeletion(customerId: String, conversationId: String, parentId: String?) =
         request(PurgeJob(PurgeJobType.CONVERSATION, customerId, conversationId, clock(), parentId = parentId))
-
-    /** Deletes the note [noteKey] of [customerId]. Returns once nothing can show it. */
-    suspend fun requestNoteDeletion(customerId: String, noteKey: String) =
-        request(PurgeJob(PurgeJobType.NOTE, customerId, noteKey, clock()))
 
     /**
      * Deletes the coding records of [customerId]'s test run [runId], whose row and record are being

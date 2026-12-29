@@ -15,6 +15,7 @@ export const createConversationTitle = async (
             Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(request),
+        background: true,
     });
 
     if (!response.ok) {

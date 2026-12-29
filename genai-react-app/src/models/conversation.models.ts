@@ -3,7 +3,7 @@
  * with the ConversationWidget. Re-exported here so the app's existing imports
  * keep working from a single source of truth.
  */
-import type { Message } from '@genflowly/component-library'
+import type { ConversationBlock, Message } from '@genflowly/component-library'
 
 export type {
     WebSource,
@@ -35,3 +35,36 @@ export interface ModelUsageShare {
  * model when it ran on more than one (its own totals stay the whole turn's).
  */
 export type ReplyMessage = Message & { usageByModel?: ModelUsageShare[] | null }
+
+/**
+ * A turn as the app keeps it: the library's block, plus the message id of its prompt, which names
+ * the turn on every page. Absent for a turn sent from this page and one a server sent without it.
+ */
+export type ConversationTurn = ConversationBlock & { promptMessageId?: string }
+
+/** One vendor's tokens and cost over the replies of turns that aren't loaded. */
+export interface VendorUsage {
+    aiVendor: string | null
+    inputTokens?: number | null
+    outputTokens?: number | null
+    totalTokens?: number | null
+    tokensReadFromCache?: number | null
+    costUsd?: number | null
+}
+
+/** What lies before the loaded turns of a chat that comes in parts. */
+export interface OlderTurns {
+    /** Names the page before; only the server reads it. */
+    cursor: string
+    /** How many turns aren't loaded: the first loaded one is number `turns` + 1. */
+    turns: number
+    usage: VendorUsage[]
+}
+
+/** A turn as one line, for the Outline of a chat whose turns aren't all loaded. */
+export interface OutlineTurn {
+    promptMessageId: string
+    responseMessageIds: string[]
+    /** The start of the prompt. */
+    preview: string
+}

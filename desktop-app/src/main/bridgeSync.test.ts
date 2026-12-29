@@ -23,7 +23,7 @@ function setup() {
     removeAccountData: jest.fn(async (id: string) => {
       if (id !== 'cus_1') throw new Error('Not an account on this Mac.');
     }),
-    partitions: jest.fn((): PartitionInfo[] => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 1, messages: 2, agents: 3, localAgents: 3, jobs: 0, instructions: 1, parts: 2, connectors: 4 }, unsynced: 0 }]),
+    partitions: jest.fn((_withinMs?: number): PartitionInfo[] => [{ id: 'cus_1', displayName: 'Neel K', attachedAt: null, current: true, counts: { conversations: 1, projects: 2, messages: 2, agents: 3, localAgents: 3, jobs: 0, instructions: 1, parts: 2, connectors: 4 }, unsynced: 0 }]),
   };
   const confirm = jest.fn(async (_request: ConfirmRequest) => true);
   const deps = {
@@ -67,7 +67,7 @@ describe('the sync calls of the bridge (UA-461)', () => {
 
   it('says what of an account exists only on this Mac before it is removed, and asks for that apart (UA-830)', async () => {
     const { bridge, sync, log, confirm, unsynced } = setup();
-    const goes = 'Its 1 conversations, 3 agents, 0 coding jobs, 1 instructions and 4 connectors on this Mac are deleted.';
+    const goes = 'Its 1 conversations, 2 projects, 3 agents, 0 coding jobs, 1 instructions and 4 connectors on this Mac are deleted.';
     await bridge.removeAccountData('cus_1');
     expect(confirm.mock.calls).toEqual([[{ title: `Remove ${named('Neel K')}'s data from this Mac?`, message: `${goes} What is in Unbiase AI's cloud stays. You are signed out.`, action: 'Remove' }]]);
 
@@ -77,15 +77,16 @@ describe('the sync calls of the bridge (UA-461)', () => {
       await bridge.removeAccountData('cus_1');
       return confirm.mock.calls.map(([request]) => [request.message, request.loss]);
     };
+    const choice = "Also delete what exists only on this Mac. It can't be brought back.";
     const only = `${goes} Only what is in Unbiase AI's cloud stays. You are signed out.`;
     expect(await asked(25)).toEqual([[only, {
-      warning: "25 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice: "Also delete the 25 changes that exist only on this Mac. They can't be brought back.",
+      warning: "At least 25 changes exist only on this Mac: they never reached Unbiase AI's cloud.", choice,
     }]]);
     expect(await asked(1)).toEqual([[only, {
-      warning: "1 change exists only on this Mac: it never reached Unbiase AI's cloud.", choice: "Also delete the change that exists only on this Mac. It can't be brought back.",
+      warning: "At least 1 change exists only on this Mac: it never reached Unbiase AI's cloud.", choice,
     }]]);
     expect(await asked(null)).toEqual([[only, {
-      warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud.", choice: "Also delete what exists only on this Mac. It can't be brought back.",
+      warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud.", choice,
     }]]);
     expect(log).toHaveBeenCalledWith('account data removal confirmed', { account: 'cus_1', unsynced: 'unknown', keys: 0 });
     // Written while the window was open: what was agreed to had a copy in the cloud, this doesn't.
@@ -99,6 +100,22 @@ describe('the sync calls of the bridge (UA-461)', () => {
     confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     await expect(bridge.removeAccountData('cus_1')).rejects.toThrow(NOT_CONFIRMED);
     expect(sync.removeAccountData).not.toHaveBeenCalled();
+  });
+
+  it('names no numbers when this Mac cannot say what the account has here, and asks within a few seconds (UA-829)', async () => {
+    const { bridge, sync, confirm } = setup();
+    const [account] = sync.partitions();
+    sync.partitions.mockClear();
+    sync.partitions.mockReturnValueOnce([{ ...account, current: false, counts: null, unsynced: null }]);
+    await bridge.removeAccountData('cus_1');
+    expect(confirm.mock.calls[0][0]).toMatchObject({
+      message: "All of its data on this Mac is deleted. Only what is in Unbiase AI's cloud stays.",
+      loss: { warning: "This Mac can't tell whether all of it is in Unbiase AI's cloud." },
+    });
+    expect(sync.partitions.mock.calls).toEqual([[3_000]]);
+    // The list on the page may wait for an engine that is starting.
+    await bridge.partitions();
+    expect(sync.partitions).toHaveBeenLastCalledWith();
   });
 
   it('sends the status and the attach offer only to the main window showing our site', () => {

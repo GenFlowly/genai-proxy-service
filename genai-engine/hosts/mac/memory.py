@@ -34,6 +34,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from hosts.mac.threads import in_thread
+
 logger = logging.getLogger(__name__)
 
 TABLE = "CustomerMemory"
@@ -734,14 +736,24 @@ class Learner:
         self.complete = complete
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._flushes: dict[tuple[str, str], asyncio.Task] = {}
-        self._tasks: set[asyncio.Task] = set()
+        self._tasks: dict[asyncio.Task, str] = {}
 
     def after_turn(self, account_id: str, conversation_id: str, reply_id: str, ai_config: dict,
                    project_id: Optional[str]) -> None:
         task = asyncio.get_running_loop().create_task(
             self.learn(account_id, conversation_id, reply_id, ai_config, project_id, deferred=False))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._tasks[task] = account_id
+        task.add_done_callback(lambda t: self._tasks.pop(t, None))
+
+    async def leave(self, account_id: str) -> None:
+        """The account's rows are about to go from this Mac: what is learned from its chats now, or was about to
+        be, ends first, with the write it is in."""
+        ending = [t for t, account in self._tasks.items() if account == account_id]
+        ending += [t for (account, _), t in self._flushes.items() if account == account_id and not t.done()]
+        for task in ending:
+            task.cancel()
+        if ending:
+            await asyncio.wait(ending)
 
     async def idle(self) -> None:
         while self._tasks or any(not t.done() for t in self._flushes.values()):
@@ -756,7 +768,7 @@ class Learner:
     async def _settle(self, account_id: str, reply_id: str, facts: list[dict]) -> None:
         # Off the loop thread: a write that waits for the file would otherwise hold the loop the checkpointer needs to commit.
         try:
-            await asyncio.to_thread(self.storage.update_item, account_id, "Message", {"messageId": reply_id},
+            await in_thread(self.storage.update_item, account_id, "Message", {"messageId": reply_id},
                                     {"learnedFactsJson": json.dumps(facts, separators=(",", ":"))})
         except Exception:
             logger.warning("The learned facts of reply %s could not be written", reply_id, exc_info=True)
@@ -775,11 +787,11 @@ class Learner:
         if not settings_of(account_id)["learnFromChats"] or not consented(account_id):
             await self._settle(account_id, reply_id, [])
             return
-        thread = await asyncio.to_thread(self._thread, account_id, conversation_id, reply_id)
+        thread = await in_thread(self._thread, account_id, conversation_id, reply_id)
         if not thread:
             await self._settle(account_id, reply_id, [])
             return
-        processed = await asyncio.to_thread(self.rows.mark, account_id, conversation_id)
+        processed = await in_thread(self.rows.mark, account_id, conversation_id)
         fresh = len(thread) - (processed or 0)
         if fresh < 1:
             await self._settle(account_id, reply_id, [])
@@ -788,7 +800,7 @@ class Learner:
         if not deferred and fresh < threshold:
             self._defer(account_id, conversation_id, reply_id, ai_config, project_id)
             return
-        model = await asyncio.to_thread(pick_model, self.storage, account_id, ai_config)
+        model = await in_thread(pick_model, self.storage, account_id, ai_config)
         if model is None:
             logger.info("Memory extraction for %s skipped: no model with a key on this Mac", conversation_id)
             await self._settle(account_id, reply_id, [])
@@ -799,7 +811,7 @@ class Learner:
         message_ids = {i: m["messageId"] for i, m in enumerate(recent, start=1)}
         added, run_id = await self._extract(account_id, "\n".join(lines), conversation_id, project_id,
                                             message_ids, reply_id, model)
-        await asyncio.to_thread(self.rows.set_mark, account_id, conversation_id, len(thread))
+        await in_thread(self.rows.set_mark, account_id, conversation_id, len(thread))
         await self._settle(account_id, reply_id, [{"memoryId": m["memoryId"], "text": m["text"], "kind": m["kind"],
                                              "runId": run_id} for m in added])
 
@@ -843,7 +855,7 @@ class Learner:
         run_id = str(uuid.uuid4())
         started = time.monotonic()
         started_at = now_iso()
-        existing = await asyncio.to_thread(self._existing, account_id, project_id, content)
+        existing = await in_thread(self._existing, account_id, project_id, content)
         user = (_prompt("memory-extraction.user.txt")
                 .replace("{{existingMemories}}", json.dumps([v for _, v in existing], ensure_ascii=False))
                 .replace("{{sourceType}}", "conversation").replace("{{content}}", content))
@@ -855,7 +867,7 @@ class Learner:
         for op in operations:
             before = len(added)
             try:
-                changed = await asyncio.to_thread(self._apply, account_id, op, by_id, conversation_id, project_id,
+                changed = await in_thread(self._apply, account_id, op, by_id, conversation_id, project_id,
                                                   message_ids, run_id, added)
                 outcome = "applied" if changed else "noop"
             except Exception:
@@ -875,7 +887,7 @@ class Learner:
             "outputTokens": usage["output"], "costUsd": None,
             "operations": recorded[:MAX_RUN_OPERATIONS], "truncated": len(recorded) > MAX_RUN_OPERATIONS,
         }
-        await asyncio.to_thread(self.rows.put_run, account_id, run)
+        await in_thread(self.rows.put_run, account_id, run)
         _forget_cached(account_id)
         return added, run_id
 

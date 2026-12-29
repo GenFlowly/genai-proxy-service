@@ -312,11 +312,12 @@ def is_platform_client(client) -> bool:
 #     or customer_filter(cid, extra) with `extra` one parenthesized group
 #     (string literals skipped, the group closing at the very end), so the
 #     customer term is AND-ed with everything else. `ids`, `expr`,
-#     `partition_names` are refused. search also takes a key allow-list on
-#     the instructions and parts collections (`instruction_key in ["…", …]`,
-#     `part_key in ["…", …]`): the unified search's lookup of shared
-#     instructions and parts, whose keys the proxy has already checked the
-#     caller may read.
+#     `partition_names` are refused. search also takes a key allow-list
+#     (`instruction_key in ["…", …]` on the instructions collections,
+#     `part_key in ["…", …]` on those and the parts collections): the unified
+#     search's lookup of shared instructions and parts, whose keys the proxy
+#     has already checked the caller may read. A key is never empty: an empty
+#     instruction_key marks a part's row, whichever customer's it is.
 #   * insert, upsert: every row must carry customer_id == cid.
 #   * create_collection: only a shared '{type}_{model}' name, with a schema
 #     whose customer_id field is the partition key.
@@ -328,8 +329,8 @@ _GUARD_LOCAL_CALLS = frozenset({"create_schema", "create_field_schema", "prepare
 _REFUSED_KWARGS = ("ids", "pks", "expr", "partition_names", "partition_name")
 _MAX_FILTER_LENGTH = 65_536
 _KEYED_FILTERS = {
-    data_type: re.compile(field + r' in \["(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*\]')
-    for data_type, field in (("instructions", "instruction_key"), ("parts", "part_key"))
+    collection_type: re.compile(fields + r' in \["(?:[^"\\]|\\.)+"(?:, "(?:[^"\\]|\\.)+")*\]')
+    for collection_type, fields in (("instructions", "(?:instruction_key|part_key)"), ("parts", "part_key"))
 }
 
 
@@ -485,7 +486,9 @@ class TenantGuardedClient:
 CUSTOMER_ID_FIELD = "customer_id"
 CUSTOMER_ID_MAX_LENGTH = 64
 
-# First '_'-segment of a shared collection name → the data type it holds.
+# First '_'-segment of a shared collection name → the data type it holds. The
+# instructions collections hold the parts' rows too (PartProcessor); a parts
+# collection is an earlier one, which is read and cleaned up but never made.
 KNOWN_TYPE_TOKENS = ("email", "notes", "memory", "conversation", "instructions", "parts")
 
 

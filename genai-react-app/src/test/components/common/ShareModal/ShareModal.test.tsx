@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import ShareModal from '../../../../components/common/ShareModal/ShareModal';
 import { useAuth } from '../../../../context/AuthContext';
@@ -85,6 +85,56 @@ describe('ShareModal Component', () => {
             expect(screen.getByLabelText('Share with only some users')).toBeChecked();
             expect(screen.getByText('user2')).toBeInTheDocument();
         });
+    });
+
+    it("says when the list couldn't be loaded, and saves nothing until it is there", async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const fetchSharedUsers = jest.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValue([{ customerId: 'c2', username: 'user2', role: 'EDIT' }]);
+        const onClose = jest.fn();
+        render(<ShareModal isOpen={true} onClose={onClose} onSave={jest.fn()} entityId="inst-1" fetchSharedUsers={fetchSharedUsers} />);
+        expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load who can open this.");
+        expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(onClose).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(await screen.findByText('user2')).toBeInTheDocument();
+        expect(screen.getByLabelText('Share with only some users')).toBeChecked();
+        expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    });
+
+    it('shows the list of the item it is open for, not a late one of another, and loads it anew each time', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        const lists: Record<string, (users: object[]) => void> = {};
+        const failures: Record<string, () => void> = {};
+        const fetchSharedUsers = jest.fn((id: string) => new Promise<any>((resolve, reject) => { lists[id] = resolve; failures[id] = () => reject(new Error('network')); }));
+        const dialog = (isOpen: boolean, entityId: string) => <ShareModal isOpen={isOpen} onClose={jest.fn()} onSave={jest.fn()} entityId={entityId} fetchSharedUsers={fetchSharedUsers} />;
+        const { rerender } = render(dialog(true, 'first'));
+        rerender(dialog(false, 'first'));
+        rerender(dialog(true, 'second'));
+        await act(async () => { failures.first(); });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+        rerender(dialog(true, 'third'));
+        await act(async () => { lists.third([{ customerId: 'c2', username: 'user2', role: 'EDIT' }]); });
+        await act(async () => { lists.second([{ customerId: 'c1', username: 'user1', role: 'EDIT' }]); });
+        expect(screen.getByText('user2')).toBeInTheDocument();
+        expect(screen.queryByText('user1')).not.toBeInTheDocument();
+
+        rerender(dialog(true, 'fourth'));
+        await act(async () => { lists.fourth([]); });
+        expect(screen.getByLabelText('Not shared (Private)')).toBeChecked();
+        fireEvent.click(screen.getByLabelText('Share with only some users'));
+        expect(screen.queryByText('user2')).not.toBeInTheDocument();
+
+        rerender(dialog(false, 'fourth'));
+        rerender(dialog(true, 'fourth'));
+        expect(fetchSharedUsers).toHaveBeenCalledTimes(5);
+        expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     });
 
     it('keeps what is being typed when the parent re-renders with a new fetchSharedUsers', async () => {

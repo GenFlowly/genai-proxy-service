@@ -70,6 +70,7 @@ describe('codingPreferencesService', () => {
 
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.codingPreference('project', 'P1'), {
             method: 'DELETE',
+            changes: expect.anything(),
             headers: { Authorization: 'Bearer token-1' },
         })
     })

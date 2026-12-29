@@ -72,8 +72,8 @@ struct EditAgentView: View {
         .task {
             let auth = auth
             model.keyStatuses = auth.aiVendorAPIKeyStatusList
-            if let token = try? await auth.getAccessTokenSilently() { await ProviderCatalog.shared.load(token: token) }
-            await model.open { try await auth.getAccessTokenSilently() }
+            await ProviderCatalog.shared.load(auth: auth)
+            await model.open(getToken: auth.tokenSource())
         }
         .onChange(of: auth.aiVendorAPIKeyStatusList) { _, statuses in model.keyStatuses = statuses }
         .onDisappear {
@@ -137,11 +137,13 @@ struct EditAgentView: View {
                         .frame(minHeight: 36)
                         .accessibilityIdentifier("agent-editor-draft-status")
                 }
-                if model.draft.autosave.hasDraft {
+                if model.draft.canDiscard {
                     if confirmingDiscard {
                         VersionTextButton(label: L("versionDraft.discardYes"), id: "agent-draft-discard-confirm") {
                             Task {
-                                if await model.discardDraft() { confirmingDiscard = false }
+                                guard let discarded = await model.discardDraft() else { return }
+                                confirmingDiscard = false
+                                if discarded == .savedElsewhere { toasts.showToast(L("versionDraft.discardedForOther")) }
                             }
                         }
                         VersionTextButton(label: L("versionDraft.cancel")) { confirmingDiscard = false }
@@ -250,7 +252,8 @@ struct EditAgentView: View {
     }
 
     private func save() async {
-        guard let created = await model.create() else { return }
+        let session = auth.session
+        guard let created = await model.create(), session == auth.session else { return }
         ai.applyAgent(created)
         toasts.showToast(L("agentEditor.created", ["name": created.name]))
         router.navigate(.editAgent(created))
@@ -262,8 +265,7 @@ struct EditAgentView: View {
         if let tryIt {
             runs = tryIt
         } else {
-            let auth = auth
-            runs = AgentTryItModel(agentId: model.agent.graphId) { try await auth.getAccessTokenSilently() }
+            runs = AgentTryItModel(agentId: model.agent.graphId, getToken: auth.tokenSource())
             tryIt = runs
             Task { await runs.loadKept() }
         }
@@ -277,14 +279,17 @@ struct EditAgentView: View {
 
     private func committed(_ version: Int) {
         toasts.showToast(L("versionDraft.committed", ["version": version]))
+        let session = auth.session
         Task {
             await model.reload()
+            guard session == auth.session else { return }
             ai.applyAgent(model.agent)
         }
     }
 
     private func fork() async {
-        guard let copy = await model.fork() else { return }
+        let session = auth.session
+        guard let copy = await model.fork(), session == auth.session else { return }
         ai.applyAgent(copy)
         router.navigate(.editAgent(copy))
     }

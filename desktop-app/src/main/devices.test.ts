@@ -3,7 +3,7 @@ import { MemoryVault, vendorKeysOf } from '../runner/secrets';
 import { connectorKeys } from '../../test/helpers/connectorKeys';
 import { STAGED_KEY_SUFFIX } from '../engine/gateway';
 import { APP_SECRET_NAMES, MemoryAppSecrets } from './appSecrets';
-import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
+import { ACCOUNT_DELETED_CODE, accountDeleted, DEVICE_KEY_ALG, DEVICE_REVOKED_CODE, DEVICES_PATH, DeviceRegistrar, DeviceRegistrarDeps, generateDeviceKeyPair, publicKeyOf, removeAccountKeys } from './devices';
 
 const USER = { id: 'cus_1', name: 'Neel K' };
 const DEVICE = { id: '7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f', name: 'Studio' };
@@ -112,6 +112,16 @@ describe('registering this Mac', () => {
       appVersion: '0.4.0',
     });
     expect(t.revoked).not.toHaveBeenCalled();
+  });
+
+  it("asks for the account's own token, and does nothing to it when another one has signed in since (UA-840)", async () => {
+    const asked: string[] = [];
+    const t = setup({ status: 403, body: { code: DEVICE_REVOKED_CODE } }, { token: async (account) => { asked.push(account); return null; } });
+    await fillVault(t.vault);
+    const before = [...t.vault.values.keys()];
+    expect(await t.registrar.register(USER)).toBe('no-token');
+    expect([asked, t.calls, t.revoked.mock.calls]).toEqual([[USER.id], [], []]);
+    expect([...t.vault.values.keys()]).toEqual(before);
   });
 
   it('again, once the account turns out not to know this Mac: joins a registration that runs, repeats one that got no answer, and never one that was refused', async () => {

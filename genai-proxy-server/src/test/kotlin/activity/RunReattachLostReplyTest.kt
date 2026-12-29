@@ -105,6 +105,7 @@ class RunReattachLostReplyTest {
         reattach { status, body ->
             assertEquals(HttpStatusCode.OK, status)
             assertTrue(body.startsWith("""{"t":"done","status":"error""""), body)
+            assertFalse(body.contains("\"s\":"), "an event number would tell the apps that the reply came whole: $body")
             assertContains(body, "TURN_REPLY_NOT_SAVED")
             assertFalse(body.contains("The answer."), body)
         }

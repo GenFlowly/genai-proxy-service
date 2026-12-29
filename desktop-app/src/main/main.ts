@@ -11,7 +11,7 @@ import { titleFrom } from '../agent-data/importers/types';
 import { ImportJob, WorkerHandle } from '../agent-data/importJob';
 import { importers } from '../agent-data/importers/registry';
 import type { Vendor } from '../agent-data/model';
-import { FACADE_CODES, HOST_TOKEN_MARKER, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
+import { FACADE_CODES, hostToken, LOCAL_PARTITION, partitionOf, type HostUser } from '../facade/types';
 import { thisDevice } from '../connectors/device';
 import { HeldConnectors } from '../connectors/held';
 import { CONNECTOR_KEY_ADDRESSES_FILE, ConnectorKeys, keyUser } from '../connectors/keys';
@@ -33,6 +33,7 @@ import { IDENTITY_HEADER } from '../engine/auth';
 import { identityHeader } from '../engine/contract';
 import { serverEnv } from '../runner/mcp-bridge/localServer';
 import { accountGone, accountSignedOut, afterPull, afterSidecarSync, attachableAddresses, forgetPartition, type KeptHere } from './forgetting';
+import { NetCache, uncached } from './netCache';
 import { AskedSignOut, keysLeaving } from './signOut';
 import { CONNECTOR_ADDRESS_APPROVALS_FILE, ConnectorAddressApprovals, ConnectorAddressGate } from '../runner/mcp-bridge/addressApproval';
 import { LOCAL_SERVER_APPROVALS_FILE, LocalServerApprovals, LocalServerGate } from '../runner/mcp-bridge/localApproval';
@@ -83,6 +84,7 @@ import { accountDeleted, type AccountKeys, DEVICE_REVOKED_CODE, DeviceRegistrar 
 import { attachmentContentId, openAttachment } from './attachmentOpen';
 import { createAppSchemeHandler, registerAppScheme } from './appScheme';
 import { Auth0Client } from './auth0';
+import { type CallRecord, recorded } from './callRecord';
 import { Connectivity } from './connectivity';
 import { announcedIdentity, bridgeCallAllowed, mainWindowPreferences, registerSettingsBridge, sendAttachOffer, sendConnectivity, sendEngineState, sendIdentity, sendModelDownload, sendNotice, sendSearchStatus, sendSyncStatus, sendUpdate, settingsBridge, type SyncBridge } from './bridge';
 import { readAttachmentOrigins, readBuildTarget, readCommandDomains, readSentryDsn, targetAppName } from './buildTarget';
@@ -193,8 +195,13 @@ let pageLog: ((event: string, fields: LogFields) => void) | null = null;
 // The page's calls under a host identity (UA-610), `METHOD pattern` without ids: answered by the sidecar, by the route table for what
 // the sidecar leaves to the app (not relayed), or by the table after the sidecar didn't serve it (a fallback). `calls` counts the relays.
 const relayRoutes = { engine: new Set<string>(), app: new Set<string>(), table: new Set<string>(), calls: 0 };
+// What each call was answered, query and code included, in an unpackaged app: for the end-to-end suites, never logged.
+const pageCalls: CallRecord[] = [];
 // The attachments the page opened this run, as files handed to the Mac (UA-622).
 const openedAttachments: string[] = [];
+
+/** The headers of an API call the app makes itself, as the page's own are: for the account in use, This Mac without one. */
+const callHeaders = () => ({ authorization: `Bearer ${hostToken((identity && partitionOf(identity.state)) ?? LOCAL_PARTITION)}`, 'content-type': 'application/json' });
 
 /** One of the page's API calls, answered in-process by the facade. */
 const localCall: LocalCall = async (method, apiPath, body) => {
@@ -202,7 +209,7 @@ const localCall: LocalCall = async (method, apiPath, body) => {
   if (!api) return { status: 503, body: null };
   const response = await api(new Request(`${APP_SCHEME}://app${apiPath}`, {
     method,
-    headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+    headers: callHeaders(),
     ...(body !== undefined && { body: JSON.stringify(body) }),
   }));
   const text = await response.text().catch(() => '');
@@ -439,8 +446,8 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** The page's own fetch, for Auth0 and our API from the main process. */
-const mainFetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => net.fetch(url, init);
+/** Every call the app itself makes over Chromium's network stack (the system's proxies). */
+const appFetch = uncached<RequestInit>((url, init) => net.fetch(url, init));
 
 /** What follows a sign-in, a sign-out and a deleted account on this Mac (UA-633, UA-636): the device registration, the account's keys leaving. */
 interface AccountHooks {
@@ -455,7 +462,7 @@ interface AccountHooks {
  * the window's browser sign-in. An unpackaged app under test keeps its secrets in memory.
  */
 function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secrets: AppSecretStore, account: AccountHooks): IdentityService {
-  const auth0 = new Auth0Client(config.auth0, { fetch: mainFetch, ...(config.testMode && { origin: config.signInOrigin }) });
+  const auth0 = new Auth0Client(config.auth0, { fetch: appFetch, ...(config.testMode && { origin: config.signInOrigin }) });
   const record = new JsonFile<IdentityRecord>(path.join(app.getPath('userData'), 'identity.json'), () => EMPTY_IDENTITY_RECORD);
   const userAgent = desktopMarker(app.getVersion(), runnerId);
   return new IdentityService({
@@ -470,7 +477,7 @@ function startIdentity(config: AppConfig, log: RunnerLog, runnerId: string, secr
       return signIn.collect(request);
     },
     onboard: async (accessToken, claims) => {
-      const response = await net.fetch(`${config.apiOrigin}/api/v1/onboard`, {
+      const response = await appFetch(`${config.apiOrigin}/api/v1/onboard`, {
         method: 'POST',
         headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json', 'user-agent': userAgent },
         body: JSON.stringify({ ...(claims ?? {}), client: 'REACT_APP' }),
@@ -507,7 +514,7 @@ function startSync(config: AppConfig, identityService: IdentityService, client: 
       state: () => identityService.state,
       onChange: (listener) => identityService.onChange(listener),
       reconnect: async () => void (await identityService.accessToken()),
-      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      tokenRejected: (account) => identityService.accountTokenRejected(account),
       detached: () => identityService.detached,
       signOut: async () => void (await identityService.signOut()),
     },
@@ -597,13 +604,17 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const device = thisDevice(runnerId, os.hostname());
   devices = new DeviceRegistrar({
     apiOrigin: config.apiOrigin,
-    token: () => identityService.accessToken(),
+    token: async (account) => {
+      // An account that is only remembered may be signed in to by this.
+      await identityService.accessToken();
+      return identityService.accountToken(account);
+    },
     userAgent: desktopMarker(app.getVersion(), runnerId),
     secrets: appSecrets,
     keys: accountKeys(),
     device,
     appVersion: app.getVersion(),
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: appFetch,
     revoked: (user) => void sendNotice(mainWindow?.webContents ?? null, { code: DEVICE_REVOKED_CODE, params: { account: user.name } }, config.appOrigins),
     // A key that changed, too many Macs or too many registrations: the page says what to do, in its catalog's words.
     refused: (user, code) => void sendNotice(mainWindow?.webContents ?? null, { code, params: { account: user.name } }, config.appOrigins),
@@ -652,6 +663,12 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   // A connector's address may come from the account too; one that leads to a private address is reached only once the person allowed it here (UA-801),
   // and a key goes to an address only once they allowed that (UA-663).
+  const netCache = new NetCache({
+    clear: () => session.defaultSession.clearCache(),
+    done: new JsonFile(path.join(app.getPath('userData'), 'net-cache.json'), () => ({})),
+    log: (event, fields) => log.write(event, fields),
+  });
+  void netCache.clearOwed();
   const addressGate = new ConnectorAddressGate({
     approvals: addressApprovals,
     keys,
@@ -668,16 +685,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // A crash leaves its run's MCP setup and sockets behind; they go before the next job.
   const swept = sweepRunFolders(runnerId);
   if (swept) log.write('mcp leftovers deleted', { folders: swept });
-  const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-reported.json'), () => []);
+  const reported = new JsonFile<string[]>(path.join(app.getPath('userData'), 'mcp-tools-reported.json'), () => []);
   // A Mac-run server's secret kept or removed here changes which servers this Mac holds every secret of, which sync tells the account.
   let secretsChanged = (): void => undefined;
   const { secrets, names: secretNames } = noticed(localSecrets(log, vault), () => secretsChanged());
   // Our API as the sync reaches it: the account's token, refreshed, and the desktop marker; the connector keys' upload uses it too.
   const syncClient = new SyncClient({
     apiOrigin: config.apiOrigin,
-    token: () => identityService.accessToken(),
+    token: (account) => identityService.accountToken(account),
     userAgent: desktopMarker(app.getVersion(), runnerId),
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: appFetch,
   });
   const kept: KeptHere = { keys, secrets, servers: localServerGate, addresses: addressGate };
   /** Whose connectors use which keys now: the engine's lists while it runs, else the Build store's. */
@@ -697,7 +714,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   });
   const attachable: Attachable = {
     keys: [connectorKind, attachableVendorKeys(vault, {
-      inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition) : { keys: [], answered: true }),
+      inCloud: async (partition) => (engine ? engine.vendorKeysInCloud(partition, true) : { keys: [], answered: true }),
+      quiet: async (partition) => engine?.partitions.keysQuiet(partition),
       setHere: async (partition, key) => engine?.partitions.keySet(partition, key),
     })],
     addresses: attachableAddresses(addressApprovals, addressGate, connectorsNow, items),
@@ -812,16 +830,16 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     vault,
     store,
     agents: { get: (partition, graphId) => catalog.get(partition, graphId) },
-    // The one way a bearer reaches the sidecar (UA-630): the signed-in account's own, fresh, with the desktop marker; never the refresh token.
-    account: async (partition) => {
-      const identity = identityService.state;
-      if (identity.mode !== 'signedIn' || identity.user.id !== partition) return null;
-      const session = await identityService.accessSession();
-      return session && { ...session, userAgent: desktopMarker(app.getVersion(), runnerId) };
-    },
-    tokenRejected: (partition) => {
-      const identity = identityService.state;
-      if (identity.mode === 'signedIn' && identity.user.id === partition) return identityService.tokenRejected(identityService.token());
+    // The sidecar's sync reaches our API and our bucket through here (UA-829), as the signed-in account only.
+    cloud: {
+      apiOrigin: config.apiOrigin,
+      userAgent: desktopMarker(app.getVersion(), runnerId),
+      token: (partition) => identityService.accountToken(partition),
+      signedIn: (partition) => identityService.signedInTo(partition),
+      tokenRejected: (token) => identityService.tokenRejected(token),
+      reachable: () => { if (identityService.state.mode === 'cached') void identityService.accessToken(); },
+      fetch: appFetch,
+      fileOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     },
     syncStatus: (status) => engineSync?.statusPosted(status),
     runnerId,
@@ -832,9 +850,10 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     vendorKeyUpload: {
       client: syncClient,
       held: async (partition, vendorKey) => (await localAttach()?.holds(partition, { vendorKey })) ?? false,
-      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      tokenRejected: (account) => identityService.accountTokenRejected(account),
     },
     syncing: () => localAttach()?.syncing ?? false,
+    inUse: (partition) => partition === LOCAL_PARTITION || identityService.inUse(partition),
     // Which Mac-run servers this Mac holds every secret of (the sync's macKeys); the sidecar never sees a value.
     macKeys: async (_partition, servers) => {
       const held: string[] = [];
@@ -846,6 +865,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     mcpSecrets: secrets,
     connectors: heldConnectors,
     connectorsLoaded,
+    connectorRemote: remote,
+    connectorFetch: specFetch,
     serverEnv: async () => serverEnv(cliEnv(await loginShellPath(), [])),
     localServerGate,
     addressGate,
@@ -865,10 +886,8 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     request: (request) => engine.supervisor.request(request),
     identity: () => identityService.state,
     detached: () => identityService.detached,
-    appVersion: app.getVersion(),
     runnerId,
     deviceName: device.name,
-    apiOrigin: config.apiOrigin,
     log: (event, fields) => log.write(event, fields),
     partitions: engine.partitions,
     store,
@@ -900,7 +919,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       load: (partition) => engine.items.load(partition),
       connectors: (partition) => engine.items.connectors(partition).map((c) => ({ ...keyUser(c), synced: true, inCloud: c.inCloud })),
       held: async (partition, ref) => (await localAttach()?.holds(partition, { connectorKey: ref })) ?? false,
-      tokenRejected: () => identityService.tokenRejected(identityService.token()),
+      tokenRejected: (account) => identityService.accountTokenRejected(account),
       log: (event, fields) => log.write(event, fields),
     });
     keyUploader = () => uploader;
@@ -941,7 +960,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   const connectivity = new Connectivity({
     probeUrl: (!app.isPackaged && process.env.GENFLOWLY_CONNECTIVITY_PROBE_URL) || `${config.apiOrigin}/api/v1/desktop/releases`,
     isOnline: () => net.isOnline(),
-    head: (url, timeoutMs) => net.fetch(url, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }),
+    head: (url, timeoutMs) => appFetch(url, { method: 'HEAD', signal: AbortSignal.timeout(timeoutMs) }),
     resolve: (host, timeoutMs) => Promise.race([
       dns.resolve4(host),
       new Promise((_, reject) => setTimeout(() => reject(new Error('dns timed out')), timeoutMs).unref()),
@@ -972,7 +991,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     jobs: localJobs,
     stopJob: (jobId) => jobs.stopJobs([jobId]),
     pullBeforeTurn: (conversationId) => sync.pullBeforeTurn(conversationId),
-    server: serverGet({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    server: serverGet({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account) }),
     connectors: heldConnectors,
     log: (event, fields) => log.write(event, fields ?? {}),
   });
@@ -981,7 +1000,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
   // The zip downloads to the app's own folder, through Chromium's network stack (the system's proxies), and Squirrel gets it from there.
   const updateFiles = new LocalUpdateFiles({
     dir: path.join(app.getPath('userData'), 'updates'),
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: appFetch,
     log: (event, fields) => log.write(event, fields),
   });
   const updates = new Updater({
@@ -1043,7 +1062,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     addresses: {
       list: () => addressApprovals.list(partitionOf(identityService.state) ?? LOCAL_PARTITION),
       forget: (connectorId) => addressGate.forget(partitionOf(identityService.state) ?? LOCAL_PARTITION, connectorId),
-      forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate),
+      forgetPartition: (partition) => forgetPartition(partition, accountKeys(), addressGate, netCache),
     },
     oldKeys: { list: () => unusedKeys.list(), unclear: (name) => oldKeysList.unclear(name), remove: (name) => apart(() => unusedKeys.remove(name)) },
     denials: {
@@ -1274,7 +1293,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         if (!pageApi) throw new Error('The facade is not made yet.');
         const response = await pageApi(new Request(`${APP_SCHEME}://app${apiPath}`, {
           method,
-          headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' },
+          headers: callHeaders(),
           ...(body !== undefined && method !== 'GET' && method !== 'HEAD' && { body: JSON.stringify(body) }),
         }));
         const headers: Record<string, string> = {};
@@ -1282,6 +1301,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
         return { status: response.status, body: await response.text().catch(() => ''), headers };
       },
       relayRoutes: () => ({ engine: [...relayRoutes.engine].sort(), app: [...relayRoutes.app].sort(), table: [...relayRoutes.table].sort(), calls: relayRoutes.calls }),
+      pageCalls: () => [...pageCalls],
       openedAttachments: () => [...openedAttachments],
       engineCall: async (method: string, apiPath: string, body?: unknown) => {
         if (!engine) throw new Error('This build runs no engine.');
@@ -1322,7 +1342,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
     localSecrets: secrets,
     forgetApproval: (serverId) => void localServerGate.forget(serverId),
     addressGate,
-    server: serverCall({ apiOrigin: config.apiOrigin, fetch: (url, init) => net.fetch(url, init), userAgent: desktopMarker(app.getVersion(), runnerId), token: () => identityService.accessToken() }),
+    server: serverCall({ apiOrigin: config.apiOrigin, fetch: appFetch, userAgent: desktopMarker(app.getVersion(), runnerId), token: (account) => identityService.accountToken(account) }),
     remote,
     fetch: specFetch,
     log: (event, fields) => log.write(event, fields),
@@ -1472,23 +1492,24 @@ async function start(): Promise<void> {
   // The page's API calls (UA-449): local handlers plug into the registry by name; the rest goes to our API with the account's token.
   const registry = new HandlerRegistry();
   wireBuildHandlers(registry, store, { catalog, orchestrator, connectors, ...(engine && { engine: relayHandler(engine.link) }) });
+  const forTests = (api: (raw: Request) => Promise<Response>) => (app.isPackaged ? api : recorded(api, pageCalls));
   protocol.handle(APP_SCHEME, createAppSchemeHandler({
     webBuildDir: config.webBuildDir,
     attachmentOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     // The same facade answers the main process's own calls as This Mac (localCall).
-    api: pageApi = createFacade({
+    api: pageApi = forTests(createFacade({
       routes: buildRoutes(knownIdsFrom(store, orchestrator)),
       registry,
       identity: () => who.state,
-      token: () => who.accessToken(),
+      token: (account) => who.accountToken(account),
       onboardClaims: () => who.claims(),
       apiOrigin: config.apiOrigin,
-      fetch: (url, init) => net.fetch(url, init),
+      fetch: appFetch,
       userAgent: desktopMarker(app.getVersion(), runnerId),
-      accountGone: () => who.accountGone(),
+      accountGone: (account) => who.accountGone(account),
       log: facadeLog,
       ...(engine && { engine: () => engine.gate(), relay: engine.link, vault: vaultHalf({ keys: connectors.keys!, items, keysReady: connectors.keysReady, localSecrets: connectors.localSecrets!, device: connectors.device!, forgetApproval: connectors.forgetApproval, addressGate: connectors.addressGate, log: connectors.log }), relayed: (method: string, route: string, by: 'engine' | 'app' | 'table') => { relayRoutes[by].add(`${method} ${route}`); if (by !== 'app') relayRoutes.calls += 1; } }),
-    }),
+    })),
   }));
   // Only the main window's own page may ask the scheme anything (UA-465): a page on another origin gets no answer.
   guardAppScheme(session.defaultSession, () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null), config.appOrigins,

@@ -21,7 +21,7 @@ import { SavedTestRun } from '../../../services/agentTestRunsService'
 import { useLayout } from '../../../context/LayoutContext'
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle'
 import { applyAgentToCaches, checkAgentDraft, createGraphAgent, forkAgent, getAgent, getAgentValidation, getCachedAgent } from '../../../services/agentsService'
-import { commitDraft, getDraft } from '../../../services/versioningService'
+import { getDraft } from '../../../services/versioningService'
 import { useDraftAutosave } from '../../../hooks/useDraftAutosave'
 import { instructionPath } from '../../InstructionsPage/instructionPaths'
 import { getCustomerInstructions, getInstructionVersion } from '../../../services/instructionService'
@@ -149,6 +149,15 @@ export function snapshotOf(graph: AgentGraph, category: AgentCategory): AgentSna
         layout: graph.layout ?? null,
         nodes: graph.nodes.map(n => ({ nodeId: n.nodeId, nodeType: n.nodeType, name: n.name, config: n.config })),
     }
+}
+
+/** Whether two snapshots are the same agent, whatever the form the server keeps it in. */
+export function sameAgent(a: AgentSnapshot, b: AgentSnapshot): boolean {
+    const content = (s: AgentSnapshot) => JSON.stringify([
+        s.name, s.category, s.maxIterations, s.inputName ?? null, s.entryPoint, s.edges, s.layout ?? null,
+        s.nodes.map(n => [n.nodeId, n.nodeType, n.name, n.config]),
+    ])
+    return content(a) === content(b)
 }
 
 /**
@@ -302,7 +311,9 @@ export default function GraphAgentEditorPage() {
         type: 'agents',
         id: editable && agent ? agent.graphId : null,
         getToken: getAccessTokenSilently,
-        matchesPublished: () => !dirtyRef.current && categoryRef.current.draft === categoryRef.current.published,
+        matchesPublished: (_snapshot, baseVersion) => baseVersion <= (agent?.version ?? 1)
+            && !dirtyRef.current && categoryRef.current.draft === categoryRef.current.published,
+        same: sameAgent,
     })
 
     // A new agent asks before leaving unsaved steps; an existing one's draft is saved first.
@@ -770,11 +781,8 @@ export default function GraphAgentEditorPage() {
         setCommitting(true)
         try {
             autosave.schedule(snapshotOf(emitted, hasCodingAgentStep(emitted) ? 'CODE' : categoryRef.current.picked))
-            const rev = await autosave.flush()
-            if (rev == null) throw new Error(t('agentsPage.graphEditorPage.nothingToCommit'))
-            const token = await getAccessTokenSilently()
-            await commitDraft(token, 'agents', agent.graphId, { rev, ...(message ? { message } : {}) })
-            const fresh = await getAgent(token, agent.graphId)
+            if (await autosave.commit(message) == null) throw new Error(t('agentsPage.graphEditorPage.nothingToCommit'))
+            const fresh = await getAgent(await getAccessTokenSilently(), agent.graphId)
             applyAgentToCaches(fresh)
             autosave.reset({ baseVersion: fresh.version ?? 1, rev: null })
             dirtyRef.current = false

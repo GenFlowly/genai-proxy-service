@@ -9,7 +9,10 @@ import unittest
 from hosts.mac.sync import items as sync_items
 from hosts.mac.sync.engine import BACKOFF_MS
 from hosts.mac.sync.state import iso
+from hosts.mac.tests import sandbox
 from hosts.mac.tests.test_sync import P, Harness
+
+load_tests = sandbox.whole_module(__name__)
 
 CODING = '{"agent":"codex","workspace":"repo","input_template":"{original_query}","output_key":"generated_response"}'
 LIBRARY = "PRT-0b5e3f2a-6c1d-4e8f-9a7b-1c2d3e4f5a6b"
@@ -397,7 +400,7 @@ class PartsAndInstructions(ItemsTest):
         h = self.h
         cite = h.part("Citations", "Cite sources.", partition="local")
         h.instruction("Mine", [part_block(cite)], partition="local")
-        self.assertEqual(h.status()["local"], {"conversations": 0, "agents": 0, "jobs": 0, "instructions": 1, "parts": 1, "connectors": 0})
+        self.assertEqual(h.status()["local"], {"conversations": 0, "projects": 0, "agents": 0, "jobs": 0, "instructions": 1, "parts": 1, "connectors": 0})
         h.sign_in()
         await h.synced()
         self.assertEqual(h.storage.attach_partition("local", P)["sync_marks"], 2, "one mark per item, not per version row")

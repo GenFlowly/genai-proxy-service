@@ -107,7 +107,7 @@ val DEVELOPER_API_ROUTES: Set<String> = setOf(
     "PUT /api/v1/versioning/{type}/{entityId}/draft",
 )
 
-/** The data types a developer API key's search may return: conversations, never notes, memories or emails. */
+/** The data types a developer API key's search may return: conversations, never memories or emails. */
 val DEVELOPER_SEARCH_TYPES: Set<String> = setOf("conversation")
 
 /** Whether a developer API key, not a signed-in session, authenticated this call. */
