@@ -362,10 +362,10 @@ jobs:
           # the new machines adopt the runs the old release left in flight
           # (genai-engine/development.md, "Releases, recovery and replay").
           # The registry can refuse a push for a moment. A release that fails is not tried again.
-          set -o pipefail
+          set -o pipefail; log=$(mktemp)
           for try in 1 2 3; do
-            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes --env ENGINE_RELEASE=${{ github.sha }} 2>&1 | tee "$RUNNER_TEMP/deploy.log" && break
-            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$RUNNER_TEMP/deploy.log"; then exit 1; fi
+            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes --env ENGINE_RELEASE=${{ github.sha }} 2>&1 | tee "$log" && break
+            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$log"; then exit 1; fi
             sleep 20
           done
 
@@ -439,10 +439,10 @@ jobs:
           fi
 
           # The registry can refuse a push for a moment. A release that fails is not tried again.
-          set -o pipefail
+          set -o pipefail; log=$(mktemp)
           for try in 1 2 3; do
-            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes 2>&1 | tee "$RUNNER_TEMP/deploy.log" && break
-            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$RUNNER_TEMP/deploy.log"; then exit 1; fi
+            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes 2>&1 | tee "$log" && break
+            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$log"; then exit 1; fi
             sleep 20
           done
 
