@@ -42,6 +42,7 @@ COPY genai-engine/hosts/cloud/app.py .
 COPY genai-engine/hosts/cloud/coding_jobs.py .
 COPY genai-engine/hosts/cloud/durable_runtime.py .
 COPY genai-engine/hosts/cloud/mcp_bridge.py .
+COPY genai-engine/hosts/cloud/replies_due.py .
 COPY genai-engine/hosts/cloud/run_cleanup.py .
 COPY genai-engine/hosts/cloud/run_events.py .
 COPY genai-engine/hosts/cloud/service_auth.py .

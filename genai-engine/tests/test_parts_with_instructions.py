@@ -3,9 +3,10 @@ deletes, the vectors a Mac pushes and the re-embed each keep to their own rows,
 for one customer and for two. The rows are made as the engine makes them, over a
 fake Milvus that evaluates the filters. No vendor or cluster is reached."""
 import asyncio
-import importlib.util
+import importlib
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -84,13 +85,21 @@ ALL_FOUR = [(ME, "instructions", SAME_ID), (ME, "parts", SAME_ID), (THEM, "instr
 
 
 def repository_library():
-    """encoding_library.utils.vector_db as this repository has it: the engine's lock names a published
-    version, which can be behind."""
-    path = Path(__file__).resolve().parents[2] / "encoding-library/src/encoding_library/utils/vector_db.py"
-    spec = importlib.util.spec_from_file_location("repository_vector_db", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """encoding_library.utils.vector_db as this repository has it, with the modules beside it: the engine's lock
+    names a published version, which can be behind."""
+    source = str(Path(__file__).resolve().parents[2] / "encoding-library/src")
+
+    def loaded():
+        return [name for name in sys.modules if name.split(".")[0] == "encoding_library"]
+
+    installed = {name: sys.modules.pop(name) for name in loaded()}
+    try:
+        with patch.object(sys, "path", [source, *sys.path]):
+            return importlib.import_module("encoding_library.utils.vector_db")
+    finally:
+        for name in loaded():
+            del sys.modules[name]
+        sys.modules.update(installed)
 
 
 class RowsTest(unittest.TestCase):

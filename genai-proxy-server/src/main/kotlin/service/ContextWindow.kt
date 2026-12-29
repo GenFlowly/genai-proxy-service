@@ -10,6 +10,7 @@ import com.genflowly.models.retrieval.toConversationMessage
 import com.genflowly.providers.ContextWindowPayload
 import com.genflowly.providers.TurnIdsPayload
 import com.genflowly.repository.ContextSnapshot
+import com.genflowly.repository.MOST_GAPS
 import com.genflowly.repository.TurnIds
 
 /** How big a message is in the context budget: characters ÷ 4, images and PDFs at fixed sizes. */
@@ -194,6 +195,8 @@ class ContextWindowBuilder(
     private val loadSnapshot: suspend (String) -> ContextSnapshot? = { null },
     /** Counts a message that was read; false when there is no room to hold it. */
     private val hasRoom: (Message) -> Boolean = { true },
+    /** The newest message before one whose parent isn't stored: the thread goes on from there. */
+    private val loadBefore: suspend (Message) -> Message? = { null },
 ) {
     suspend fun build(
         previousMessageId: String?,
@@ -212,7 +215,7 @@ class ContextWindowBuilder(
 
         // Newest first; completedAt[i] counts the completed turns after walked[i], sizeTo[i] is the thread that begins with walked[i].
         val walked = mutableListOf<Message>()
-        val seen = HashSet<String>()
+        val seen = HashSet<String>().apply { current?.let { add(it.messageId) } }
         val completedAt = mutableListOf<Int>()
         val sizeTo = mutableListOf<Long>()
         // How many of walked stay when the thread has to be cut: as many as fit B, and the calls that tool results answer.
@@ -228,13 +231,17 @@ class ContextWindowBuilder(
         var hasNoRoom = false
         // Tool results without the call they answer are no thread a vendor takes.
         var isAnswering = current?.toolResultsJson != null
+        var gaps = 0
 
         /** The next older message; null at the branch's start and where the walk ends. */
         suspend fun step(): Message? {
             if (hasNoRoom || isCut && (!pinning || completed >= SNAPSHOT_WITHIN * minTurnsAfter)) return null
             val id = nextId?.takeIf { it.isNotBlank() } ?: return null
-            if (!seen.add(id)) return null
-            val message = loadMessage(id) ?: return null
+            if (id in seen) return null
+            val message = loadMessage(id)
+                ?: (walked.lastOrNull() ?: current)?.takeIf { gaps++ < MOST_GAPS }?.let { loadBefore(it) }?.takeIf { it.messageId !in seen }
+                ?: return null
+            seen.add(message.messageId)
             if (!hasRoom(message)) {
                 if (isAnswering) throw ConversationRefusedException.tooLarge()
                 hasNoRoom = true

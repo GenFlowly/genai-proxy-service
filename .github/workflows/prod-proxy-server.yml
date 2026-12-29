@@ -357,7 +357,10 @@ jobs:
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
-          flyctl deploy --config genai-engine/fly.production.toml --app $APP_NAME --image "$ENGINE_IMAGE" --yes
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (genai-engine/development.md, "Releases, recovery and replay").
+          flyctl deploy --config genai-engine/fly.production.toml --app $APP_NAME --image "$ENGINE_IMAGE" --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then

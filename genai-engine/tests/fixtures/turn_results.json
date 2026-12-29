@@ -1,0 +1,72 @@
+{
+  "results": [
+    {
+      "text": "Hi",
+      "aiVendor": "OPENAI",
+      "conversationId": "conv",
+      "messageId": "r0",
+      "inputTokens": 3,
+      "outputTokens": 1,
+      "totalTokens": 4
+    },
+    {
+      "text": "Hi",
+      "aiVendor": "OPENAI",
+      "conversationId": "conv",
+      "messageId": "r1",
+      "inputTokens": 3,
+      "outputTokens": 1,
+      "totalTokens": 4,
+      "code": "TURN_REPLY_NOT_SAVED"
+    },
+    {
+      "text": "Half an ans",
+      "aiVendor": "OPENAI",
+      "conversationId": "conv",
+      "messageId": null,
+      "inputTokens": 3,
+      "outputTokens": 1,
+      "totalTokens": 4,
+      "error": {
+        "error": "The model is busy",
+        "code": "VENDOR_OVERLOADED"
+      }
+    },
+    {
+      "text": "Generation failed",
+      "aiVendor": "OPENAI",
+      "conversationId": "conv",
+      "messageId": null,
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "error": {
+        "error": "Generation failed",
+        "code": "TURN_FAILED"
+      }
+    },
+    {
+      "text": "This message is too long for gpt-5.4-nano to read at once. Shorten it or attach less.",
+      "aiVendor": "OPENAI",
+      "conversationId": "conv",
+      "messageId": null,
+      "error": {
+        "error": "This message is too long for gpt-5.4-nano to read at once. Shorten it or attach less.",
+        "code": "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL",
+        "params": {
+          "model": "gpt-5.4-nano"
+        }
+      }
+    },
+    {
+      "text": "Internal server error",
+      "aiVendor": "OPENAI",
+      "conversationId": "conv",
+      "messageId": null,
+      "error": {
+        "error": "Internal server error",
+        "code": "INTERNAL_ERROR"
+      }
+    }
+  ]
+}
