@@ -7,8 +7,12 @@ Pinned here: tenant/run isolation comes from the host-built prefix (never a
 model argument), path traversal is rejected, reads page with offset/length,
 and a missing namespace degrades to a message rather than an exception.
 """
+import asyncio
 import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import MagicMock
 
 from graph_tools.base import ToolContext
 from graph_tools.storage import LocalDiskArtifactStore
@@ -65,6 +69,41 @@ class FsToolsTests(unittest.IsolatedAsyncioTestCase):
             read = await FsReadTool().run({"path": "notes/a.md"}, context)
             self.assertIn("hello scratch", read.content)
             self.assertIn("13 chars total", read.content)
+
+    async def test_the_calls_of_one_round_run_in_their_order(self):
+        class _SlowFirst(LocalDiskArtifactStore):
+            """The first write is the slowest call, as an upload may be."""
+
+            def put(self, key, data, *args, **kwargs):
+                time.sleep(0.1 if data == b"first" else 0)
+                super().put(key, data, *args, **kwargs)
+
+        write, first = FsWriteTool().run, {"path": "a.md", "content": "first"}
+        for name, later in {"two writes": lambda c: write({"path": "a.md", "content": "second"}, c),
+                            "a write, then a read": lambda c: FsReadTool().run({"path": "a.md"}, c),
+                            "a write, then the list": lambda c: FsListTool().run({}, c)}.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                context = _context(tmp)
+                context.store = _SlowFirst(tmp)
+                _, answer = await asyncio.gather(write(first, context), later(context))
+                if name == "two writes":
+                    answer = await FsReadTool().run({"path": "a.md"}, context)
+                self.assertIn({"two writes": "second", "a write, then a read": "first"}.get(name, "a.md (5 bytes)"), answer.content)
+
+    async def test_another_run_does_not_wait(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with tempfile.TemporaryDirectory() as tmp:
+            mine, other = _context(tmp), _context(tmp)
+            mine.store = MagicMock(put=lambda *_, **__: release.wait(5))
+            other.runtime["fs_prefix"] = "customers/cust-1/agent-fs/ns-2/"
+            stuck = asyncio.create_task(FsWriteTool().run({"path": "a.md", "content": "x"}, mine))
+            await asyncio.sleep(0)
+            self.assertIn("Wrote", (await asyncio.wait_for(
+                FsWriteTool().run({"path": "a.md", "content": "x"}, other), 3)).content)
+            self.assertFalse(stuck.done())
+            release.set()
+            await stuck
 
     async def test_read_pages_with_offset_and_length(self):
         with tempfile.TemporaryDirectory() as tmp:

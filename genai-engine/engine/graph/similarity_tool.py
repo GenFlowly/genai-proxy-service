@@ -116,6 +116,15 @@ def clusters(ids: list[str], vectors, threshold: float) -> tuple[list[dict], boo
     return out, len(pairs) > len(listed)
 
 
+def _embedded(customer_id: str, texts: list[str], model_type: str, model_name: str) -> list[dict]:
+    from encoding_library.utils.embedding_utils import create_embeddings
+    from graph.nodes.retrieval import customer_embedding_model
+
+    encoder = customer_embedding_model(customer_id, model_type, model_name)
+    off_loop.check()
+    return create_embeddings(texts, encoder, customer_id)
+
+
 class SimilarityTool(GraphTool):
     name = "similarity"
     description = (
@@ -165,14 +174,12 @@ class SimilarityTool(GraphTool):
 
         # Imported here: pulls in the embedding stack, which registry
         # construction must not pay for.
-        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_embeddings
-        from graph.nodes.retrieval import customer_embedding_model
+        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 
         try:
             model_type, model_name = await asyncio.to_thread(embedding_model_of, context.customer_id)
-            encoder = await asyncio.to_thread(customer_embedding_model, context.customer_id, model_type, model_name)
             embedded = await off_loop.search(
-                context.customer_id, _EMBED_SECONDS, create_embeddings, bodies, encoder, context.customer_id)
+                context.customer_id, _EMBED_SECONDS, _embedded, context.customer_id, bodies, model_type, model_name)
         except EmbeddingKeyMissing:
             logger.warning("similarity: no embedding key for customer=%s", context.customer_id)
             return ToolResult(content=NO_KEY_MESSAGE)

@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 from collections import OrderedDict
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
@@ -266,14 +267,24 @@ class TheLoopGoesOnTests(_Case):
                 self.assertIn(1, answer.values())
 
     async def test_the_grouping_of_texts(self):
-        slow = _Slow([{"vector": [1.0, 0.0]}])
-        with patch("graph.similarity_tool.embedding_model_of", return_value=("voyage", "voyage-4")), \
-                patch.object(retrieval, "customer_embedding_model"), \
-                patch("encoding_library.utils.embedding_utils.create_embeddings", slow), \
-                patch.object(off_loop, "search", wraps=off_loop.search) as search:
-            out = await self.goes_on(slow, SimilarityTool().run({"texts": [{"id": "a", "text": "t"}]}, _context()))
-        self.assertIn('"clusters"', out.content)
-        self.assertEqual(search.call_args.args[0], "cust-1")
+        vectors, seen = [{"vector": [1.0, 0.0]}], []
+        for where in ("the client", "the embedding"):
+            slow = _Slow(vectors)
+
+            def step(name):
+                def call(*args, **kwargs):
+                    seen.append(off_loop.check())
+                    return slow() if name == where else vectors
+                return call
+
+            with self.subTest(where), \
+                    patch("graph.similarity_tool.embedding_model_of", return_value=("voyage", "voyage-4")), \
+                    patch.object(retrieval, "customer_embedding_model", step("the client")), \
+                    patch("encoding_library.utils.embedding_utils.create_embeddings", step("the embedding")):
+                out = await self.goes_on(slow, SimilarityTool().run({"texts": [{"id": "a", "text": "t"}]}, _context()))
+                self.assertIn('"clusters"', out.content)
+        self.assertEqual(len(seen), 4)
+        self.assertNotIn(None, seen, "outside the threads and the time of a search")
 
     async def test_the_scratch_files(self):
         for name, result, tool in (("put", None, FsWriteTool()), ("get", b"text", FsReadTool()), ("list", [], FsListTool())):
@@ -418,7 +429,7 @@ class InTimeTests(_Case):
         self.assertLessEqual(first, 10)
         self.assertLess(second, first - 0.04)
 
-    async def _library(self, seconds, client_class):
+    async def _library(self, seconds, client_class, platform=False):
         """A search out of time, up to its thread's end, on a client that the library made and repeats."""
         from encoding_library.utils import vector_db
 
@@ -427,10 +438,15 @@ class InTimeTests(_Case):
         vector_db_endpoints.install()
 
         def work():
-            vector_db._own_client("cust-1", "https://db.example.com", "t", False).search(data=[1])
+            if platform:
+                cluster = SimpleNamespace(cluster_id="c1", endpoint="https://ours.example.com", token="t")
+                client = vector_db._platform_client("cust-1", cluster, False)
+            else:
+                client = vector_db._own_client("cust-1", "https://db.example.com", "t", False)
+            client.search(collection_name="memory_voyage_4", data=[1], filter=vector_db.customer_filter("cust-1"))
 
         with patch.object(vector_db_endpoints, "check_endpoint"), patch("pymilvus.MilvusClient", client_class), \
-                patch.object(vector_db, "_milvus_cache", OrderedDict()):
+                patch.object(vector_db, "_milvus_cache", OrderedDict()), patch.object(vector_db, "_record_cluster_op"):
             with self.assertRaises(off_loop.SearchOutOfTime):
                 await off_loop.search("cust-1", seconds, work)
             while off_loop._running:
@@ -444,11 +460,12 @@ class InTimeTests(_Case):
         never_answers = MagicMock(side_effect=until_its_timeout)
         for where, client_class in {"the search": MagicMock(return_value=MagicMock(search=never_answers)),
                                     "the connection": never_answers}.items():
-            with self.subTest(where):
-                never_answers.reset_mock()
-                await self._library(0.3, client_class)
-                never_answers.assert_called_once()
-                self.assertLessEqual(never_answers.call_args.kwargs["timeout"], 0.3)
+            for platform in (False, True):
+                with self.subTest(where, platform=platform):
+                    never_answers.reset_mock()
+                    await self._library(0.3, client_class, platform)
+                    never_answers.assert_called_once()
+                    self.assertLessEqual(never_answers.call_args.kwargs["timeout"], 0.3)
 
     async def test_a_repeated_call_has_the_time_that_is_left(self):
         refused = MagicMock(side_effect=ConnectionError("refused"))
