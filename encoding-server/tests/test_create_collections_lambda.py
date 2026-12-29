@@ -9,7 +9,7 @@ from unittest import mock
 os.environ.setdefault("AWS_REGION", "us-east-1")
 os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 
-from encoding_library.utils.vector_db import TenantGuardedClient  # noqa: E402
+from encoding_library.utils.vector_db import TenantGuardedClient, ensure_collection  # noqa: E402
 
 from handlers import create_collections_lambda  # noqa: E402
 
@@ -23,39 +23,48 @@ def event(body):
     }
 
 
-class CreateCollectionsTest(unittest.TestCase):
+def kind_of(collection_name):
+    return collection_name.split("_voyage")[0]
+
+
+class CreateCollectionsTestCase(unittest.TestCase):
 
     def setUp(self):
         auth = mock.MagicMock()
         auth.verify_user.return_value = (True, CUSTOMER, None)
-        self.created = []
         self.schema_dims = []
-
-        def ensure(client, name, schema, index_params):
-            self.created.append(name)
-            return True
 
         def schema(processor_self, dim, description=None):
             self.schema_dims.append((dim, json.loads(description)["dim"]))
             return object(), object()
 
-        for patcher in (
-            mock.patch.object(create_collections_lambda, "auth_service", auth),
-            mock.patch.object(create_collections_lambda, "ensure_collection", side_effect=ensure),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        self.patch(mock.patch.object(create_collections_lambda, "auth_service", auth))
         for name in ("NoteProcessor", "MemoryProcessor", "ConversationProcessor", "InstructionProcessor",
                      "EmailProcessor", "PartProcessor"):
-            patcher = mock.patch(f"encoding_library.processors.processor_factory.{name}.get_collection_schema",
-                                 autospec=True, side_effect=schema)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.patch(mock.patch(f"encoding_library.processors.processor_factory.{name}.get_collection_schema",
+                                  autospec=True, side_effect=schema))
+
+    def patch(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def call(self, body, client):
         with mock.patch.object(create_collections_lambda, "get_milvus_client", return_value=client):
             response = create_collections_lambda.handler(event(body), None)
         return response, json.loads(response["body"])
+
+
+class CreateCollectionsTest(CreateCollectionsTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.created = []
+
+        def ensure(client, name, schema, index_params):
+            self.created.append(name)
+            return True
+
+        self.patch(mock.patch.object(create_collections_lambda, "ensure_collection", side_effect=ensure))
 
     def platform_client(self):
         return TenantGuardedClient(mock.MagicMock(), CUSTOMER, "cluster-1")
@@ -93,6 +102,12 @@ class CreateCollectionsTest(unittest.TestCase):
         self.assertTrue(self.created)
         self.assertEqual([name for name in self.created if name.startswith("email_")], [])
 
+    def test_a_collection_for_each_kind_that_is_indexed_and_none_for_notes(self):
+        self.call({"modelType": "voyage", "modelName": "voyage-4-large"}, mock.MagicMock())
+
+        # A part's rows go into the instructions collection.
+        self.assertEqual([kind_of(name) for name in self.created], ["memory", "conversation", "instructions"])
+
     def test_a_customers_own_cluster_keeps_the_request_dimension(self):
         response, body = self.call(
             {"modelType": "voyage", "modelName": "voyage-3.5", "dimension": 2048}, mock.MagicMock()
@@ -110,6 +125,81 @@ class CreateCollectionsTest(unittest.TestCase):
 
         self.assertEqual(response["statusCode"], 500)
         self.assertNotIn("zillizcloud", response["body"])
+
+
+class MilvusError(Exception):
+    """As pymilvus's MilvusException, which the tests' environment doesn't have."""
+
+    def __init__(self, code):
+        super().__init__("exceeded the limit number of collections[limit=5]")
+        self.code = code
+
+
+class FullDatabaseTest(CreateCollectionsTestCase):
+    """A database that allows no more collections (Milvus error 102)."""
+
+    def database(self, held, room, code=102):
+        """A cluster that holds the [held] kinds and takes [room] collections more."""
+        names = []
+        client = mock.MagicMock()
+        client.has_collection.side_effect = lambda name: name in names or kind_of(name) in held
+
+        def create(collection_name, schema, index_params):
+            if len(names) == room:
+                raise MilvusError(code)
+            names.append(collection_name)
+
+        client.create_collection.side_effect = create
+        return client, names
+
+    def connect(self, client):
+        with self.assertLogs(level="INFO") as logs:
+            response, body = self.call({"modelType": "voyage", "modelName": "voyage-4-large"}, client)
+        warnings = [record.getMessage() for record in logs.records if record.levelname == "WARNING"]
+        return response["statusCode"], body, warnings
+
+    def test_it_says_so_with_a_code_and_names_the_kinds_without_room(self):
+        client, _ = self.database(held=("memory", "conversation"), room=0)
+        status, body, warnings = self.connect(client)
+
+        self.assertEqual((status, body["code"], body["no_room"]), (409, "VECTOR_DB_FULL", ["INSTRUCTION"]))
+        self.assertEqual(len(body["already_existed"]), 2)
+        self.assertEqual(warnings, ["No room in the vector database for the INSTRUCTION collection"])
+
+    def test_the_kinds_that_fit_are_made(self):
+        client, names = self.database(held=(), room=1)
+        status, body, warnings = self.connect(client)
+
+        self.assertEqual((status, body["no_room"]), (409, ["CONVERSATION", "INSTRUCTION"]))
+        self.assertEqual(body["created"], names)
+        self.assertEqual([kind_of(name) for name in names], ["memory"])
+        self.assertEqual(len(warnings), 2)
+
+    def test_a_kind_after_one_without_room_is_still_looked_for(self):
+        client, _ = self.database(held=("instructions",), room=0)
+        status, body, _ = self.connect(client)
+
+        self.assertEqual((status, body["no_room"]), (409, ["MEMORY", "CONVERSATION"]))
+        self.assertEqual([kind_of(name) for name in body["already_existed"]], ["instructions"])
+
+    def test_a_full_database_that_has_every_kind_is_fine(self):
+        client, _ = self.database(held=("memory", "conversation", "instructions"), room=0)
+        status, body, warnings = self.connect(client)
+
+        self.assertEqual((status, len(body["already_existed"]), warnings), (200, 3, []))
+        client.create_collection.assert_not_called()
+
+    def test_another_error_of_the_database_stays_an_error(self):
+        client, _ = self.database(held=(), room=0, code=65535)
+        status, body, _ = self.connect(client)
+
+        self.assertEqual((status, body), (500, {"error": "Internal server error"}))
+
+    def test_a_full_platform_cluster_stays_an_error(self):
+        self.patch(mock.patch.object(create_collections_lambda, "ensure_collection", side_effect=MilvusError(102)))
+        status, body, _ = self.connect(TenantGuardedClient(mock.MagicMock(), CUSTOMER, "cluster-1"))
+
+        self.assertEqual((status, body), (500, {"error": "Internal server error"}))
 
 
 if __name__ == "__main__":

@@ -757,11 +757,12 @@ before a user report surfaced it.
   between deploys" is `git diff` on the lock, not registry-image forensics.
 - `encoding-library` itself is a library and deliberately keeps ranges, no
   lock.
-- The engine's image installs `encoding-library/` from this repository; its lock
-  holds the third-party packages the library's extras need. The Lambdas and the
-  Mac's engine still install the published `genflowly-encoding-library`, and
-  their workflows wait for the pinned version to be servable on PyPI: the publish
-  workflow runs on the same push, and pip racing the upload has failed deploys.
+- The engine's image and the Lambdas' install `encoding-library/` from this
+  repository, by path (`encoding-server/development.md`, "The shared library");
+  the locks hold the third-party packages its extras need. The Mac's engine
+  installs the published `genflowly-encoding-library`, and its workflow waits for
+  the pinned version to be servable on PyPI: the publish workflow runs on the
+  same push.
 
 ### Memory-safety review rules (Python)
 
