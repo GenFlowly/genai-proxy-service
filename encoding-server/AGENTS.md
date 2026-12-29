@@ -44,3 +44,7 @@ flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
 pip install -e .[dev]
 pytest                      # CI's runner; new tests are plain unittest.TestCase classes
 ```
+
+Both packages' tests import `tools/testing/offline.py` first: it takes the shell's AWS login away
+and fails a test that asks for another machine's address. Give the call a stand-in; never lift
+the guard.

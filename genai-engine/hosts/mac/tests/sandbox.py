@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[3]
 # Set in a process that runs under the profile: what it starts is under it too, and can't be wrapped again.
 INSIDE = "ENGINE_TEST_IN_SANDBOX"
 MODULE_TIMEOUT_S = 900
+# The end of a unittest run that passed: "Ran 12 tests in 1.234s", then "OK" or "OK (skipped=3)".
+PASSED = re.compile(r"^(Ran (\d+) tests? in \S+)$[\s\S]*?^(OK(?: \(.*\))?)$", re.M)
 
 
 def profile(*, engine, data, models, sockets) -> str:
@@ -34,6 +36,16 @@ def profile(*, engine, data, models, sockets) -> str:
             line = line.replace(name, path)
         lines.append(line)
     return "\n".join(lines) + "\n"
+
+
+def result(output: str) -> tuple[str, int]:
+    """What a unittest run that passed says at its end, and how many tests ran without the skipped ones; ("", 0) when it says nothing."""
+    ends = PASSED.findall(output)
+    if not ends:
+        return "", 0
+    ran, count, ok = ends[-1]
+    skipped = re.search(r"skipped=(\d+)", ok)
+    return f"{ran}, {ok}", int(count) - (int(skipped.group(1)) if skipped else 0)
 
 
 def command(args: list[str], **folders) -> list[str]:
@@ -49,6 +61,9 @@ class SandboxHolds(unittest.TestCase):
 
 
 class _Module(unittest.TestCase):
+    """A module as one test. The run that holds it counts one, so this one says what the module's own run counted
+    ([SandboxHolds] among them), and fails when nothing but [SandboxHolds] ran."""
+
     def __init__(self, name: str):
         super().__init__("in_the_sandbox")
         self.name = name
@@ -73,6 +88,9 @@ class _Module(unittest.TestCase):
                               cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=MODULE_TIMEOUT_S)
         if done.returncode != 0:
             self.fail(f"{done.stdout[-2000:]}\n{done.stderr[-12000:]}")
+        said, ran = result(done.stderr)
+        print(f"\n{self.name} in the sandbox: {said or 'no result'}", file=sys.stderr, flush=True)
+        self.assertGreater(ran, 1, f"no test of {self.name} ran: {said or done.stderr[-2000:]}")
 
 
 def whole_module(name: str):
