@@ -83,7 +83,7 @@ class ModelsCase(SearchCase):
 
     def by_meaning(self, query, partition="local"):
         # The hashes' cosines are low: a question shares few of a text's words.
-        hits, _ = self.index.find(query, partition, kinds=["conversation"], top_n=9,
+        hits, *_ = self.index.find(query, partition, kinds=["conversation"], top_n=9,
                                   policy=search_policy(self.rag.config, granularity=GRANULARITY_CHUNK, floor=0.1))
         return [h.ref.key for h in hits if h.vector_rank is not None]
 
@@ -186,7 +186,7 @@ class InstalledModelTest(SearchCase):
         return rag.open_rag(self.database, self.bundled, self.downloaded)
 
     def nearest(self, query):
-        hits, mode = self.index.find(query, "local", kinds=["conversation"], top_n=5)
+        hits, mode, _ = self.index.find(query, "local", kinds=["conversation"], top_n=5)
         self.assertEqual(mode, "hybrid")
         return [h.ref.key for h in hits if h.vector_rank is not None]
 
@@ -312,7 +312,7 @@ class SwitchedOffTest(ModelsCase):
         self.gateway.calls.clear()
 
     def assert_words_alone(self):
-        hits, mode = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+        hits, mode, _ = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
         self.assertEqual((mode, sorted(h.ref.key for h in hits)), ("keyword_only", ["R1", "R2", "R3"]))
         self.assertIsNone(self.index.models.target(ACCOUNT, LARGE))
 
@@ -368,6 +368,85 @@ class GatewayTransportTest(ModelsCase):
         self.assertEqual(self.gateway.calls, [])
 
 
+class FailedPartTest(ModelsCase):
+    """Nothing found is said only when all of it was searched (encoding-library/README.md, section 4)."""
+
+    NOWHERE = "zeppelin"
+
+    def setUp(self):
+        super().setUp()
+        self.some_chats(ACCOUNT)
+        self.use_key(ACCOUNT, LARGE)
+        self.settle()
+        app = FastAPI()
+        app.include_router(routes.router)
+        self.client = TestClient(app)
+
+    def answers(self, query):
+        """What every search of the account answers: the status of each route, and of the engine's own two."""
+        headers = {"X-Identity": json.dumps({"mode": "signedIn", "partition": ACCOUNT})}
+        out = {}
+        for path in ("search", "instructions/search", "parts/search"):
+            answer = self.client.get(f"/api/v1/{path}", params={"q": query}, headers=headers)
+            out[path] = answer.status_code if answer.status_code == 200 else (answer.status_code, answer.json())
+        for name, ask in (("knowledge", lambda: self.port.knowledge(ACCOUNT, query, top_n=5, min_score=0.99)),
+                          ("memories", lambda: self.port.memories(ACCOUNT, query, top_k=5, min_score=0.99))):
+            try:
+                out[name] = ask()
+            except search.SearchFailed:
+                out[name] = "failed"
+        return out
+
+    FAILED = {**dict.fromkeys(("search", "instructions/search", "parts/search"), (502, {"code": "SEARCH_UNAVAILABLE"})),
+              "knowledge": "failed", "memories": "failed"}
+    NOTHING = {**dict.fromkeys(("search", "instructions/search", "parts/search"), 200), "knowledge": [], "memories": []}
+
+    def test_with_the_vendor_out_of_reach_nothing_found_is_an_error_and_a_find_is_not(self):
+        self.gateway.reachable = False
+        self.assertEqual(self.answers(self.NOWHERE), self.FAILED)
+        self.assertEqual(self.answers("budget")["search"], 200)
+
+    def test_hits_the_caller_leaves_out_are_nothing_found(self):
+        self.gateway.reachable = False
+        asked = dict(top_n=5, min_score=0.1)
+        self.assertTrue(self.port.knowledge(ACCOUNT, "budget review", **asked))
+        with self.assertRaises(search.SearchFailed):
+            self.port.knowledge(ACCOUNT, "budget review", exclude_message_ids=["R1", "R2", "R3"], **asked)
+
+    def test_what_is_not_asked_is_no_failure(self):
+        def offline():
+            search.set_offline(True)
+
+        def no_key():
+            self.gateway.keys.clear()
+
+        def switched_off():
+            self.use_key(ACCOUNT, None)
+            self.index._answered.clear()
+
+        for change in (no_key, offline, switched_off):
+            with self.subTest(change.__name__):
+                change()
+                self.assertEqual(self.answers(self.NOWHERE), self.NOTHING)
+
+    def test_items_that_wait_for_their_vectors_are_no_failure(self):
+        self.indexer.pause(["battery"])
+        self.exchange(ACCOUNT, "C1", 9, "a new question", "a new answer about the harbour")
+        self.settle()
+        self.assertEqual(self.index.waiting_in_all(), 1)
+        self.assertEqual(self.answers(self.NOWHERE), self.NOTHING)
+
+    def test_the_agents_folder_answers_an_error_when_its_vectors_cannot_be_read(self):
+        self.note("a.md", "the parser drops the last token")
+        self.settle()
+        ask = lambda query: self.client.post("/engine/search/query", json={"q": query})  # noqa: E731
+        self.assertEqual((ask(self.NOWHERE).status_code, len(ask("parser").json()["hits"])), (200, 1))
+        with mock.patch.object(self.rag.vectors, "search", side_effect=OSError("secret text")):
+            refused = ask(self.NOWHERE)
+            self.assertEqual((refused.status_code, refused.json()), (502, {"code": "SEARCH_UNAVAILABLE"}))
+            self.assertEqual(len(ask("parser").json()["hits"]), 1)
+
+
 class OfflineTest(ModelsCase):
     def setUp(self):
         super().setUp()
@@ -378,7 +457,7 @@ class OfflineTest(ModelsCase):
 
     def test_a_vendor_out_of_reach_leaves_the_words(self):
         self.gateway.reachable = False
-        hits, mode = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+        hits, mode, _ = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
         self.assertEqual((mode, sorted(h.ref.key for h in hits)), ("keyword_only", ["R1", "R2", "R3"]))
         self.assertEqual(len(self.gateway.embedded("query")), 1, "a question is not sent again and again")
 
@@ -388,7 +467,7 @@ class OfflineTest(ModelsCase):
         self.exchange(ACCOUNT, "C1", 4, "what about the budget review number 4", "It moved to Friday")
         self.exchange("local", "C1", 4, "what about the budget review number 4", "It moved to Friday")
         self.settle()
-        hits, mode = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
+        hits, mode, _ = self.index.find("budget review", ACCOUNT, kinds=["conversation"], top_n=5)
         self.assertEqual((mode, len(hits), self.gateway.calls), ("keyword_only", 4, []))
         status = self.indexer.status()
         self.assertEqual((status["semantic"], status["offline"], status["pausedBy"]), ("paused_offline", True, []))

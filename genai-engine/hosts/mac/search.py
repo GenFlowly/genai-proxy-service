@@ -24,7 +24,7 @@ import json
 import logging
 import time
 from dataclasses import replace
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, NamedTuple, Optional, Sequence, TypeVar
 
 from encoding_library.core.embed.protocol import EmbeddingError
 from encoding_library.core.pipeline.stores import STATE_FAILED
@@ -43,6 +43,26 @@ logger = logging.getLogger(__name__)
 MAX_HITS = 200
 # The status route names the exchanges as the app does.
 _STATUS_NAMES = {"conversation": "message"}
+
+
+Results = TypeVar("Results")
+
+
+class SearchFailed(Exception):
+    """Nothing was found, and a part of what there is could not be searched."""
+
+
+class Found(NamedTuple):
+    """The best chunks, the library's mode, and whether a part of the search failed."""
+    hits: list[Hit]
+    mode: str
+    part_failed: bool
+
+    def answer(self, results: Results) -> Results:
+        """What the caller made of the hits. With none it isn't known that there are none: SearchFailed."""
+        if self.part_failed and not results:
+            raise SearchFailed("a part of the search failed and nothing was found")
+        return results
 
 
 class Index:
@@ -180,8 +200,9 @@ class Index:
 
     # --- search ----------------------------------------------------------------
     def find(self, query: str, partition: str, *, kinds: Sequence[str], scopes=None, parents=None, top_n: int,
-             policy: Optional[Policy] = None, among: Optional[Iterable[str]] = None) -> tuple[list[Hit], str]:
-        """The best chunks of one partition, and the library's mode. `among`: only these items of the one kind."""
+             policy: Optional[Policy] = None, among: Optional[Iterable[str]] = None) -> Found:
+        """The best chunks of one partition. `among`: only these items of the one kind. The caller answers through
+        `Found.answer`."""
         config = self.rag.config
         policy = policy or search_policy(config, granularity=GRANULARITY_CHUNK)
         target = self._asks_with(partition)
@@ -197,7 +218,7 @@ class Index:
         if among is None and len(hits) < top_n:
             hits += self._shown(legacy_index.find(self, query, partition, kinds=kinds, scopes=scopes, parents=parents,
                                                   limit=top_n - len(hits)))
-        return hits, found.mode
+        return Found(hits, found.mode, found.part_failed)
 
     def floor(self, partition: str, least: float) -> float:
         """The caller's floor, or the model's own where that is higher: each model's cosines lie elsewhere."""
@@ -277,12 +298,12 @@ class LocalSearchPort:
             return []
         excluded = self._exchanges_of(account_id, exclude_message_ids)
         config = self.index.rag.config
-        hits, _ = self.index.find(query, account_id, kinds=["conversation"], parents=conversation_keys,
-                                  top_n=top_n + config.candidates,
-                                  policy=tool_policy(config, floor=self.index.floor(account_id, min_score)))
+        found = self.index.find(query, account_id, kinds=["conversation"], parents=conversation_keys,
+                                top_n=top_n + config.candidates,
+                                policy=tool_policy(config, floor=self.index.floor(account_id, min_score)))
         titles: dict[str, Optional[str]] = {}
         out = []
-        for hit in hits:
+        for hit in found.hits:
             if hit.ref.key in excluded:
                 continue
             if hit.parent not in titles:
@@ -296,16 +317,16 @@ class LocalSearchPort:
             if titles[hit.parent]:
                 result["conversation_title"] = titles[hit.parent]
             out.append(result)
-        return unique_texts(out)[:top_n]
+        return found.answer(unique_texts(out)[:top_n])
 
     def memories(self, account_id, query, *, top_k, min_score, among=None):
         """A memory found by its words alone has no cosine: it stands with the least one that counts."""
         if among is not None and not among:
             return []
         config = self.index.rag.config
-        hits, _ = self.index.find(query, account_id, kinds=["memory"], among=among, top_n=top_k,
-                                  policy=recall_policy(config, floor=self.index.floor(account_id, min_score)))
-        return [(hit.ref.key, hit.cosine if hit.cosine is not None else min_score) for hit in hits]
+        found = self.index.find(query, account_id, kinds=["memory"], among=among, top_n=top_k,
+                                policy=recall_policy(config, floor=self.index.floor(account_id, min_score)))
+        return found.answer([(hit.ref.key, hit.cosine if hit.cosine is not None else min_score) for hit in found.hits])
 
 
 def is_deleted(row: dict) -> bool:

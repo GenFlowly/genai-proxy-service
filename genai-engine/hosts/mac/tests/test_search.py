@@ -24,7 +24,7 @@ class IndexTest(SearchCase):
         self.conversation("local", "C1")
         self.exchange("local", "C1", 1, "what about the quarterly budget review", "It moved to Thursday afternoon")
         self.settle()
-        hits, mode = self.index.find("budget review", "local", kinds=["conversation"], top_n=5)
+        hits, mode, _ = self.index.find("budget review", "local", kinds=["conversation"], top_n=5)
         self.assertEqual((mode, [h.ref.key for h in hits]), ("hybrid", ["R1"]))
         self.assertEqual(self.rag.vectors.count("local", self.rag.spec(GRANITE)), 1)
         self.store.delete_item("local", "Message", {"messageId": "R1"})
@@ -102,7 +102,7 @@ class IndexTest(SearchCase):
             self.settle()
             self.settle()
         self.assertEqual(len(log.output), 1, "it is said once")
-        hits, mode = self.index.find("tomatoes", "local", kinds=["conversation"], top_n=5)
+        hits, mode, _ = self.index.find("tomatoes", "local", kinds=["conversation"], top_n=5)
         self.assertEqual((mode, len(hits), search.model_ready()), ("keyword_only", 1, False))
         self.vendor.online = True
         self.settle()

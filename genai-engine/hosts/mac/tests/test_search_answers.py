@@ -34,7 +34,7 @@ class AnswersTest(SearchCase):
     def answers(self, query, where):
         """[(item, by its words, cosine)], best first."""
         account = rag.AGENT_DATA if where == fx.AGENT else fx.ACCOUNT
-        hits, mode = self.index.find(query, account, kinds=KINDS[where], top_n=50)
+        hits, mode, _ = self.index.find(query, account, kinds=KINDS[where], top_n=50)
         self.assertEqual(mode, "hybrid")
         best = {}
         for hit in hits:

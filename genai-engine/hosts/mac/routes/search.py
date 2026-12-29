@@ -38,6 +38,14 @@ def message(status: int, code: str, **params) -> JSONResponse:
     return JSONResponse({"code": code, **({"params": params} if params else {})}, status_code=status)
 
 
+async def _searched(search_fn, *args):
+    """The search's answer, or the response that says it could not be made."""
+    try:
+        return await in_thread(search_fn, *args)
+    except search.SearchFailed:
+        return message(502, "SEARCH_UNAVAILABLE")
+
+
 def _limit(raw: Optional[str], default: int, top: int) -> int:
     try:
         value = int(raw) if raw not in (None, "") else default
@@ -112,9 +120,9 @@ def _ranked(kind: str, account_id: str, query: str, limit: int) -> tuple[list[di
     if not query.strip():
         return listed[:limit], None
     by_id = {_id_of(kind, entry): entry for entry in listed}
-    hits, mode = search.index().find(query, account_id, kinds=[kind], top_n=limit * 4)
+    found = search.index().find(query, account_id, kinds=[kind], top_n=limit * 4)
     out, seen = [], set()
-    for hit in hits:
+    for hit in found.hits:
         item_id = hit.ref.key
         if item_id in seen or item_id not in by_id:
             continue
@@ -122,16 +130,17 @@ def _ranked(kind: str, account_id: str, query: str, limit: int) -> tuple[list[di
         out.append(by_id[item_id])
         if len(out) >= limit:
             break
-    return out, mode
+    return found.answer(out), found.mode
 
 
 @router.get("/api/v1/instructions/search")
 async def search_instructions(request: Request):
     ident = identity_of(request)
     query = request.query_params.get("q") or ""
-    found, mode = await in_thread(_ranked, "instruction", ident.partition, query,
-                                    INSTRUCTION_TOP_N if query.strip() else 10_000)
-    return {"instructions": found, "mode": mode}
+    answer = await _searched(_ranked, "instruction", ident.partition, query, INSTRUCTION_TOP_N if query.strip() else 10_000)
+    if isinstance(answer, JSONResponse):
+        return answer
+    return {"instructions": answer[0], "mode": answer[1]}
 
 
 @router.get("/api/v1/parts/search")
@@ -144,8 +153,10 @@ async def search_parts(request: Request):
     if scope in _SERVER_ONLY_PART_SCOPES:
         return {"parts": []}
     limit = _limit(request.query_params.get("limit"), PART_DEFAULT_LIMIT, PART_MAX_LIMIT)
-    found, mode = await in_thread(_ranked, "part", ident.partition, request.query_params.get("q") or "", limit)
-    return {"parts": found, "mode": mode}
+    answer = await _searched(_ranked, "part", ident.partition, request.query_params.get("q") or "", limit)
+    if isinstance(answer, JSONResponse):
+        return answer
+    return {"parts": answer[0], "mode": answer[1]}
 
 
 # --- /search: conversations and memories -----------------------------------------
@@ -167,10 +178,10 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
         kinds.append("memory")
     if not kinds:
         return [], None
-    hits, mode = search.index().find(query, account_id, kinds=kinds, scopes=[space, None], top_n=CHUNK_CANDIDATES)
+    found = search.index().find(query, account_id, kinds=kinds, scopes=[space, None], top_n=CHUNK_CANDIDATES)
     store = _store()
     groups: dict[tuple[str, str], dict] = {}
-    for hit in hits:
+    for hit in found.hits:
         key = (hit.ref.kind, hit.parent if hit.ref.kind == "conversation" else hit.ref.key)
         if key in groups:
             groups[key]["matchedChunks"] += 1
@@ -197,7 +208,7 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
         results.append(result)
         if len(results) >= limit:
             break
-    return results, mode
+    return found.answer(results), found.mode
 
 
 @router.get("/api/v1/search")
@@ -213,8 +224,10 @@ async def unified_search(request: Request):
     raw_types = request.query_params.get("types")
     types = [t.strip().lower() for t in (raw_types or "").split(",") if t.strip()] or list(SEARCH_TYPES)
     limit = _limit(request.query_params.get("limit"), DEFAULT_LIMIT, MAX_LIMIT)
-    results, mode = await in_thread(unified, ident.partition, query, types, space, limit)
-    return {"results": results, "mode": mode}
+    answer = await _searched(unified, ident.partition, query, types, space, limit)
+    if isinstance(answer, JSONResponse):
+        return answer
+    return {"results": answer[0], "mode": answer[1]}
 
 
 # --- /engine/search: Electron's side ---------------------------------------------
@@ -313,14 +326,14 @@ async def agent_query(request: Request):
     limit = _limit(str(body.get("limit") or ""), 20, search.MAX_HITS)
 
     def run():
-        hits, mode = search.index().find(query, AGENT_DATA, kinds=kinds, scopes=workspaces, top_n=limit)
-        return {"mode": "keyword" if mode == MODE_KEYWORD_ONLY else "semantic", "hits": [
+        found = search.index().find(query, AGENT_DATA, kinds=kinds, scopes=workspaces, top_n=limit)
+        return {"mode": "keyword" if found.mode == MODE_KEYWORD_ONLY else "semantic", "hits": [
             {"kind": hit.ref.kind, "sourceId": hit.meta.get("sourceId"), "sourceRef": hit.meta.get("sourceRef"),
              "workspaceId": hit.scope, "vendor": hit.meta.get("vendor"), "createdAt": hit.created_at,
              "text": hit.text, "chunk": hit.ref.n, "score": hit.score,
-             "keywordRank": hit.keyword_rank, "vectorRank": hit.vector_rank} for hit in hits]}
+             "keywordRank": hit.keyword_rank, "vectorRank": hit.vector_rank} for hit in found.answer(found.hits)]}
 
-    return await in_thread(run)
+    return await _searched(run)
 
 
 @router.get("/engine/search/status")

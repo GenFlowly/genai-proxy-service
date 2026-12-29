@@ -320,7 +320,7 @@ class LearnTest(_Memory):
         self.answer = {"operations": [{"op": "ADD", "text": "Is allergic to peanuts.", "kind": "EPISODIC"}]}
         self.learn("R1")
         search.indexer()._apply_queued()
-        hits, _ = idx.find("peanuts", "local", kinds=["memory"], top_n=5)
+        hits, *_ = idx.find("peanuts", "local", kinds=["memory"], top_n=5)
         self.assertEqual([h.text for h in hits], ["Is allergic to peanuts."])
 
 

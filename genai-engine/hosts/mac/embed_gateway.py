@@ -11,6 +11,7 @@ from encoding_library.core.net.transport import HttpResponse
 ACCOUNT_VENDORS = (VoyageVendor.name, OpenAIVendor.name)
 # The gateway's answers that say the vendor wasn't reached (desktop-app/src/engine/contract.ts, GATEWAY_CODES).
 UNREACHABLE = ("VENDOR_UNREACHABLE", "VENDOR_TLS")
+KEY_MISSING = "VENDOR_KEY_MISSING"
 
 
 class GatewayTransport:
@@ -35,6 +36,8 @@ class GatewayTransport:
         if answer.status_code == 502 and _code(answer) in UNREACHABLE:
             # Not `retriable`: a search doesn't wait for a network that is away, and the pipeline comes back by itself.
             raise EmbeddingError("unavailable", f"{vendor}: not reached")
+        if answer.status_code == 401 and _code(answer) == KEY_MISSING:
+            raise EmbeddingError("key_missing", f"{vendor}: no key on this Mac")
         return HttpResponse(answer.status_code, answer.content, dict(answer.headers))
 
 
