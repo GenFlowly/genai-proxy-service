@@ -15,6 +15,9 @@ swap_size_mb = 512
 # as swap_size_mb.
 kill_timeout = 150
 
+# The build context is the folder flyctl runs in, which must be the repository's
+# root (the image installs encoding-library/ from there):
+#   flyctl deploy --config genai-engine/fly.production.toml
 [build]
   dockerfile = "Dockerfile"
 

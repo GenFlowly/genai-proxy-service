@@ -751,17 +751,17 @@ before a user report surfaced it.
 
 - `requirements*.txt` are the human-edited intent (floor pins); the images and
   CI install ONLY from the committed `requirements*.lock.txt` exact-pin locks.
-- After editing any `requirements*.txt`, regenerate with
-  `scripts/compile-python-locks.sh` and commit the lock diff alongside. The
-  script resolves inside the same base images the Dockerfiles build from
-  (linux/CPython 3.11) — never run `pip-compile` on your Mac for these.
+- After editing any `requirements*.txt`, recompile its lock with the command in
+  the lock's header and commit the lock diff alongside.
 - A dependency bump is therefore always a reviewable lock diff — "what changed
   between deploys" is `git diff` on the lock, not registry-image forensics.
 - `encoding-library` itself is a library and deliberately keeps ranges, no
   lock.
-- Deploy workflows wait for the pinned `genflowly-encoding-library` version to
-  be servable on PyPI before installing — the publish workflow runs on the
-  same push, and pip racing the upload/CDN has failed deploys before.
+- The engine's image installs `encoding-library/` from this repository; its lock
+  holds the third-party packages the library's extras need. The Lambdas and the
+  Mac's engine still install the published `genflowly-encoding-library`, and
+  their workflows wait for the pinned version to be servable on PyPI: the publish
+  workflow runs on the same push, and pip racing the upload has failed deploys.
 
 ### Memory-safety review rules (Python)
 

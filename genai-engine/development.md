@@ -2,7 +2,7 @@
 
 ## Layout: engine, ports, hosts
 
-The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from this folder: `docker build -t <name> -f genai-engine/Dockerfile genai-engine` from the repo root.
+The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from the repo root, because it installs `encoding-library/` from there: `docker build -t <name> -f genai-engine/Dockerfile .`, and on Fly `flyctl deploy --config genai-engine/fly.toml` from the root. The root `.dockerignore` names what the build may copy.
 
 - `engine/` — graph runtime, nodes, LLM factory, tools, streaming, activity, turn setup (`turn_setup.py`), durable workflows (`runs.py`). A source root: its modules keep their own top-level names (`graph`, `streaming`, `runs`, ...), so log lines, pickled step outputs and checkpoints are what they were. `engine.<name>` imports are refused.
 - `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
@@ -10,6 +10,18 @@ The engine runs in two places (I-9): in the cloud behind the proxy, and on the M
 - `hosts/mac/` — the sidecar (`python -m hosts.mac`); `hosts/mac/README.md` is the contract with Electron. How the Mac app runs it (the sockets and the token, the engine package, the supervisor, running the sidecar from this tree in development, the hidden live check) is in `desktop-app/README.md`, section "Engine".
 
 Boto3, botocore, pymilvus, psycopg-pool and the Postgres saver are imported on first use only (`ports/cloud/lazy.py`), so the Mac tree leaves them out; `tests/test_layout.py` imports every engine module with them blocked. Tests run against the cloud host: `tests/__init__.py` puts both source roots on the path.
+
+## Python version
+
+The cloud image runs the series in the repository's `.python-version` (3.12): its base (`Dockerfile`, pinned by digest), `requirements.lock.txt` (its header has the compile command) and the workflows (`python-version-file: .python-version`). The Mac's engine still runs 3.11 (`hosts/mac/requirements.lock.txt`, `desktop-app/scripts/engine/build.js`), so the code here must run on both. `python3 tools/ci/check-python-version.py .` fails on any other pin.
+
+## The encoding library
+
+The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[legacy,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac's engine still installs the published package at the version its lock names, so the code here must run with that version too.
+
+The library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. The image holds the files of `encoding-library/tiktoken_cache/` in `/opt/tiktoken_cache`, and its build loads them once without a network. `RAG_TIKTOKEN_CACHE_DIR` names that folder once the engine runs the library's core.
+
+A venv for the cloud suite: `pip install --require-hashes --no-deps -r requirements.lock.txt`, then `pip install --no-deps -e ../encoding-library`, whose source it then runs as you edit it.
 
 ## Observability: metrics & logging
 

@@ -1,11 +1,13 @@
 fastapi
 uvicorn[standard]
 pydantic
+# The repository's library: its extras name what the engine needs of it. The lock
+# leaves the library itself out; the image installs it from the checkout.
 # No [ml] extra: embeddings are API-backed (Voyage/OpenAI) — local
 # sentence-transformers/torch would add ~1GB RSS and a multi-GB image.
-genflowly-encoding-library[prometheus]>=0.1.49
+../encoding-library[legacy,zilliz,prometheus]
 
-# Milvus client (previously came in via the encoding library's [ml] extra)
+# Milvus client (../encoding-library[zilliz] takes older ones too)
 pymilvus>=3.0.5
 
 # Metrics: /metrics endpoint scraped by Fly's org Prometheus
@@ -53,8 +55,8 @@ cryptography
 # image type/size; we sniff and losslessly convert/downscale for the vendors.
 # Pillow >= 11.3: first manylinux wheels bundling libavif (native AVIF decode).
 # pi-heif: the decode-only HEIF/HEIC build of pillow-heif (BSD + LGPL libheif/
-# libde265; no GPL x265 encoder). Both ship manylinux wheels for CPython 3.11
-# x86_64 — no build deps needed in the python:3.11-slim image.
+# libde265; no GPL x265 encoder). Both ship manylinux wheels for CPython 3.12
+# x86_64 — no build deps needed in the python:3.12-slim image.
 Pillow>=11.3
 pi-heif>=1.1
 # Camera RAW (DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2, PEF, X3F, ...): rawpy
