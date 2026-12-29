@@ -429,7 +429,7 @@ class EveryKeyKindContractTest {
 
     @Test
     fun `a removal takes the key its sender knew, and none that came after it`() = withRoutes {
-        val refused = HttpStatusCode.Conflict to "KEY_CHANGED_MEANWHILE"
+        val refused = HttpStatusCode.Conflict to "KEY_CHANGED_NOT_REMOVED"
         val gone = HttpStatusCode.NoContent to null
         forEveryKind(kinds.filter { it.name in setOf("WEB_SEARCH", "CRM", "HUGGINGFACE") }) { kind ->
             val theirs = save(kind, "theirs", customerId = OTHER)

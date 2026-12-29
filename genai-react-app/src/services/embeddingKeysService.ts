@@ -140,8 +140,8 @@ export async function storeEmbeddingKey(
  */
 export async function deleteEmbeddingKey(token: string, vendor: EmbeddingVendor): Promise<void> {
     const row = vendorKey(vendor)
-    await changeKey(token, row, [row], async ({ changes, replaces }) => {
-        const response = await fetchWithRetry(endpoints.deleteEmbeddingKey(vendor, await replaces()), {
+    await changeKey(token, row, [row], async ({ changes, removes }) => {
+        const response = await fetchWithRetry(endpoints.deleteEmbeddingKey(vendor, removes()), {
             method: HttpMethod.DELETE,
             safeToRepeat: 'provider-key',
             changes,

@@ -741,9 +741,9 @@ class CustomerCredentialsService(
         customerEntitlementService.refresh(customerId)
     }
 
-    /** @throws com.genflowly.messages.ConflictException KEY_CHANGED_MEANWHILE, and nothing removed, when another key is stored than the one [known] names. */
+    /** @throws com.genflowly.messages.ConflictException KEY_CHANGED_NOT_REMOVED when another key is stored than the one [known] names. */
     private suspend fun removeKnownKey(place: KeyPlace, customerId: String, name: String, known: String) {
-        if (!customerCredentialsRepository.removeKnownKey(place, customerId, name, known)) conflict(KeyMessage.KEY_CHANGED_MEANWHILE, "name" to name)
+        if (!customerCredentialsRepository.removeKnownKey(place, customerId, name, known)) conflict(KeyMessage.KEY_CHANGED_NOT_REMOVED, "name" to name)
     }
 
     /**

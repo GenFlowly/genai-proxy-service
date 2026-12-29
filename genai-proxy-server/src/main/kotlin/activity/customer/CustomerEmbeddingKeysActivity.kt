@@ -141,7 +141,7 @@ fun Route.registerEmbeddingKeyRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.Conflict) {
-                    description = "KEY_CHANGED_MEANWHILE: another key than the one knownSavedAt names is stored, and stays"
+                    description = "KEY_CHANGED_NOT_REMOVED: another key than the one knownSavedAt names is stored, and stays"
                     body<ErrorResponse>()
                 }
             }
@@ -161,7 +161,7 @@ fun Route.registerEmbeddingKeyRoutes(
             try {
                 customerCredentialsService.deleteEmbeddingKey(customerId, vendor, call.request.queryParameters["knownSavedAt"])
             } catch (e: ConflictException) {
-                return@delete call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_CHANGED_MEANWHILE)
+                return@delete call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_CHANGED_NOT_REMOVED)
             }
             call.respond(HttpStatusCode.NoContent)
         }

@@ -537,8 +537,8 @@ export async function storeToolCredentials(
 
 /** Remove a tool's stored credential values. */
 export async function deleteToolCredentials(token: string, toolType: string): Promise<void> {
-    await changeKey(token, toolKey(toolType), toolThings(toolType), async ({ changes, replaces }) => {
-        const response = await fetchWithRetry(endpoints.toolCredential(toolType, await replaces()), {
+    await changeKey(token, toolKey(toolType), toolThings(toolType), async ({ changes, removes }) => {
+        const response = await fetchWithRetry(endpoints.toolCredential(toolType, removes()), {
             method: HttpMethod.DELETE,
             safeToRepeat: 'provider-key',
             changes,

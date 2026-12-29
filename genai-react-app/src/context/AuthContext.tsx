@@ -99,7 +99,6 @@ function forgetStoredAccount(): void {
     forgetTabStorage()
 }
 
-/** What a token request answers once the tab is signing out: the shape every caller already treats as a session that ended. */
 const personOf = (user: Partial<User>): User => ({
     sub: user.sub || '',
     email: user.email || '',
@@ -107,6 +106,7 @@ const personOf = (user: Partial<User>): User => ({
     picture: user.picture,
 })
 
+/** What a token request answers once the tab is signing out: the shape every caller already treats as a session that ended. */
 function signedOutError(): Error & { error: string } {
     return Object.assign(new Error('Login required'), { error: 'login_required' })
 }

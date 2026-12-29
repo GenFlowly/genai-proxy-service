@@ -60,7 +60,7 @@ function tool(toolType: string, addresses?: string[]): Kind {
 }
 
 const PROVIDER: Kind = {
-    name: 'CLAUDE', listed: savedAt => ['/onboard', { aiVendorAPIKeyStatusList: savedAt === null ? [] : [vendorStatus({ aiVendor: 'CLAUDE' }, savedAt)] }],
+    name: 'CLAUDE', listed: savedAt => ['/onboard', { aiVendorAPIKeyStatusList: [vendorStatus({ aiVendor: 'CLAUDE' }, savedAt)] }],
     list: () => onboardCustomer(user, TOKEN), path: '/store-api-key',
     save: apiKey => storeCustomerVendorApiKey(TOKEN, { aiVendor: 'CLAUDE', apiKey }),
     answer: savedAt => ({ apiKeyStatus: vendorStatus({ aiVendor: 'CLAUDE' }, savedAt) }),
@@ -161,15 +161,63 @@ describe('a change of a key names the one that the page showed (UA-890)', () => 
         expect(names()).toEqual([null, null, null])
     })
 
-    test.each(removable)('%s: an older server removes whichever is stored, and so does one whose sealing key is out of reach', async (name, kind) => {
+    test.each(removable)('%s: a removal names it also when the sealing key is out of reach, and in the Mac app never', async (name, kind) => {
         await show(kind, 'v1')
         const path = `DELETE ${name === 'HUGGINGFACE' ? '/embedding-keys' : '/tool-credentials'}/${name}`
-        on(path, reply(204, null), reply(204, null))
-        ;(sealingKey as jest.Mock).mockResolvedValueOnce({ takesAddresses: true })
-        await kind.remove!()
-        ;(sealingKey as jest.Mock).mockRejectedValueOnce(new Error('KEY_SEALING_UNAVAILABLE'))
-        await kind.remove!()
-        expect(names()).toEqual([null, null])
+        on(path, reply(409, { ...REFUSED, code: 'KEY_CHANGED_NOT_REMOVED' }), reply(204, null))
+        ;(sealingKey as jest.Mock).mockRejectedValue(new Error('KEY_SEALING_UNAVAILABLE'))
+        const refusal = await kind.remove!().catch(error => error)
+        expect(keyChangeErrorText(refusal, 'My CRM', 'It failed')).toBe(
+            "The key for My CRM was changed on another device in the meantime, so it wasn't removed. To remove it anyway, try again.")
+        Object.assign(window, { unbiaseCode: { version: 1, folders: () => {} } })
+        try {
+            await kind.remove!()
+        } finally {
+            delete (window as { unbiaseCode?: unknown }).unbiaseCode
+        }
+        expect(names()).toEqual(['v1', null])
+    })
+
+    describe('a provider that the sign-in leaves out, as it is not offered any more', () => {
+        const OPENAI = embedding(EmbeddingVendor.OPENAI)
+        const signIn = async (...vendors: object[]) => {
+            on('POST /onboard', reply(200, { aiVendorAPIKeyStatusList: vendors }))
+            await onboardCustomer(user, TOKEN)
+        }
+
+        test('may have a key: its save names none until a list shows it', async () => {
+            await signIn()
+            on(OPENAI.path, reply(200, OPENAI.answer('v2')))
+            on(PROVIDER.path, reply(200, PROVIDER.answer('v2')))
+            await OPENAI.save('a')
+            await PROVIDER.save('a')
+            expect(names()).toEqual([null, null])
+        })
+
+        test.each([['the sign-in first', true], ['the embedding keys first', false]])('%s: the list of embedding keys says which key it has, also after a 409', async (_order, first) => {
+            const both = async (savedAt: string | null) => {
+                if (first) await signIn()
+                await show(OPENAI, savedAt)
+                if (!first) await signIn()
+            }
+            await both('v1')
+            on(OPENAI.path, reply(409, REFUSED), reply(200, OPENAI.answer('v3')), reply(200, OPENAI.answer('v4')))
+            await OPENAI.save('a').catch(() => {})
+            await both('theirs')
+            await OPENAI.save('a')
+            await both(null)
+            await OPENAI.save('b')
+            expect(names()).toEqual(['v1', 'theirs', 'none'])
+        })
+
+        test('one that had a key and is left out after a 409 can be saved', async () => {
+            await show(PROVIDER, 'v1')
+            on(PROVIDER.path, reply(409, REFUSED), reply(200, PROVIDER.answer('v3')))
+            await PROVIDER.save('a').catch(() => {})
+            await signIn()
+            await PROVIDER.save('a')
+            expect(names()).toEqual(['v1', null])
+        })
     })
 
     test.each(each)('%s: one that was changed elsewhere stays, is named in plain words, and is the one named once the list is back', async (_name, kind) => {
