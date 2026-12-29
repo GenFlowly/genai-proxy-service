@@ -245,6 +245,9 @@ class SqliteStorage:
                 row = self.get_item(account_id, "CustomerNotes", {"noteKey": key}) if key else None
                 if row is None or row.get("is_delete") is True:
                     continue
+            else:
+                # No other type has a check here.
+                continue
             kept.append(result)
         return kept
 

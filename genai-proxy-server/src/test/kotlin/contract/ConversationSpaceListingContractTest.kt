@@ -130,8 +130,8 @@ class ConversationSpaceListingContractTest {
     fun `a conversation reads back in its space by id`() = runTest {
         mixed()
 
-        assertEquals(Space.BUILD, repo.getConversationById("build-1")?.space)
-        assertEquals(Space.CHAT, repo.getConversationById("chat-1")?.space)
+        assertEquals(Space.BUILD, repo.getConversationById("build-1", askedBy = "CU1")?.space)
+        assertEquals(Space.CHAT, repo.getConversationById("chat-1", askedBy = "CU1")?.space)
         assertEquals(Space.BUILD, repo.getConversationAttributes("build-1", "CU-ada")?.space)
     }
 }

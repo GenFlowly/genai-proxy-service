@@ -73,8 +73,8 @@ sealed class LocalEventsResult {
 class CodingAuditRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger,
-    /** The account a conversation belongs to, by its id alone; null when no account has one by it. */
-    private val ownerOfConversation: suspend (conversationId: String) -> String?,
+    /** The account a conversation belongs to, by its id alone, for the account that asks; null when no account has one by it. */
+    private val ownerOfConversation: suspend (conversationId: String, askedBy: String) -> String?,
     private val now: () -> Instant = Instant::now,
 ) {
 
@@ -122,7 +122,7 @@ class CodingAuditRepository(
             .build()
         val conversation = item[CONVERSATION_ID_KEY]?.s()?.let { conversationId ->
             // The index that names the owner may not know a conversation that was just started: it's the caller's own.
-            val owner = ownerOfConversation(conversationId) ?: customerId
+            val owner = ownerOfConversation(conversationId, customerId) ?: customerId
             ConditionCheck.builder().tableName(CONVERSATION_TABLE)
                 .key(mapOf(CUSTOMER_ID_KEY to s(owner), CONVERSATION_ID_KEY to s(conversationId)))
                 .conditionExpression(conversationIs)

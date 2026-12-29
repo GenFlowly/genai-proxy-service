@@ -77,7 +77,7 @@ class ConversationIndexingPendingTest {
         coEvery { conversations.getMessage("C1", "A1") } returns null
         indexing(on = true)
         for (row in listOf(null, Conversation("C1", "CU1", "web", deleted = true))) {
-            coEvery { conversations.getConversationById("C1") } returns row
+            coEvery { conversations.getConversationById("C1", any()) } returns row
             index()
             assertNothingSent()
         }

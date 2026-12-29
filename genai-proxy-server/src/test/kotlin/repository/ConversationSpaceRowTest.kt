@@ -90,7 +90,7 @@ class ConversationSpaceRowTest {
             QueryResponse.builder().items(item).build()
         }
 
-        assertEquals(Space.BUILD, repository.getConversationById("conv-build")?.space)
-        assertEquals(Space.CHAT, repository.getConversationById("conv-chat")?.space)
+        assertEquals(Space.BUILD, repository.getConversationById("conv-build", askedBy = "CU1")?.space)
+        assertEquals(Space.CHAT, repository.getConversationById("conv-chat", askedBy = "CU1")?.space)
     }
 }

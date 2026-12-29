@@ -34,13 +34,13 @@ fun Route.registerSearchRoutes(
         get(Routes.SEARCH, {
             tags("Search")
             summary = "Semantic search across the customer's data"
-            description = "Searches conversations, memories and emails by meaning. " +
+            description = "Searches conversations, memories, instructions and parts by meaning. " +
                     "Query parameter 'q' is required; 'limit' caps results (max $MAX_LIMIT); " +
                     "'types' optionally restricts the searched data types as a comma-separated " +
                     "list (e.g. types=conversation,memory); 'space' (chat by default, or build) " +
                     "keeps only that space's conversations. Returns matched items ranked by " +
                     "similarity, each with its best-matching snippet. With a developer API key only " +
-                    "conversations are searched: memories and emails need a signed-in session."
+                    "conversations are searched: the other types need a signed-in session."
             response {
                 code(HttpStatusCode.OK) {
                     description = "Matching items across all searched data types, best match first"

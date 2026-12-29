@@ -35,22 +35,19 @@ _DEFAULT_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"nprobe": 10}}
 
 # A hit's data type (its shared collection's first name token) -> the ref type
 # the apps open it by, and how the model is told what it is reading.
-_REF_TYPES = {"notes": "note", "conversation": "conversation", "email": "email"}
-_KIND_LABELS = {"notes": "Note", "conversation": "Past conversation", "email": "Email"}
+_REF_TYPES = {"notes": "note", "conversation": "conversation"}
+_KIND_LABELS = {"notes": "Note", "conversation": "Past conversation"}
 
 
-def _ref(data_type: str, result: dict, customer_id: str) -> dict | None:
-    """Where the apps open a hit: the note, the conversation at the reply the
-    chunk came from, or the email. None when the hit lacks its key."""
+def _ref(data_type: str, result: dict) -> dict | None:
+    """Where the apps open a hit: the note, or the conversation at the reply the
+    chunk came from. None when the hit lacks its key."""
     entity = result.get("entity") or {}
     ref_type = _REF_TYPES.get(data_type)
     if ref_type == "note":
         key = entity.get("note_key")
     elif ref_type == "conversation":
         key = entity.get("conversation_key")
-    elif ref_type == "email":
-        # Email rows are keyed "<customer id>:<Message-ID>" in the shared collection.
-        key = str(result.get("id") or "").removeprefix(f"{customer_id}:")
     else:
         return None
     if not key:
@@ -61,14 +58,14 @@ def _ref(data_type: str, result: dict, customer_id: str) -> dict | None:
     return ref
 
 
-def _source(result: dict, customer_id: str) -> Source:
-    """One hit as a citable source: titled by the note's title, the
-    conversation's title or the email's subject. The model reads what kind
-    of item it is and its similarity score (to judge relevance itself instead
-    of trusting a cutoff) above the chunk; neither is stored."""
+def _source(result: dict) -> Source:
+    """One hit as a citable source, titled by the note's or the
+    conversation's title. The model reads what kind of item it is and its
+    similarity score (to judge relevance itself instead of trusting a cutoff)
+    above the chunk; neither is stored."""
     entity = result.get("entity") or {}
     data_type = str(result.get("source_collection") or "").split("_", 1)[0]
-    title = entity.get("title") or entity.get("subject") or result.get("conversation_title") or ""
+    title = entity.get("title") or result.get("conversation_title") or ""
     head = f"{_KIND_LABELS.get(data_type, 'Document')} · similarity {result.get('distance', 0.0):.2f}"
     body = (entity.get("note_value") or "").strip()
     return Source(
@@ -76,7 +73,7 @@ def _source(result: dict, customer_id: str) -> Source:
         url="",
         content=f"{head}\n{body}" if body else head,
         origin="knowledge",
-        ref=_ref(data_type, result, customer_id),
+        ref=_ref(data_type, result),
     )
 
 
@@ -260,5 +257,5 @@ class SearchKnowledgeBaseTool(GraphTool):
                 "they do not cover the question, you may search again with "
                 "different keywords."
             ),
-            sources=[_source(r, context.customer_id) for r in results],
+            sources=[_source(r) for r in results],
         )
