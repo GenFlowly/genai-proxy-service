@@ -35,6 +35,8 @@ import tempfile
 import time
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
+from ports.durability import RESUME_TIMEOUT_SEC
+
 logger = logging.getLogger(__name__)
 
 # In production the connection to Postgres must verify the server's certificate
@@ -124,7 +126,7 @@ _CONNECT_TIMEOUT_SEC = float(os.getenv("DATABASE_CONNECT_TIMEOUT_SEC", "10"))
 # The pause between two tries to start the durable runs while the database is away.
 START_AGAIN_SEC = 30.0
 # Longer than a run waits for a person's answer, and so than it is silent.
-LEFT_AFTER_SEC = 2 * 3600.0
+LEFT_AFTER_SEC = max(2 * 3600.0, 2.0 * RESUME_TIMEOUT_SEC)
 # How long an ended run's DBOS rows and events outlive it (status reads and
 # reattach right after it ends), and how often the cleanup sweep runs. Their
 # sum bounds how long a run's content, its coding jobs included, stays in

@@ -392,8 +392,8 @@ away, and no answer could say in that time whose the turn is. So a start waits `
 row, then the engine answers 503 `ENGINE_RUNS_AWAY` and the proxy runs the turn itself, without the run. A row that
 comes later ends without a model call and says `never_ran`, so nothing runs twice (`runs.start_run`). After a restart only
 the row is left: a run whose start had that limit says so in it (`start_limited`), and another process runs it only
-if it has published an event, as a run does with its first step. So a run whose engine crashes in its first moments
-isn't run again: its stream ends as interrupted.
+if it has published an event. A run publishes `run_began`, which no reader shows, before it loads its agent, so only
+one whose engine crashes between its row and that isn't run again: its stream ends as interrupted.
 
 A turn asks the database before anything of it is written (`runs.can_start`), so one that is refused leaves no chat
 behind; only a database that goes away between that and the start does. After a start without a row every start
@@ -415,9 +415,8 @@ No reply is lost without a count and a log line. A run that has ended and whose 
 noted `lost`, `turn_reply_lost_total` counts it and an error names its id: its row lacks what a reply is saved by,
 or the machine that took it up (`runs.take`, an id that is given once) hasn't noted its end after 10 minutes. A run
 whose machine is gone for good, or that DBOS doesn't recover (below), comes to no end: `turn_runs_left_behind`
-counts it once it was silent for 2 hours, which is longer than it waits for a person's answer, and a warning names
-its id. The
-Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
+counts it once it was silent for `LEFT_AFTER_SEC` (2 hours), which is longer than it waits for a person's answer,
+and a warning names its id. The Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
 (`resume_finalizers`, `hosts/mac/turns.py`).
 
 **A run that has started is paid for.** So what can fail in a request comes before `runs.start_run`:
@@ -460,8 +459,9 @@ machine shared `local` and a booting machine re-ran its peer's live runs), and s
 runs a different release left pending on this machine
 (`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
 and recover like a crash. The runs under `local`, which a release without the setting left, name no
-machine and can be of any age: they are never run again. One ends `CANCELLED` once it was silent for 2 hours,
-longer than any run is, so a machine that the deploy hasn't reached, or that went back, keeps its live ones. A
+machine and can be of any age: they are never run again. One ends `CANCELLED` once it was silent for 2 hours, or
+twice `RUN_RESUME_TIMEOUT_SEC` when that is more (`LEFT_AFTER_SEC`). No run is silent for that long, so a machine that
+the deploy hasn't reached, or that went back, keeps its live ones. A
 replay that reaches a different step than the old release recorded ends in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
 than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
 polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).

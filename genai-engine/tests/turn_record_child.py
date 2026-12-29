@@ -4,7 +4,8 @@ Not a test module.
 
     python tests/turn_record_child.py <directory> <machine> <release> <mode>
 
-With RUNS_DATABASE_URL the rows and the events are on that Postgres, reached through tests/database_way.py.
+While there is a file "real" the run is the engine's own, with an agent of one step; in the mode start it never
+gets loaded. With RUNS_DATABASE_URL the rows and the events are on that Postgres, reached through tests/database_way.py.
 
 What outlives the process stands in <directory>: DBOS's rows (dbos.sqlite), and in world.sqlite the runs'
 events, the database's rows and a log of what was done. The model is a script: it says "Hello", waits for a file "go"
@@ -182,7 +183,33 @@ else:
     run_events.publish, run_events.read_since, run_events.latest_seq = publish, read_since, latest_seq
     run_events.elapsed_ms = run_events.awaiting_input = nothing
     durable_runtime.answers = there
-runs._run_agent_graph, runs.note_reply = model, note_reply
+runs.note_reply = note_reply
+if (DIR / "real").exists():
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.graph import END, StateGraph
+
+    import run_cleanup
+    from graph.state import RetrievalState
+
+    async def step(_state):
+        note("model", run_id_of(1))
+        return {"generated_response": "Hello Ada"}
+
+    def load(_customer_id, _graph_id, checkpointer, _snapshot):
+        if MODE == "start":
+            note("loading", run_id_of(1))
+            time.sleep(3600)
+        builder = StateGraph(RetrievalState)
+        builder.add_node("n", step)
+        builder.set_entry_point("n")
+        builder.add_edge("n", END)
+        return builder.compile(checkpointer=checkpointer), {"n": "RESPONSE_GENERATOR"}, {"n": "Gen"}, {"n": {}}, {"n"}, 10
+
+    saver = MemorySaver()
+    durable_runtime.get_checkpointer = lambda: saver
+    runs._resolve_durable_graph, run_cleanup.delete_checkpoints = load, nothing
+else:
+    runs._run_agent_graph = model
 storage = Storage()
 route._store = Store(storage)
 

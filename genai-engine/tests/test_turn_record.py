@@ -55,6 +55,12 @@ class RecordCase(unittest.TestCase):
         with closing(sqlite3.connect(self.dir / "world.sqlite", timeout=30)) as db, db:
             return db.execute(statement, values).fetchall()
 
+    def _logged(self, what: str) -> list:
+        try:
+            return self._world("SELECT id FROM log WHERE what = ?", what)
+        except sqlite3.OperationalError:  # the log isn't made yet
+            return []
+
     def _later(self, seconds: float):
         """Moves everything the runs' rows say this far into the past."""
         with closing(sqlite3.connect(self.dir / "dbos.sqlite", timeout=30)) as db, db:
@@ -237,6 +243,22 @@ class RestartTest(RecordCase):
         seen = self._run("m1", "r2", "take-up")
         self._saved_once(seen, started)
         self.assertEqual(len(seen["models"]), 2, "DBOS runs it again")
+
+    def test_a_run_that_is_cut_off_while_its_agent_is_loaded_is_run_again(self):
+        (self.dir / "real").touch()
+        child = self._child("m1", "r1", "start")
+        try:
+            deadline = time.monotonic() + 60
+            while not (self.dir / "world.sqlite").exists() or not self._logged("loading"):
+                self.assertLess(time.monotonic(), deadline, "the run never began")
+                time.sleep(0.05)
+        finally:
+            child.kill()
+            child.communicate(timeout=10)
+        self.assertEqual(self._logged("model"), [])
+        seen = self._run("m1", "r2", "take-up")
+        self.assertEqual(([r["text"] for r in seen["replies"]], len(seen["models"]), seen["marks"], seen["row"]),
+                         (["Hello Ada"], 1, [], "saved"), self.log[-2000:])
 
     def test_a_reply_that_waited_for_the_database_is_saved_once_with_the_time_its_run_ended(self):
         started, before = self._killed(ended=True), time.time()

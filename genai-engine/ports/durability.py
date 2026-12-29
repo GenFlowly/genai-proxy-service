@@ -6,12 +6,16 @@ them: hosts/cloud/ (Postgres) and hosts/mac/bind/ (SQLite, one file).
 """
 import importlib
 import logging
+import os
 
 # The format of a durable run's recorded steps and checkpoints. An engine
 # adopts a parked or interrupted run of an earlier engine version when this
 # is the same; bump it with a change to runs.py or the graph runtime that
 # makes earlier runs unrecoverable.
 RUNS_FORMAT = 1
+
+# How long a run waits for a person's answer, silent, before it gives up.
+RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
 
 # The workflows a new engine takes over from an earlier one.
 ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run", "withdrawn_run")

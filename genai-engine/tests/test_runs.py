@@ -267,6 +267,31 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(any("run_restarted" in ev for _, ev, _ in published))
 
+    async def test_a_run_says_that_it_began_before_its_agent_is_loaded_and_no_reader_shows_it(self):
+        from turn_semantics.frames import chunks_of_event
+
+        def cannot_load(*_args):
+            raise RuntimeError("no agent")
+
+        published = []
+
+        async def publish(_run_id, event, terminal=False):
+            published.append(event)
+
+        async def no_events(_run_id):
+            return 0
+
+        with patch.object(runs, "_resolve_durable_graph", cannot_load), \
+             patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
+             patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", no_events):
+            with self.assertRaises(RuntimeError):
+                await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
+        self.assertEqual(published, [{"run_began": True}])
+        self.assertEqual(chunks_of_event(published[0]), [])
+
+        _, published = await self._run(_fake_resolve, already_published=1)
+        self.assertFalse(any("run_began" in ev for _, ev, _ in published))
+
     async def test_a_recovered_run_marks_the_restart_before_its_new_events(self):
         _, published = await self._run(_fake_resolve, already_published=7)
 
@@ -346,6 +371,8 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
         published = []
 
         async def publish_then_cancel(run_id, event, terminal=False):
+            if "run_began" in event:  # the run can be stopped once its agent is loaded
+                return 0
             published.append(event)
             self.assertTrue(runs.signal_cancel(run_id))
             return len(published)

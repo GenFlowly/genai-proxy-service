@@ -4,6 +4,10 @@ What the cloud host says of its runs' database (hosts/cloud/durable_runtime.py),
 Run with `python -m unittest tests.test_durable_start`."""
 import asyncio
 import contextlib
+import os
+import pathlib
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -79,6 +83,19 @@ class LateStartTest(unittest.IsolatedAsyncioTestCase):
     async def test_dbos_is_launched_once_in_a_process(self):
         with self.assertLogs(durable_runtime.logger, level="ERROR"):
             self.assertEqual(await self._starts(launch_begun=True), 1)
+
+
+class LeftRunTest(unittest.TestCase):
+    """No run is taken for left while it may still wait for a person's answer."""
+
+    def test_a_run_may_be_silent_for_twice_as_long_as_it_waits_for_an_answer(self):
+        for wait, left in (("60", 7200), ("3600", 7200), ("36000", 72000)):
+            env = {k: v for k, v in os.environ.items() if k != "DATABASE_URL"} | {"RUN_RESUME_TIMEOUT_SEC": wait}
+            out = subprocess.run(
+                [sys.executable, "-B", "-c",
+                 "import tests, durable_runtime, runs; print(durable_runtime.LEFT_AFTER_SEC, runs._RESUME_TIMEOUT_SEC)"],
+                cwd=pathlib.Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.stdout.split(), [str(float(left)), wait], out.stderr[-2000:])
 
 
 class CleanupLoopTest(unittest.IsolatedAsyncioTestCase):

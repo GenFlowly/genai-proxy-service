@@ -78,7 +78,7 @@ from turn_setup import (
 )
 from activity import ActivityRecorder
 from activity.schema import TURN_COMPLETED, TURN_ERROR
-from ports import partition
+from ports import durability, partition
 from streaming import stream_events_dicts, user_facing_llm_error
 
 logger = logging.getLogger(__name__)
@@ -97,7 +97,7 @@ _starting: Counter = Counter()  # this process's starts with a limit, by run, un
 _given_up: set[str] = set()  # the runs whose start was over without a row: one that comes later is of no run
 _row_missed = False  # the last start had no row in time
 # How long a run durably waits on POST /runs/{id}/resume before giving up.
-_RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
+_RESUME_TIMEOUT_SEC = durability.RESUME_TIMEOUT_SEC
 # Safety cap on interrupt→resume cycles per run (runaway guard).
 _MAX_RESUME_CYCLES = int(os.getenv("RUN_MAX_RESUME_CYCLES", "50"))
 # How many recovered runs execute at once. After a crash DBOS hands back every
@@ -302,6 +302,12 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     req = RetrieveRequest.model_validate({**run_input, "stream": True})
     partition.set(req.customer_id)
 
+    # Before anything is loaded: a run that a crash cuts off is run again only when it has published (_may_be_given_up).
+    # No reader of the events makes anything of this one.
+    restarted = await run_events.latest_seq(run_id) > 0
+    if not restarted:
+        await run_events.publish(run_id, {"run_began": True})
+
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
      max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
@@ -335,7 +341,6 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         # a reattaching consumer to drop what it accumulated; LLM steps that
         # completed replay memoized without streaming tokens, so the answer may
         # then arrive only as the terminal event's generated_response.
-        restarted = await run_events.latest_seq(run_id) > 0
         if restarted:
             # LangGraph merges the input into the state a thread holds. Left there, the first
             # attempt's state would start a finished Coding agent step again, send the model
@@ -650,7 +655,7 @@ def given_up(run_id: str) -> bool:
 
 async def _may_be_given_up(run_id: str) -> bool:
     """For a run that another process started: whether that may have answered that it doesn't run it. It published
-    nothing, as a run does with its first step, and only that process knew what it had answered.
+    nothing, as a run does before anything else, and only that process knew what it had answered.
     Read outside the workflow, whose recorded steps must be the same in every process."""
     if await run_events.latest_seq(run_id):
         return False
