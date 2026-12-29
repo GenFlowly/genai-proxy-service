@@ -12,7 +12,10 @@ import com.genflowly.config.configureRequestErrors
 import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.ApiKeyPrincipal
+import com.genflowly.models.BatchGenerateTextResponse
 import com.genflowly.models.retrieval.StreamChunk
+import com.genflowly.models.api.ErrorResponse
+import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.EngineStream
 import com.genflowly.providers.EngineTurnsClient
 import com.genflowly.providers.RunsClient
@@ -43,9 +46,15 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -191,18 +200,56 @@ class EnginePathRoutesTest {
         coVerify(exactly = 0) { engine.streamTurn(any(), any()) }
     }
 
+    private suspend fun ApplicationTestBuilder.turnWithoutAStream(): HttpResponse = client.post(Routes.GENERATE_TEXT) {
+        bearerAuth("gfy_test")
+        contentType(ContentType.Application.Json)
+        setBody(requestJson.replace(Regex("\"aiConfig\":(\\{[^}]*\\})"), "\"aiConfig\":[$1]"))
+    }
+
+    private fun kotlinPathNeverAnswered() = coVerify(exactly = 0) {
+        orchestrator.processTextGenerateRequest(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+    }
+
     @Test
     fun `the non-streaming route answers from the engine`() = testApplication {
         app(onEngine)
-        val batch = """
-            {"aiConfig":[{"aiVendor":"OPENAI","model":"gpt-5.4-nano"}],
-             "prompt":{"instructionId":"","instructionVersion":"","prompt":"hi"},
-             "selectedResponseId":null,"conversationId":null,"client":"web"}
-        """.trimIndent()
-        val answered = client.post(Routes.GENERATE_TEXT) { bearerAuth("gfy_test"); contentType(ContentType.Application.Json); setBody(batch) }
+        val answered = turnWithoutAStream()
         assertEquals(HttpStatusCode.OK, answered.status)
         assertContains(answered.bodyAsText(), "\"text\":\"from the engine\"")
-        coVerify(exactly = 0) { orchestrator.processTextGenerateRequest(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
+        kotlinPathNeverAnswered()
+    }
+
+    @Test
+    fun `a model that failed in the engine's answer reads as one that failed, not as an empty reply`() = testApplication {
+        coEvery { engine.completeTurn(any(), any()) } returns File("../genai-engine/tests/fixtures/turn_results.json").readText()
+        app(onEngine)
+        val results = Json { ignoreUnknownKeys = true }.decodeFromString<BatchGenerateTextResponse>(turnWithoutAStream().bodyAsText()).results
+        assertEquals(listOf("r0", "r1", null, null, null, null), results.map { it.messageId })
+        for (answered in results.take(2)) assertEquals(null, answered.error)
+        for (failed in results.drop(2)) {
+            assertTrue(failed.text!!.isNotBlank())
+            val error = failed.error!!.jsonObject
+            assertTrue(error.getValue("error").jsonPrimitive.content.isNotBlank())
+            assertTrue(error.getValue("code").jsonPrimitive.content.isNotBlank())
+        }
+        kotlinPathNeverAnswered()
+    }
+
+    @Test
+    fun `an answer that is lost once the engine took the turn says where to look, and nothing runs it again`() = testApplication {
+        val lost = EngineAnswerLostException("CONV-E", IOException("reset by 10.0.0.7"))
+        coEvery { engine.completeTurn(any(), any()) } throws lost
+        coEvery { engine.streamTurn(any(), any()) } throws lost
+        app(onEngine)
+        for (answered in listOf(turnWithoutAStream(), turn())) {
+            assertEquals(HttpStatusCode.InternalServerError, answered.status)
+            val error = Json.decodeFromString<ErrorResponse>(answered.bodyAsText())
+            assertEquals("TURN_CONNECTION_LOST", error.code)
+            assertEquals(mapOf("conversationId" to "CONV-E"), error.params)
+            assertFalse("10.0.0.7" in answered.bodyAsText())
+        }
+        kotlinPathNeverAnswered()
+        kotlinPathRan(0)
     }
 
     @Test
