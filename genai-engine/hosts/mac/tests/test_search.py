@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 import ports
 from encoding_library.core.embed.protocol import EmbedderUnavailable
+from encoding_library.core.types import ChunkRef
 from hosts.mac import awake, cleanup, search
 from hosts.mac.db import ERASE_DUE, index_due
 from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, GRANITE
@@ -201,6 +202,33 @@ class IndexTest(SearchCase):
         for sql, plan in plans.items():
             self.assertRegex(plan, "items_by_(conversation|previous_message)", sql)
 
+    def test_what_was_deleted_is_found_nowhere_before_the_indexer_has_seen_it(self):
+        def everywhere():
+            hits = self.index.find("garlic", "local", kinds=list(ACCOUNT_KINDS), top_n=50)[0]
+            page = routes.unified("local", "garlic", ["conversation", "memory"], "chat", 50)[0]
+            told = self.port.knowledge("local", "garlic", top_n=50, min_score=0.0)
+            recalled = [*self.port.memories("local", "garlic", top_k=50, min_score=0.0),
+                        *self.port.memories("local", "garlic", top_k=50, min_score=0.0, among=["MEM#1"])]
+            return ({hit.ref.key for hit in hits}, {row["key"] for row in page},
+                    {row["entity"]["message_key"] for row in told} & {"R1", "Q3"}, {key for key, _ in recalled})
+
+        self.conversation("local", "C1")
+        self.exchange("local", "C1", 1, "when do I plant garlic", "garlic goes in the ground in October")
+        self.exchange("local", "C1", 2, "and the lettuce", "lettuce likes the spring")
+        self.question("local", "C1", "Q3", "garlic without a reply")
+        self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "grows garlic"})
+        self.store.put_item("local", "Instructions", {"instructionKey": "I1#1", "instructionId": "I1", "version": 1, "name": "Cook",
+                                                       "instructions": "speak of garlic"})
+        self.store.put_item("local", "Parts", {"partKey": "P1#1", "partId": "P1", "version": 1, "name": "Tone", "text": "garlic, warmly"})
+        self.settle()
+        self.assertEqual(everywhere(), ({"R1", "Q3", "MEM#1", "I1", "P1"}, {"C1", "MEM#1"}, {"R1", "Q3"}, {"MEM#1"}))
+        for message in ("Q1", "R1", "Q3"):
+            self.store.update_item("local", "Message", {"messageId": message}, {"is_delete": True})
+        self.store.delete_item("local", "CustomerMemory", {"memoryId": "MEM#1"})
+        self.store.delete_item("local", "Instructions", {"instructionKey": "I1#1"})
+        self.store.delete_item("local", "Parts", {"partKey": "P1#1"})
+        self.assertEqual(everywhere(), (set(), set(), set(), set()), "the chat itself is still there")
+
     def test_an_error_is_logged_without_its_text(self):
         self.conversation("local", "C1")
         self.question("local", "C1", "Q1", "quittenmus")
@@ -269,6 +297,8 @@ class LoopTest(SearchCase):
         self.exchange("local", "C1", 1, "where is lunch \ud83d", "lunch is with the design team \ud83d")
         self.settle()
         self.assertEqual((self.found("design"), self.indexer.failed, self.index.waiting_in_all()), (["R1"], 0, 0))
+        [held] = self.rag.text.get([ChunkRef("local", "conversation", "R1", 0)])
+        self.assertEqual((held.text.count("\ufffd"), "\ud83d" in held.text), (2, False))
 
     def test_a_failed_pass_is_tried_again(self):
         reconcile, failures = self.indexer.reconcile, [RuntimeError("x")]

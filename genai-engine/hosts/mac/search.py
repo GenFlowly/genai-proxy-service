@@ -103,8 +103,6 @@ class Index:
         most = self.rag.config.max_document_chars
         if len(doc.text) > most:
             doc = replace(doc, text=doc.text[:most])
-        # A text cut in the middle of an emoji ends in half a character, which neither SQLite nor a tokenizer takes.
-        doc = replace(doc, text=doc.text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))
         self.rag.ingest(doc, target=EmbedTarget(self.models.of(doc.partition)))
 
     def sync_item(self, partition: str, kind: str, key: str) -> bool:
