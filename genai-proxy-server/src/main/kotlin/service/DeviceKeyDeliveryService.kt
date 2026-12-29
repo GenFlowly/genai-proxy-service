@@ -16,6 +16,7 @@ import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.DeviceRecord
 import com.genflowly.repository.KeyPlace
+import com.genflowly.repository.StoredKeys
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import java.time.Duration
@@ -101,7 +102,7 @@ class DeviceKeyDeliveryService(
         /** Rows in CustomerVendorApiKeys that are embedding keys, not chat keys: an OPENAI key serves both and is "llm". */
         private val EMBEDDING_ONLY_VENDORS = EmbeddingVendor.entries.filter { it != EmbeddingVendor.OPENAI }.map { it.name }.toSet()
 
-        /** Longer than a write takes whose first try, of 30 seconds, got no answer. */
+        /** Longer than [StoredKeys.WRITTEN_WITHIN], by more than the servers' clocks differ. */
         val SAVE_VISIBLE_WITHIN: Duration = Duration.ofMinutes(1)
         private const val DEFAULT_VECTOR_DB_VENDOR = "Zilliz"
     }

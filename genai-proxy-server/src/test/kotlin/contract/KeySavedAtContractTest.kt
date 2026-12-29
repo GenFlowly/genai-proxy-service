@@ -36,6 +36,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
 import java.net.InetAddress
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import kotlin.test.AfterTest
@@ -60,9 +61,11 @@ import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
 
@@ -374,6 +377,22 @@ class KeySavedAtContractTest {
             assertEquals(listOf(saved.toString()), delivery.deliver(ME, mac, now).keys.map { it.updatedAt }, "$place, $behind")
             assertEquals(emptyList(), delivery.deliver(ME, mac, saved.plusSeconds(60)).keys, "$place, $behind")
         }
+    }
+
+    @Test
+    fun `no write of a key takes longer than a Mac's ask goes back`() = runBlocking {
+        val limits = mutableListOf<Duration?>()
+        fun note(request: DynamoDbRequest) { limits += request.overrideConfiguration().flatMap { it.apiCallTimeout() }.orElse(null) }
+        val server = object : DynamoDbClient by ddb {
+            override fun getItem(request: GetItemRequest): GetItemResponse = ddb.getItem(request)
+            override fun updateItem(request: UpdateItemRequest): UpdateItemResponse = ddb.updateItem(request.also(::note))
+            override fun transactWriteItems(request: TransactWriteItemsRequest) = ddb.transactWriteItems(request.also(::note))
+        }
+        for (place in KeyPlace.entries) StoredKeys(server).save(place, ME, NAMES[place], place.key.map { "key" }, null, "website")
+        keys.saveStagedApiKey(ME, "VOYAGE", "enc-new")
+        assertTrue(CustomerCredentialsRepository(server, logger).promoteStagedApiKey(ME, "VOYAGE", "enc-new") is KeySave.Saved)
+        assertEquals(KeyPlace.entries.size + 1, limits.size)
+        assertTrue(limits.all { it != null && it < DeviceKeyDeliveryService.SAVE_VISIBLE_WITHIN }, "$limits")
     }
 
     @Test

@@ -15,10 +15,16 @@ import kotlinx.coroutines.withContext
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.Delete
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue
 import software.amazon.awssdk.services.dynamodb.model.ReturnValuesOnConditionCheckFailure
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
+import software.amazon.awssdk.services.dynamodb.model.TransactWriteItemsRequest
+import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import software.amazon.awssdk.services.dynamodb.model.Update
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import java.time.Duration
 import java.time.Instant
 
 /**
@@ -48,7 +54,7 @@ enum class KeyPlace(val table: String, val sortKey: String?, val key: List<Strin
 
 /** What became of a key that was to be stored. */
 sealed interface KeySave {
-    /** [row] as this write left it: one read afterwards may hold somebody else's key. */
+    /** [row] with the key and the version this write left: one read afterwards may hold somebody else's key. */
     data class Saved(val row: Map<String, AttributeValue>) : KeySave
 
     /** Nothing written: the stored key isn't the one the sender knew. */
@@ -90,7 +96,21 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
     suspend fun save(
         place: KeyPlace, customerId: String, name: String?, key: List<String?>, known: String?, setOn: String,
         beside: Map<String, AttributeValue?> = emptyMap(), unlessListed: Boolean = false,
-    ): KeySave = withContext(Dispatchers.IO) {
+    ): KeySave = checkNotNull(store(place, customerId, name, key, known, setOn, beside, unlessListed, from = null))
+
+    /**
+     * As [save], for a key that waits elsewhere: [from] takes it away from there in the same transaction, on condition that it still
+     * waits. Null, and nothing written, when it doesn't: whoever took it away meanwhile meant it not to be stored.
+     */
+    suspend fun saveFrom(
+        from: Delete, place: KeyPlace, customerId: String, name: String?, key: List<String?>, known: String?, setOn: String,
+        beside: Map<String, AttributeValue?> = emptyMap(),
+    ): KeySave? = store(place, customerId, name, key, known, setOn, beside, unlessListed = false, from)
+
+    private suspend fun store(
+        place: KeyPlace, customerId: String, name: String?, key: List<String?>, known: String?, setOn: String,
+        beside: Map<String, AttributeValue?>, unlessListed: Boolean, from: Delete?,
+    ): KeySave? = withContext(Dispatchers.IO) {
         val id = idOf(place, customerId, name)
         var row = read(place, id)
         repeat(TRIES) {
@@ -102,10 +122,19 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
                 if (verdict == Verdict.THE_SAME) emptyMap() else mapOf(KEY_SAVED_AT to s(later(place.savedAt(row))), KEY_SET_ON to s(setOn))
             val written = place.key.zip(key.map { it?.let(::s) }).toMap() + beside + version
             val asRead = place.key + KEY_SAVED_AT + listOfNotNull(TOOL_KEY_ADDRESSES_KEY.takeIf { unlessListed })
+            val update = update(place, id, written, asRead.associateWith { row[it] })
             try {
-                return@withContext KeySave.Saved(dynamoDbClient.updateItem(update(place, id, written, asRead.associateWith { row[it] })).attributes())
+                if (from == null) return@withContext KeySave.Saved(dynamoDbClient.updateItem(update).attributes())
+                dynamoDbClient.transactWriteItems(together(from, update))
+                // A transaction doesn't answer with the row; what it was conditional on makes the key and its version these.
+                return@withContext KeySave.Saved((row + written).mapNotNull { (attribute, value) -> value?.let { attribute to it } }.toMap())
             } catch (e: ConditionalCheckFailedException) {
                 row = e.item().orEmpty()
+            } catch (e: TransactionCanceledException) {
+                val (waiting, stored) = e.cancellationReasons()
+                if (waiting.code() == CONDITION_FAILED) return@withContext null
+                if (stored.code() != CONDITION_FAILED) throw e
+                row = stored.item().orEmpty()
             }
         }
         // Every try was overtaken by a write of somebody else's.
@@ -132,6 +161,16 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
         return (replaced?.let { maxOf(now, Instant.parse(it).plusNanos(1_000)) } ?: now).toString()
     }
 
+    private fun together(from: Delete, update: UpdateItemRequest): TransactWriteItemsRequest {
+        val stored = Update.builder().tableName(update.tableName()).key(update.key())
+            .updateExpression(update.updateExpression()).conditionExpression(update.conditionExpression())
+            .expressionAttributeNames(update.expressionAttributeNames()).expressionAttributeValues(update.expressionAttributeValues())
+            .returnValuesOnConditionCheckFailure(update.returnValuesOnConditionCheckFailure()).build()
+        return TransactWriteItemsRequest.builder()
+            .transactItems(TransactWriteItem.builder().delete(from).build(), TransactWriteItem.builder().update(stored).build())
+            .overrideConfiguration { it.apiCallTimeout(WRITTEN_WITHIN) }.build()
+    }
+
     /** Writes [written] (null removes the attribute) while every attribute of [asRead] is as it was read (null: isn't there). */
     private fun update(
         place: KeyPlace, id: Map<String, AttributeValue>, written: Map<String, AttributeValue?>, asRead: Map<String, AttributeValue?>,
@@ -156,12 +195,18 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
             )
             .returnValues(ReturnValue.ALL_NEW).returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
             .expressionAttributeNames(names.entries.associate { (attribute, name) -> name to attribute })
-            .expressionAttributeValues(values).build()
+            .expressionAttributeValues(values).overrideConfiguration { it.apiCallTimeout(WRITTEN_WITHIN) }.build()
     }
 
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
 
-    private companion object {
-        const val TRIES = 10
+    companion object {
+        /**
+         * A key's version is the time before its write, so the write, all its tries together, is given up after this. A reader that
+         * goes back further than this from its last read misses no key.
+         */
+        val WRITTEN_WITHIN: Duration = Duration.ofSeconds(45)
+        private const val TRIES = 10
+        private const val CONDITION_FAILED = "ConditionalCheckFailed"
     }
 }

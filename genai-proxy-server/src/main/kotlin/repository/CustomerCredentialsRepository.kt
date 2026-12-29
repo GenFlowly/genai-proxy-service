@@ -12,9 +12,11 @@ import com.genflowly.models.AIVendor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import mu.KLogger
+import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
+import software.amazon.awssdk.services.dynamodb.model.Delete
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
@@ -62,7 +64,7 @@ class CustomerCredentialsRepository(
         setOn: String = KEY_SET_ON_WEBSITE,
         known: String? = null,
     ): KeySave = storedKeys.save(
-        KeyPlace.VENDOR, customerId, aiVendor, listOf(encryptedKey), known, setOn, beside = mapOf("isAPIKeyValid" to bool(true)),
+        KeyPlace.VENDOR, customerId, aiVendor, listOf(encryptedKey), known, setOn, beside = VALID_KEY,
     ).also { logger.info("Key of $aiVendor for $customerId: ${outcome(it)}") }
 
     /** For the log, which never shows a row. */
@@ -158,13 +160,36 @@ class CustomerCredentialsRepository(
         }
 
     /**
-     * [encryptedKey] becomes the vendor's key, as [saveCustomerApiKey] stores one, and its staging item goes. Null when that item
-     * holds another key by now: saves of one vendor's key at once share it, and the check was about whichever was in it.
+     * [encryptedKey] becomes the vendor's key, as [saveCustomerApiKey] stores one, and its staging item goes: one transaction, so a
+     * key removed at the same moment is gone afterwards whichever comes first. The staging item goes too when the key isn't stored.
+     * Null when that item holds another key by now, or none: saves of one vendor's key at once share it, and the check was about
+     * whichever was in it.
      */
     suspend fun promoteStagedApiKey(
         customerId: String, aiVendor: String, encryptedKey: String, setOn: String = KEY_SET_ON_WEBSITE, known: String? = null,
-    ): KeySave? =
-        if (deleteStagedApiKey(customerId, aiVendor, encryptedKey)) saveCustomerApiKey(customerId, aiVendor, encryptedKey, setOn, known) else null
+    ): KeySave? {
+        val saved = try {
+            storedKeys.saveFrom(
+                stagedApiKey(customerId, aiVendor, encryptedKey), KeyPlace.VENDOR, customerId, aiVendor, listOf(encryptedKey), known, setOn,
+                beside = VALID_KEY,
+            )
+        } catch (e: SdkException) {
+            // A write given up may still arrive: without its staging item it stores nothing after the sender was told it failed.
+            runCatching { deleteStagedApiKey(customerId, aiVendor, encryptedKey) }.onFailure { logger.warn(it) { "Staged key of $aiVendor for $customerId stays" } }
+            throw e
+        }
+        logger.info("Checked key of $aiVendor for $customerId: ${saved?.let(::outcome) ?: "not waiting any more"}")
+        if (saved == null || saved is KeySave.Saved) return saved
+        return if (deleteStagedApiKey(customerId, aiVendor, encryptedKey)) saved else null
+    }
+
+    /** Takes the vendor's staging item away while it holds [encryptedKey]. */
+    private fun stagedApiKey(customerId: String, aiVendor: String, encryptedKey: String): Delete = Delete.builder()
+        .tableName(CUSTOMER_API_KEY_TABLE)
+        .key(mapOf(CUSTOMER_ID_KEY to s(customerId), AI_VENDOR_KEY to s(aiVendor + STAGED_SUFFIX)))
+        .conditionExpression("apiKey = :staged")
+        .expressionAttributeValues(mapOf(":staged" to s(encryptedKey)))
+        .build()
 
     /** When the vendor's key was saved ([KeyPlace.savedAt]) if it is [encryptedKey]; null when another one is stored, or none. */
     suspend fun savedAtOfApiKey(customerId: String, aiVendor: String, encryptedKey: String): String? =
@@ -173,12 +198,11 @@ class CustomerCredentialsRepository(
     /** Removes the vendor's staging item while it holds [encryptedKey]: one DeleteItem by the table key. Whether it did. */
     suspend fun deleteStagedApiKey(customerId: String, aiVendor: String, encryptedKey: String): Boolean = withContext(Dispatchers.IO) {
         try {
+            val staged = stagedApiKey(customerId, aiVendor, encryptedKey)
             dynamoDbClient.deleteItem(
-                DeleteItemRequest.builder()
-                    .tableName(CUSTOMER_API_KEY_TABLE)
-                    .key(mapOf(CUSTOMER_ID_KEY to s(customerId), AI_VENDOR_KEY to s(aiVendor + STAGED_SUFFIX)))
-                    .conditionExpression("apiKey = :staged")
-                    .expressionAttributeValues(mapOf(":staged" to s(encryptedKey)))
+                DeleteItemRequest.builder().tableName(staged.tableName()).key(staged.key())
+                    .conditionExpression(staged.conditionExpression()).expressionAttributeValues(staged.expressionAttributeValues())
+                    .overrideConfiguration { it.apiCallTimeout(StoredKeys.WRITTEN_WITHIN) }
                     .build()
             )
             true
@@ -656,6 +680,7 @@ class CustomerCredentialsRepository(
         /** Sort-key suffix of a key's staging item while the vendor checks it (UA-507). */
         private const val STAGED_SUFFIX = "#PENDING"
         private const val STAGED_FLAG = "staged"
+        private val VALID_KEY = mapOf("isAPIKeyValid" to AttributeValue.builder().bool(true).build())
         const val VECTOR_DB_ENDPOINT = "endpoint"
         const val VECTOR_DB_TOKEN = "token"
         private const val VECTOR_DB_CONFIG_VALID = "isConfigValid"

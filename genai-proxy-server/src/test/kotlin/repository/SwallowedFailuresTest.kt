@@ -141,6 +141,7 @@ class SwallowedFailuresTest {
             "ConversationRepository.countUsage" to Kept("the reply is stored; its cost must not take it back"),
             "ConversationRepository.stampChatRow" to Kept("the change is stored; the Macs hear of it with the chat's next one"),
             "CustomerCredentialsRepository.initCustomerApiKey" to Kept("a sign-up goes on; the row is made with the first key"),
+            "CustomerCredentialsRepository.promoteStagedApiKey" to Kept("the failed write goes through; only taking its staged copy away failed as well"),
             "CustomerProfileRepository.getCustomerProfile" to Kept("the profile is read already; the next read makes its user name"),
             "DeveloperApiKeyRepository.updateDeveloperApiKeyLastUsed" to Kept("the time a key was last used, which must not refuse the call"),
             "MessageSequenceIndex.isFilled" to Kept("answers that the index isn't filled, and the messages are read without it"),
