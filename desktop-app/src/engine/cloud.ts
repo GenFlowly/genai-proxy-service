@@ -29,12 +29,15 @@ export function cloudRoutes(runnerId: string): CloudRoute[] {
     { method: 'POST', path: '/api/v1/sync/build' },
     { method: 'POST', path: FILES_ROUTE },
     { method: 'GET', path: '/api/v1/sync/embedding-model' },
-    // Engines up to 0.1.2, one of which this app may be paired with, push the vectors they made; a later one never does.
-    { method: 'POST', path: '/api/v1/sync/vectors' },
-    { method: 'POST', path: '/api/v1/sync/vectors/delete' },
     { method: 'GET', path: `/api/v1/devices/${runnerId}/keys` },
   ];
 }
+
+/** What an engine up to 0.1.2 calls besides, while the app is paired with one: it pushes the vectors it made. A later engine's stay on the Mac. */
+const OLDER_ENGINE_ROUTES: CloudRoute[] = [
+  { method: 'POST', path: '/api/v1/sync/vectors' },
+  { method: 'POST', path: '/api/v1/sync/vectors/delete' },
+];
 
 /** The most bytes one file may have, either way: the sidecar's own cap (ENGINE_SYNC_BLOB_MAX_BYTES). */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -169,7 +172,7 @@ export class CloudGateway {
   private readonly files = new Map<string, FileTarget>();
 
   constructor(private readonly options: CloudGatewayOptions) {
-    this.routes = cloudRoutes(options.runnerId);
+    this.routes = [...cloudRoutes(options.runnerId), ...OLDER_ENGINE_ROUTES];
   }
 
   /** `/cloud<path>` on the host socket. */

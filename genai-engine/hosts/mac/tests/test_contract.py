@@ -3,8 +3,10 @@ the identity header and the proxy's frames (UA-596, UA-599)."""
 import base64
 import json
 import os
+import re
 import time
 import unittest
+from pathlib import Path
 
 from hosts.mac import auth, config, frames, identity
 
@@ -185,6 +187,17 @@ class FramesTest(unittest.TestCase):
         self.assertEqual(out, [{"t": "err", "v": "No key", "c": "TURN_NO_KEY", "p": {"vendor": "openai"}, "s": 4}])
         self.assertEqual(json.loads(relay.done())["status"], "error")
         self.assertEqual(json.loads(frames.run_frame("r", 0, 1200)), {"t": "run", "v": "r", "ms": 1200, "s": 0})
+
+
+class CloudCallsTest(unittest.TestCase):
+    def test_the_sync_calls_nothing_beyond_the_list_and_no_vector_leaves_the_mac(self):
+        here = Path(__file__).parent
+        listed = {route.split(" ")[1] for route in json.loads((here / "fixtures" / "cloud_routes.json").read_text())}
+        called = {re.sub(r"\{\w+\}", "{device}", path) for source in (here.parent / "sync").glob("*.py")
+                  for path in re.findall(r"[\"'](/api/v1/[^\"'?]+)", source.read_text())}
+        self.assertEqual(called, listed - {"/health"})
+        self.assertEqual([path for path in listed if "vector" in path], [])
+
 
 if __name__ == "__main__":
     unittest.main()
