@@ -138,7 +138,7 @@ class BuildSyncSequenceRepository(
             if (withTimeoutOrNull(PATIENCE_MS) { first.await() } == true) return@launch
             count(kind, "failed")
             val soon = if (keep == null) first.await() else numbered(kind, keep)
-            val late = soon || LATER_MS.any { wait -> delay(wait); numbered(kind, keep ?: write) }
+            val late = soon || withTimeoutOrNull(LATEST_MS) { LATER_MS.any { wait -> delay(wait); numbered(kind, keep ?: write) } } == true
             count(kind, if (!late) "lost" else if (keep == null) "late" else "kept")
         }
         withTimeoutOrNull(PATIENCE_MS) { first.join() }
@@ -266,8 +266,10 @@ class BuildSyncSequenceRepository(
         private const val MAX_BACKOFF_MS = 200L
         /** How long a request waits for the number of what it stored. */
         private const val PATIENCE_MS = 3_000L
-        /** The waits between the background's tries: from a second to a minute, ten minutes in all, so the last sweep of an account's deletion comes after them. */
+        /** The waits between the background's tries: from a second to a minute, ten minutes in all. */
         private val LATER_MS = generateSequence(1_000L) { minOf(it * 2, 60_000L) }.take(15).toList()
+        /** The end of the background's tries, however long each took: the last sweep of an account's deletion, a quarter of an hour after it is asked for, comes after them. */
+        private const val LATEST_MS = 12 * 60_000L
         private const val CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailed"
     }
 }

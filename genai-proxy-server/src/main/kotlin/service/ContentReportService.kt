@@ -166,7 +166,7 @@ class ContentReportService(
                 when (report.entityType) {
                     ReportedEntityType.CONVERSATION -> purgeRepository.deleteConversationShares(entityId)
                     ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
-                        readers.removing(entityId, report.ownerCustomerId) { purgeRepository.deleteEntityShares(entityId) }
+                        readers.takingAway(entityId, report.ownerCustomerId) { purgeRepository.deleteEntityShares(entityId) }
                 }
                 reportRepository.reporterIdsFor(entityId).forEach { reporter ->
                     reportRepository.resolveIfOpen(entityId, reporter, ReportResolution.MADE_PRIVATE, note, adminCustomerId, now, clock().plus(retention))

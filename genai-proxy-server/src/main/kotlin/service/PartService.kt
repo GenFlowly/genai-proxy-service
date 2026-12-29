@@ -407,7 +407,7 @@ class PartService(
 
     /**
      * Deletes every version of [partId], its drafts and its shares; only its
-     * creator may. While instructions place it, refused with PART_IN_USE
+     * creator may, and for whom it is gone already nothing is left to do. While instructions place it, refused with PART_IN_USE
      * (params: the names the creator can see, the count, and how many they
      * can't edit), unless [freezeOwn] and they may edit every one: each then
      * gets a version with the part's box turned into the text it had.
@@ -420,8 +420,10 @@ class PartService(
             return remove(partId, customerId)
         }
         if (latest.creator != customerId) {
-            accessOf(customerId, latest) ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
-            forbidden(PartMessage.PART_DELETE_FORBIDDEN)
+            if (accessOf(customerId, latest) != null) forbidden(PartMessage.PART_DELETE_FORBIDDEN)
+            // Someone it was shared with once hears the same as when it is gone, so not whether it still is.
+            if (!readers.toldOf(partId, customerId)) notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+            return
         }
         val placed = followers?.followersOf(partId).orEmpty()
         if (placed.isNotEmpty()) {

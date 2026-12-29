@@ -547,7 +547,7 @@ class PurgeRepository(
             DynamoDBConstants.NODE_CONFIG_KEY, DynamoDBConstants.CUSTOMER_GRAPH_NODES_GSI_KEY
         )
 
-    /** Deletes every version of an instruction, every share of it and its rows in the parts' followers index. */
+    /** Deletes every version of an instruction, every share of it and its rows in the parts' followers index. The shares go first: a deletion that stopped finds it again by its versions. */
     suspend fun deleteInstruction(instructionId: String): Int =
         deleteEntityShares(instructionId) + deletePartFollowersOfInstruction(instructionId) + deletePartition(
             DynamoDBConstants.INSTRUCTION_TABLE,
@@ -574,7 +574,7 @@ class PurgeRepository(
             DynamoDBConstants.PART_ID_KEY, DynamoDBConstants.PART_CREATOR_GSI
         ).toSet()
 
-    /** Deletes every version of a part, every share of it and its rows in the followers index. */
+    /** Deletes every version of a part, every share of it and its rows in the followers index. The shares go first: a deletion that stopped finds it again by its versions. */
     suspend fun deletePart(partId: String): Int =
         deleteEntityShares(partId) +
             deletePartition(

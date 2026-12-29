@@ -147,7 +147,7 @@ class BlockService(
         val instructions = shareRepository.entitySharesWith(to)
             .filter { it.sharedBy == from || instructionCreator(it.entityId) == from }
             .map { it.entityId }
-        readers.removing(instructions, listOf(to)) { purgeRepository.deleteEntitySharesWith(to, instructions) }
+        readers.takingAway(instructions, listOf(to)) { purgeRepository.deleteEntitySharesWith(to, instructions) }
     }
 
     private suspend fun instructionCreator(instructionId: String): String? =

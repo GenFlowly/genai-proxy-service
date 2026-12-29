@@ -186,7 +186,7 @@ class BlockServiceTest {
     }
 
     @Test
-    fun `whoever loses an item by a block hears of it after it is taken away, and nothing is taken while that can't be noted`() = runTest {
+    fun `whoever loses an item by a block hears of it after it is taken away, by a job stored before if not at once`() = runTest {
         coEvery { shares.conversationSharesWith(any()) } returns emptyList()
         coEvery { shares.entitySharesWith(b) } returns listOf(ReceivedShare("INS-1", a), ReceivedShare("PRT-1", a))
         coEvery { shares.entitySharesWith(a) } returns emptyList()
@@ -194,14 +194,10 @@ class BlockServiceTest {
         val telling = BlockService(blocks, shares, purge, conversations, instructions, profiles, ItemReaders(shares, null, feed)) { now }
 
         coEvery { feed.note(any(), any(), any(), any()) } throws IllegalStateException("contended")
-        assertFailsWith<IllegalStateException> { telling.block(a, b) }
-        coVerify(exactly = 0) { purge.deleteEntitySharesWith(b, any()) }
-
-        coEvery { feed.note(any(), any(), any(), any()) } returns Unit
         telling.block(a, b)
         coVerifyOrder {
-            feed.note(listOf(b), "instructions", "INS-1", any())
-            feed.note(listOf(b), "parts", "PRT-1", any())
+            feed.tellAgain(listOf(b), "INS-1")
+            feed.tellAgain(listOf(b), "PRT-1")
             purge.deleteEntitySharesWith(b, listOf("INS-1", "PRT-1"))
             feed.mark(listOf(b), "instructions", "INS-1", any())
             feed.mark(listOf(b), "parts", "PRT-1", any())

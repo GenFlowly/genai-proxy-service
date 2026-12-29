@@ -297,6 +297,11 @@ class BuildSyncSequenceRepositoryTest {
         assertEquals(mapOf<String?, Double>("failed" to 1.0, "lost" to 1.0), counted("project"))
         assertTrue(currentTime - from in 540_000..660_000, "${currentTime - from} ms")
 
+        val slowFrom = currentTime
+        sequence.numberStored("agent") { delay(40_000); error("unavailable") }
+        advanceUntilIdle()
+        assertTrue(currentTime - slowFrom < 14 * 60_000, "tries that take long end before an account's last sweep: ${currentTime - slowFrom} ms")
+
         var stored = 0
         var marked = 0
         sequence.numberStored("item", keep = { if (stored++ < 1) error("unavailable") }) { marked++; error("unavailable") }

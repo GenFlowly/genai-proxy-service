@@ -29,6 +29,7 @@ import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
+import com.genflowly.repository.PurgeRepository
 import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.service.AgentSpecService
@@ -50,6 +51,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +88,8 @@ class HalfDeletedContractTest {
 
     /** One run of the server, which stops for good before its write number [stopsAt], or runs [between] before its write number [at]. */
     private inner class Server(private val stopsAt: Int = Int.MAX_VALUE, private val at: Int = 0, private val between: suspend () -> Unit = {}) {
+        /** How long each sync number takes. */
+        @Volatile var slowMs = 0L
         /** Whose sync numbers can't be taken. */
         @Volatile var unnumbered: String? = null
         /** While it is set, nobody can read who an item is shared with. */
@@ -100,6 +104,7 @@ class HalfDeletedContractTest {
             if (unnumbered != null && (args?.firstOrNull() as? TransactWriteItemsRequest)?.transactItems()?.first()?.update()?.key()?.get("customerId")?.s() == unnumbered) {
                 throw DynamoDbException.builder().message("busy").statusCode(500).build()
             }
+            if (method.name == "transactWriteItems") Thread.sleep(slowMs)
             if (method.name in WRITES && ++writes == at) runBlocking { between() }
             if (stopped) throw DynamoDbException.builder().message("stopped").statusCode(400).build()
             try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
@@ -158,6 +163,19 @@ class HalfDeletedContractTest {
         }
 
         suspend fun waiting(): List<PurgeJob> = jobs.dueJobs(Instant.now().plusSeconds(864_000), 100)
+
+        val readers = ItemReaders(lists.shares, null, feed)
+        val purge = PurgeRepository(ddb, logger)
+
+        fun sharedWith(id: String) = runBlocking { lists.shares.getSharesForEntity(id).map { it.first } }
+
+        suspend fun unshare(id: String) = lists.shares.unshareEntityWithCustomer(id, bob)
+
+        /** An account's deletion as [com.genflowly.service.AccountDeletionService] does it: what its creator still has, taken away. */
+        suspend fun deleteAccountsItems(account: String) {
+            purge.instructionIdsByCreator(account).forEach { id -> readers.takingAway(id, owner = null) { purge.deleteInstruction(id) } }
+            purge.partIdsByCreator(account).forEach { id -> readers.takingAway(id, owner = null) { purge.deletePart(id) } }
+        }
 
         fun stop() = background.cancel()
     }
@@ -381,6 +399,83 @@ class HalfDeletedContractTest {
         assertEquals(emptyList(), server.waiting())
         server.pull(mac)
         assertEquals(emptySet(), mac.held)
+        server.stop()
+    }
+
+    /** The reader that can't be numbered: their item is taken away all the same, and they hear of it once they can be. */
+    @Test
+    fun `an item is taken away from a person who can't be told, who is told later`() = runBlocking<Unit> {
+        val made = Server()
+        made.instruction("INS-1")
+        made.part("PRT-1")
+        val mac = Mac(bob).also { made.pull(it) }
+        val server = Server().also { it.unnumbered = bob }
+
+        server.deleteAccountsItems(ada)
+
+        assertEquals(emptySet(), server.purge.instructionIdsByCreator(ada) + server.purge.partIdsByCreator(ada))
+        assertEquals(emptyList(), server.sharedWith("INS-1") + server.sharedWith("PRT-1"))
+        server.stop()
+        makeDue()
+        Server().run { sweep(); pull(mac); stop() }
+        assertEquals(emptySet(), mac.held)
+    }
+
+    @Test
+    fun `an account's deletion stopped after any write, and run again, leaves no Mac an item and no share`() = runBlocking<Unit> {
+        for ((table, prefix) in listOf("instructions" to "INS-", "parts" to "PRT-")) {
+            var points = 0
+            while (true) {
+                val id = "$prefix${++points}"
+                Server().run { if (table == "parts") part(id) else instruction(id); stop() }
+                val mac = Mac(bob).also { Server().run { pull(it); stop() } }
+                // Bob's Mac pulls just before the server's last write.
+                val server = Server(stopsAt = points + 1, at = points, between = { Server().run { pull(mac); stop() } })
+                runCatching { server.deleteAccountsItems(ada) }
+                server.stop()
+                Server().run { deleteAccountsItems(ada); stop() }
+                makeDue()
+                Server().run { sweep(); pull(mac); stop() }
+
+                assertFalse(table to id in mac.held, "$id: still held, stopped after write $points")
+                assertEquals(emptyList(), Server().sharedWith(id), "$id: stopped after write $points")
+                if (!server.stopped) break
+            }
+            assertTrue(points > 3, "only $points points")
+        }
+    }
+
+    @Test
+    fun `nothing of an instruction's shares is left when its owner deletes it`() = runBlocking<Unit> {
+        val server = Server()
+        server.instruction("INS-1")
+        server.instructions.deleteInstruction(ada, "INS-1")
+        assertEquals(emptyList(), server.sharedWith("INS-1"))
+        server.stop()
+    }
+
+    @Test
+    fun `whose share of a part was ended is answered the same whether the part is there or not`() = runBlocking<Unit> {
+        val server = Server()
+        server.part("PRT-1")
+        server.unshare("PRT-1")
+
+        server.parts.deletePart(bob, "PRT-1")
+        assertEquals(setOf("PRT-1"), server.purge.partIdsByCreator(ada), "it takes nothing from anyone")
+        server.parts.deletePart(ada, "PRT-1")
+        server.parts.deletePart(bob, "PRT-1")
+        assertFailsWith<NotFoundException> { server.parts.deletePart("CU-eve", "PRT-1") }
+        server.stop()
+    }
+
+    @Test
+    fun `readers are told at once, not one after another`() = runBlocking<Unit> {
+        val server = Server()
+        val friends = (1..10).map { "CU-friend$it" }
+        server.slowMs = 700
+        val from = System.nanoTime()
+        server.feed.mark(friends, "parts", "PRT-1")
+        assertTrue(System.nanoTime() - from < 3_000_000_000, "ten writes of 0.7 s each")
         server.stop()
     }
 

@@ -99,13 +99,16 @@ class PurgeJobWorker(
         }
     }
 
-    /** One sweep; package-visible for tests. */
+    /** One sweep, until nothing is due: many short jobs don't put off the others to later sweeps. Package-visible for tests. */
     internal suspend fun processDueJobs() {
-        for (due in purgeJobs.dueJobs(clock(), BATCH_SIZE)) {
-            val handler = handlers[due.type] ?: continue
-            val job = purgeJobs.claim(due, clock().plus(PurgeJobRunner.LEASE)) ?: continue
-            runner.execute(job, handler)
-        }
+        do {
+            val claimed = purgeJobs.dueJobs(clock(), BATCH_SIZE).count { due ->
+                val handler = handlers[due.type] ?: return@count false
+                val job = purgeJobs.claim(due, clock().plus(PurgeJobRunner.LEASE)) ?: return@count false
+                runner.execute(job, handler)
+                true
+            }
+        } while (claimed == BATCH_SIZE)
     }
 
     private companion object {

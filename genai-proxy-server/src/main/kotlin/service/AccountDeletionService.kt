@@ -289,7 +289,7 @@ class AccountDeletionService(
     }
 
     /** The account itself is told nothing: it is going, and its feed with it. */
-    private suspend fun takingAway(itemId: String, remove: suspend () -> Unit) = readers?.removing(itemId, owner = null, remove) ?: remove()
+    private suspend fun takingAway(itemId: String, remove: suspend () -> Unit) = readers?.takingAway(itemId, owner = null, remove) ?: remove()
 
     /**
      * The customer's vectors, before the credentials that reach them: a

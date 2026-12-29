@@ -8,6 +8,8 @@ import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -36,10 +38,15 @@ class SyncChangeRepository(
 
     /**
      * Renumbers [table]'s [itemId] for each of [customerIds]; the change it rides on stands, whatever becomes
-     * of it. For whom that fails, a [PurgeJobType.READERS] job does it.
+     * of it. For whom that fails, a [PurgeJobType.READERS] job does it. [AT_ONCE] of them are written at a time,
+     * so the caller waits [BuildSyncSequenceRepository.numberStored]'s few seconds for each so many, not for each.
      */
     suspend fun mark(customerIds: Collection<String>, table: String, itemId: String, at: Instant = Instant.now()) {
-        for (customerId in customerIds.distinct()) sequence.numberStored("item", keep = { store(customerId, itemId, at) }) { number(customerId, table, itemId, at) }
+        customerIds.distinct().chunked(AT_ONCE).forEach { some ->
+            coroutineScope {
+                some.forEach { launch { sequence.numberStored("item", keep = { store(it, itemId, at) }) { number(it, table, itemId, at) } } }
+            }
+        }
     }
 
     /** [mark] before a change that isn't made yet: a failure fails it. */
@@ -50,8 +57,14 @@ class SyncChangeRepository(
     suspend fun later(itemId: String, at: Instant = Instant.now()) = sequence.numberStored("readers") { store(SYSTEM_GRAPH_OWNER, itemId, at) }
 
     /** One job per change: a job under way may have read, or told, before this change. */
-    private suspend fun store(customerId: String, itemId: String, at: Instant) {
-        jobs.createIfAbsent(PurgeJob(PurgeJobType.READERS, customerId, "$itemId#$at", at), dueAt = Instant.now())
+    private suspend fun store(customerId: String, itemId: String, at: Instant, dueAt: Instant = Instant.now()) {
+        jobs.createIfAbsent(PurgeJob(PurgeJobType.READERS, customerId, "$itemId#$at", at), dueAt)
+    }
+
+    /** Has each of [customerIds] told of [itemId] by a job once the removal about to start had its time, whatever becomes of it. */
+    suspend fun tellAgain(customerIds: Collection<String>, itemId: String) {
+        val now = Instant.now()
+        customerIds.distinct().forEach { store(it, itemId, now, dueAt = now.plusSeconds(REMOVAL_S)) }
     }
 
     /** Whether [customerId]'s account is deleted or going: a number taken for it then would outlive it. */
@@ -108,6 +121,8 @@ class SyncChangeRepository(
 
     private companion object {
         const val UPDATED_AT = "updatedAt"
+        const val AT_ONCE = 20
+        const val REMOVAL_S = 120L
         fun feedKey(customerId: String) = "SYNC#$customerId"
     }
 }

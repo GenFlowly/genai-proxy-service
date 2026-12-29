@@ -919,7 +919,7 @@ class InstructionService(
 
     /**
      * Removes [creator]'s instruction [instructionId] by [delete], then what it leaves: its versions, its
-     * parts' followers and its embeddings. All of it stays when [delete] answers false.
+     * parts' followers, its embeddings and its shares, last of the rows: they say who is to be told of it. All of it stays when [delete] answers false.
      */
     private suspend fun removing(creator: String, instructionId: String, delete: suspend () -> Boolean) {
         val gone = readers.removing(instructionId, creator) {
@@ -927,6 +927,7 @@ class InstructionService(
                 if (gone) {
                     versions?.deleteItem(VersionedType.INSTRUCTION, instructionId)
                     followers?.deleteForInstruction(instructionId)
+                    shareRepository.getSharesForEntity(instructionId).forEach { (sharedWith, _) -> shareRepository.unshareEntityWithCustomer(instructionId, sharedWith) }
                 }
             }
         }

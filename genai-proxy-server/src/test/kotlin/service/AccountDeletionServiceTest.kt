@@ -643,7 +643,7 @@ class AccountDeletionServiceTest {
         telling.run(job(stage = STAGE_DISCONNECTED))
 
         for ((table, id) in listOf("instructions" to "INS-1", "parts" to "PRT-1")) coVerifyOrder {
-            feed.note(listOf("CU-friend"), table, id, any())
+            feed.tellAgain(listOf("CU-friend"), id)
             if (table == "parts") purge.deletePart(id) else purge.deleteInstruction(id)
             feed.mark(listOf("CU-friend"), table, id, any())
         }

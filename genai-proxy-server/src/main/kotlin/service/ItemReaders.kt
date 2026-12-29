@@ -53,8 +53,25 @@ class ItemReaders(
         removing(listOf(itemId), listOfNotNull(owner) + sharedWith(itemId), remove)
 
     /** Takes [itemIds] away from [customerIds] by [remove], as the other [removing] does. */
-    suspend fun <T> removing(itemIds: Collection<String>, customerIds: Collection<String>, remove: suspend () -> T): T {
+    private suspend fun <T> removing(itemIds: Collection<String>, customerIds: Collection<String>, remove: suspend () -> T): T {
         itemIds.forEach { syncChanges?.note(withAMac(customerIds), tableOf(it), it) }
+        return removed(itemIds, customerIds, remove)
+    }
+
+    /**
+     * [removing] for what must not wait for a person who can't be told: an account's deletion, an admin's
+     * decision, a block. Whom to tell is stored before, one job each ([run]), so none is lost when the
+     * server stops halfway, and [remove] runs whether or not they can be told.
+     */
+    suspend fun <T> takingAway(itemId: String, owner: String?, remove: suspend () -> T): T =
+        takingAway(listOf(itemId), listOfNotNull(owner) + sharedWith(itemId), remove)
+
+    suspend fun <T> takingAway(itemIds: Collection<String>, customerIds: Collection<String>, remove: suspend () -> T): T {
+        itemIds.forEach { syncChanges?.tellAgain(withAMac(customerIds), it) }
+        return removed(itemIds, customerIds, remove)
+    }
+
+    private suspend fun <T> removed(itemIds: Collection<String>, customerIds: Collection<String>, remove: suspend () -> T): T {
         try {
             return remove()
         } finally {
@@ -72,7 +89,7 @@ class ItemReaders(
         val everyone = job.customerId == SYSTEM_GRAPH_OWNER
         val readers = if (everyone) (listOfNotNull(ownerOf(itemId)) + sharedWith(itemId)).distinct() else listOf(job.customerId)
         if (everyone) cacheVersions?.bumpFor(resourceOf(itemId), null, readers)
-        withAMac(readers).filterNot { changes.isGoing(it) }.forEach { changes.note(listOf(it), tableOf(itemId), itemId) }
+        withAMac(readers).forEach { if (!changes.isGoing(it)) changes.note(listOf(it), tableOf(itemId), itemId) }
         return PurgeOutcome.Done
     }
 
