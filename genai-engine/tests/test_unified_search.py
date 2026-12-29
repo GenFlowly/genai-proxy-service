@@ -9,12 +9,13 @@ import sys
 import threading
 import time
 import unittest
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
 from encoding_library.core.embed.protocol import EmbeddingError
-from encoding_library.utils.embedding_utils import EmbeddingLimitReached, EmbeddingNoPlatformKey
+from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, EmbeddingLimitReached, EmbeddingNoPlatformKey
 from encoding_library.utils.vector_db import VectorDBNotConfigured
 from encoding_library.utils.vendor_keys import EmbeddingKey
 from ports.cloud import rag as unified_search
@@ -161,7 +162,7 @@ class TargetTest(_Environment):
         with self.assertRaises(EmbeddingNoPlatformKey):
             self.target({"voyage": refused})
         with self.assertRaises(EmbeddingLimitReached):
-            self.target({"voyage": EmbeddingLimitReached("voyage", "day", __import__("datetime").datetime(2026, 12, 29)),
+            self.target({"voyage": EmbeddingLimitReached("voyage", "day", datetime(2026, 12, 29)),
                          "openai": "o"})
 
     def test_an_earlier_model_without_a_key_is_none(self):
@@ -271,11 +272,74 @@ class SearchTest(unittest.TestCase):
                 self.assertRaises(unified_search.SearchFailed):
             self.find()
 
+    def test_a_blank_question_reads_nothing_and_finds_nothing(self):
+        with patch.object(unified_search, "_target", side_effect=AssertionError("read")):
+            for query in ("", "  \n", None):
+                self.assertEqual(self.find(query=query), unified_search.Answer([]))
+
     def test_a_text_index_that_fails_is_an_error(self):
         Index(text=FailingText()).installed(self, answers="search")
         with self.assertRaises(unified_search.SearchFailed) as failed:
             self.find()
         self.assertEqual(str(failed.exception), "ConnectionError")
+
+
+class UnreadableTargetTest(unittest.TestCase):
+    """The real _target(), with one of the things it reads away: the words answer, and nothing found is an error."""
+
+    def setUp(self):
+        target = unified_search._target
+        self.index = Index().installed(self, answers="search,tool,recall")
+        self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
+        self.counts = _Counts(self)
+        for patched in (patch.object(unified_search, "_target", target), self.reading("_has_cluster", return_value=True),
+                        self.reading("_preferences", return_value={}),
+                        self.reading("resolve_embedding_key", return_value=EmbeddingKey("k", None)),
+                        self.reading("effective_embedding_model", side_effect=lambda customer, *model: model)):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    READS = {"_has_cluster": "ports.cloud.rag", "_preferences": "ports.cloud.rag",
+             "resolve_embedding_key": "encoding_library.utils.vendor_keys",
+             "effective_embedding_model": "encoding_library.utils.vendor_keys"}
+
+    def reading(self, name, **answer):
+        return patch(f"{self.READS[name]}.{name}", **answer)
+
+    def find(self, query):
+        return unified_search.search(ME, query, use=SEARCH, kinds=["memory"], top_n=5)
+
+    def test_with_everything_readable_the_meaning_is_searched(self):
+        answer = self.find("marble")
+        self.assertEqual(([f.key for f in answer.found], answer.mode, answer.part_failed), (["MEM#1"], "hybrid", False))
+
+    def test_the_cluster_the_choice_or_the_key_cannot_be_read(self):
+        for name in self.READS:
+            with self.subTest(name), self.reading(name, side_effect=RuntimeError(f"AccessDenied for {ME}")), \
+                    self.assertLogs(unified_search.logger, logging.WARNING) as logs:
+                self.counts.seen.clear()
+                answer = self.find("blood pressure plan")
+                self.assertEqual(([(f.key, f.match) for f in answer.found], answer.mode, answer.part_failed),
+                                 ([("MEM#1", "keyword")], "keyword_only", True))
+                with self.assertRaises(unified_search.SearchFailed) as failed:
+                    self.find("marble")
+                self.assertEqual(failed.exception.code, unified_search.BY_MEANING_FAILED)
+                self.assertEqual(self.counts.of("rag_target_unreadable_total"), [(1, {"policy": SEARCH, "code": "RuntimeError"})] * 2)
+                self.assertNotIn(ME, "".join(logs.output))
+
+    def test_no_cluster_or_no_key_is_no_failure(self):
+        for name, answer in (("_has_cluster", {"return_value": False}), ("resolve_embedding_key", {"return_value": None}),
+                             ("resolve_embedding_key", {"side_effect": EmbeddingKeyMissing("voyage")})):
+            with self.subTest(name, **answer), self.reading(name, **answer):
+                self.assertEqual(self.find("marble").found, [])
+                self.assertEqual([f.key for f in self.find("pressure").found], ["MEM#1"])
+        self.assertEqual(self.counts.of("rag_target_unreadable_total"), [])
+
+    def test_a_paygo_refusal_stays_a_refusal(self):
+        for refusal in (EmbeddingNoPlatformKey("voyage"), EmbeddingLimitReached("voyage", "day", datetime(2026, 12, 29))):
+            with self.subTest(type(refusal).__name__), self.reading("resolve_embedding_key", side_effect=refusal), \
+                    self.assertRaises(type(refusal)):
+                self.find("blood pressure plan")
 
 
 class _Cluster:

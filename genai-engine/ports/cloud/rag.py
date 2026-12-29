@@ -26,7 +26,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Collection, Mapping, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
@@ -318,7 +318,7 @@ def _target(customer_id: str):
     """The model the customer's items are embedded with now, and their key;
     None without one, or without a cluster. A PAYGO refusal is raised when no
     vendor serves them."""
-    from encoding_library.utils.embedding_utils import EmbeddingNoPlatformKey
+    from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, EmbeddingNoPlatformKey
     from encoding_library.utils.vendor_keys import effective_embedding_model
 
     if not _has_cluster(customer_id):
@@ -329,6 +329,10 @@ def _target(customer_id: str):
             target = _embed_target(customer_id, *effective_embedding_model(customer_id, vendor, model))
         except EmbeddingNoPlatformKey as e:
             refused = refused or e
+            continue
+        except PaygoRefusal:
+            raise
+        except EmbeddingKeyMissing:
             continue
         if target is not None:
             return target
@@ -416,14 +420,17 @@ def search(customer_id: str, query: str, *, use: str, kinds: Sequence[str], top_
     not once for each of its exchanges. Results that `keep` refuses are left
     out; `spare` more are asked for in their place.
 
-    A search by meaning that failed leaves the answer to the words. When they
-    found nothing the search failed: an empty answer always means no match."""
+    A search by meaning that failed leaves the answer to the words, and so does
+    a model, a key or a cluster of the customer's that cannot be read. When the
+    words found nothing the search failed: an empty answer always means no match."""
     from graph import off_loop
 
+    if not (query or "").strip():
+        return Answer([])
     rag = _built(ANSWERS)
     token = _platform_keys.set({})
     try:
-        target = _target(customer_id)
+        target, unreadable = _readable_target(customer_id, use)
         answer = _ask(rag, customer_id, query, use=use, kinds=kinds, top_n=top_n, parents=parents, shared=shared, only=only,
                       floor=floor, default_floor=default_floor, per_conversation=per_conversation, keep=keep, spare=spare,
                       target=target, earlier=_earlier)
@@ -433,9 +440,25 @@ def search(customer_id: str, query: str, *, use: str, kinds: Sequence[str], top_
         raise SearchFailed(code_of(e)) from None
     finally:
         _platform_keys.reset(token)
+    if unreadable:
+        answer = replace(answer, part_failed=True)
     if answer.part_failed and not answer.found:
         raise SearchFailed(BY_MEANING_FAILED)
     return answer
+
+
+def _readable_target(customer_id: str, use: str) -> tuple[Any, bool]:
+    """(_target(), whether what it is made of could not be read)"""
+    from graph import off_loop
+
+    try:
+        return _target(customer_id), False
+    except (PaygoRefusal, off_loop.SearchOutOfTime):
+        raise
+    except Exception as e:
+        count("rag_target_unreadable_total", policy=use, code=code_of(e))
+        logger.warning("rag_target_unreadable use=%s code=%s", use, code_of(e))
+        return None, True
 
 
 def _ask(rag, customer_id: str, query: str, *, use, kinds, top_n, target, earlier, embedded=None, parents=None, shared=None,
