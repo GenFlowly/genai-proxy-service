@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.models.ShareRole
+import com.genflowly.repository.ShareRepository
+import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.DynamoDBConstants
 import com.genflowly.di.AppScope
 import com.genflowly.providers.Auth0ManagementClient
@@ -512,7 +515,7 @@ class AccountDeletionServiceTest {
     @Test
     fun `the sweep claims due jobs and completes those past their final sweep`() = runTest {
         val due = job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofHours(1)))
-        coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
+        coEvery { jobs.dueJobs(now, any(), any()) } returns listOf(due)
         coEvery { jobs.claim(due, any()) } returns due.copy(attempts = 2)
 
         worker.processDueJobs()
@@ -523,7 +526,7 @@ class AccountDeletionServiceTest {
     @Test
     fun `a job another instance claimed first is left alone`() = runTest {
         val due = job(stage = STAGE_LOGIN, requestedAt = now.minus(Duration.ofHours(1)))
-        coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
+        coEvery { jobs.dueJobs(now, any(), any()) } returns listOf(due)
         coEvery { jobs.claim(due, any()) } returns null
 
         worker.processDueJobs()
@@ -535,7 +538,7 @@ class AccountDeletionServiceTest {
     @Test
     fun `a failed attempt records the error and backs off`() = runTest {
         val due = job(stage = STAGE_DISCONNECTED, attempts = 0)
-        coEvery { jobs.dueJobs(now, any()) } returns listOf(due)
+        coEvery { jobs.dueJobs(now, any(), any()) } returns listOf(due)
         coEvery { jobs.claim(due, any()) } returns due.copy(attempts = 2)
         coEvery { purge.ownedConversationIds("CU1") } throws IllegalStateException("throttled")
 
@@ -624,5 +627,25 @@ class AccountDeletionServiceTest {
             """{"instruction_id":"A","x":[{"y":{"instruction_id":"B","harness_instruction_id":"C"}},{"instruction_id":""}]}"""
         )
         assertEquals(listOf("A", "B", "C"), AccountDeletionService.instructionRefs(config).sorted())
+    }
+
+    @Test
+    fun `whoever an instruction or part was shared with hears that it is gone, and the account itself takes no number any more`() = runTest {
+        val shares = mockk<ShareRepository>()
+        coEvery { shares.getSharesForEntity(any()) } returns listOf("CU-friend" to ShareRole.VIEW)
+        val feed = mockk<SyncChangeRepository>(relaxed = true)
+        coEvery { purge.instructionIdsByCreator("CU1") } returns setOf("INS-1")
+        coEvery { purge.partIdsByCreator("CU1") } returns setOf("PRT-1")
+        val telling = AccountDeletionService(
+            jobs, runner, purge, conversations, profiles, s3, documents, retrieval, auth0, AppScope(), versions, readers = ItemReaders(shares, null, feed),
+        ) { now }
+
+        telling.run(job(stage = STAGE_DISCONNECTED))
+
+        for ((table, id) in listOf("instructions" to "INS-1", "parts" to "PRT-1")) coVerifyOrder {
+            feed.tellAgain(listOf("CU-friend"), id)
+            if (table == "parts") purge.deletePart(id) else purge.deleteInstruction(id)
+            feed.mark(listOf("CU-friend"), table, id, any())
+        }
     }
 }

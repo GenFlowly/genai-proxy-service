@@ -13,7 +13,11 @@ on:
       - '!genai-proxy-server-cdk/lambda/support/**'
       - '!genai-proxy-server-cdk/bin/support.ts'
       - 'genai-engine/**'
+      # The engine's image installs the library from this checkout.
+      - 'encoding-library/**'
+      - '.dockerignore'
       - '.github/workflows/prod-proxy-server.yml'
+      - '.github/actions/flyctl/**'
       - '.github/actions/github-packages-token/**'
   workflow_dispatch:
 
@@ -94,46 +98,47 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.11'
+          python-version-file: .python-version
           cache: 'pip'
-          cache-dependency-path: genai-engine/requirements.lock.txt
-
-      # The same push that bumps the encoding-library pin also publishes it
-      # (publish-encoding-library.yml) — pip here can race the PyPI upload
-      # and its CDN propagation, which failed this very deploy twice on
-      # 2026-10-30. Wait for the pinned version to be servable first, probing
-      # with pip itself: the JSON API lists a new version before the /simple/
-      # index pip reads, which the CDN caches for up to 10 minutes.
-      - name: Wait for the pinned encoding-library on PyPI
-        working-directory: genai-engine
-        run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\([^ \\]*\).*$/\1/p' requirements.lock.txt | head -1)
-          if [ -z "$VERSION" ]; then echo "::error::no encoding-library pin found in requirements.lock.txt"; exit 1; fi
-          for i in $(seq 1 60); do
-            if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
-                "genflowly-encoding-library==${VERSION}" > /dev/null 2>&1; then
-              echo "genflowly-encoding-library ${VERSION} is installable from PyPI"; exit 0
-            fi
-            echo "waiting for genflowly-encoding-library ${VERSION} on PyPI (${i}/60)"; sleep 10
-          done
-          echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
+          cache-dependency-path: |
+            genai-engine/requirements.lock.txt
+            encoding-library/requirements-build.lock.txt
+            tools/ci/requirements-lint.lock.txt
 
       - name: Test Retrieval Server
         timeout-minutes: 45
         working-directory: genai-engine
         run: |
-          python -m pip install --upgrade pip
-          # The pinned library from the wheel the wait step downloaded: a fresh
-          # index lookup can land on a PyPI CDN edge that hasn't seen the publish
-          # yet. The lock install below then finds the pin already satisfied.
-          pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
-          pip install -r requirements.lock.txt
-          pip install -q flake8 flake8-bugbear
-          flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
+          pip install --require-hashes --no-deps --only-binary=:all: -r requirements.lock.txt
+          # The library from this checkout, built with its hash-pinned backend: nothing of it from an index.
+          pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
+          pip install --no-index --no-build-isolation --no-deps ../encoding-library
+          # The lint's packages in an environment of their own, away from the ones the tests run with.
+          python -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install -q --require-hashes --no-deps --only-binary=:all: -r ../tools/ci/requirements-lint.lock.txt
+          "$RUNNER_TEMP/lint/bin/flake8" . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
-      - name: Install CDK
-        run: npm install -g aws-cdk@2.1152.0
+      # Before the first stack deploys: a download that fails must not leave new stacks with old apps.
+      - name: Set up Fly.io CLI
+        uses: ./.github/actions/flyctl
+
+      # Both images before anything is deployed: a build that fails leaves the stacks and both apps as
+      # they are. The releases below take these two.
+      - name: Build the Fly images
+        id: images
+        # Every try of both images, with the pauses between them.
+        timeout-minutes: 105
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          # The engine's from the repository's root: it installs encoding-library/ from there, and
+          # .dockerignore there names what is sent. Its Dockerfile is the one beside the config.
+          # --local-only: the images are built on this runner. Fly's shared builder froze on the
+          # proxy's Kotlin compile or dropped it, and it reuses layers; the runner starts without a cache.
+          engine=$(BUILD_MINUTES=20 bash .github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" genai-engine/fly.production.toml --local-only)
+          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.production.toml --local-only)
+          { echo "engine=$engine"; echo "proxy=$proxy"; } >> "$GITHUB_OUTPUT"
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
       # AWS_DEPLOY_ROLE_ARN_<STAGE>; no workflow holds an AWS access key (UA-694).
@@ -146,11 +151,11 @@ jobs:
 
       - name: Deploy KMS stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-KmsStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-KmsStack --require-approval never
 
       - name: Deploy DynamoDB stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-DynamoDBStack --require-approval never
 
       # DynamoDBStack can report success while a table it never re-applied stays on the
       # AWS-owned key or without PITR (the drift behind UA-692). Report every table of the
@@ -182,7 +187,7 @@ jobs:
       # Must deploy before FlyioIamStack, which imports the bucket ARN
       - name: Deploy S3 stack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-S3Stack --require-approval never
 
       # No output of this stack carries a secret (UA-678): the Fly apps' keys are in Secrets Manager.
       # A rotation adds a key generation while the old keys keep working, and drops the old
@@ -190,10 +195,7 @@ jobs:
       # always safe.
       - name: Deploy FlyioIamStack
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
-
-      - name: Set up Fly.io CLI
-        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
       # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
       # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
@@ -320,9 +322,9 @@ jobs:
 
       - name: Deploy Retrieval Server to Fly.io
         timeout-minutes: 30
-        working-directory: genai-engine
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ENGINE_IMAGE: ${{ steps.images.outputs.engine }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
         run: |
@@ -355,16 +357,10 @@ jobs:
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
-          # --local-only: the image is built on this runner. Fly's shared builder
-          # froze on the proxy's Kotlin compile or dropped it, and it reuses
-          # layers of an older package index; the runner starts without a cache.
-          # The registry can refuse a push for a moment. A release that fails is not tried again.
-          set -o pipefail
-          for try in 1 2 3; do
-            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes 2>&1 | tee "$RUNNER_TEMP/deploy.log" && break
-            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$RUNNER_TEMP/deploy.log"; then exit 1; fi
-            sleep 20
-          done
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (genai-engine/development.md, "Releases, recovery and replay").
+          flyctl deploy --config genai-engine/fly.production.toml --app $APP_NAME --image "$ENGINE_IMAGE" --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then
@@ -396,6 +392,7 @@ jobs:
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          PROXY_IMAGE: ${{ steps.images.outputs.proxy }}
           AUTH0_MGMT_DOMAIN: ${{ secrets.AUTH0_MGMT_DOMAIN }}
           AUTH0_MGMT_CLIENT_ID: ${{ secrets.AUTH0_MGMT_CLIENT_ID }}
           AUTH0_MGMT_CLIENT_SECRET: ${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}
@@ -435,13 +432,7 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
-          # The registry can refuse a push for a moment. A release that fails is not tried again.
-          set -o pipefail
-          for try in 1 2 3; do
-            flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes 2>&1 | tee "$RUNNER_TEMP/deploy.log" && break
-            if [ "$try" = 3 ] || ! grep -q "failed to fetch an image or build from source" "$RUNNER_TEMP/deploy.log"; then exit 1; fi
-            sleep 20
-          done
+          flyctl deploy --config fly.production.toml --app $APP_NAME --image "$PROXY_IMAGE" --yes
 
       # After the proxy deploy, even when a step above failed: the configured mode goes back on the
       # engine once the new proxy is live and signs, the replaced key comes off it once the proxy
@@ -463,4 +454,4 @@ jobs:
       # a release; after the S3 stack, whose access-logs bucket it logs to.
       - name: Deploy the audit trail
         working-directory: ${{ env.CDK_APP_PATH }}
-        run: cdk deploy gen-ai-proxy-service-AuditStack --require-approval never
+        run: node_modules/.bin/cdk deploy gen-ai-proxy-service-AuditStack --require-approval never

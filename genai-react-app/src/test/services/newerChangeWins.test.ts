@@ -89,7 +89,7 @@ const PAIRS: [string, Call, Call, Call][] = [
     ['an embedding key, then removed', () => storeEmbeddingKey('tok', EmbeddingVendor.VOYAGE, 'k'), () => deleteEmbeddingKey('tok', EmbeddingVendor.VOYAGE), () => deleteEmbeddingKey('tok', EmbeddingVendor.HUGGINGFACE)],
     ['no embedding key, then one', () => deleteEmbeddingKey('tok', EmbeddingVendor.VOYAGE), () => storeEmbeddingKey('tok', EmbeddingVendor.VOYAGE, 'k'), () => storeEmbeddingKey('tok', EmbeddingVendor.HUGGINGFACE, 'k')],
     ['a provider key', () => storeCustomerVendorApiKey('tok', { aiVendor: 'OPENAI', apiKey: 'a' }), () => storeCustomerVendorApiKey('tok', { aiVendor: 'OPENAI', apiKey: 'b' }), vendorModel('OPENAI')],
-    ['the vector database', vectorDb('ZILLIZ', 'a'), vectorDb('ZILLIZ', 'b'), vectorDb('OTHER', 'b')],
+    ['the vector database', vectorDb('ZILLIZ', 'a'), vectorDb('OTHER', 'b'), toolKey('CRM', { credentials: { api_key: 'b' } })],
     ['the key of a tool, then removed', toolKey('WEB_SEARCH', { credentials: { api_key: 'k' } }), () => deleteToolCredentials('tok', 'WEB_SEARCH'), () => deleteToolCredentials('tok', 'CRM')],
     ['the settings of a tool, then removed', toolKey('WEB_SEARCH', { settings: { max: '3' } }), () => deleteToolCredentials('tok', 'WEB_SEARCH'), toolKey('WEB_SEARCH', { credentials: { api_key: 'k' } })],
     ['the key of a tool', toolKey('WEB_SEARCH', { credentials: { api_key: 'a' } }), toolKey('WEB_SEARCH', { credentials: { api_key: 'b' } }), toolKey('WEB_SEARCH', { settings: { max: '3' } })],

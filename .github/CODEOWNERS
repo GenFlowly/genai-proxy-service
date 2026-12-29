@@ -10,6 +10,8 @@
 /.husky/                                    @nkirit
 /.claude/                                   @nkirit
 /tools/security/                            @nkirit
+/tools/ci/                                  @nkirit
+/.python-version                            @nkirit
 /.gitleaks.toml                             @nkirit
 /.gitleaksignore                            @nkirit
 /.gitignore                                 @nkirit

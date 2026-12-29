@@ -16,6 +16,8 @@ import { SealedCredential, SealingPublicKey, sealText } from '../utils/credentia
 export type SealingKeyResponse = (SealingPublicKey & {
     /** The cloud takes the addresses a connector's key is for; one that doesn't say so refuses them. */
     takesAddresses?: boolean
+    /** The same for the version of the key that a change of a key may replace (keyChanges). */
+    takesKnownSavedAt?: boolean
 }) | { local: true }
 
 const SEALING_UNAVAILABLE = 'KEY_SEALING_UNAVAILABLE'

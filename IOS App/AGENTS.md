@@ -50,6 +50,16 @@ xcodebuild test -project "AI Wrapper.xcodeproj" -scheme "AI Wrapper" \
 fastlane ios unit_tests stage:development     # the same through fastlane
 ```
 
-`.husky/pre-push` runs the unit tests when a push changes this folder. Use a throwaway simulator
-for test runs and delete it afterwards; check a Release build before a release
-(`fastlane ios release` runs in CI only).
+`.husky/pre-push` runs the unit tests when a push changes this folder. Run them with its command as it
+is, never with `-parallel-testing-enabled NO`: that runs them one at a time, and hides the tests that
+disturb each other. They run side by side in one app and share its main thread, its stores and its
+keyboard:
+
+- A test that clears a shared store does it without waiting in between, and puts the rows of the others
+  back (`LogoutWipeTests`).
+- Wait for what should happen (`settle`), not for a fixed time: the others can hold the main thread for
+  many seconds.
+- A text field that takes the focus gets an empty `inputView`, so that no keyboard moves another test's page.
+
+Use a throwaway simulator for test runs and delete it afterwards; check a Release build before a
+release (`fastlane ios release` runs in CI only).

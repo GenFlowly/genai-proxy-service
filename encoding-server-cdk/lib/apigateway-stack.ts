@@ -129,8 +129,8 @@ export class ApiGatewayStack extends cdk.Stack {
             authorizer: authorizer,
         });
 
-        // Parts: the payload's dataType (PART) selects the processor and the
-        // parts collection downstream.
+        // Parts: the payload's dataType (PART) selects the processor
+        // downstream; their rows go into the instructions collection.
         this.api.addRoutes({
             path: '/encode-parts',
             methods: [apigatewayv2.HttpMethod.POST],

@@ -92,6 +92,9 @@ const val PROMPTS_BY_ID = 200
 /** What an outline may read for its previews, in bytes DynamoDB reads. */
 private const val OUTLINE_READ_BYTES = 64L * 1024 * 1024
 
+/** How often a list of learned facts another writer keeps changing is read again. */
+private const val LEARNED_FACTS_ATTEMPTS = 5
+
 private val webSourcesJsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
 /**
@@ -516,8 +519,12 @@ class ConversationService(
         // multi-vendor turn fans out to one run per vendor, so there can be several.
         // Anyone signed in who may read the conversation may watch them live: the
         // reattach stream gives whoever isn't the turn's author the redacted frames
-        // (RunActivity). An anonymous reader can't reattach, so gets no ids.
-        val runIdsVisible = reader.customerId != PUBLIC_CUSTOMER_ID
+        // (RunActivity). An anonymous reader can't reattach, so gets no ids; nor does
+        // anyone get another account's engine run, which streams for that account
+        // only and whose id names it.
+        fun idFor(run: PendingRun) = run.runId.takeIf {
+            reader.customerId != PUBLIC_CUSTOMER_ID && (!EngineRuns.isEngineRun(it) || EngineRuns.belongsTo(it, reader.customerId))
+        }
         if (!pendingRuns.isNullOrEmpty() && pairs.isNotEmpty()) {
             // Those assistant messages aren't persisted yet. Add one in-flight
             // placeholder per run, each carrying the real responseMessageId + runId
@@ -536,7 +543,7 @@ class ConversationService(
                         conversationId = reader.conversationId,
                         messageId = it.responseMessageId,
                         inFlight = true,
-                        runId = it.runId.takeIf { runIdsVisible },
+                        runId = idFor(it),
                     )
                 }
             if (placeholders.isNotEmpty()) {
@@ -551,7 +558,7 @@ class ConversationService(
             // totals instead of only per-turn numbers: the viewer's own replies only
             vendorTotals = if (pendingRuns != null) map.vendorTotals() else emptyList(),
             // Backward-compatible single pointer (first pending run) for older clients.
-            pendingRunId = pendingRuns?.firstOrNull()?.runId?.takeIf { runIdsVisible },
+            pendingRunId = pendingRuns?.firstOrNull()?.let(::idFor),
             space = reader.conversation.space,
             older = if (from == 0) null else OlderTurns(
                 cursor = ChatCursor.before(map.turns[from], reader.conversationId),
@@ -841,27 +848,30 @@ class ConversationService(
     /**
      * Takes [memoryId] out of every learned-facts list in the conversation, so
      * a deleted memory doesn't come back under its reply. Returns how many
-     * messages changed. Read on [customerId]'s share.
+     * messages changed. Read on [customerId]'s share. A list that changed since it was
+     * read is read again; @throws IllegalStateException when that goes on.
      */
     suspend fun removeLearnedFact(conversationId: String, memoryId: String, customerId: String): Int {
         var changed = 0
-        conversationRepository.getLearnedFactsNaming(conversationId, memoryId, customerId)
-            .forEach { (messageId, factsJson) ->
+        repeat(LEARNED_FACTS_ATTEMPTS) {
+            val refused = conversationRepository.getLearnedFactsNaming(conversationId, memoryId, customerId).count { (messageId, factsJson) ->
                 val facts = runCatching {
                     webSourcesJsonParser.parseToJsonElement(factsJson) as? kotlinx.serialization.json.JsonArray
-                }.getOrNull() ?: return@forEach
+                }.getOrNull() ?: return@count false
                 val kept = facts.filterNot {
                     (it as? kotlinx.serialization.json.JsonObject)?.get("memoryId")
                         ?.let { id -> (id as? kotlinx.serialization.json.JsonPrimitive)?.content } == memoryId
                 }
-                if (kept.size != facts.size) {
-                    conversationRepository.setMessageLearnedFacts(
-                        conversationId, messageId, kotlinx.serialization.json.JsonArray(kept).toString()
-                    )
-                    changed++
-                }
+                if (kept.size == facts.size) return@count false
+                val stored = conversationRepository.setMessageLearnedFacts(
+                    conversationId, messageId, kotlinx.serialization.json.JsonArray(kept).toString(), read = factsJson
+                )
+                if (stored) changed++
+                !stored
             }
-        return changed
+            if (refused == 0) return changed
+        }
+        error("The learned facts of conversation $conversationId kept changing")
     }
 
     suspend fun getMessage(
@@ -908,6 +918,7 @@ class ConversationService(
         conversationId: String, messageId: String?, current: Message?, threadRoom: ThreadRoom, hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
         loadMessage = { id -> conversationRepository.getThreadMessage(conversationId, id) }, hasRoom = hasRoom,
+        loadBefore = { child -> conversationRepository.getThreadMessageBefore(conversationId, child) },
     ).build(messageId, current, ContextSettings(enabled = false), threadRoom)
 
     /** The end of a thread: how many messages it has, and the last few with only the start of their text. */
@@ -1032,6 +1043,7 @@ class ConversationService(
     /**
      * [message] with the number after the conversation's newest, whatever message it answers: replies of several vendors and a
      * regenerated one all answer the same. Two saved at the same moment may still get the same number; [ChatMap.ORDER] then decides.
+     * A prompt follows a message of its conversation then ([parentOf]).
      * A reply is paid for by then, so it is never refused: when the end of the conversation can't be read, it is numbered by the messages
      * the row names and the one it answers.
      */
@@ -1048,10 +1060,27 @@ class ConversationService(
             conversationRepository.getMessageHeads(message.conversationId, recent + listOfNotNull(message.previousMessageId?.ifBlank { null }), usageOf = "")
                 .sortedWith(ChatMap.ORDER)
         }
+        if (message.role == MessageHead.USER) message.previousMessageId = parentOf(message, newest)
         val latest = newest.lastOrNull() ?: return message
         if (message.role == MessageHead.USER && TurnRoom(conversationRepository).joins(message, newest)) requireRoomInTurn(message.conversationId, newest)
         message.sequence = latest.sequence + 1
         return message
+    }
+
+    /**
+     * What [prompt] follows: the message it names or, when its conversation has no such message, the prompt which that would answer, as of
+     * a reply that couldn't be saved, else its [newest] message, as without a name. Each model's request stores the same prompt, so one
+     * that is there already keeps its place, and never follows itself or its own replies.
+     */
+    private suspend fun parentOf(prompt: Message, newest: List<MessageHead>): String? {
+        val named = prompt.previousMessageId?.takeIf { it.isNotBlank() } ?: return prompt.previousMessageId
+        if (newest.isEmpty()) return null
+        if (newest.any { it.messageId == named }) return named
+        val stored = conversationRepository.getMessageHeads(prompt.conversationId, listOf(named, prompt.messageId), usageOf = "")
+        if (stored.any { it.messageId == named }) return named
+        val copy = stored.firstOrNull { it.messageId == prompt.messageId }
+        return if (copy != null && copy.previousMessageId != named) copy.previousMessageId
+        else conversationRepository.findParent(prompt.conversationId, copy, named, newest)?.messageId
     }
 
     /** The conversation's newest message, as [customerId] adds to it or owns it. */

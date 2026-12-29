@@ -177,6 +177,18 @@ class ConversationSharedViewTest {
     }
 
     @Test
+    fun `the id of an engine run, which names its account, goes to that account only`() = runTest {
+        val runId = EngineRuns.newRunId(editor)
+        coEvery { conversationRepo.getPendingRuns(owner, conv) } returns listOf(PendingRun("a3", runId, "OPENAI", "gpt-4o"))
+        for (viewer in listOf(owner, passerby, anonymous, editor)) {
+            val response = readAs(viewer)
+            val inFlight = turn(response, "u3").responses!!.single { it.inFlight }
+            assertEquals("a3", inFlight.messageId, viewer)
+            assertEquals(setOf(runId.takeIf { viewer == editor }), setOf(response.pendingRunId, inFlight.runId), viewer)
+        }
+    }
+
+    @Test
     fun `a picture Auth0 didn't give is shown to its owner only, never to the other people in the conversation`() = runTest {
         coEvery { profiles.getCustomerProfileByCustomerId(owner) } returns profile("Olivia Owner", "https://tracker.example/o.gif", fromUserinfo = false)
         coEvery { profiles.getCustomerProfileByCustomerId(editor) } returns profile("Ed Editor", "https://tracker.example/e.gif", fromUserinfo = false)

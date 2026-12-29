@@ -65,7 +65,7 @@ How each rule is checked:
 | -- | -- | -- | -- |
 | `genai-proxy-server/` | Kotlin/Ktor public API (Fly) | `genai-proxy-server/AGENTS.md` | `development.md` |
 | `genai-engine/` | Python FastAPI engine: cloud host (Fly, private) and Mac sidecar | `genai-engine/AGENTS.md` | `development.md` |
-| `encoding-server/`, `encoding-library/` | ingestion Lambdas and the shared PyPI library | `encoding-server/AGENTS.md` | `encoding-server/development.md` |
+| `encoding-server/`, `encoding-library/` | ingestion Lambdas and the shared library, installed from here by path (by the Mac's engine from PyPI) | `encoding-server/AGENTS.md` | `encoding-server/development.md` |
 | `genai-proxy-server-cdk/`, `encoding-server-cdk/` | AWS CDK stacks | the AGENTS.md in each | README |
 | `genai-react-app/`, `admin-panel/` | web app (CRA) and admin panel (Vite); UI comes from `@genflowly/component-library` | `genai-react-app/AGENTS.md` | `development.md` |
 | `desktop-app/` | Electron Mac app with the coding-job runner | `desktop-app/AGENTS.md` | README |

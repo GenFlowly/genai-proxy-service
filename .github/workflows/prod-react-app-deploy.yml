@@ -9,6 +9,8 @@ on:
       - 'genai-react-app/**'
       - '.github/workflows/prod-react-app-deploy.yml'
       - '.github/actions/github-packages-token/**'
+      - 'tools/ci/npm/pages/**'
+      - 'tools/ci/npm/sentry-cli/**'
   workflow_dispatch:
 
 # One deploy at a time, so the newest push is the last one published. A newer push waits, and
@@ -49,6 +51,14 @@ jobs:
       # Before any cloud credential is in the job: install scripts run here.
       - name: Install dependencies
         working-directory: genai-react-app
+        run: npm ci
+
+      - name: Install wrangler
+        working-directory: tools/ci/npm/pages
+        run: npm ci
+
+      - name: Install the Sentry CLI
+        working-directory: tools/ci/npm/sentry-cli
         run: npm ci
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
@@ -102,8 +112,8 @@ jobs:
         working-directory: genai-react-app
         run: |
           if [ -n "$REACT_APP_SENTRY_DSN" ]; then
-            npx --yes @sentry/cli@3.8.2 sourcemaps inject build
-            npx --yes @sentry/cli@3.8.2 sourcemaps upload --release "$REACT_APP_SENTRY_RELEASE" build
+            ../tools/ci/npm/sentry-cli/node_modules/.bin/sentry-cli sourcemaps inject build
+            ../tools/ci/npm/sentry-cli/node_modules/.bin/sentry-cli sourcemaps upload --release "$REACT_APP_SENTRY_RELEASE" build
           fi
 
       # The maps go to Sentry only: the public site serves no source (UA-722).
@@ -118,4 +128,4 @@ jobs:
         working-directory: genai-react-app
         # wrangler must stay on v3: in v4 the `pages` commands deploy
         # to Workers instead of the classic Pages project.
-        run: npx --yes wrangler@3.114.17 pages deploy build --project-name=genflowly-react-app --branch=main --commit-dirty=true
+        run: ../tools/ci/npm/pages/node_modules/.bin/wrangler pages deploy build --project-name=genflowly-react-app --branch=main --commit-dirty=true

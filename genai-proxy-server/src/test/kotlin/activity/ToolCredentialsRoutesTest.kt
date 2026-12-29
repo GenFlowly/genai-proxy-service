@@ -43,7 +43,7 @@ import kotlin.test.assertEquals
 /** The sealing key route, and the store route's answers for a sealed key. */
 class ToolCredentialsRoutesTest {
 
-    private val service = mockk<CustomerCredentialsService>()
+    private val service = mockk<CustomerCredentialsService> { coEvery { setOnFor(any(), any()) } returns "website" }
     private val sealed = SealedCredential(1, "key-1", "d3JhcA==", "aXY=", "Y3Q=")
     private val sealedBody = """{"toolType":"LINEAR","authType":"api_key","sealed":{"v":1,"keyId":"key-1","wrappedKey":"d3JhcA==","iv":"aXY=","ciphertext":"Y3Q="}}"""
 

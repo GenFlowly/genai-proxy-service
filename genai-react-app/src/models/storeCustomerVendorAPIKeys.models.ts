@@ -24,6 +24,8 @@ export interface AIVendorAPIKeyStatus {
     /** Why the key was refused, as a server message code (KEY_REJECTED, KEY_VALIDATION_UNAVAILABLE) */
     code?: string | null
     params?: Record<string, string> | null
+    /** The version of the stored key; none without one, and from an older server */
+    savedAt?: string | null
 }
 
 export interface StoreCustomerVendorApiKeyResponse {

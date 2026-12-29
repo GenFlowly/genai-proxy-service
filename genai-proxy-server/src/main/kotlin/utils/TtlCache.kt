@@ -43,6 +43,11 @@ class TtlCache<K : Any, V : Any>(
         entries.remove(key)
     }
 
+    /** Drops every entry whose key [matches]; walks them all. */
+    fun invalidateIf(matches: (K) -> Boolean) {
+        entries.keys.removeIf(matches)
+    }
+
     /**
      * The cached value, or the result of [load] (cached when non-null).
      * [cached] tells the caller which, for metrics. A load that fails leaves

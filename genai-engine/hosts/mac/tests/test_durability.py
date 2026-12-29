@@ -242,6 +242,27 @@ class CrashTest(_Durable):
         self.assertEqual(sum(1 for r in rows if "run_restarted" in r["event"]), 1)
         self.assertEqual((self.calls("SLOW"), self.calls("FINAL")), (1, 1))
 
+    def test_d_a_run_that_waits_or_is_quit_is_run_again_however_often(self):
+        self.script.hold["SLOW"] = HELD
+        run = self.turn("quit again and again")
+        for calls in range(1, 6):
+            deadline = time.time() + 60
+            while self.calls("SLOW") < calls and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(self.calls("SLOW"), calls, self.sidecar.logs()[-4000:])
+            self.sidecar.stop()
+            if calls == 5:
+                self.script.hold["SLOW"] = 0
+            self.sidecar.start()
+        seq = self.parked(run)["seq"]
+        for _ in range(5):
+            self.sidecar.kill9()
+            self.sidecar.start()
+            seq = self.parked(run, after_seq=seq)["seq"]
+        self.resume(run)
+        self.assertEqual(self.done(run)["event"]["status"], "completed")
+        self.assert_in_order(run)
+
     def test_d_an_answer_sent_while_the_sidecar_is_down_is_kept(self):
         from dbos import DBOSClient
 

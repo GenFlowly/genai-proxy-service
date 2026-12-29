@@ -16,6 +16,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_USAGE_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.MEMORY_ID_KEY
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
+import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.PINNED_AT_KEY
 import com.genflowly.DynamoDBConstants.PROJECT_ID_KEY
 import com.genflowly.DynamoDBConstants.SHARED_CONVERSATIONS_TABLE
@@ -127,7 +128,7 @@ class BuildSyncServiceTest {
     private val cache = FakeCacheVersions()
     private val memoryOps = MemoryOpLog(ddb, sequence)
     private val memories = MemoryRepository(ddb, logger, EntityVersionRepository(ddb, logger), ops = memoryOps)
-    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), purge, projects, mockk(relaxed = true), com.genflowly.di.AppScope())
+    private val memoryService = MemoryService(memories, mockk(), mockk(relaxed = true), mockk(relaxed = true), projects, mockk(relaxed = true), com.genflowly.di.AppScope())
     private val usage = UsageSyncRepository(ddb)
     private var now: Instant = Instant.now()
     private val service = BuildSyncService(
@@ -155,7 +156,7 @@ class BuildSyncServiceTest {
     fun setUp() {
         DynamoDbLocal.recreate(
             CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
-            SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_USAGE_TABLE,
+            SHARED_CONVERSATIONS_TABLE, CONTEXT_SNAPSHOTS_TABLE, CUSTOMER_MEMORY_TABLE, ENTITY_VERSIONS_TABLE, CUSTOMER_USAGE_TABLE, PURGE_JOBS_TABLE,
         )
     }
 

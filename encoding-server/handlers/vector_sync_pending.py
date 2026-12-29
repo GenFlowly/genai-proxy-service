@@ -7,7 +7,7 @@ import logging
 import os
 from typing import Any, Dict, Optional
 
-from encoding_library.observability import count
+from encoding_library.observability import count, describe_error
 
 logger = logging.getLogger()
 
@@ -46,4 +46,4 @@ def clear_pending(customer_id: str, data_type: str, raw_data: Optional[Dict[str,
         )
     except Exception as e:
         count("vector_store_ddb_writeback_failure_total", data_type=f"{data_type}_PENDING")
-        logger.error(f"Failed to clear vector-sync-pending row {item_key}: {str(e)}")
+        logger.error(f"Failed to clear vector-sync-pending row {item_key}: {describe_error(e)}")

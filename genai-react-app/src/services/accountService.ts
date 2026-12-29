@@ -4,6 +4,7 @@ import { fetchWithRetry } from '../utils/apiUtils'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY, TEXT_GEN_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { ServerMessage, serverMessageErrorFrom } from '../utils/serverMessage'
+import { forgetKeys } from './keyChanges'
 
 /** The text the backend requires to confirm an account deletion. */
 export const DELETE_ACCOUNT_CONFIRMATION = 'DELETE'
@@ -43,6 +44,7 @@ export async function deleteAllCredentials(token: string): Promise<number> {
     if (!response.ok) {
         throw await serverMessageErrorFrom(response, 'Failed to delete keys')
     }
+    forgetKeys()
     const body = await response.json()
     queryClient.removeQueries({ queryKey: [EMBEDDING_MODELS_QUERY_KEY] })
     queryClient.removeQueries({ queryKey: [TEXT_GEN_MODELS_QUERY_KEY] })

@@ -99,13 +99,13 @@ class MessageSequenceIndex(
     }
 
     /**
-     * The newest [count] heads of [conversationId], in no order to rely on: a Query on the end of the index, as large for any chat and
-     * eventually consistent. While there is no index the chat is read through on the table key, however long it is, and no more than
-     * [count] of it kept.
+     * The newest [count] heads of [conversationId], of those numbered below [before] when it is given, in no order to rely on: a Query on
+     * the end of the index, as large for any chat and eventually consistent. While there is no index the chat is read through on the table
+     * key, however long it is, and no more than [count] of it kept.
      */
-    suspend fun newest(conversationId: String, count: Int): List<MessageHead> {
+    suspend fun newest(conversationId: String, count: Int, before: Int? = null): List<MessageHead> {
         if (isFilled()) try {
-            return query(conversationId, null, index = true, newest = count).items().mapNotNull { MessageHead.of(it, usageOf = "") }
+            return query(conversationId, null, index = true, newest = count, before = before).items().mapNotNull { MessageHead.of(it, usageOf = "") }
         } catch (e: SdkException) {
             failed(e)
         }
@@ -118,7 +118,8 @@ class MessageSequenceIndex(
             val page = query(conversationId, start, index = false)
             tableBytes += page.tableBytes()
             if (tableBytes > mostTableBytes && !isGone()) throw busy()
-            newest = (newest + page.items().mapNotNull { MessageHead.of(it, usageOf = "") }).sortedWith(newestFirst).take(count)
+            newest = (newest + page.items().mapNotNull { MessageHead.of(it, usageOf = "")?.takeIf { head -> before == null || head.sequence < before } })
+                .sortedWith(newestFirst).take(count)
             start = page.nextKey()
         } while (start != null)
         return newest
@@ -145,18 +146,22 @@ class MessageSequenceIndex(
     }
 
     private suspend fun query(
-        conversationId: String, start: Map<String, AttributeValue>?, index: Boolean, from: Int? = null, newest: Int? = null,
+        conversationId: String, start: Map<String, AttributeValue>?, index: Boolean, from: Int? = null, newest: Int? = null, before: Int? = null,
     ): QueryResponse = withContext(Dispatchers.IO) {
         dynamoDbClient.query(
             QueryRequest.builder()
                 .tableName(MESSAGE_TABLE)
                 .apply { if (index) indexName(MESSAGE_SEQUENCE_GSI_KEY) else consistentRead(true).returnConsumedCapacity(ReturnConsumedCapacity.TOTAL) }
-                .keyConditionExpression("#$CONVERSATION_ID_KEY = :cid" + if (index && from != null) " AND #sequence >= :from" else "")
+                .keyConditionExpression(
+                    "#$CONVERSATION_ID_KEY = :cid" + (if (index && from != null) " AND #sequence >= :from" else "") +
+                        if (index && before != null) " AND #sequence < :before" else ""
+                )
                 .projectionExpression(MessageHead.ATTRIBUTES.joinToString { "#$it" })
                 .expressionAttributeNames((MessageHead.ATTRIBUTES + CONVERSATION_ID_KEY).associateBy { "#$it" })
                 .expressionAttributeValues(buildMap {
                     put(":cid", AttributeValue.fromS(conversationId))
                     if (index && from != null) put(":from", AttributeValue.fromN(from.toString()))
+                    if (index && before != null) put(":before", AttributeValue.fromN(before.toString()))
                 })
                 .limit(newest ?: PAGE_ROWS)
                 .apply { if (newest != null) scanIndexForward(false) }

@@ -16,7 +16,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * A request-agent run that ended in error answers 200 with the error as data
@@ -29,12 +31,12 @@ class RetrievalServerClientAgentGraphErrorTest {
     private val json = Json { ignoreUnknownKeys = true }
     private val requests = mutableListOf<HttpRequestData>()
 
-    private fun client(body: String) = RetrievalServerClient(
+    private fun client(body: String, status: HttpStatusCode = HttpStatusCode.OK) = RetrievalServerClient(
         KotlinLogging.logger("RetrievalServerClientAgentGraphErrorTest"),
         json,
         HttpClient(MockEngine { request ->
             requests += request
-            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
         }) { install(HttpTimeout) },
         "http://retrieval-server:5001"
     )
@@ -50,6 +52,19 @@ class RetrievalServerClientAgentGraphErrorTest {
 
         assertNull(result.text)
         assertEquals("The provider returned an error (openai): model not found", result.failure)
+        assertFalse(result.modelGone)
+    }
+
+    @Test
+    fun `only the engine's own word says that the model is gone, on a 200 and on a 500`() = runTest {
+        suspend fun gone(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
+            client(body, status).executeAgentGraph("GRP1", "CU1", emptyMap(), "openai", "gpt-4").modelGone
+
+        assertTrue(gone("""{"generated_response":null,"error":"x","model_gone":true,"usage":{}}"""))
+        assertTrue(gone("""{"detail":{"code":"ENGINE_GRAPH_FAILED","model_gone":true}}""", HttpStatusCode.InternalServerError))
+        assertFalse(gone("""{"detail":{"code":"ENGINE_GRAPH_FAILED","model_gone":false}}""", HttpStatusCode.InternalServerError))
+        assertFalse(gone("""{"detail":"graph GRP1 not found"}""", HttpStatusCode.NotFound))
+        assertFalse(gone("<html>404 model_gone</html>", HttpStatusCode.BadGateway))
     }
 
     @Test

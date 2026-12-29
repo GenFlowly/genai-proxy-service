@@ -1,5 +1,21 @@
 # Encoding Server (Lambdas) — Development Guide
 
+## Python version
+
+The Lambdas run the repository's one Python version, the series in the root `.python-version` (3.12): the `public.ecr.aws/lambda/python` base of every `Dockerfile.*`, the locks compiled for it (`--python-version`), and CI (`python-version-file: .python-version`). Make the local venv with the same series (`python3.12 -m venv .venv`); `python3 tools/ci/check-python-version.py .` fails on a pin that names another.
+
+## The shared library
+
+`encoding-library/` is installed from this repository, by path, by the Lambdas and the cloud's engine: `python3 tools/ci/check-installs.py .` (in `security-checks.yml`) fails on a requirement, a Dockerfile, a workflow or a script that would take it from an index, except the Mac engine's, which its `PENDING` lists.
+
+- **The images** build from the repository's root (`docker build -f encoding-server/Dockerfile.ingestion .`; the root `.dockerignore` names what they may copy). Third-party packages come from the hash-pinned lock (`pip install --require-hashes --no-deps`), then the library from `encoding-library/` with `--no-index --no-build-isolation --no-deps`, built by the setuptools pinned in `encoding-library/requirements-build.lock.txt`. The engine's image does the same.
+- **Which third-party packages:** each `requirements*.txt` names the folder with the extras that image needs (`../encoding-library[legacy]`; `[ml]`, `[zilliz]`), and its lock holds what those extras resolve to, without the library. `legacy` is what `encoding_library.utils`, `.chunkers` and `.processors` import, which the handlers still call. After changing a `requirements*.txt` or an extra in `encoding-library/pyproject.toml`, recompile the locks that use it: each lock's header has its command, run from the lock's service folder (`encoding-server/`, `genai-engine/`), and uv keeps every version that need not move.
+- **A push that changes `encoding-library/**`** runs both deploys (`*-encoding-server.yml` for the Lambdas, `*-proxy-server.yml` for the engine) and `publish-encoding-library.yml`. The two deploys finish at different times, so for some minutes the Lambdas and the engine run different versions of the library: what one writes, the other's version before and after the change must be able to read. The Mac's engine gets a change when the library is published under a new version and its lock names that one.
+- **Working on it:** `pip install -e '../encoding-library[legacy]'` in the service's venv (or `-e '.[dev]'` in `encoding-library/` for its own tests): the service then runs the source as you edit it.
+- **The token encoding:** the library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. `encoding-library/tiktoken_cache/` holds the two files `encoding_library.core.chunk.recursive.export_encoding()` writes, committed, so no build fetches them; tiktoken checked the downloads they came from against the sha256 its own source pins, and `encoding-library/tests/test_tiktoken_cache.py` exports them again and compares. The Lambda images and the engine's hold them in `/opt/tiktoken_cache`; `RAG_TIKTOKEN_CACHE_DIR` names that folder once a host runs the library's core. Each image's build loads the encoding from there, with no network, which checks the token table against the sha256 in its manifest.
+
+**Still published, for the Mac.** The Mac's engine installs `genflowly-encoding-library` from PyPI, at the version `genai-engine/hosts/mac/requirements.lock.txt` names. `publish-encoding-library.yml` uploads a version once, on the push that first carries its number: a change that goes to the Mac needs a new `version` in `encoding-library/pyproject.toml`. Engine code the Mac runs too must work with the version its lock names.
+
 ## Observability: metrics & logging
 
 Metric naming, allowed dimensions and the canonical metric list are pinned in the repo-wide conventions doc — see the "Observability" section of `genai-proxy-server/development.md`. This page covers how to emit them from the lambdas.

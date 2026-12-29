@@ -2,9 +2,9 @@ import { HttpMethod } from '../constants/http'
 import { endpoints } from '../config/endpoints'
 import { fetchWithRetry } from '../utils/apiUtils'
 import { ServerMessage, ServerMessageError, serverMessageErrorWith, serverMessageText } from '../utils/serverMessage'
-import { startChange } from '../utils/changeOrder'
 import { SealedCredential, sealCredentials } from '../utils/credentialSealing'
 import { keyAddress } from '../utils/keyAddress'
+import { changeKey, KEEPS_KEY, learnToolKeys, listKeys, NO_KEY, toolKey } from './keyChanges'
 import { forgetSealingKey, sealingKey, SealingKeyResponse } from './keySealing'
 
 export { forgetSealingKey }
@@ -119,6 +119,8 @@ export interface ToolCredentialStatus {
     settings?: Record<string, string> | null
     /** Where a connector's key may be sent; none for a key without a list, or a built-in tool's. */
     addresses?: string[] | null
+    /** The version of the stored key; none without one, and from an older server. */
+    savedAt?: string | null
 }
 
 /**
@@ -458,19 +460,21 @@ export async function dryRunCustomerTool(
 export async function getToolCredentialStatuses(
     token: string
 ): Promise<GetToolCredentialStatusListResponse> {
-    const response = await fetchWithRetry(endpoints.toolCredentials, {
-        method: HttpMethod.GET,
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-    })
+    return listKeys(async () => {
+        const response = await fetchWithRetry(endpoints.toolCredentials, {
+            method: HttpMethod.GET,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+        })
 
-    if (!response.ok) {
-        throw await errorFrom(response, 'Get tool credentials failed')
-    }
+        if (!response.ok) {
+            throw await errorFrom(response, 'Get tool credentials failed')
+        }
 
-    return (await response.json()) as GetToolCredentialStatusListResponse
+        return (await response.json()) as GetToolCredentialStatusListResponse
+    }, ({ toolCredentialStatuses }) => learnToolKeys(toolCredentialStatuses ?? []))
 }
 
 async function storedBody(
@@ -508,39 +512,43 @@ export async function storeToolCredentials(
     payload: StoreToolCredentialsRequest,
     customerId: string | null
 ): Promise<StoreToolCredentialsResponse> {
-    const changes = startChange(...toolThings(payload.toolType, payload))
-    const body = await storedBody(token, payload, customerId)
-    const response = await fetchWithRetry(endpoints.toolCredentials, {
-        method: HttpMethod.POST,
-        safeToRepeat: 'provider-key',
-        changes,
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(body),
-    })
+    return changeKey(token, toolKey(payload.toolType), toolThings(payload.toolType, payload), async ({ changes, replaces }) => {
+        const body = await storedBody(token, payload, customerId)
+        const response = await fetchWithRetry(endpoints.toolCredentials, {
+            method: HttpMethod.POST,
+            safeToRepeat: 'provider-key',
+            changes,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+            // Settings alone replace no key
+            body: JSON.stringify({ ...body, ...(payload.credentials && await replaces()) }),
+        })
 
-    if (!response.ok) {
-        forgetSealingKey()
-        throw await errorFrom(response, 'Store tool credentials failed')
-    }
+        if (!response.ok) {
+            forgetSealingKey()
+            throw await errorFrom(response, 'Store tool credentials failed')
+        }
 
-    return (await response.json()) as StoreToolCredentialsResponse
+        return (await response.json()) as StoreToolCredentialsResponse
+    }, payload.credentials ? ({ toolCredentialStatus }) => toolCredentialStatus?.savedAt ?? null : KEEPS_KEY)
 }
 
 /** Remove a tool's stored credential values. */
 export async function deleteToolCredentials(token: string, toolType: string): Promise<void> {
-    const response = await fetchWithRetry(endpoints.toolCredential(toolType), {
-        method: HttpMethod.DELETE,
-        safeToRepeat: 'provider-key',
-        changes: startChange(...toolThings(toolType)),
-        headers: {
-            Authorization: `Bearer ${token}`,
-        },
-    })
+    await changeKey(token, toolKey(toolType), toolThings(toolType), async ({ changes, removes }) => {
+        const response = await fetchWithRetry(endpoints.toolCredential(toolType, removes()), {
+            method: HttpMethod.DELETE,
+            safeToRepeat: 'provider-key',
+            changes,
+            headers: {
+                Authorization: `Bearer ${token}`,
+            },
+        })
 
-    if (!response.ok) {
-        throw await errorFrom(response, 'Delete tool credentials failed')
-    }
+        if (!response.ok) {
+            throw await errorFrom(response, 'Delete tool credentials failed')
+        }
+    }, () => NO_KEY)
 }

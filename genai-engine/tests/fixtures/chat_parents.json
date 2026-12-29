@@ -1,0 +1,83 @@
+{
+  "about": "What a message follows when the one it names isn't stored in its chat. Read by the engine's tests (test_chat_parents.py) and the proxy's (ChatParentsTest, UnsavedReplyTest). A message is [id, number, second it was stored, the message it names, its vendor (OPENAI when not said)]; ids that begin with u are prompts, the others replies. '<vendor> reply to <prompt>' stands for the id that this reply gets, which no message has: it wasn't saved. 'threads' names each branch by its last message, oldest first. 'next' is a new prompt: the message it names (null for none), the one it follows, and the prompt whose text it repeats (none when not said).",
+  "cases": [
+    {
+      "name": "a whole chat",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1"], ["u2", 2, 2, "a1"], ["a2", 3, 3, "u2"]],
+      "threads": [["u1", "a1", "u2", "a2"], ["u1", "a1"]],
+      "next": [["a2", "a2"], ["a1", "a1"], [null, "a2"]]
+    },
+    {
+      "name": "the last reply wasn't saved",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1"], ["u2", 2, 2, "a1"]],
+      "threads": [["u1", "a1", "u2"]],
+      "next": [["not stored", "u2"], ["a1", "a1"], [null, "u2"]]
+    },
+    {
+      "name": "a later turn after a reply that wasn't saved",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1"], ["u2", 2, 2, "a1"], ["u3", 3, 3, "not stored"], ["a3", 4, 4, "u3"], ["u4", 5, 5, "a3"], ["a4", 6, 6, "u4"]],
+      "threads": [["u1", "a1", "u2", "u3", "a3", "u4", "a4"], ["u1", "a1", "u2", "u3"]],
+      "next": [["a4", "a4"], ["not stored", "a4"]]
+    },
+    {
+      "name": "a reply that wasn't saved in an older branch: on from its own prompt",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1"], ["u2", 2, 2, "a1"], ["a2", 3, 3, "u2"], ["u3", 4, 4, "GEMINI reply to u1"], ["a3", 5, 5, "u3"]],
+      "threads": [["u1", "u3", "a3"], ["u1", "a1", "u2", "a2"]],
+      "next": [["CLAUDE reply to u1", "u1"], ["CLAUDE reply to u2", "u2"], ["a2", "a2"], ["not stored", "a3"]]
+    },
+    {
+      "name": "the same in a chat with another vendor, and as an earlier release stored it",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1", "xai"], ["u2", 2, 2, "a1"], ["a2", 3, 3, "u2"], ["u3", 0, 4, "xai reply to u1"], ["a3", 1, 5, "u3"]],
+      "threads": [["u1", "u3", "a3"]],
+      "next": [["xai reply to u2", "u2"], ["not stored", "a2"]]
+    },
+    {
+      "name": "the same text again after a reply that wasn't saved is a new prompt",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1"], ["u2", 2, 2, "a1"]],
+      "threads": [["u1", "a1", "u2"]],
+      "next": [["OPENAI reply to u2", "u2", "u2"], ["a1", "a1", "u1"]]
+    },
+    {
+      "name": "the same as an earlier release stored it: the prompt has no number",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 1, "u1"], ["u2", 2, 2, "a1"], ["u3", 0, 3, "not stored"], ["a3", 3, 4, "u3"], ["u4", 4, 5, "a3"], ["a4", 5, 6, "u4"]],
+      "threads": [["u1", "a1", "u2", "u3", "a3", "u4", "a4"], ["u1", "a1", "u2", "u3"]],
+      "next": [["a4", "a4"], ["not stored", "a4"]]
+    },
+    {
+      "name": "two replies that weren't saved, one of them in an earlier release",
+      "messages": [["u1", 0, 0, null], ["u2", 0, 1, "not stored 1"], ["a2", 1, 2, "u2"], ["u3", 2, 3, "a2"], ["u4", 3, 4, "not stored 3"]],
+      "threads": [["u1", "u2", "a2", "u3", "u4"]],
+      "next": [["not stored 4", "u4"]]
+    },
+    {
+      "name": "of the messages before it with the same number, the one stored last, then the id",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 5, "u1"], ["b1", 1, 7, "u1"], ["c1", 1, 7, "u1"], ["u2", 2, 6, "not stored"]],
+      "threads": [["u1", "c1", "u2"], ["u1", "a1"]],
+      "next": [["b1", "b1"], ["not stored", "u2"]]
+    },
+    {
+      "name": "the number decides before the time",
+      "messages": [["u1", 0, 0, null], ["a1", 1, 9, "u1"], ["u2", 2, 2, "a1"], ["u3", 3, 3, "not stored"]],
+      "threads": [["u1", "a1", "u2", "u3"]],
+      "next": [["not stored", "u3"]]
+    },
+    {
+      "name": "a chat that begins with a message that names another chat's",
+      "messages": [["u1", 0, 0, "of another chat"], ["a1", 1, 1, "u1"]],
+      "threads": [["u1", "a1"]],
+      "next": [["of another chat", "a1"]]
+    },
+    {
+      "name": "messages that name each other",
+      "messages": [["u1", 1, 1, "a1"], ["a1", 2, 2, "u1"]],
+      "threads": [["a1", "u1"], ["u1", "a1"]],
+      "next": [["not stored", "a1"]]
+    },
+    {
+      "name": "no more than eight messages that aren't stored are gone over",
+      "messages": [["u0", 1, 1, "x"], ["u1", 2, 2, "x"], ["u2", 3, 3, "x"], ["u3", 4, 4, "x"], ["u4", 5, 5, "x"], ["u5", 6, 6, "x"], ["u6", 7, 7, "x"], ["u7", 8, 8, "x"], ["u8", 9, 9, "x"], ["u9", 10, 10, "x"]],
+      "threads": [["u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9"]],
+      "next": [["x", "u9"]]
+    }
+  ]
+}

@@ -87,7 +87,9 @@ fun Route.registerGenerateTextRoutes(
                     body<ErrorResponse>()
                 }
                 code(HttpStatusCode.InternalServerError) {
-                    description = "Unexpected server error"
+                    description = "Unexpected server error. TURN_CONNECTION_LOST: the turn was started and only its answer didn't arrive, so its " +
+                            "models may have answered and used tokens. Before you send it again, look for the replies with GET /api/v1/chat and " +
+                            "`params.conversationId`; one with `inFlight` is still being written"
                     body<ErrorResponse>()
                 }
             }

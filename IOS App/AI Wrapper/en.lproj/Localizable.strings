@@ -717,6 +717,7 @@
 "editor.toolbar.examplesAlt" = "Examples";
 "editor.toolbar.stepsAlt" = "Steps";
 "errors.ai.generateTextFailed" = "Error generating text.";
+"common.keyChangedElsewhere" = "The key for {{name}} was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.";
 "common.changeReplaced" = "A newer change took the place of this one.";
 "errors.answerLost" = "Something went wrong. This may have been done, so check before you try again.";
 "errors.ai.generateTextStreamFailed" = "Error generating text stream.";
@@ -1285,6 +1286,8 @@
 "settingsPage.toolsSettings.bodyTypeForm" = "Form fields";
 "settingsPage.toolsSettings.bodyTypeHint" = "Send the body as";
 "settingsPage.toolsSettings.bodyTypeJson" = "JSON";
+"settingsPage.keyRemoval.mayComeBack" = "The key was removed. A save from just before may still bring it back, so look again in two minutes.";
+"settingsPage.keyRemoval.someMayComeBack" = "The keys were removed. A save from just before may still bring one back, so look again in two minutes.";
 "settingsPage.toolsSettings.builtInGenericError" = "Something went wrong";
 "settingsPage.toolsSettings.builtInKeyEmptyToast" = "Enter an API key first.";
 "settingsPage.toolsSettings.builtInKeyHint" = "Tavily API key";
@@ -2143,6 +2146,7 @@
 "settingsPage.developerSettings.safeTitle" = "Keep them safe";
 "settingsPage.developerSettings.whatText" = "They let your own apps and scripts use this app as you.";
 "settingsPage.developerSettings.whatTitle" = "What these keys are";
+"settingsPage.embeddingKeys.loadFailed" = "Couldn't load which keys are saved. Open this page again to retry.";
 "settingsPage.embeddingKeys.hfText" = "Optional. Helps Voyage AI run faster and more reliably.";
 "settingsPage.embeddingKeys.hfTitle" = "Hugging Face token";
 "settingsPage.embeddingKeys.optionalHint" = "Optional";
@@ -2930,6 +2934,7 @@
 "serverMessages.KEY_NAME_INVALID" = "The key's name has an invisible character in it that can't be used. Type the name again.";
 "serverMessages.KEY_TYPE_ON_WEBSITE" = "The Mac app couldn't save this connector's key in the cloud. Type the key again on the website, in Settings → Connectors.";
 "serverMessages.KEY_CHANGED_MEANWHILE" = "Another key for {{name}} was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again.";
+"serverMessages.KEY_CHANGED_NOT_REMOVED" = "Another key for {{name}} was saved in the cloud in the meantime, so nothing was removed. To remove that key, try again.";
 "serverMessages.KEY_VECTOR_DB_ENDPOINT_REFUSED" = "The vector database endpoint must be an https address on a public host name, on port 443 or 19530.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";

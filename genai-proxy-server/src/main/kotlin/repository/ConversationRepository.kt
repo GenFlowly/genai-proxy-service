@@ -1240,11 +1240,12 @@ class ConversationRepository(
      * Writes the async memory-extraction outcome onto a message. "[]" is the
      * terminal "nothing learned" marker that stops client polling.
      */
-    /** Stores the facts learned from a message. Returns false when the message no longer exists. */
+    /** Stores the facts learned from a message. Returns false when the message no longer exists, or its facts aren't [read] any more. */
     suspend fun setMessageLearnedFacts(
         conversationId: String,
         messageId: String,
-        factsJson: String
+        factsJson: String,
+        read: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             dynamoDbClient.updateItem(
@@ -1256,10 +1257,10 @@ class ConversationRepository(
                     ))
                     .updateExpression("SET learnedFactsJson = :facts")
                     // The message may have been deleted with its conversation.
-                    .conditionExpression("attribute_exists(messageId)")
-                    .expressionAttributeValues(mapOf(
-                        ":facts" to AttributeValue.builder().s(factsJson).build()
-                    ))
+                    .conditionExpression("attribute_exists(messageId)" + if (read == null) "" else " AND learnedFactsJson = :read")
+                    .expressionAttributeValues(
+                        mapOf(":facts" to s(factsJson)) + read?.let { mapOf(":read" to s(it)) }.orEmpty()
+                    )
                     .build()
             )
             true
@@ -1312,15 +1313,38 @@ class ConversationRepository(
     /**
      * One message as a thread sends and folds it ([forThread]): without its system prompt, memories and usage, and
      * with no more of its logs than the replay names. A thread reads one after the other and counts what it keeps.
+     * Null only when the table, read as it is now, has no such message.
      */
     suspend fun getThreadMessage(conversationId: String, messageId: String): Message? =
-        readMessage(conversationId, messageId, THREAD_ATTRIBUTES)?.forThread()
+        (readMessage(conversationId, messageId, THREAD_ATTRIBUTES) ?: readMessage(conversationId, messageId, THREAD_ATTRIBUTES, consistent = true))?.forThread()
 
-    private suspend fun readMessage(conversationId: String, messageId: String, attributes: List<String>?): Message? = withContext(Dispatchers.IO) {
+    /** The message [child] follows when the one it names isn't stored ([MissingParent]), as a thread sends it. */
+    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
+        val head = MessageHead.of(child, usageOf = "")
+        val near = if (head.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = head.sequence) else null
+        return findParent(conversationId, head, head.previousMessageId, near)?.let { getThreadMessage(conversationId, it.messageId) }
+    }
+
+    /**
+     * What [child], or for null a prompt that isn't stored yet, follows when the message [named] isn't stored ([MissingParent]): looked for
+     * among [near], the newest [NEWEST_MESSAGES] messages it can follow, and in the whole conversation when that is longer and they don't
+     * have the prompt that [named] answered. Without [near], as for a child without a number, in the whole conversation.
+     */
+    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?): MessageHead? {
+        val missing = MissingParent(child, named)
+        near?.forEach(missing::offer)
+        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect(missing::offer)
+        return missing.found
+    }
+
+    private suspend fun readMessage(
+        conversationId: String, messageId: String, attributes: List<String>?, consistent: Boolean = false,
+    ): Message? = withContext(Dispatchers.IO) {
         val response = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(MESSAGE_TABLE)
                 .key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(messageId)))
+                .consistentRead(consistent)
                 .apply { attributes?.let { names -> projectionExpression(names.joinToString { "#$it" }); expressionAttributeNames(names.associateBy { "#$it" }) } }
                 .build()
         )

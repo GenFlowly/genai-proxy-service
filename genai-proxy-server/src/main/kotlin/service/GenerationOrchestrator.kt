@@ -26,6 +26,7 @@ import com.genflowly.models.retrieval.toPayloadTools
 import com.genflowly.models.retrieval.toResultsJson
 import com.genflowly.config.AppConfig
 import com.genflowly.providers.ContextWindowPayload
+import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.MemoryContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
@@ -893,7 +894,10 @@ class GenerationOrchestrator(
                 attachments.map { it.attachmentId }, toolResults.map { it.toolCallId },
             )
 
-        val message = draft.copy(messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId)
+        val message = draft.copy(
+            messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId,
+            sequence = existingUserMessage?.sequence ?: draft.sequence, createdAt = existingUserMessage?.createdAt,
+        )
 
         // Step 3 - Add message request to conversation (skip when a parallel
         // vendor stream already persisted this turn's user message)
@@ -984,7 +988,7 @@ class GenerationOrchestrator(
             var durableRunId: String? = null
             val startedAt = java.time.Instant.now()
             // The agent version a test run runs, known before it starts: the person's draft, else the published one.
-            val testRunVersion = if (testRun) testRunVersionOf(customerId, agentId) else null
+            var testRunVersion: Pair<Int, Boolean>? = null
             // The key this attempt runs on: a platform key the vendor refuses or
             // limits gives way to the vendor's next one, and the turn starts over.
             var key = firstKey
@@ -1056,6 +1060,7 @@ class GenerationOrchestrator(
             }
 
             try {
+                if (testRun) testRunVersion = testRunVersionOf(customerId, agentId)
                 while (true) {
                     val resolvedMaxTokens = modelCatalogService.resolveMaxTokens(
                         vendor = config.aiVendor,
@@ -1094,9 +1099,9 @@ class GenerationOrchestrator(
                     // run and reattaches to its event stream. Credentials are NOT sent —
                     // the retrieval-server resolves them from DynamoDB by customer_id, so
                     // no secret is checkpointed (DURABLE_AGENTS_DBOS_PLAN §5.5); a run on
-                    // a platform key carries only its id. A start failure (including a
-                    // retrieval-server without DATABASE_URL, which answers 503) degrades
-                    // to the stateless stream so a chat is never lost.
+                    // a platform key carries only its id. A run that the engine doesn't have
+                    // (including a retrieval-server without DATABASE_URL, which answers 503)
+                    // degrades to the stateless stream so a chat is never lost.
                     val generationFlow: Flow<StreamChunk> =
                         if (agentic) {
                             val startedRunId = runsClient.startRun(
@@ -1197,7 +1202,7 @@ class GenerationOrchestrator(
             } catch (e: Exception) {
                 // The failure's text stays in the log: the client and the saved reply get the code.
                 logger.error("Error during streaming", e.redactedForLog())
-                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception")
+                val failure = StreamChunk.Error.of(if (e is EngineAnswerLostException) TurnMessage.TURN_CONNECTION_LOST else TurnMessage.TURN_FAILED, "exception")
                 capturedErrorMessage = capturedErrorMessage ?: failure.message
                 capturedErrorType = capturedErrorType ?: "exception"
                 capturedError = capturedError ?: failure
@@ -1281,8 +1286,9 @@ class GenerationOrchestrator(
                 if (testRun) {
                     runCatching { usageRollupRepository?.incrementLlmUsage(responseMessage) }
                         .onFailure { logger.warn("Failed to record usage for test run {}", responseMessageId, it) }
-                    // Kept with the agent until deleted, so runs can be reopened and compared.
-                    runCatching {
+                    // Kept with the agent until deleted, so runs can be reopened and compared. One whose
+                    // version couldn't be read never ran, and would say it ran another.
+                    testRunVersion?.let { (version, draft) -> runCatching {
                         val activity = capturedActivity.mapNotNull { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
                         testRunStore?.save(
                             customerId,
@@ -1291,8 +1297,8 @@ class GenerationOrchestrator(
                                     id = "$startedAt#${durableRunId ?: responseMessageId}",
                                     graphId = agentId!!,
                                     question = userRequestRawPrompt.take(MAX_SAVED_QUESTION_CHARS),
-                                    version = testRunVersion?.first ?: 1,
-                                    draft = testRunVersion?.second ?: false,
+                                    version = version,
+                                    draft = draft,
                                     vendor = config.aiVendor.name,
                                     model = turnConfig.model,
                                     startedAt = startedAt.toString(),
@@ -1313,7 +1319,7 @@ class GenerationOrchestrator(
                                 details = capturedDetails.steps(),
                             ),
                         )
-                    }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) }
+                    }.onFailure { logger.warn("Failed to save test run {} of agent {}", responseMessageId, agentId, it) } }
                 }
                 }
                 } catch (e: Exception) {
@@ -1396,20 +1402,19 @@ class GenerationOrchestrator(
         )
     }
 
+    /** The agent version [customerId]'s test run of [agentId] runs, and whether it's their draft of it. */
+    private suspend fun testRunVersionOf(customerId: String, agentId: String?): Pair<Int, Boolean>? {
+        if (agentId.isNullOrBlank()) return null
+        entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId)?.let { return it.baseVersion to true }
+        val published = graphRepository.getCustomerGraph(agentId)
+        return (published?.get(LATEST_VERSION_KEY)?.n()?.toIntOrNull() ?: 1) to false
+    }
+
     /**
      * The caller's draft of [agentId] as the retrieval server builds an agent
      * ({"graph": ..., "nodes": [...]}), so Try it runs what they are editing;
      * null when they have none and the published agent runs.
      */
-    /** The agent version [customerId]'s test run of [agentId] runs, and whether it's their draft of it. */
-    private suspend fun testRunVersionOf(customerId: String, agentId: String?): Pair<Int, Boolean>? {
-        if (agentId.isNullOrBlank()) return null
-        runCatching { entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) }
-            .getOrNull()?.let { return it.baseVersion to true }
-        val published = runCatching { graphRepository.getCustomerGraph(agentId) }.getOrNull()
-        return (published?.get(LATEST_VERSION_KEY)?.n()?.toIntOrNull() ?: 1) to false
-    }
-
     private suspend fun draftToRun(customerId: String, agentId: String?): JsonObject? {
         if (agentId.isNullOrBlank()) return null
         val draft = entityVersions?.getDraft(com.genflowly.models.VersionedType.AGENT, agentId, customerId) ?: return null

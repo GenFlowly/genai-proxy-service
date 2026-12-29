@@ -20,13 +20,12 @@ import com.genflowly.repository.MemoryChangeCause
 import com.genflowly.repository.MemoryHistory
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
-import com.genflowly.repository.PurgeRepository
 import io.mockk.coEvery
 import io.mockk.every
 import kotlinx.coroutines.flow.asFlow
 import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -50,13 +49,13 @@ class MemoryServiceTest {
             val memory = repo.getMemory("CU1", firstArg()) ?: return@coAnswers emptyList()
             MemoryHistory.replay("CU1", memory, repo.getChanges("CU1", firstArg()))
         }
-        coEvery { repo.deleteVersions(any()) } returns 0
+        coEvery { repo.getChanges(any(), any()) } returns emptyList()
     }
     private val vectors = mockk<MemoryVectorService>(relaxed = true)
-    private val purge = mockk<PurgeRepository>(relaxed = true)
+    private val cleanup = mockk<MemoryCleanup>(relaxed = true)
     private val projects = mockk<ProjectRepository>()
     private val conversations = mockk<ConversationService>()
-    private val service = MemoryService(memoryRepo, mockk(), vectors, purge, projects, conversations, AppScope())
+    private val service = MemoryService(memoryRepo, mockk(), vectors, cleanup, projects, conversations, AppScope())
 
     private val profileCore = MemoryPlacement(null, MemoryKind.CORE)
     private val inA = MemoryPlacement("PRJa", MemoryKind.CORE)
@@ -266,14 +265,13 @@ class MemoryServiceTest {
     }
 
     @Test
-    fun `deleting its last place deletes the memory, its logs and its vectors`() = runTest {
+    fun `deleting its last place deletes the memory and starts what takes it out of everywhere else`() = runTest {
         stored(memory(inA))
         coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
 
         assertTrue(service.deleteMemory("CU1", "MEM#1", "PRJa"))
 
-        coVerify(timeout = 5_000) { purge.deleteMemoryHistory("CU1", "MEM#1") }
-        coVerify(timeout = 5_000) { vectors.delete("CU1", "MEM#1") }
+        verify(exactly = 1) { cleanup.start("CU1", listOf("MEM#1")) }
     }
 
     @Test
@@ -289,6 +287,7 @@ class MemoryServiceTest {
 
         coVerify { memoryRepo.setPlacements("CU1", seen, listOf(inB), cause, any(), any()) }
         coVerify { memoryRepo.deleteMemory("CU1", "MEM#1", cause, null, null, seen) }
+        verify(exactly = 0) { cleanup.start(any(), any(), any()) }
     }
 
     @Test
@@ -508,50 +507,6 @@ class MemoryServiceTest {
             plainQuote(reply)
         )
         assertEquals("2 * 3 = 6", plainQuote("2 * 3 = 6"))
-    }
-
-    @Test
-    fun `deleting a memory takes it out of the replies that listed it`() = runTest {
-        stored(memory(profileCore))
-        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns listOf(
-            MemoryChange(changeId = "c1", type = MemoryChangeType.LEARNED, createdAt = "t", conversationId = "CONV1"),
-            MemoryChange(changeId = "c2", type = MemoryChangeType.UPDATED, createdAt = "t", conversationId = "CONV1"),
-            MemoryChange(changeId = "c3", type = MemoryChangeType.EDITED_BY_YOU, createdAt = "t"),
-        )
-        coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
-        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") } returns 2
-
-        assertTrue(service.deleteMemory("CU1", "MEM#1"))
-
-        coVerify(timeout = 2000, exactly = 1) { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") }
-    }
-
-    @Test
-    fun `deleting a memory keeps its runs but drops its words from them`() = runTest {
-        stored(memory(profileCore))
-        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns listOf(
-            MemoryChange(changeId = "c1", type = MemoryChangeType.LEARNED, createdAt = "t", conversationId = "CONV1", runId = "RUN1"),
-        )
-        coEvery { memoryRepo.deleteMemory("CU1", "MEM#1") } returns true
-        coEvery { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") } returns 1
-        coEvery { memoryRepo.getRun("CU1", "RUN1") } returns inferenceRun().copy(
-            operations = listOf(
-                com.genflowly.models.api.MemoryRunOperation("ADD", "MEM#1", "Prefers short answers.", "Says so", 2, "applied"),
-                com.genflowly.models.api.MemoryRunOperation("ADD", "MEM#2", "Uses a MacBook.", "Mentions it", 2, "applied"),
-            )
-        )
-        val written = slot<com.genflowly.models.api.MemoryRun>()
-        coEvery { memoryRepo.putRun("CU1", capture(written)) } returns Unit
-
-        assertTrue(service.deleteMemory("CU1", "MEM#1"))
-
-        coVerify(timeout = 2000, exactly = 1) { memoryRepo.putRun("CU1", any()) }
-        val (gone, kept) = written.captured.operations
-        assertEquals(null, gone.text)
-        assertEquals(null, gone.reason)
-        assertEquals("MEM#1", gone.memoryId)
-        assertEquals("Uses a MacBook.", kept.text)
-        assertEquals("Mentions it", kept.reason)
     }
 
     @Test

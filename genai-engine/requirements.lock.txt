@@ -1,9 +1,10 @@
 # Exact pins with hashes; the image installs them with --require-hashes --no-deps.
 # Regenerate inside the Dockerfile's pinned base image, keeping the current pins:
 #   uv pip compile requirements.txt -c requirements.lock.txt --generate-hashes \
-#     --python-version 3.11 --no-header -o requirements.lock.txt
-# (then drop the '-c requirements.lock.txt' via lines). A new genflowly-encoding-library
-# version can be pinned only once it is on PyPI: its hash comes from the published wheel.
+#     --python-version 3.12 --no-emit-package genflowly-encoding-library \
+#     --no-header -o requirements.lock.txt
+# (then drop the '-c requirements.lock.txt' via lines). The library itself is left out:
+# the image installs it from encoding-library/, whose extras in requirements.txt are here.
 aiohappyeyeballs==2.7.1 \
     --hash=sha256:065665c041c42a5938ed220bdcd7230f22527fbec085e1853d2402c8a3615d9d \
     --hash=sha256:9243213661e29250eb41368e5daa826fc017156c3b8a11440826b2e3ed376472
@@ -943,11 +944,6 @@ fsspec==2026.9.0 \
     --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
     # via
     #   huggingface-hub
-genflowly-encoding-library==0.1.53 \
-    --hash=sha256:550d3ecb85ab0df047a6dcbb642f6131d694bc1e7e026269ce6e8d6bc5129c90 \
-    --hash=sha256:ad5d2ce0cad6c7bdadcdd2af9eb844775f2d9c50070a2a2a55a552ed62ee8832
-    # via
-    #   -r requirements.txt
 google-auth==2.62.0 \
     --hash=sha256:0bef0ce54bdf9ce226c5d66e4264413bd918141c31bbe49fb52eac882f513d69 \
     --hash=sha256:4ff4319aeb4ad128409759d397a9fcafad126d0031d241cc0dd6b9a00b43e3f3
@@ -1290,6 +1286,7 @@ httpx==0.28.1 \
     #   -r requirements.txt
     #   cohere
     #   fireworks-ai
+    #   genflowly-encoding-library
     #   google-genai
     #   groq
     #   httpx-aiohttp
@@ -3075,6 +3072,7 @@ pymilvus==3.0.5 \
     --hash=sha256:c3e8292adfe324090a6573bc19ac61575567e8814f3e8935a4fc88f2ab88e79b
     # via
     #   -r requirements.txt
+    #   genflowly-encoding-library
 pypdf==7.2.0 \
     --hash=sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1 \
     --hash=sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110
@@ -4664,3 +4662,6 @@ zstandard==0.25.0 \
     --hash=sha256:ffef5a74088f1e09947aecf91011136665152e0b4b359c42be3373897fb39b01
     # via
     #   langsmith
+
+# The following packages were excluded from the output:
+# genflowly-encoding-library

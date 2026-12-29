@@ -2,7 +2,7 @@
 
 ## Layout: engine, ports, hosts
 
-The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from this folder: `docker build -t <name> -f genai-engine/Dockerfile genai-engine` from the repo root.
+The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from the repo root, because it installs `encoding-library/` from there: `docker build -t <name> -f genai-engine/Dockerfile .`, and on Fly `flyctl deploy --config genai-engine/fly.toml` from the root. The root `.dockerignore` names what the build may copy.
 
 - `engine/` — graph runtime, nodes, LLM factory, tools, streaming, activity, turn setup (`turn_setup.py`), durable workflows (`runs.py`). A source root: its modules keep their own top-level names (`graph`, `streaming`, `runs`, ...), so log lines, pickled step outputs and checkpoints are what they were. `engine.<name>` imports are refused.
 - `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
@@ -10,6 +10,18 @@ The engine runs in two places (I-9): in the cloud behind the proxy, and on the M
 - `hosts/mac/` — the sidecar (`python -m hosts.mac`); `hosts/mac/README.md` is the contract with Electron. How the Mac app runs it (the sockets and the token, the engine package, the supervisor, running the sidecar from this tree in development, the hidden live check) is in `desktop-app/README.md`, section "Engine".
 
 Boto3, botocore, pymilvus, psycopg-pool and the Postgres saver are imported on first use only (`ports/cloud/lazy.py`), so the Mac tree leaves them out; `tests/test_layout.py` imports every engine module with them blocked. Tests run against the cloud host: `tests/__init__.py` puts both source roots on the path.
+
+## Python version
+
+The cloud image runs the series in the repository's `.python-version` (3.12): its base (`Dockerfile`, pinned by digest), `requirements.lock.txt` (its header has the compile command) and the workflows (`python-version-file: .python-version`). The Mac's engine still runs 3.11 (`hosts/mac/requirements.lock.txt`, `desktop-app/scripts/engine/build.js`), so the code here must run on both. `python3 tools/ci/check-python-version.py .` fails on any other pin.
+
+## The encoding library
+
+The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[legacy,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac's engine still installs the published package at the version its lock names, so the code here must run with that version too.
+
+The library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. The image holds the files of `encoding-library/tiktoken_cache/` in `/opt/tiktoken_cache`, and its build loads them once without a network. `RAG_TIKTOKEN_CACHE_DIR` names that folder once the engine runs the library's core.
+
+A venv for the cloud suite: `pip install --require-hashes --no-deps -r requirements.lock.txt`, then `pip install --no-deps -e ../encoding-library`, whose source it then runs as you edit it.
 
 ## Observability: metrics & logging
 
@@ -361,7 +373,9 @@ Ended runs don't linger. Each workflow deletes its LangGraph checkpoints when it
 deletes runs that ended more than `RUN_RETENTION_SEC` (default 30 minutes) ago, plus any checkpoint
 or event rows left without a run. An ended run's streamed events (tokens, sources, tool calls,
 activity) go sooner, once `RUN_EVENT_CONTENT_RETENTION_SEC` (default 5 minutes) has passed; its
-terminal event, which carries the answer, stays for status reads and reattach. Customer content
+terminal event, which carries the answer, stays for status reads and reattach. A run whose reply is still
+`due` (below) keeps its row and all its events, because the reply is made of them; `replies_due.py` saves it or
+gives it up, and the next sweep deletes the rest. Customer content
 therefore stays in Supabase only while a run is in flight and for under an hour after, which is what
 the privacy policy promises; keep the two settings' sum under an hour.
 
@@ -375,18 +389,78 @@ read. Startup also turns on row-level security for every table in the DBOS schem
 **Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
 `turn_semantics/turn.py`) for the reply to be in DynamoDB. A reply that isn't there by then ends with
 `TURN_REPLY_NOT_SAVED`, which says that it may not be saved, and its save goes on in the background for
-up to `_REPLY_SEC` (30 s, `hosts/cloud/turn_store.py`). `turn_done_unsaved_total` counts the streams
-that ended so, `turn_reply_lost_total` the replies that were given up in the end. A turn without a
-stream (`/turns/generate-text`) waits as long and answers 200 with the text, and with that code when
-the reply isn't saved: any other status makes the proxy run the turn again, and it was paid for.
+up to `REPLY_SAVE_SEC` (2 minutes). The replies that wait together take at most `MAX_WAITING_BYTES`
+(32 MiB, and 512 of them); one beyond that is tried for 5 s only. `turn_done_unsaved_total` counts the
+streams that ended so, `turn_reply_lost_total` the replies that were given up in the end. A reply has
+the time of its run's last event, however late that is read, and never replaces one with its id that
+ended later (`NewerReplyStored`): then only its cost counts, and it isn't a lost one.
+
+A clean stop closes the open streams within `STOP_STREAMS_SEC` (5 s, `hosts/cloud/app.py`) and then
+waits for the replies whose run has ended, as long as they are tried for. `kill_timeout` in
+`fly.toml` and `fly.production.toml` is longer than the two together.
+
+**One row says whose a turn is.** The proxy gives a turn the id of its run (`?runId=`, with the signed
+customer in it; the engine mints one for a proxy that gives none), and DBOS commits the run's row
+before a model is called. When an answer doesn't say whether the turn was taken, the proxy asks
+`POST /turns/runs/{id}/withdraw`: 200 with the turn's headers when the run is there, else 204, and
+then no run starts under that id any more. That is DBOS's own rule that an id is given once: a
+withdrawal starts a workflow that does nothing under it (`runs.withdraw`), so of a start and a
+withdrawal that meet, one gets the id and the other hears so (409 `GENERATION_RUN_ID_TAKEN`). Another
+customer's run answers as one that doesn't exist. The run that the proxy starts for a turn of its own
+path (`POST /runs`) has its id from the proxy too, and the same question answers for it; its id names
+no customer, so the row's input says whose it is. The row also names the reply (`Turn.record`: ids, no
+text), the machine that saves it, and whether that is `due`, `saved` or `lost`.
+
+**A start without a row is given up.** DBOS writes a run's row again and again for as long as its database is
+away, and no answer could say in that time whose the turn is. So a start waits `RUN_START_WAIT_SEC` (10) for its
+row, then the engine answers 503 `ENGINE_RUNS_AWAY` and the proxy runs the turn itself, without the run. A row that
+comes later ends without a model call and says `never_ran`, so nothing runs twice (`runs.start_run`). After a restart only
+the row is left: a run whose start had that limit says so in it (`start_limited`), and another process runs it only
+if it has published an event. A run publishes `run_began`, which no reader shows, before it loads its agent, so only
+one whose engine crashes between its row and that isn't run again: its stream ends as interrupted.
+
+A turn asks the database before anything of it is written (`runs.can_start`), so one that is refused leaves no chat
+behind; only a database that goes away between that and the start does. After a start without a row every start
+asks it, for 2 s at most. For `POST /runs` the refusal has the header `X-Engine-Runs-Away`, which tells the proxy not
+to ask again. `agent_run_start_given_up_total` counts the starts that were given up.
+
+An engine that starts while its database is away answers the same way, and tries again every `START_AGAIN_SEC`
+(30 s, `durable_runtime.py`). DBOS launches once in a process: if that itself fails, the runs stay off until the
+next restart, and an error says so.
+
+**A reply outlives the machine that waits for it.** `replies_due.py` looks at the runs' rows at start-up
+and then every `RUN_CLEANUP_INTERVAL_SEC`, and saves a reply that is due and that nobody waits for: a
+machine its own at once, another machine's 10 minutes after the run ended. It is saved as any other:
+once, with the time its run ended, never over a newer one, and never in a deleted conversation. One that is
+stored with that time already, by a machine that didn't get to note it, is only noted. A machine whose database
+is away for longer than it asks for a run's events leaves the reply `due` for a later look.
+
+No reply is lost without a count and a log line. A run that has ended and whose reply nobody can save any more is
+noted `lost`, `turn_reply_lost_total` counts it and an error names its id: its row lacks what a reply is saved by,
+or the machine that took it up (`runs.take`, an id that is given once) hasn't noted its end after 10 minutes. A run
+whose machine is gone for good, or that DBOS doesn't recover (below), comes to no end: `turn_runs_left_behind`
+counts it once it was silent for `LEFT_AFTER_SEC` (2 hours), which is longer than it waits for a person's answer,
+and a warning names its id. The Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
+(`resume_finalizers`, `hosts/mac/turns.py`).
+
+**A run that has started is paid for.** So what can fail in a request comes before `runs.start_run`:
+whatever it needs from the database, and the headers of its answer, which leave out a value that no
+header takes (`turn_headers`). Nothing after it fails the request:
+`test_what_fails_after_a_run_was_started_never_fails_its_request` lets one step after the other fail.
+A turn without a stream (`/turns/generate-text`) is answered 200 once its first model's run has
+started. A space every `KEEPALIVE_SEC` keeps the connection open until all its
+models have answered, then the JSON follows. A later model that is refused, or a run that fails, is a
+result of its own in it, with `error` and no `messageId` (`turn_semantics/results.py`). A reply that
+isn't saved has its text and the code `TURN_REPLY_NOT_SAVED`.
 
 The calls a turn waits for use a client of their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default
 0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9). One that met another transaction, a busy table or no
-answer is made again, with the same client token, as long as one more try fits into its time: 30 s
-for a reply, `_WAITED_SEC` (3.8 s) for a prompt and a price; so a try's two timeouts together should
-stay well under half of that. A transaction cancelled by a condition or for its content is never made
-again, and a reply never replaces a newer one with its id. The saves of replies have threads of their
-own, so a database that doesn't answer a turn's other writes holds no reply up.
+answer is made again, a message's with the same client token: a prompt, a pending run and a price as
+long as one more try fits into `_WAITED_SEC` (3.8 s), so a try's two timeouts together should stay
+well under half of that; a reply by its turn, which holds a thread for one try only. A transaction
+cancelled by a condition or for its content is never made again, and a reply never replaces one with
+its id that ended later. The saves of replies have threads of their own, so a database that doesn't
+answer a turn's other writes holds no reply up.
 
 Usage (`add_usage`) is added by one call of the usual client. Its own repeat after a timeout can count
 a reply's usage twice, when the database had taken the first try.
@@ -406,13 +480,53 @@ pins it: the release identifier (the git sha in the cloud, set by the deploy; th
 the Mac, whose frozen build has no source to hash). With it set, each Fly machine uses its
 `FLY_MACHINE_ID` as its DBOS executor id (a machine keeps its id across deploys; before, every
 machine shared `local` and a booting machine re-ran its peer's live runs), and start-up adopts the
-runs a different release left pending on this machine or under `local`
+runs a different release left pending on this machine
 (`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
-and recover like a crash. A replay that reaches a different step than the old release recorded ends
-in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
-than after the window. Unset, DBOS keeps its defaults, which is how prod runs until its deploy sets
-the variable. Recovered runs wait for DBOS's internal queue, polled every
-`DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+and recover like a crash. The runs under `local`, which a release without the setting left, name no
+machine and can be of any age: they are never run again. One ends `CANCELLED` once it was silent for 2 hours, or
+twice `RUN_RESUME_TIMEOUT_SEC` when that is more (`LEFT_AFTER_SEC`). No run is silent for that long, so a machine that
+the deploy hasn't reached, or that went back, keeps its live ones. A
+replay that reaches a different step than the old release recorded ends in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
+than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
+polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+
+**A reply doesn't wait for the runs' database.** Each statement takes as long as the database is far, some 90 ms from
+another region, and a model writes many pieces of text in that time. So a run's workflow hands its events to
+`event_writer.py`: one task per run that writes, in order and in one statement (`run_events.append`), all that came since
+the statement before. Pieces of text that follow each other become one `content` event of the same shape; the others stay
+as they are. The run's last event, a question to the person and a step's end return only when everything is written. A run
+holds at most about 1 MB (`MAX_HELD_CHARS`), then it waits; what a write raises ends it; one that is stopped writes nothing
+more. Stop (`POST /runs/{id}/cancel`) drops what is held (`event_writer.stop`), lets the finalizer of this process read what
+is written, and only then deletes the events. Characters that Postgres refuses (NUL, half a surrogate pair) are replaced
+(`hosts/cloud/storable.py`); of a statement refused for another value everything before that event is kept. What is raised
+is `EventsNotStored`: the class and SQLSTATE of the database's error, which itself quotes the row. How pieces fall together differs between two attempts of a run, so nothing that DBOS records may depend on it.
+`run_event_write_duration_seconds` is what a statement takes, `run_event_write_pieces` how many events it took along.
+What is left is the readers' part: they ask every 0.25 s (`turn.POLL_SEC`) or 0.4 s (`/runs/{id}/stream`), and an ask that
+finds nothing reads the run's status too, several statements. That delays a text, and doesn't slow a reply.
+A reader that goes in the middle of a statement leaves it to end by itself: a connection cut off in one is closed, and the
+pool has `CHECKPOINTER_POOL_MAX` (3); one that has no connection yet waits for none.
+
+**A run that brings its engine down is given up.** It takes the replies of everybody on that machine along, so a run
+is recovered only until `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) engines broke down while it worked. Then its
+row ends `ERROR`, its stream and its reply end as interrupted, and its helpers and coding jobs are stopped
+(`agent_run_recovery_given_up_total`). `agent_run` counts this in its own row (`runs._crashes`), which says `at_work`
+exactly while the recovered run holds a slot. So a crash doesn't count against a run that waits for a slot, a person or a
+coding job, and an engine that is stopped in order (a deploy, the Mac app's end) takes the mark back (`runs.engine_stops`).
+A run that has recorded a new step since its last recovery starts at 0 again. From the first crash that counts on it
+goes alone: the other recovered runs wait.
+
+New runs don't wait, and nothing tells whose fault a crash was. So a crash that a new run or the machine itself causes
+counts against the recovered run that works at that moment; one long step that is cut off this way three times in a
+row ends the run.
+
+DBOS's own count (`max_recovery_attempts`) goes up with every restart, a deploy's too, and while a run waits. It is the only one that
+`request_agent_run` and `subagent_run` have, so their limit is higher (10, `RESTARTS`). A helper that brings the engine
+down ends sooner, with the run it belongs to.
+
+**Development and production are deployed alike.** `dev-proxy-server.yml` and `prod-proxy-server.yml`
+are written out separately, and so are `fly.toml` and `fly.production.toml`. A setting that only one
+of a pair has is one the other environment runs without, so `tests/test_deploys_agree.py`, which each
+deploy runs first, holds each pair to the same names.
 
 After a crash LangGraph runs the graph again from START (agent_run hands it its input again); only
 DBOS steps replay. LLM calls, tool calls (`tool_call:<name>`, at ids reserved in call order),

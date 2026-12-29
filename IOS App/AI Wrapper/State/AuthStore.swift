@@ -16,6 +16,8 @@ final class AuthStore: ObservableObject {
     @Published var aiVendorAPIKeyStatusList: [AIVendorAPIKeyStatus] = []
     @Published var vectorDBConfigStatusList: [VectorDBConfigStatus] = []
     @Published var aiConfigPreferences: AIConfigPreferences?
+    /// Grows with every change made here: a sync that began before one has the old ones.
+    private var preferenceChanges = 0
     /// The latest version of each instruction the account can see; its new ones that are only a
     /// draft as version 0.
     @Published var customerInstructions: [InstructionResponse] = []
@@ -40,7 +42,9 @@ final class AuthStore: ObservableObject {
     @Published var aiDataConsentAt: String?
 
     /// The session that the app was launched with; nil when nobody was signed in.
-    private let launchSession: Int?
+    private var launchSession: Int?
+    /// At launch the session couldn't be read yet, and nobody has signed in since.
+    private var isSessionUnread = false
     private var onboardRetryTask: Task<Void, Never>?
     private var onboardFailed = false
     /// `/instructions` carries each instruction's usage, draft and part boxes, `/onboard` only the
@@ -55,6 +59,8 @@ final class AuthStore: ObservableObject {
     var onLogout: (() -> Void)?
     /// Replaced in tests: the device's data is every other test's too.
     var wipeDevice: () -> Void = { LocalSessionData.wipe() }
+    /// Replaced in tests of pages: what a page starts by itself doesn't run on the test's own server.
+    lazy var sync: () async -> Void = { [weak self] in await self?.onboard() }
 
     /// Strict authentication: Auth0 session AND onboarded customerId.
     var isAuthenticated: Bool { isAuth0Authenticated && customerId != nil }
@@ -97,9 +103,12 @@ final class AuthStore: ObservableObject {
         if CommandLine.arguments.contains("--debug-expire-access-token") { auth0.debugExpireAccessToken() }
         if CommandLine.arguments.contains("--debug-break-refresh-token") { auth0.debugBreakRefreshToken() }
         #endif
+        // Asked first: opened between the two, the Keychain has given the session.
+        let isLocked = auth0.isSessionLocked
         let isSignedIn = debugAuthed || auth0.hasSession
         launchSession = isSignedIn ? auth0.sessionGeneration : nil
         isAuth0Authenticated = isSignedIn
+        isSessionUnread = !isSignedIn && isLocked
         APIClient.transport.changes.signedIn(as: customerId)
         if let customerId {
             loadCaches(customerId: customerId)
@@ -107,6 +116,18 @@ final class AuthStore: ObservableObject {
         if isAuth0Authenticated {
             Task { await onboard() }
         }
+    }
+
+    /// Reads the session that couldn't be read at launch, once it can be. Whether somebody turns out to be signed in.
+    func restoreSession() -> Bool {
+        guard isSessionUnread, !auth0.isSessionLocked else { return false }
+        isSessionUnread = false
+        guard !isAuth0Authenticated, auth0.hasSession else { return false }
+        launchSession = session
+        isAuth0Authenticated = true
+        restoreCachedAccount()
+        Task { await onboard() }
+        return true
     }
 
     /// The cache's files were shut at launch, so the account's id and lists couldn't be read; they
@@ -122,6 +143,7 @@ final class AuthStore: ObservableObject {
     // MARK: - Session
 
     func login() async throws {
+        isSessionUnread = false
         _ = try await auth0.login()
         isAuth0Authenticated = true
         await onboard()
@@ -133,13 +155,29 @@ final class AuthStore: ObservableObject {
 
     /// Asks the server as the person signed in now. Nil when they have signed out before it answered: nothing of theirs, not
     /// even a failure, is the next person's. `session` is the one the question belongs to, when that began before. Every
-    /// store asks this way (LateAnswersTests).
+    /// store asks this way (LateAnswersTests). Until the question's first wait `customerId` is the account of the token.
     func ask<Answer>(in session: Int? = nil, _ question: (_ token: String) async throws -> Answer) async -> Result<Answer, Error>? {
         let session = session ?? self.session
         guard session == self.session else { return nil }
         let answer: Result<Answer, Error>
-        do { answer = .success(try await question(try await getAccessTokenSilently())) } catch { answer = .failure(error) }
-        return session == self.session ? answer : nil
+        do {
+            let token = try await getAccessTokenSilently()
+            guard session == self.session else { return nil }
+            answer = .success(try await question(token))
+        } catch {
+            answer = .failure(error)
+        }
+        guard session == self.session else { return nil }
+        askForUnknownKeys()
+        return answer
+    }
+
+    /// After a save that didn't tell which key is stored now. The next one names it when it is sent again.
+    private func askForUnknownKeys() {
+        let kinds = APIClient.transport.changes.keyVersions.takeToBeAsked(by: customerId)
+        if !kinds.isDisjoint(with: [.provider, .vectorDb]) { resyncAccount() }
+        if kinds.contains(.embedding) { Task { await ask { try await EmbeddingService.getKeys(token: $0) } } }
+        if kinds.contains(.tool) { Task { await ask { try await ToolsService.getCredentialStatuses(token: $0) } } }
     }
 
     /// The same for a caller that needs an answer: the end of the session is thrown.
@@ -211,7 +249,7 @@ final class AuthStore: ObservableObject {
         do {
             return try await auth0.getAccessTokenSilently()
         } catch Auth0Service.AuthError.loginRequired {
-            if !auth0.hasSession, isAuth0Authenticated || customerId != nil {
+            if !auth0.isSessionLocked, !auth0.hasSession, isAuth0Authenticated || customerId != nil {
                 logout()
                 expiredSession = session
             }
@@ -231,6 +269,9 @@ final class AuthStore: ObservableObject {
     func onboard() async {
         guard isAuth0Authenticated, let auth0User = auth0.currentUser() else { return }
         isOnboarding = true
+        let changes = APIClient.transport.changes
+        let keyVersions = changes.keyVersions, keyChanges = keyVersions.changes
+        let preferenceSaves = changes.preferenceSaves, preferenceChanges = preferenceChanges
         guard let answer = await ask({ try await OnboardUserService.onboardCustomer(user: auth0User, token: $0) }) else { return }
         defer { isOnboarding = false }
         do {
@@ -245,21 +286,30 @@ final class AuthStore: ObservableObject {
                 customerId = newCustomerId
                 CacheStore.shared.writeString(newCustomerId, key: StorageSuffix.customerIdGlobal)
             }
-            if let statuses = data.aiVendorAPIKeyStatusList {
+            // Lists from before a key was changed would show it as it was.
+            let showsLastKeys = keyVersions.changes == keyChanges
+            if showsLastKeys, let statuses = data.aiVendorAPIKeyStatusList {
                 // Key STATUSES are credential-adjacent — NEVER persisted; repopulated
                 // from /onboard each launch (mirrors the web's storageKeys.ts rule).
                 aiVendorAPIKeyStatusList = statuses
+                keyVersions.learnAll(statuses, of: customerId)
             }
             if let instructions = data.customerInstructions {
                 applyOnboardInstructions(instructions)
             }
             if let name = data.customerName { customerName = name }
             if let picture = data.customerPicture { customerPicture = picture }
-            if let prefs = data.aiConfigPreferences {
+            let showsLastPreferences = preferenceSaves.out == 0 && preferenceSaves == changes.preferenceSaves && preferenceChanges == self.preferenceChanges
+            if showsLastPreferences, let prefs = data.aiConfigPreferences {
                 aiConfigPreferences = prefs
                 writeCache(prefs, key: preferencesCacheKey)
             }
-            if let vectorConfigs = data.vectorDBConfigStatusList { vectorDBConfigStatusList = vectorConfigs }
+            if showsLastKeys, let vectorConfigs = data.vectorDBConfigStatusList {
+                vectorDBConfigStatusList = vectorConfigs
+                keyVersions.learnAll(vectorConfigs, of: customerId)
+            }
+            // Not while a save is out: that would only give the same again.
+            if !showsLastKeys || (!showsLastPreferences && changes.preferenceSaves.out == 0) { resyncAccount() }
             if let customerId = data.customerId {
                 PaygoStore.shared.replace(customerId: customerId, accountClass: data.accountClass, tier: data.tier, usage: data.usage)
             }
@@ -453,6 +503,7 @@ final class AuthStore: ObservableObject {
         if let indexChats { prefs.indexChats = indexChats }
         if let embeddingModel { prefs.embeddingModel = embeddingModel }
         if let context { prefs = context.applied(to: prefs) }
+        preferenceChanges += 1
         aiConfigPreferences = prefs
         writeCache(prefs, key: preferencesCacheKey)
     }
@@ -460,7 +511,7 @@ final class AuthStore: ObservableObject {
     /// Runs the onboard sync again, after a change that makes the cached key statuses stale
     /// (AuthContext.resyncAccount).
     func resyncAccount() {
-        Task { await onboard() }
+        Task { await sync() }
     }
 
     func updateVendorApiKeyStatus(_ status: AIVendorAPIKeyStatus) {

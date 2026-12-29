@@ -16,6 +16,7 @@ import com.genflowly.DynamoDBConstants.CUSTOMER_PROJECTS_TABLE
 import com.genflowly.DynamoDBConstants.GRAPH_ID_KEY
 import com.genflowly.DynamoDBConstants.MEMORY_ITEM_PREFIX
 import com.genflowly.DynamoDBConstants.MESSAGE_TABLE
+import com.genflowly.DynamoDBConstants.PURGE_JOBS_TABLE
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import com.genflowly.DynamoDBConstants.VERSION_KEY
 import com.genflowly.config.ConversationLimits
@@ -50,6 +51,8 @@ import com.genflowly.repository.MemoryOp
 import com.genflowly.repository.MemoryOpLog
 import com.genflowly.repository.MemoryRepository
 import com.genflowly.repository.ProjectRepository
+import com.genflowly.repository.PurgeJobRepository
+import com.genflowly.repository.PurgeJobType
 import com.genflowly.repository.SequenceClock
 import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.utils.HeapWeight
@@ -205,6 +208,7 @@ class SyncPagesTest {
         DynamoDbLocal.recreate(
             CONVERSATION_TABLE, MESSAGE_TABLE, CUSTOMER_PROJECTS_TABLE, CUSTOMER_PREFERENCES_TABLE, CODING_JOBS_TABLE, CODING_JOB_EVENTS_TABLE,
             CUSTOMER_MEMORY_TABLE, CUSTOMER_GRAPHS_TABLE, CUSTOMER_GRAPH_NODES_TABLE, CUSTOMER_AGENT_USAGE_TABLE, CUSTOMER_HELPERS_TABLE,
+            PURGE_JOBS_TABLE,
         )
     }
 
@@ -915,7 +919,9 @@ class SyncPagesTest {
         assertEquals(emptyMap(), pullAll(cursor).first.held, "stored, but no pull knows it yet")
 
         refusing = false
-        withTimeout(60_000) { while (sequence.current(ada) < numbered + 3) delay(100) }
+        val jobs = PurgeJobRepository(ddb)
+        val sweep = PurgeJobWorker(jobs, PurgeJobRunner(jobs), mapOf(PurgeJobType.READERS to ItemReaders(lists.shares, null, feed)), com.genflowly.di.AppScope())
+        withTimeout(60_000) { while (sequence.current(ada) < numbered + 3) { sweep.processDueJobs(); delay(100) } }
 
         val (mac, _) = pullAll(cursor)
         assertEquals(listOf("late"), mac.ids("messages"))
