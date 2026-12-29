@@ -53,6 +53,16 @@ FAMILIES: Mapping[str, str] = {f"voyage/{name}": VOYAGE_4 for name in ("voyage-4
                                                                        "voyage-4-nano")}
 
 
+def hosted_spec(model_id: str) -> Optional[ModelSpec]:
+    """A model of HOSTED_MODELS as it is without a row, None for any other."""
+    if model_id not in HOSTED_MODELS:
+        return None
+    vendor, name = split_model_id(model_id)
+    dims, max_tokens, contextual = HOSTED_MODELS[model_id]
+    return ModelSpec(id=model_id, vendor=vendor, name=name, dims=dims, max_tokens=max_tokens, batch_capable=True,
+                     contextual=contextual, family=FAMILIES.get(model_id))
+
+
 @dataclass(frozen=True)
 class _Read:
     """One lookup's answer: the row (empty when the model has none), good until `until`."""
@@ -87,7 +97,7 @@ class DynamoRegistry:
             row, just_read = self._row(vendor, name)
             attributes = _Attributes(row)
             try:
-                return self._merged(self._known(model_id, vendor, name), attributes, model_id, vendor, name)
+                return self._merged(self._known(model_id), attributes, model_id, vendor, name)
             finally:
                 if just_read:
                     attributes.report()
@@ -103,13 +113,10 @@ class DynamoRegistry:
             return sorted({*HOSTED_MODELS, *described, *(self._fallback.models() if self._fallback is not None else ())})
 
     # --- what is known without the table ---------------------------------------
-    def _known(self, model_id: str, vendor: str, name: str) -> Optional[ModelSpec]:
-        if model_id in HOSTED_MODELS:
-            dims, max_tokens, contextual = HOSTED_MODELS[model_id]
-            return ModelSpec(id=model_id, vendor=vendor, name=name, dims=dims, max_tokens=max_tokens,
-                             batch_capable=True, contextual=contextual, family=FAMILIES.get(model_id))
-        if self._fallback is None:
-            return None
+    def _known(self, model_id: str) -> Optional[ModelSpec]:
+        hosted = hosted_spec(model_id)
+        if hosted is not None or self._fallback is None:
+            return hosted
         try:
             return self._fallback.spec(model_id)
         except UnknownModel:

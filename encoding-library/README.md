@@ -92,7 +92,7 @@ encoding_library/
 | `Vendor` | `VoyageVendor`, `OpenAIVendor` | `OnnxVendor` (local models) | `HashVendor` | `vendor.py` |
 | `BatchEmbedder` | `VoyageBatch`, `OpenAIBatch` | none | `HashBatch` | `batch_embedder.py` |
 | `ModelRegistry` | `DynamoRegistry` | `ManifestRegistry` | `StaticRegistry` | none |
-| `Transport` | `DirectTransport` | the Mac app's gateway: not built yet (project 4) | | none |
+| `Transport` | `DirectTransport` | `GatewayTransport` of the engine (`hosts/mac/embed_gateway.py`): the app's gateway | | none |
 
 - `adapters/s3vectors.py` is a stub for Amazon S3 Vectors. It has never called AWS and is not used.
 - A vendor without a batch endpoint still works in batch mode: the sweep embeds the rows itself, with
@@ -402,7 +402,8 @@ assert [item.key for item in rag.search(["customer-1"], "kettle").items] == ["me
 
 `queue_missing` queues the items of a kind that the text index holds and that have no vectors of the
 target's model. Use it when a customer turns consent on, adds a first key, or changes the model. It reads the
-text index only, never the source tables, and it sends nothing itself.
+text index only, never the source tables, and it sends nothing itself. Vectors of another model of the same
+`family` count as the target's own, so a change within a family embeds nothing again.
 
 ```python
 switched_off.clear()  # the customer turned it on again
@@ -1159,7 +1160,8 @@ It enforces:
 - a time limit of 300 seconds and a size limit of 128 MB per answer. Both hold for everything the server sends,
   the headers and what follows a packed body included. The size counts before and after unpacking
 
-On the Mac, the app's gateway takes this place (project 4).
+On the Mac the engine's `GatewayTransport` takes this place. The engine has neither a key nor a network: the call
+goes to the app over a local socket, and the app adds the key of the account that it names and calls the vendor.
 
 **Every read is scoped.** Every search and every read of an item names its partitions. The hybrid search checks
 each hit again, so a store that answers too much leaks nothing. Shared items come only from `grants`. Only the

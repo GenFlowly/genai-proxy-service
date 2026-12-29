@@ -385,13 +385,33 @@ def delete_vectors(rag: "Rag", partition: str, kind: str) -> DeleteReport:
     return DeleteReport(vectors=vectors, pending=pending)
 
 
+def _held(rag: "Rag", partition: str, spec: ModelSpec, kind: str, keys: Sequence[str]) -> dict[str, Optional[int]]:
+    """The version of each item's vectors in the model, or in another one of
+    its space, the newest of them. None where a store records none."""
+    held = dict(rag.vectors.versions(partition, spec, kind, keys))
+    others = rag.vectors.models(partition, kinds=[kind], besides=[spec.id]) if spec.family is not None else ()
+    for model_id in others:
+        try:
+            other = rag.spec(model_id)
+        except UnknownModel:
+            continue
+        if other.space != spec.space:
+            continue
+        for key, version in rag.vectors.versions(partition, other, kind, keys).items():
+            if key not in held or None not in (held[key], version) and held[key] < version:
+                held[key] = version
+    return held
+
+
 def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *, after: Optional[str] = None,
                   limit: int = 500, mode: Optional[str] = None, now: Optional[float] = None) -> MissingReport:
     """Queues, of one page of the text index's items of a kind, those without
     vectors of the target's model, or with vectors of an earlier version where
-    the store records one. Nothing is sent: the workers embed what is queued,
-    from the chunks the text index holds. Safe to repeat: an item that waits
-    already is not queued twice, and a parked one starts afresh.
+    the store records one. Vectors of another model of the same space count as
+    its own: a question finds them, so they are not bought again. Nothing is
+    sent: the workers embed what is queued, from the chunks the text index
+    holds. Safe to repeat: an item that waits already is not queued twice, and
+    a parked one starts afresh.
 
     An error of the permission is raised: nothing was queued on a guess."""
     if limit < 1:
@@ -409,7 +429,7 @@ def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *,
         return MissingReport(not_allowed=True)
     items = rag.text.items(partition, kind, after=after, limit=limit)
     # The text index is asked again at the end, once for the page: see `batch.queue_item`.
-    held = rag.vectors.versions(partition, spec, kind, [key for key, _ in items]) if items else {}
+    held = _held(rag, partition, spec, kind, [key for key, _ in items]) if items else {}
     missing = {key: version for key, version in items
                if key not in held or held[key] is not None and held[key] < version}
     for chunk in rag.text.get([ChunkRef(partition, kind, key, 0) for key in missing]) if missing else ():

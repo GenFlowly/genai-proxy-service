@@ -7,7 +7,7 @@ from unittest import mock
 
 import records_fixtures as fx
 from encoding_library.adapters import dynamo_registry
-from encoding_library.adapters.dynamo_registry import CODE_ROW_INVALID, HOSTED_MODELS, RETRY_SECONDS, DynamoRegistry
+from encoding_library.adapters.dynamo_registry import CODE_ROW_INVALID, HOSTED_MODELS, RETRY_SECONDS, DynamoRegistry, hosted_spec
 from encoding_library.core import metrics
 from encoding_library.core.registry import (
     ChunkParams, ModelSpec, StaticRegistry, UnknownModel, spec_from_manifest, split_model_id,
@@ -75,6 +75,11 @@ class SpecTest(_Counted):
         self.assertEqual(others[-1], ("ninth", 1024))
         self.table.rows["voyage/voyage-4"] = row(dims=512)
         self.assertNotIn(self.registry().spec("voyage/voyage-4").space, four)
+
+    def test_without_the_table_a_hosted_model_is_what_it_is_without_a_row(self):
+        for model_id in HOSTED_MODELS:
+            self.assertEqual(hosted_spec(model_id), self.registry().spec(model_id))
+        self.assertIsNone(hosted_spec("voyage/voyage-9"))
 
     def test_the_rows_attributes_stand_over_what_is_built_in(self):
         self.table.rows[MODEL] = row(modelType="voyage", modelName="voyage-4-large", chunkSize=512, chunkOverlap=64)
