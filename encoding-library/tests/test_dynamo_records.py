@@ -453,7 +453,7 @@ class IterTest(_Cloud):
     def test_the_keys_and_versions_of_what_load_would_return(self):
         mine = self.one_of_each(self.me)
         self.one_of_each(self.other)
-        self.exchange("ok", "thanks")
+        self.exchange(" ", "\n")
         self.exchange("Where should we go in May?", "Lisbon is warm and quiet in May.", archived_at="2026-12-21T00:00:00Z")
         self.cloud.put("instruction", fx.instruction_row(self.me, mine["instruction"][0], 2, "Pirate", "Arr."))
         expected = {"conversation": fx.UPDATED_MS, "memory": 1, "instruction": 2, "part": 1}
