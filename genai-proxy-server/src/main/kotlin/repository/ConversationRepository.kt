@@ -1328,15 +1328,31 @@ class ConversationRepository(
     /**
      * One message as a thread sends and folds it ([forThread]): without its system prompt, memories and usage, and
      * with no more of its logs than the replay names. A thread reads one after the other and counts what it keeps.
+     * Null only when the table, read as it is now, has no such message.
      */
     suspend fun getThreadMessage(conversationId: String, messageId: String): Message? =
-        readMessage(conversationId, messageId, THREAD_ATTRIBUTES)?.forThread()
+        (readMessage(conversationId, messageId, THREAD_ATTRIBUTES) ?: readMessage(conversationId, messageId, THREAD_ATTRIBUTES, consistent = true))?.forThread()
 
-    private suspend fun readMessage(conversationId: String, messageId: String, attributes: List<String>?): Message? = withContext(Dispatchers.IO) {
+    /**
+     * The message [child] follows when the one it names isn't stored ([NewestBefore]), as a thread sends it. For one without a number the
+     * whole conversation's heads are read.
+     */
+    suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
+        val before = NewestBefore(MessageHead.of(child, usageOf = ""))
+        val number = child.sequence ?: 0
+        if (number > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = number).forEach(before::offer)
+        else messageHeads(conversationId, usageOf = "").collect(before::offer)
+        return before.found?.let { getThreadMessage(conversationId, it.messageId) }
+    }
+
+    private suspend fun readMessage(
+        conversationId: String, messageId: String, attributes: List<String>?, consistent: Boolean = false,
+    ): Message? = withContext(Dispatchers.IO) {
         val response = dynamoDbClient.getItem(
             GetItemRequest.builder()
                 .tableName(MESSAGE_TABLE)
                 .key(mapOf(CONVERSATION_ID_KEY to s(conversationId), MESSAGE_ID_SORT_KEY to s(messageId)))
+                .consistentRead(consistent)
                 .apply { attributes?.let { names -> projectionExpression(names.joinToString { "#$it" }); expressionAttributeNames(names.associateBy { "#$it" }) } }
                 .build()
         )

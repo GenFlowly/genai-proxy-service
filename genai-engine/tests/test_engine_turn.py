@@ -194,13 +194,13 @@ class EngineTurnTest(EngineTurnCase):
         self.assertEqual(self.started[1][1]["context_window"]["exclude_message_ids"], [first.response_message_id])
         self.assertEqual(self._conversation(first.conversation_id)["title"], "Capital of Portugal?")
 
-    async def _chat(self):
+    async def _chat(self, name=""):
         """A conversation of one turn, and the reply of a second turn that was never saved."""
-        first = await self._turn(body("My name is Ada"), [{"content": "Hello Ada"}, {"status": "completed", "run_id": "r1"}], "r1")
+        first = await self._turn(body("My name is Ada"), [{"content": "Hello Ada"}, {"status": "completed", "run_id": f"{name}r1"}], f"{name}r1")
         with patch.object(self.store, "put_message", lambda account, item, at=None: item["role"] == "user" and
                           turns.PortTurnStore.put_message(self.store, account, item, at) or None), \
                 patch.object(turns, "_saving", set()):
-            lost = await self._turn(body("Tell me a joke", first.conversation_id), [{"status": "completed", "run_id": "r2"}], "r2")
+            lost = await self._turn(body("Tell me a joke", first.conversation_id), [{"status": "completed", "run_id": f"{name}r2"}], f"{name}r2")
         self.assertIsNone(self._message(lost.response_message_id))
         self.started.clear()
         return first, lost
@@ -240,6 +240,48 @@ class EngineTurnTest(EngineTurnCase):
         with_a_file["prompt"]["attachments"] = [{"attachmentId": "a1", "s3Key": "customers/cust-1/a1"}]
         other = await turns.start(self.store, turns.Identity("cust-1"), with_a_file, body("")["aiConfig"])
         self.assertNotEqual(other.message_id, lost.message_id)
+
+    async def test_a_new_prompt_follows_what_the_proxy_has_it_follow(self):
+        """The cases that the proxy's UnsavedReplyTest sends too."""
+        from tests import test_chat_parents as cases
+
+        for n, case in enumerate(cases.CASES):
+            for names, follows in case["next"]:
+                with self.subTest(case["name"], names=names):
+                    chat = f"chat-{n}-{names}"
+                    self.storage.put_item("cust-1", "Conversation", {"conversationId": chat, "client": "REACT_APP"})
+                    for row in cases.stored(case):
+                        self.storage.put_item("cust-1", "Message", {**row, "conversationId": chat, "messageId": f"{chat} {row['messageId']}",
+                                                                    "previousMessageId": row["previousMessageId"] and f"{chat} {row['previousMessageId']}"})
+                    turn = await turns.start(self.store, turns.Identity("cust-1"), body("Next", chat, selectedResponseId=names and f"{chat} {names}"),
+                                             body("")["aiConfig"])
+                    self.assertEqual((turn.previous_message_id, self._message(turn.message_id)["previousMessageId"]), (f"{chat} {follows}",) * 2)
+
+    async def test_a_later_turn_sees_what_was_before_a_reply_that_was_not_saved(self):
+        """Also in a chat whose prompt an earlier release stored after that reply, by its id and without a number."""
+        history = ["My name is Ada", "Hello Ada", "Tell me a joke"]
+        for number in (3, 0):
+            with self.subTest(number=number):
+                first, lost = await self._chat(f"chat-{number}")
+                prompt = {"messageId": f"u-{number}", "conversationId": first.conversation_id, "customerId": "cust-1", "role": "user",
+                          "text": "Another", "previousMessageId": lost.response_message_id, "sequence": number, "client": "REACT_APP",
+                          "aiConfig": [body("")["aiConfig"]]}
+                reply = {**prompt, "messageId": f"a-{number}", "role": "assistant", "text": "A second joke",
+                         "previousMessageId": prompt["messageId"], "sequence": 4}
+                for message in (prompt, reply):
+                    self.store.put_message("cust-1", turns.rows.message_item(message))
+                for request, sent in ((body("What is my name?", first.conversation_id, selectedResponseId=reply["messageId"]), history + ["Another", "A second joke"]),
+                                      (body("Another", first.conversation_id, regenerateMessageId=prompt["messageId"]), history)):
+                    await turns.start(self.store, turns.Identity("cust-1"), request, body("")["aiConfig"])
+                    self.assertEqual([m["content"] for m in self.started[-1][1]["conversation_history"]], sent)
+
+    async def test_a_prompt_joins_its_copy_of_another_models_request_also_when_that_has_answered(self):
+        first, lost = await self._chat()
+        request = body("What is my name?", first.conversation_id, selectedResponseId=lost.response_message_id)
+        one = await self._turn(request, [{"content": "Ada"}, {"status": "completed", "run_id": "r3"}], "r3")
+        two = await turns.start(self.store, turns.Identity("cust-1"), request, {"aiVendor": "GEMINI", "model": "m"})
+        self.assertEqual((one.message_id, one.previous_message_id), (two.message_id, two.previous_message_id))
+        self.assertEqual([m["content"] for m in self.started[-1][1]["conversation_history"]], ["My name is Ada", "Hello Ada", "Tell me a joke"])
 
     async def test_the_models_of_one_prompt_share_it_after_a_reply_that_was_not_saved(self):
         first, lost = await self._chat()

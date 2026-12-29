@@ -61,6 +61,8 @@ class MessageHead(
 
         const val USER = "user"
         const val ASSISTANT = "assistant"
+
+        val ORDER: Comparator<MessageHead> = chatOrder({ it.sequence }, { it.createdAt }, { it.messageId })
     }
 }
 
@@ -121,7 +123,7 @@ internal fun <T> chatOrder(sequence: (T) -> Int, createdAt: (T) -> String?, mess
     compareBy(sequence, { instantOf(createdAt(it)) }, messageId)
 
 /** An ISO time with or without an offset; the first of all times when there is none to read. */
-private fun instantOf(time: String?): Instant =
+internal fun instantOf(time: String?): Instant =
     time?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: Instant.MIN
 
 /**

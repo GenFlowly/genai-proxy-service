@@ -38,6 +38,7 @@ from typing import AsyncIterator, Callable, Optional, Protocol
 
 from encoding_library.observability import count
 
+from items.messages import Parents
 from turn_semantics import context, cost, frames, ids, rows
 from turn_semantics.scrub import scrub
 
@@ -465,9 +466,15 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
         })
 
     messages = [] if test_run else await asyncio.to_thread(store.conversation_messages, account, conversation_id)
-    by_id = {m["messageId"]: m for m in messages}
-    previous = body.get("selectedResponseId") or None
+    parents = Parents(messages)
+    by_id = parents.by_id
+    named = previous = body.get("selectedResponseId") or None
     existing_user = None
+
+    def prompt_id(follows: Optional[str]) -> str:
+        return ids.user_message_id(conversation_id, text, follows, [a["attachmentId"] for a in attachments],
+                                   [r["tool_call_id"] or "" for r in tool_results])
+
     if beside is not None:
         existing_user = by_id.get(beside.message_id)
         previous = beside.previous_message_id
@@ -477,11 +484,15 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
             existing_user = None
         previous = (existing_user or {}).get("previousMessageId") or previous
     if existing_user is None and previous not in by_id:
-        # No id, or one that this conversation has no message of, as of a reply that wasn't saved: on from its latest message.
-        latest = max(messages, key=lambda m: (int(m.get("sequence") or 0), m.get("createdAt") or ""), default=None)
-        if latest is not None and _repeats(latest, draft):
-            existing_user, latest = latest, by_id.get(latest.get("previousMessageId"))
-        previous = latest["messageId"] if latest is not None else None
+        # No id, or one that this conversation has no message of, as of a reply that wasn't saved: on from its latest
+        # message, or with the same prompt when another model's request has stored it.
+        latest = parents.before(None)
+        existing_user = by_id.get(prompt_id(named)) if named else None
+        if existing_user is None and latest is not None and _repeats(latest, draft):
+            existing_user = latest
+        previous = existing_user.get("previousMessageId") if existing_user is not None else (latest or {}).get("messageId")
+    if existing_user is not None and previous and previous not in by_id:
+        previous = (parents.before(existing_user) or {}).get("messageId")
     previous = previous or None
 
     if existing_user is not None:
@@ -489,9 +500,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     elif test_run:
         message_id = str(uuid.uuid4())
     else:
-        message_id = ids.user_message_id(conversation_id, text, previous,
-                                         [a["attachmentId"] for a in attachments],
-                                         [r["tool_call_id"] or "" for r in tool_results])
+        message_id = prompt_id(named or previous)
     latest_sequence = max((int(m.get("sequence") or 0) for m in messages), default=0)
     parent = by_id.get(previous) if previous else None
     sequence = max(int(parent.get("sequence") or 0) + 1, latest_sequence + 1) if parent else 0
@@ -503,7 +512,7 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
 
     window = context.build(previous, user_message, context.Settings(),
                            context.budget(max_in, max_tokens, "", 0, _budget_cap()),
-                           by_id.get, lambda reply_id: None) if not test_run else context.Window([user_message])
+                           by_id.get, lambda reply_id: None, load_before=parents.before) if not test_run else context.Window([user_message])
     response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
     if existing_user is not None and (response_message_id in by_id or beside is not None and beside.response_message_id == response_message_id):
         # Another reply of the vendor to the same prompt: insert-only, the earlier one kept under its own id.

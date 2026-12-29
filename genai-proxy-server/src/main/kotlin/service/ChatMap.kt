@@ -3,10 +3,11 @@ package com.genflowly.service
 import com.genflowly.config.ConversationReads
 import com.genflowly.models.api.InstructionRef
 import com.genflowly.models.api.VendorUsageTotals
+import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.MOST_GAPS
 import com.genflowly.repository.MessageHead
 import com.genflowly.repository.ReplyUsage
-import com.genflowly.repository.chatOrder
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.invalidInput
 import com.genflowly.utils.HeapWeight
@@ -96,12 +97,17 @@ internal suspend fun threadHeads(
         room.take(HeapWeight.ofHead(it))
         heads[it.messageId] = it
     }
+    val parents by lazy { ChatParents(heads.values) }
     val thread = LinkedHashMap<String, MessageHead>()
     var next: String? = messageId
+    var child: MessageHead? = null
+    var gaps = 0
     while (next != null && next !in thread) {
         // The index may not list a message of the last moment yet.
-        val head = heads[next] ?: conversations.getMessageHeads(conversationId, listOf(next), usageOf = "").firstOrNull() ?: break
-        thread[next] = head
+        val head = heads[next] ?: conversations.getMessageHeads(conversationId, listOf(next), usageOf = "").firstOrNull()
+            ?: child?.takeIf { gaps++ < MOST_GAPS }?.let(parents::before)?.takeIf { it.messageId !in thread } ?: break
+        thread[head.messageId] = head
+        child = head
         next = head.previousMessageId
     }
     return thread.values.toList()
@@ -134,7 +140,7 @@ internal class ChatMap(private val inOrder: List<MessageHead>, sameText: (Messag
             ?.let { InstructionRef(it.instructionId!!, it.instructionVersion ?: "") }
 
     companion object {
-        val ORDER: Comparator<MessageHead> = chatOrder({ it.sequence }, { it.createdAt }, { it.messageId })
+        val ORDER: Comparator<MessageHead> = MessageHead.ORDER
 
         private fun byModel(reply: ReplyUsage): List<ReplyUsage> {
             if (reply.shares.isEmpty()) return listOf(reply)

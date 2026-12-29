@@ -893,7 +893,10 @@ class GenerationOrchestrator(
                 attachments.map { it.attachmentId }, toolResults.map { it.toolCallId },
             )
 
-        val message = draft.copy(messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId)
+        val message = draft.copy(
+            messageId = deterministicId, conversationId = activeConversationId, previousMessageId = actualPreviousMessageId,
+            sequence = existingUserMessage?.sequence ?: draft.sequence, createdAt = existingUserMessage?.createdAt,
+        )
 
         // Step 3 - Add message request to conversation (skip when a parallel
         // vendor stream already persisted this turn's user message)

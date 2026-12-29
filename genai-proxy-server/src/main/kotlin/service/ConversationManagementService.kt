@@ -21,6 +21,7 @@ import com.genflowly.models.api.ConversationSummary
 import com.genflowly.models.api.ForkConversationResponse
 import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
+import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MessageHead
 import com.genflowly.repository.ProjectRepository
@@ -353,6 +354,7 @@ class ConversationManagementService(
         // copy remembers its source message: knowledge search leaves out both
         // when the exchange is already in the prompt.
         val newIdByOldId = toCopy.associate { it.messageId to UUID.randomUUID().toString() }
+        val parents = ChatParents(toCopy)
         val withinReach = snapshotReach(content.batches)
         val snapshotReplies = mutableListOf<String>()
         // The vector index is keyed by (conversationId, messageId), so the
@@ -380,10 +382,7 @@ class ConversationManagementService(
                     visible.copy(
                         messageId = newIdByOldId.getValue(message.messageId),
                         conversationId = fork.conversationId,
-                        previousMessageId = message.previousMessageId
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { newIdByOldId[it] }
-                            ?: "",
+                        previousMessageId = parents.of(MessageHead.of(message, usageOf = ""))?.let { newIdByOldId[it.messageId] } ?: "",
                         forkedFromMessageId = message.messageId,
                         contextSnapshot = hasSnapshot,
                     )

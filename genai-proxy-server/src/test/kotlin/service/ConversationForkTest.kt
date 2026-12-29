@@ -138,6 +138,21 @@ class ConversationForkTest {
     }
 
     @Test
+    fun `a copy whose original follows a message that isn't stored follows the newest copy before it`() = runTest {
+        stub()
+        // The second prompt as an earlier release stored it: without a number, so the time tells its place.
+        for (number in listOf(2, 0)) {
+            conversationRepo.stores(conv, listOf(messages[0], messages[1], msg("u2", "user", number, "not stored").copy(createdAt = messages[2].createdAt), messages[3]))
+            val copies = captureCopies()
+
+            service.forkConversation(conv, "a2", owner)
+
+            val sourceOf = copies.associate { it.messageId to it.forkedFromMessageId }
+            assertEquals(setOf("u1" to null, "a1" to "u1", "u2" to "a1", "a2" to "u2"), copies.map { it.forkedFromMessageId to sourceOf[it.previousMessageId.orEmpty()] }.toSet())
+        }
+    }
+
+    @Test
     fun `each copy remembers the message it was copied from, and the snapshots follow onto the copies`() = runTest {
         stub()
         val copies = captureCopies()

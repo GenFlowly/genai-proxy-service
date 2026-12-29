@@ -15,11 +15,13 @@ from items.common import Refused, json_or_none
 
 TABLE = "Message"
 _VENDOR_ERROR_PREFIX = "TURN_"
+# How many messages that aren't stored a thread goes over, as many as in the proxy.
+MOST_GAPS = 8
 
 
 def ordered(messages: Iterable[dict]) -> list[dict]:
     """By sequence, createdAt breaking the ties racing vendor streams leave (the fork's order)."""
-    return sorted(messages, key=lambda m: (int(m.get("sequence") or 0), m.get("createdAt") or "", m.get("messageId") or ""))
+    return sorted(messages, key=_place)
 
 
 def children(messages: Iterable[dict], message_id: Optional[str]) -> list[dict]:
@@ -28,15 +30,49 @@ def children(messages: Iterable[dict], message_id: Optional[str]) -> list[dict]:
     return ordered(m for m in messages if (m.get("previousMessageId") or "") == wanted)
 
 
+class Parents:
+    """What each message of one chat follows: the message it names or, when that isn't stored, as a reply that
+    couldn't be saved, or isn't of this chat, the newest one before it. The proxy has the same rule (NewestBefore);
+    tests/fixtures/chat_parents.json holds both to it."""
+
+    def __init__(self, messages: Iterable[dict]):
+        self.by_id = {m["messageId"]: m for m in messages}
+
+    def of(self, child: dict) -> Optional[dict]:
+        """The message that `child` follows; None at the start of a branch."""
+        named = child.get("previousMessageId")
+        return (self.by_id.get(named) or self.before(child)) if named else None
+
+    def before(self, child: Optional[dict]) -> Optional[dict]:
+        """The newest message before `child`, or of all for None: a prompt that isn't stored yet."""
+        messages, order = self.by_id.values(), _place
+        if child is not None and int(child.get("sequence") or 0):
+            messages = (m for m in messages if _place(m)[0] < _place(child)[0])
+        elif child is not None:
+            # 0 is also the number of a prompt that an earlier release stored after a message that isn't there: its time tells its place.
+            order = _time_first
+            messages = (m for m in messages if _place(m)[1] < _place(child)[1])
+        return max(messages, key=order, default=None)
+
+
+def _place(message: dict) -> tuple:
+    return int(message.get("sequence") or 0), message.get("createdAt") or "", message.get("messageId") or ""
+
+
+def _time_first(message: dict) -> tuple:
+    return _place(message)[1], *_place(message)
+
+
 def thread(messages: Iterable[dict], message_id: str) -> list[dict]:
-    """The branch ending at `message_id`, oldest first (ConversationService.getMessageThread)."""
-    by_id = {m["messageId"]: m for m in messages}
-    out: list[dict] = []
-    current = by_id.get(message_id)
-    while current is not None and len(out) <= len(by_id):
-        out.append(current)
-        current = by_id.get(current.get("previousMessageId") or "")
-    return list(reversed(out))
+    """The branch ending at `message_id`, oldest first (the proxy's threadHeads)."""
+    parents = Parents(messages)
+    out: dict[str, dict] = {}
+    current, gaps = parents.by_id.get(message_id), 0
+    while current is not None and current["messageId"] not in out:
+        out[current["messageId"]] = current
+        gaps += bool(current.get("previousMessageId")) and current["previousMessageId"] not in parents.by_id
+        current = parents.of(current) if gaps <= MOST_GAPS else None
+    return list(reversed(out.values()))
 
 
 def insert(storage, account_id: str, item: dict) -> bool:

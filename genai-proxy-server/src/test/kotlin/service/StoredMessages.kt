@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.config.ConversationReads
 import com.genflowly.models.Message
 import com.genflowly.models.retrieval.forThread
+import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.ConversationRepository.ConversationHead
 import com.genflowly.repository.MessageHead
@@ -26,6 +27,10 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
     coEvery { repository.getMessageHeads(conversationId, any(), any()) } answers { heads.filter { it.messageId in secondArg<List<String>>() } }
     coEvery { repository.getMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() } }
     coEvery { repository.getThreadMessage(conversationId, any()) } answers { messages.firstOrNull { it.messageId == secondArg<String>() }?.forThread() }
+    coEvery { repository.getThreadMessageBefore(conversationId, any()) } answers {
+        val before = ChatParents(heads).before(MessageHead.of(secondArg<Message>(), usageOf = ""))
+        messages.firstOrNull { it.messageId == before?.messageId }?.forThread()
+    }
     coEvery { repository.getMessages(conversationId, any()) } answers {
         secondArg<List<String>>().mapNotNull { id -> messages.firstOrNull { it.messageId == id } }
     }

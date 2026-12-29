@@ -27,6 +27,7 @@ import com.genflowly.models.api.PromptAndResponse
 import com.genflowly.models.api.MessageUsageResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.S3Provider
+import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.LARGEST_ROW_BYTES
@@ -902,6 +903,7 @@ class ConversationService(
         conversationId: String, messageId: String?, current: Message?, threadRoom: ThreadRoom, hasRoom: (Message) -> Boolean = { true },
     ): ContextWindow = ContextWindowBuilder(
         loadMessage = { id -> conversationRepository.getThreadMessage(conversationId, id) }, hasRoom = hasRoom,
+        loadBefore = { child -> conversationRepository.getThreadMessageBefore(conversationId, child) },
     ).build(messageId, current, ContextSettings(enabled = false), threadRoom)
 
     /** The end of a thread: how many messages it has, and the last few with only the start of their text. */
@@ -1026,6 +1028,7 @@ class ConversationService(
     /**
      * [message] with the number after the conversation's newest, whatever message it answers: replies of several vendors and a
      * regenerated one all answer the same. Two saved at the same moment may still get the same number; [ChatMap.ORDER] then decides.
+     * A prompt follows a message of its conversation then ([parentOf]).
      * A reply is paid for by then, so it is never refused: when the end of the conversation can't be read, it is numbered by the messages
      * the row names and the one it answers.
      */
@@ -1042,10 +1045,26 @@ class ConversationService(
             conversationRepository.getMessageHeads(message.conversationId, recent + listOfNotNull(message.previousMessageId?.ifBlank { null }), usageOf = "")
                 .sortedWith(ChatMap.ORDER)
         }
+        if (message.role == MessageHead.USER) message.previousMessageId = parentOf(message, newest)
         val latest = newest.lastOrNull() ?: return message
         if (message.role == MessageHead.USER && TurnRoom(conversationRepository).joins(message, newest)) requireRoomInTurn(message.conversationId, newest)
         message.sequence = latest.sequence + 1
         return message
+    }
+
+    /**
+     * What [prompt] follows: the message it names or, when its conversation has no such message, as of a reply that couldn't be saved or
+     * of another conversation, the one that is its [newest], as without a name. Each model's request stores the same prompt, so one that
+     * is there already keeps its place, and never follows itself or its own replies.
+     */
+    private suspend fun parentOf(prompt: Message, newest: List<MessageHead>): String? {
+        val named = prompt.previousMessageId?.takeIf { it.isNotBlank() } ?: return prompt.previousMessageId
+        if (newest.isEmpty()) return null
+        if (newest.any { it.messageId == named }) return named
+        val stored = conversationRepository.getMessageHeads(prompt.conversationId, listOf(named, prompt.messageId), usageOf = "")
+        if (stored.any { it.messageId == named }) return named
+        val copy = stored.firstOrNull { it.messageId == prompt.messageId }
+        return if (copy != null && copy.previousMessageId != named) copy.previousMessageId else ChatParents(newest).before(copy)?.messageId
     }
 
     /** The conversation's newest message, as [customerId] adds to it or owns it. */

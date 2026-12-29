@@ -7,6 +7,7 @@ import com.genflowly.models.AIVendor
 import com.genflowly.models.ContextSettings
 import com.genflowly.models.Message
 import com.genflowly.repository.ContextSnapshot
+import com.genflowly.repository.MOST_GAPS
 import com.genflowly.repository.TurnIds
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -26,10 +27,12 @@ class ContextWindowBuilderTest {
     private val messages = mutableMapOf<String, Message>()
     private val snapshots = mutableMapOf<String, ContextSnapshot>()
     private var messageReads = 0
+    private var gapReads = 0
 
     private val builder = ContextWindowBuilder(
         loadMessage = { id -> messageReads++; messages[id] },
         loadSnapshot = { id -> snapshots[id] },
+        loadBefore = { child -> gapReads++; messages.values.filter { it.sequence!! < child.sequence!! }.maxByOrNull { it.sequence!! } },
     )
 
     private fun message(
@@ -198,7 +201,7 @@ class ContextWindowBuilderTest {
         val last = branch(12)
         fun roomFor(count: Int): ContextWindowBuilder {
             var held = 0
-            return ContextWindowBuilder({ messages[it] }) { ++held <= count }
+            return ContextWindowBuilder({ messages[it] }, hasRoom = { ++held <= count })
         }
         val window = roomFor(7).build(last, current(last), c3, budget = null)
         assertEquals(listOf("u10", "a10", "u11", "a11", "u12", "a12", "now"), window.messages.map { it.messageId })
@@ -355,6 +358,46 @@ class ContextWindowBuilderTest {
         assertEquals(listOf("a1", "orig-a1"), payload.exclude_message_ids)
         assertEquals(emptyMap(), payload.turns)
         assertNull(payload.pinned_turn)
+    }
+
+    @Test
+    fun `where a message of the branch isn't stored, the thread goes on from the newest one before it`() = runTest {
+        branch(2)
+        branch(3, prefix = "B", from = "a reply that couldn't be saved")
+        val all = listOf("u1", "a1", "u2", "a2", "Bu1", "Ba1", "Bu2", "Ba2", "Bu3", "Ba3", "now")
+        val whole = builder.build("Ba3", current("Ba3"), c3, budget = 100_000)
+        assertEquals(all, whole.messages.map { it.messageId })
+        assertEquals(5, whole.lastTurn)
+        assertEquals(1, gapReads)
+
+        // The message itself names one that isn't stored: a prompt that is answered again.
+        val again = builder.build("not stored", current("not stored"), c3, budget = 100_000)
+        assertEquals(all, again.messages.map { it.messageId })
+        // It can't tell what is before it when it has nothing to go by.
+        messages.clear()
+        assertEquals(listOf("now"), builder.build("not stored", current("not stored"), c3, budget = 100_000).messages.map { it.messageId })
+        assertEquals(emptyList(), builder.build("not stored", null, c3, budget = 100_000).messages)
+    }
+
+    @Test
+    fun `a snapshot before a reply that wasn't saved is pinned after it too`() = runTest {
+        branch(4, snapshotTurns = setOf(3))
+        val last = branch(9, prefix = "B", from = "not stored")
+        val window = builder.build(last, current(last), c3, budget = 3_000)
+        assertEquals("a3", window.pinned?.replyId)
+        assertEquals(13, window.lastTurn)
+        assertEquals(listOf("u4", "a4", "Bu1"), (window.leftOut + window.messages).map { it.messageId }.take(3))
+    }
+
+    @Test
+    fun `a chat whose messages name none that is stored is not looked through for each of them`() = runTest {
+        repeat(40) { message("m$it", if (it % 2 == 0) "user" else "assistant", "gone $it") }
+        val window = builder.build("gone", current("gone"), c3, budget = 100_000)
+        assertEquals(MOST_GAPS to MOST_GAPS + 1, gapReads to window.messages.size)
+        // Messages that name each other end the walk as they did.
+        message("r1", "user", "r2")
+        message("r2", "assistant", "r1")
+        assertEquals(listOf("r1", "r2", "now"), builder.build("r2", current("r2"), c3, budget = 100_000).messages.map { it.messageId })
     }
 
     @Test
