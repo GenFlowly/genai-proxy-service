@@ -61,7 +61,7 @@ class InstructionRepository(
     )
 
     /** The newest version of [id] without its text; null for a blank id too. */
-    suspend fun head(id: String): ItemHead? = versions.head(id)
+    suspend fun head(id: String, consistent: Boolean = false): ItemHead? = versions.head(id, consistent)
 
     /** Null for a blank id too: it means "no instruction selected". */
     suspend fun getLatestInstructionVersion(id: String, consistent: Boolean = false): Int? = versions.head(id, consistent)?.version

@@ -27,6 +27,8 @@ enum class KeyMessage(override val english: String) : ServerMessage {
     KEY_NAME_INVALID("The key's name has an invisible character in it that can't be used. Type the name again."),
     /** A key the Mac app sent without its addresses. It says nothing about the stored one. */
     KEY_TYPE_ON_WEBSITE("The Mac app couldn't save this connector's key in the cloud. Type the key again on the website, in Settings → Connectors."),
+    /** The stored key isn't the one the sender knew (UA-890): it stays. */
+    KEY_CHANGED_MEANWHILE("Another key for {name} was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again."),
     KEY_VECTOR_DB_ENDPOINT_REFUSED("The vector database endpoint must be https on a public host name, port 443 or 19530 ({reason})."),
     KEY_DEVELOPER_NAME_LENGTH_INVALID("Key name must be between 1 and 100 characters"),
     KEY_DEVELOPER_NOT_FOUND("API key not found"),

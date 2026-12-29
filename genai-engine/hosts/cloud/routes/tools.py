@@ -153,6 +153,7 @@ async def dry_run(req: DryRunRequest, request: Request) -> DryRunResponse:
         response = await safe_client.request(
             prepared["method"],
             prepared["url"],
+            customer_id=req.customer_id,
             headers=prepared["headers"],
             params=prepared["query"] or None,
             json_body=prepared["body"] if tool.body_type == "json" else None,
@@ -240,7 +241,7 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     echoed = DryRunPreparedRequest(method="CONNECT", url=url, headers=masked)
 
     try:
-        safe_client.validate_url(url)
+        await safe_client.beside_the_loop(safe_client.validate_url, url, customer_id=req.customer_id)
     except safe_client.UnsafeRequestError as e:
         return DryRunResponse(ok=False, request=echoed, **_coded(e))
 
@@ -249,7 +250,7 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     from routes.connectors import _list_mcp_tools
 
     try:
-        server_name, live = await _list_mcp_tools(url, headers, secret_values(credentials))
+        server_name, live = await _list_mcp_tools(url, headers, secret_values(credentials), req.customer_id)
     except Exception as e:
         logger.warning("MCP dry run: %s unreachable — %s", key_address(url), describe_error(e))
         return DryRunResponse(ok=False, request=echoed, **messages.payload("DRY_RUN_MCP_UNREACHABLE"))

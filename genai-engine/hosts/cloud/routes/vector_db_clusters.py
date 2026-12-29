@@ -16,6 +16,7 @@ token never goes to another host, and only https endpoints under the allowed
 host suffixes are called (PLATFORM_VECTOR_DB_HOST_SUFFIXES, else Zilliz
 Cloud's domains), the same rule the proxy applies when an admin types one.
 """
+import asyncio
 import ipaddress
 import logging
 import os
@@ -201,20 +202,20 @@ def _same_endpoint_as(key_id: str, endpoint: str) -> Optional[str]:
 @router.post("/vector-db/clusters/check", response_model=ClusterCheckResponse)
 async def check_cluster(req: ClusterCheckRequest, request: Request) -> ClusterCheckResponse:
     service_auth.require_admin(request)
-    row = _row(req.platform_key_id)
+    row = await asyncio.to_thread(_row, req.platform_key_id)
     if not row or row.get("kind") != KIND_VECTOR_DB:
         raise HTTPException(status_code=404, detail="no such cluster")
     ciphertext = row.get("stagedEncryptedKey") if req.staged else row.get("encryptedKey")
     if not ciphertext or not row.get("encryptedEndpoint"):
         raise HTTPException(status_code=409, detail="no staged token" if req.staged else "the cluster has no token or endpoint")
-    endpoint = normalize_endpoint(_decrypt(row["encryptedEndpoint"], req.platform_key_id))
+    endpoint = normalize_endpoint(await asyncio.to_thread(_decrypt, row["encryptedEndpoint"], req.platform_key_id))
     if endpoint is None:
         return ClusterCheckResponse(outcome=REJECTED, reason="endpoint not allowed")
     if req.unique_endpoint:
-        duplicate = _same_endpoint_as(req.platform_key_id, endpoint)
+        duplicate = await asyncio.to_thread(_same_endpoint_as, req.platform_key_id, endpoint)
         if duplicate:
             return ClusterCheckResponse(outcome=DUPLICATE, duplicate_of=duplicate)
-    token = _decrypt(ciphertext, req.platform_key_id)
+    token = await asyncio.to_thread(_decrypt, ciphertext, req.platform_key_id)
     async with _client() as client:
         outcome, collections, reason = await _collections(client, endpoint, token)
         if outcome != OK:

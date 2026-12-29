@@ -23,11 +23,13 @@ import json
 import logging
 import os
 
+from graph import off_loop
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
 
 MAX_TEXTS = 500
+_EMBED_SECONDS = 120.0
 DEFAULT_THRESHOLD = 0.85
 # Pairs listed in one result, strongest first: a big cluster of 500 near
 # duplicates would otherwise list 125k pairs.
@@ -114,6 +116,15 @@ def clusters(ids: list[str], vectors, threshold: float) -> tuple[list[dict], boo
     return out, len(pairs) > len(listed)
 
 
+def _embedded(customer_id: str, texts: list[str], model_type: str, model_name: str) -> list[dict]:
+    from encoding_library.utils.embedding_utils import create_embeddings
+    from graph.nodes.retrieval import customer_embedding_model
+
+    encoder = customer_embedding_model(customer_id, model_type, model_name)
+    off_loop.check()
+    return create_embeddings(texts, encoder, customer_id)
+
+
 class SimilarityTool(GraphTool):
     name = "similarity"
     description = (
@@ -163,13 +174,12 @@ class SimilarityTool(GraphTool):
 
         # Imported here: pulls in the embedding stack, which registry
         # construction must not pay for.
-        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing, create_embeddings
-        from graph.nodes.retrieval import customer_embedding_model
+        from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 
         try:
             model_type, model_name = await asyncio.to_thread(embedding_model_of, context.customer_id)
-            encoder = await asyncio.to_thread(customer_embedding_model, context.customer_id, model_type, model_name)
-            embedded = await asyncio.to_thread(create_embeddings, bodies, encoder, context.customer_id)
+            embedded = await off_loop.search(
+                context.customer_id, _EMBED_SECONDS, _embedded, context.customer_id, bodies, model_type, model_name)
         except EmbeddingKeyMissing:
             logger.warning("similarity: no embedding key for customer=%s", context.customer_id)
             return ToolResult(content=NO_KEY_MESSAGE)

@@ -17,6 +17,10 @@ import kotlinx.serialization.Serializable
  * and the port unless it is 443, exactly (KeyAddress): the engine sends it
  * nowhere else. They come with the key's value and replace those of the one
  * before it, so nobody without the value can add one.
+ *
+ * [knownSavedAt] is in the request for every kind of key: the `savedAt` of the stored key the sender
+ * knew when this one was typed, as the server gave it, or "none" when it knew of none. If another key
+ * is stored by now, that one stays. Without the field the new key replaces whatever is stored.
  */
 @Serializable
 data class StoreToolCredentialsRequest(
@@ -26,6 +30,7 @@ data class StoreToolCredentialsRequest(
     val settings: Map<String, String>? = null,
     val sealed: SealedCredential? = null,
     val addresses: List<String>? = null,
+    val knownSavedAt: String? = null,
 )
 
 /**
@@ -64,4 +69,6 @@ data class SealingKeyResponse(
     val publicKey: String,
     /** Whether [StoreToolCredentialsRequest.addresses] is taken here. A server that doesn't know the field refuses the request that has it. */
     val takesAddresses: Boolean,
+    /** Whether `knownSavedAt` is taken here, with every kind of key; as for [takesAddresses]. */
+    val takesKnownSavedAt: Boolean,
 )

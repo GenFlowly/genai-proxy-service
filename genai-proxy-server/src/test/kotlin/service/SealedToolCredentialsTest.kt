@@ -10,6 +10,7 @@ import com.genflowly.providers.KeyContext
 import com.genflowly.providers.SealingKeyProvider
 import com.genflowly.providers.SealingUnavailableException
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.KeySave
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -71,9 +72,8 @@ class SealedToolCredentialsTest {
     init {
         every { kmsClient.getPublicKey(any<GetPublicKeyRequest>()) } returns publicKeyResponse()
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
-        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), capture(stored), any()) } returns true
-        coEvery { repository.getCustomerToolCredentials(any(), any()) } answers {
-            mapOf("credentials" to AttributeValue.builder().s(stored.captured).build())
+        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), capture(stored), any()) } answers {
+            KeySave.Saved(mapOf("credentials" to AttributeValue.builder().s(stored.captured).build()))
         }
     }
 

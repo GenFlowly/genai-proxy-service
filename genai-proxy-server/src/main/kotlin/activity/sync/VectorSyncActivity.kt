@@ -12,6 +12,7 @@ import com.genflowly.providers.EngineVectorsClient
 import com.genflowly.service.AccountEmbeddingModelService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.DesktopReleaseService
+import com.genflowly.service.ReadableItems
 import com.genflowly.utils.requireAuthenticatedCustomerId
 import io.github.smiley4.ktoropenapi.get
 import io.github.smiley4.ktoropenapi.post
@@ -44,13 +45,16 @@ data class SyncEmbeddingModelResponse(val model: String?, val vendor: String?, v
  * pushes the vectors it made on it into the account's own vector DB, through the engine. Signed in like the
  * runner's routes and gated on the Mac app's minimum version like them. A push whose model isn't the
  * account's is refused (409 SYNC_EMBEDDING_MODEL_MISMATCH): the Mac resolves the model again and re-embeds.
- * Chat rows go no further than here unless the customer turned chat indexing on (UA-793): an installed Mac
- * app doesn't check the preference itself.
+ * Chat rows go no further than here unless the customer turned chat indexing on (UA-793), and an instruction's
+ * or a part's only while the account may read the item ([ReadableItems]). An installed Mac app checks neither
+ * itself. It marks every row of a push as sent on a 200, whatever it says was stored, and sends them all again on
+ * anything else.
  */
 fun Route.registerVectorSyncRoutes(
     vectors: EngineVectorsClient,
     accountModel: AccountEmbeddingModelService,
     customerProfileService: CustomerProfileService,
+    readableItems: ReadableItems,
     maxRows: Int,
     releases: DesktopReleaseService? = null,
 ) {
@@ -73,7 +77,7 @@ fun Route.registerVectorSyncRoutes(
             description = "Body { model, modelRevision, chunkParams, rows[{ id, itemId, chunk, dataType, text, metadata, vector }] }, " +
                 "at most $maxRows rows (413 SYNC_VECTORS_TOO_MANY). model must be the account's (409 " +
                 "SYNC_EMBEDDING_MODEL_MISMATCH). Conversation rows are left out unless the account's indexChats preference " +
-                "is on (503 when it can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE when " +
+                "is on, instruction and part rows unless the account may read the item (503 when either can't be read: push again). Relayed to the engine, which writes them into the account's vector DB: { upserted }, 409 VECTOR_DB_NOT_CONFIGURED without one, 409 VECTORS_COLLECTION_STALE when " +
                 "the collection there holds vectors of another revision or size of the model, which these can't be compared with."
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
@@ -85,12 +89,12 @@ fun Route.registerVectorSyncRoutes(
             }
             if (!call.modelIsTheAccounts(body, accountModel, customerId)) return@post
             val allowed = try {
-                rows.withoutChatsUnlessIndexed(customerId, customerProfileService)
+                rows.withoutChatsUnlessIndexed(customerId, customerProfileService).withoutUnreadableItems(customerId, readableItems)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // A 200 would have the Mac mark the chats as pushed; on a 503 it keeps them and tries again.
-                logger.warn(e) { "Vectors of $customerId not taken: the chat indexing preference can't be read" }
+                // A 200 would have the Mac mark the rows as pushed; on a 503 it keeps them and tries again.
+                logger.warn(e) { "Vectors of $customerId not taken: can't read whether they may be" }
                 return@post call.respondMessage(HttpStatusCode.ServiceUnavailable, DesktopMessage.DESKTOP_UNAVAILABLE)
             }
             when {
@@ -122,12 +126,22 @@ private fun String.asJsonObject(): JsonObject? = runCatching { lenientJson.parse
  * name a kind known to need no opt-in counts as a chat's. Throws when the preference can't be read.
  */
 private suspend fun JsonArray.withoutChatsUnlessIndexed(customerId: String, profiles: CustomerProfileService): List<JsonElement> {
-    val (free, chats) = partition { ((it as? JsonObject)?.get("dataType") as? JsonPrimitive)?.contentOrNull in KINDS_WITHOUT_OPT_IN }
+    val (free, chats) = partition { it.text("dataType") in KINDS_WITHOUT_OPT_IN }
     if (chats.isEmpty()) return this
     return if (profiles.indexesChats(customerId)) this else free
 }
 
-private val KINDS_WITHOUT_OPT_IN = setOf("memory", "instructions", "parts")
+private val KINDS_WITHOUT_OPT_IN = ReadableItems.KINDS + "memory"
+
+/** Without the rows of instructions and parts that [customerId] may not read now. Throws when that can't be read. */
+private suspend fun List<JsonElement>.withoutUnreadableItems(customerId: String, readableItems: ReadableItems): List<JsonElement> {
+    val items = mapNotNull { row -> row.text("dataType")?.takeIf { it in ReadableItems.KINDS }?.let { it to row.text("itemId") } }.distinct()
+    if (items.isEmpty()) return this
+    val readable = items.groupBy({ it.first }, { it.second }).flatMap { (kind, ids) -> readableItems.of(customerId, kind, ids.filterNotNull()).map { kind to it } }.toSet()
+    return filter { row -> row.text("dataType") !in ReadableItems.KINDS || (row.text("dataType") to row.text("itemId")) in readable }
+}
+
+private fun JsonElement.text(field: String): String? = ((this as? JsonObject)?.get(field) as? JsonPrimitive)?.contentOrNull
 
 /** True when the body's model is the account's; otherwise the 409 is sent and false comes back. */
 private suspend fun ApplicationCall.modelIsTheAccounts(body: JsonObject, accountModel: AccountEmbeddingModelService, customerId: String): Boolean {

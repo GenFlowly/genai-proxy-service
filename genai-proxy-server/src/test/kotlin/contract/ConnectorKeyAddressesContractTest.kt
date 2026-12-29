@@ -18,6 +18,7 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.KeyAddressList
+import com.genflowly.repository.KeyPlace
 import com.genflowly.service.ConnectorKeyAddresses
 import com.genflowly.service.ConnectorsService
 import com.genflowly.service.CustomerCredentialsService
@@ -29,6 +30,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
 import java.io.File
@@ -42,6 +44,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -51,6 +54,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 
 /**
  * Where a connector's key may be sent (UA-810), on DynamoDB Local with the real services: a key
@@ -253,9 +257,15 @@ class ConnectorKeyAddressesContractTest {
                         .updateExpression("SET keyAddresses = :l").expressionAttributeValues(mapOf(":l" to s(KeyAddressList.of("gone", listOf(EVIL)))))
                 }
             }
-            val overtaken = spyk(keys)
-            coEvery { overtaken.getCustomerToolCredentials(ME, "CRM") } coAnswers { callOriginal().also { storeTyped(CRM, value = "typed-meanwhile") } }
-            assertRefused { fromMac("the-macs-key", with = credentials(repository = overtaken)) }
+            var overtaken = false
+            val racing = spyk(ddb) {
+                every { getItem(match<GetItemRequest> { it.key()["toolType"]?.s() == "CRM" }) } answers {
+                    ddb.getItem(firstArg<GetItemRequest>()).also {
+                        if (!overtaken) { overtaken = true; runBlocking { storeTyped(CRM, value = "typed-meanwhile") } }
+                    }
+                }
+            }
+            assertRefused { fromMac("the-macs-key", with = credentials(repository = CustomerCredentialsRepository(racing, logger))) }
             assertTrue("typed-meanwhile" in stored()!!, before)
             assertEquals(listOf(CRM), list(), before)
         }
@@ -298,7 +308,7 @@ class ConnectorKeyAddressesContractTest {
         storeTyped(name = "WEB_SEARCH", required = true)
         credentials(required = true).storeToolCredentials(ME, "CRM", "api_key", null, settings = mapOf("x" to "1"))
         assertEquals(listOf(CRM), list())
-        assertTrue(ConnectorKeyAddresses.holdsKey(keys.getCustomerToolCredentials(ME, "WEB_SEARCH")!!))
+        assertTrue(KeyPlace.TOOL.holdsKey(keys.getCustomerToolCredentials(ME, "WEB_SEARCH")!!))
     }
 
     @Test
