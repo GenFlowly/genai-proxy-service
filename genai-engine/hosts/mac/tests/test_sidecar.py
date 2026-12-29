@@ -37,9 +37,9 @@ class SidecarTest(unittest.TestCase):
         self.assertEqual(self.health["version"], self.sidecar.version)
         self.assertTrue(self.health["ready"])
         self.assertEqual(self.health["pendingRuns"], 0)
-        from graph import embedder
+        from hosts.mac.rag import GRANITE
 
-        have_granite = bool(MODELS_DIR) and os.path.exists(os.path.join(embedder.granite_dir(MODELS_DIR), "manifest.json"))
+        have_granite = bool(MODELS_DIR) and os.path.exists(os.path.join(MODELS_DIR, GRANITE, "manifest.json"))
         for _ in range(50):
             if self.sidecar.get("/engine/health").json()["modelLoaded"] == have_granite:
                 break

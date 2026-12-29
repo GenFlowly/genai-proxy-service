@@ -181,12 +181,19 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     DROP TABLE vector_deletes;
     DELETE FROM engine_meta WHERE substr(key, 1, 24) = 'account_embedding_model:';
     """),
+    # The search index asks for the messages of a conversation and the replies to a message at every change of one.
+    (10, """
+    CREATE INDEX items_by_conversation ON items (account_id, tbl, json_extract(body, '$.conversationId'));
+    CREATE INDEX items_by_previous_message ON items (account_id, tbl, json_extract(body, '$.previousMessageId'));
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # In engine_meta while an account was removed whose rows can still be read in the file (cleanup.erase).
 ERASE_DUE = "erase_due"
-# Our tables that hold account rows (vector tables are listed in vector_collections).
+# While a partition's rows are gone, or are another's now, and the search index still has them (hosts/mac/search.py).
+INDEX_DUE = "index_due:"
+# Our tables that hold account rows. The search index's are encoding_library's (hosts/mac/rag.py).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
                   "usage_sync")
 
@@ -328,3 +335,9 @@ class Database:
                     pass
             self._all.clear()
         self._local = threading.local()
+
+
+def index_due(db) -> list[str]:
+    """The partitions the search index is still to let go of."""
+    return [r[0][len(INDEX_DUE):] for r in db.conn().execute(
+        "SELECT key FROM engine_meta WHERE substr(key, 1, ?) = ?", (len(INDEX_DUE), INDEX_DUE)).fetchall()]

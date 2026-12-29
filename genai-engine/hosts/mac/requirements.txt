@@ -51,7 +51,7 @@ httpx
 websockets
 mcp>=2.0.0
 prometheus-client
-# The embedder (graph/embedder.py): granite int8 through onnxruntime, its
+# encoding_library's local model (hosts/mac/rag.py): granite int8 through onnxruntime, its
 # tokenizer through tokenizers.
 onnxruntime==1.32.0
 tokenizers

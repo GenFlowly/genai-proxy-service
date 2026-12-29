@@ -4,38 +4,22 @@ its account, and without a connection. The granite cases need
 ENGINE_TEST_MODELS_DIR."""
 import os
 import shutil
-import socket
 import tempfile
 import unittest
 from unittest import mock
 
 from encoding_library.adapters.memory import HashVendor
+from encoding_library.adapters.onnx_vendor import OnnxVendor
 from encoding_library.core.chunk import recursive
 from encoding_library.core.config import MODE_BATCH
-from encoding_library.core.registry import ChunkParams, StaticRegistry, UnknownModel, spec_from_manifest
+from encoding_library.core.registry import ChunkParams, StaticRegistry, UnknownModel
 from encoding_library.core.types import Doc, EmbedTarget
 from hosts.mac import db, rag
 from hosts.mac.storage import SqliteStorage
 from hosts.mac.tests.harness import MODELS_DIR
+from hosts.mac.tests.search_case import MODEL, no_network
 
-MODEL = spec_from_manifest({"id": rag.GRANITE, "dims": 64, "maxTokens": 8192})
 TARGET = EmbedTarget(rag.GRANITE)
-
-
-class NetworkRefused(AssertionError):
-    pass
-
-
-def no_network():
-    def refuse(*args, **kwargs):
-        raise NetworkRefused("a connection was opened")
-
-    return mock.patch.multiple(socket.socket, connect=refuse, connect_ex=refuse)
-
-
-def fake_rag(database):
-    """The host's Rag with a model made of hashes in granite's place."""
-    return rag.open_rag(database, None, vendors={"onnx": HashVendor()}, registry=StaticRegistry([MODEL]))
 
 
 class _File(unittest.TestCase):
@@ -47,7 +31,7 @@ class _File(unittest.TestCase):
         self.database = db.Database(path)
         self.addCleanup(self.database.close)
         self.store = SqliteStorage(self.database)
-        self.rag = fake_rag(self.database)
+        self.rag = rag.open_rag(self.database, None, vendors={OnnxVendor.name: HashVendor()}, registry=StaticRegistry([MODEL]))
 
     def memory(self, account, key, text, version=1):
         self.store.put_item(account, "CustomerMemory", {"memoryId": key, "text": text, "version": version})

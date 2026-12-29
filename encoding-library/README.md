@@ -26,7 +26,7 @@ rules for changing the code.
 | -- | -- | -- | -- |
 | Ingestion Lambdas (`encoding-server/`) | write the cloud's indexes | the earlier API | project 2, with the *index Lambdas* |
 | Cloud engine (`genai-engine/hosts/cloud`) | search the cloud's indexes | the earlier API and its own search; it still writes some vectors itself | writes stop in project 2, search moves in project 3 |
-| Mac sidecar (`genai-engine/hosts/mac`) | write and search, on SQLite, offline | its own chunker, index and search | project 4 |
+| Mac sidecar (`genai-engine/hosts/mac`) | write and search, on SQLite, offline | yes | |
 | A later desktop app | the same as the Mac | | |
 
 - The projects are those of Linear initiative I-11, "Unified RAG".
@@ -143,11 +143,10 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 
 ### The Mac path
 
-Not built yet (project 4). The adapters are ready.
-
-- The calls are the same as in the cloud: `ingest`, `search`, `delete`, and `sweep`, `poll` and `embed_pending` on a
-  timer of the app. Without these an item of a batch kind never gets vectors. `RAG_DEFAULT_MODE=sync` embeds every
-  kind in the save, and they are needed all the same, for what a save could not embed.
+- The host is `genai-engine/hosts/mac` (`rag.py`, `search.py`, `indexer.py`).
+- The calls are the same as in the cloud: `ingest`, `search` and `delete`. A save writes the words and queues the item,
+  and `embed_pending` in a loop of the sidecar makes the vectors while the Mac may work. There are no batch jobs, so no
+  `sweep` and no `poll`.
 - Text index, vectors, queue and items are in one SQLite file.
 - A local model makes the vectors, so there is no network and no key. The account's vendor key can be
   used instead. That is off by default.
@@ -167,9 +166,9 @@ Not built yet (project 4). The adapters are ready.
 | In the knowledge tool and in memory recall, a hit found by words alone needs two matching words | One shared word is too weak a reason to put a text in front of a model. |
 | Batch for conversations and memories. Immediate for instructions and parts | Batch costs less, and the item is already found by its words. Instructions and parts are few, and people use them right after saving. |
 | A cutoff of 12 hours | No item waits for a cheap batch without end. After the cutoff it is embedded with a normal call. See [Known limits](#8-known-limits) for the exceptions. |
-| Vectors made on the Mac never sync to the cloud | The cloud embeds synced items itself, so it has one writer and one model per customer. The text is embedded twice, and that cost is accepted. (The Mac's current code still pushes vectors. Project 4 removes that.) |
+| Vectors made on the Mac never sync to the cloud | The cloud embeds synced items itself, so it has one writer and one model per customer. The text is embedded twice, and that cost is accepted. |
 | Python 3.12, and 3.11 until the Mac app is on it | One version on every host, so one tested library runs everywhere. Until then the whole suite runs on 3.12 (`encoding-library-tests.yml`), and without the services also on 3.11 and 3.13 (`publish-encoding-library.yml`). |
-| Hosts install the library from this repository. The cloud's engine and the Lambdas do. The Mac app still installs it from PyPI, at the version its lock file names | A host then always runs the library of its own commit. Until every host does, `dependencies` in `pyproject.toml` stays what the published package needs. |
+| Hosts install the library from this repository, never from PyPI. The cloud's engine and the Lambdas install the checkout's folder; the Mac app's package build copies its source in (`desktop-app/scripts/engine/build.js`) | A host always runs the library of its own commit. |
 | Contextual models (`voyage-context-*`) are supported. They read 25 chunks of a document at a time | Such a model reads a chunk together with its neighbours. The stored vectors were made 25 chunks at a time, and another number would give other vectors. |
 | "Index my chats" is about the embedding of stored chats only. With it off, a chat is still found by its words, but its text goes to no vendor and it has no vectors | Embedding sends the text to a vendor. The text index does not. |
 | Own keys only (the owner's rule). The index and the search embed with the customer's own key and never with a platform key | An account without an embedding key of its own is searched by words. Both sides follow the rule, so neither has vectors that the other does not know of. |
@@ -636,9 +635,9 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 
 ### The adapters of the cloud and of the Mac
 
-No host builds either yet. Building the
-objects opens no connection. A host installs the extras of the adapters it uses (`pyproject.toml`): `[sqlite,onnx]` for
-the Mac's, `[aws,dynamo,postgres,zilliz,voyage,openai]` for the cloud's.
+The index Lambdas build theirs in `encoding-server/services/index_rag.py`, the Mac's sidecar in
+`genai-engine/hosts/mac/rag.py`. Building the objects opens no connection. A host installs the extras of the adapters
+it uses (`pyproject.toml`): `[sqlite,onnx]` for the Mac's, `[aws,dynamo,postgres,zilliz,voyage,openai]` for the cloud's.
 
 ```python
 from encoding_library.adapters import openai, voyage

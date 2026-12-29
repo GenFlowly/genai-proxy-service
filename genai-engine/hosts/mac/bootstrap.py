@@ -20,7 +20,6 @@ def prepare(launch, version: str):
     from hosts.mac.credentials import GatewayCredentials
     from hosts.mac.gateway import MacGateway
     from hosts.mac.mcp import HostMcp
-    from hosts.mac.vectors import SqliteVectors
 
     host = hostclient.HostSocket(launch.host_socket, launch.token)
     hostclient.install(host)
@@ -28,8 +27,7 @@ def prepare(launch, version: str):
     db.migrate(launch.db_path)
     database = storage.open_database(launch.db_path)
     blobs = FolderBlobs(launch.blobs_dir)
-    vectors = SqliteVectors(database)
-    store = storage.SqliteStorage(database, vectors=vectors, blobs=blobs)
+    store = storage.SqliteStorage(database, blobs=blobs)
     ports.install("storage", store)
     from hosts.mac import sync
     from hosts.mac.sync import blobs as blob_sync
@@ -43,14 +41,13 @@ def prepare(launch, version: str):
 
     cloud_keys.register(sync.client())
     blob_sync.install(sync.client())
-    from hosts.mac import search
+    from hosts.mac import rag, search
 
-    ports.install("search", search.LocalSearchPort(search.install(database, vectors, store), store))
+    ports.install("search", search.LocalSearchPort(search.install(database, rag.open_rag(database, launch.models_dir), store), store))
     from hosts.mac import memory
 
     memory.install(store)
     ports.install("blobs", blobs)
-    ports.install("vectors", vectors)
     ports.install("credentials", GatewayCredentials())
     ports.install("gateway", MacGateway(host))
     ports.install("mcp", HostMcp(host))
@@ -77,10 +74,7 @@ def prepare(launch, version: str):
         from hosts.mac import turns
 
         await turns.resume_finalizers()
-        from graph import embedder
-
-        state.embedder = await asyncio.to_thread(embedder.from_models_dir, launch.models_dir)
-        await search.start(state.embedder)
+        await search.start()
 
     async def shutdown():
         from hosts.mac import awake, turns

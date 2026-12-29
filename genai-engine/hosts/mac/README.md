@@ -276,7 +276,7 @@ Vault names: `llm/<gateway vendor>` (openai, anthropic, google, xai, ...; an Ope
 
 One SQLite file, `<dataDir>/engine.sqlite`: WAL, mode 0600, `journal_size_limit` set, the WAL truncated at each sweep. It holds:
 
-* our tables: `runs`, `run_events`, `items`, `coding_jobs`, `vector_collections` and one `vec_*` table per embedding model;
+* our tables: `runs`, `run_events`, `items`, `coding_jobs`, and the search index's `rag_*` (encoding_library's);
 * DBOS's system tables;
 * the LangGraph saver's `checkpoints` and `writes`.
 
@@ -295,13 +295,16 @@ Rules:
   * `tests/fixtures/engine_<version>/` holds such runs as that published engine left them, and `tests/test_earlier_engine.py` holds every later engine to them. `tests/earlier_engine.py` writes one: add it when a version is published.
 * A reply whose run outlived its stream is finished at launch: every reply still `pending` gets its finalizer again.
 
-Search (`search.py`, I-9 rules 29 to 31):
+Search (`rag.py`, `search.py`, `indexer.py`; I-9 rules 29 to 31, UA-777):
 
-* One index over the store's Chat and Build messages, instructions (latest version), parts (latest version) and memories (`MEM#` rows), and the agent-data folder's turns and notes, which Electron sends (`/engine/search/documents`) under the partition `agent-data`: searched under every partition of this Mac, never attached, removed or synced with one.
-* A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port; `search.register_source(table, extractor)` for another table). At start every row is checked against the index.
-* Tables `search_docs` and `search_chunks` (both with `account_id`), an FTS5 word index (unicode61, `_` a token character) and an FTS5 trigram index over each chunk's identifiers, both external-content over `search_chunks`; vectors in the vectors port's table for the model. They carry their own version (`engine_meta.search_schema`): derived data, rebuilt from the store.
-* A query runs the word index (all words, the last a prefix, bm25), then the trigram index, and cosine over the vectors, fused by reciprocal rank (k = 60). Keyword search works as soon as a document is chunked; the answer says `semantic` once vectors are in.
-* Vectors are made in the background one chunk at a time, newest first, and stand still while a run of the sidecar is working, or Electron says the Mac is on battery, a coding job runs or the person paused it. Chunking goes on meanwhile.
+* Everything is `encoding_library`'s (its README is the source of truth): it cuts, embeds, stores and finds, over the engine's one `Database`. `rag.py` puts it together: the SQLite adapters, granite from the models folder, the token table of the package. `search.py` is what the engine asks; `indexer.py` says when something is indexed.
+* The partitions are the accounts, with the kinds `conversation` (an exchange: a question with its reply, under the reply's id), `memory`, `instruction` and `part`; and `agent-data`, the agents' own folder, with its `turn`s and `note`s, which Electron sends (`/engine/search/documents`). That one is never attached, removed or synced with an account, and always on the local model.
+* A question without a reply is found under its own id until the reply is there. An exchange of a few characters is found by its words and has no vectors.
+* A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port). At start every row is compared with the index, so what a crash left out is put right.
+* An item is found by its words as soon as it is saved. Its vectors are made in the background, newest first, 16 chunks at a time, and stand still while a run of the sidecar is working, or Electron says the Mac is on battery, a coding job runs or the person paused it.
+* The least cosine of a hit is the model's own (`rag.FLOORS` for granite, measured on `tests/search_fixture.py`); a hit by words alone has to match two of them for the tool and the recall.
+* A partition's removal or attach leaves a mark in `engine_meta` (`index_due:<partition>`) with its rows; the index lets go of the partition right after, or first thing at the next start. An attached partition is indexed anew under its new name.
+* An update from an engine with its own index (`search_docs`, `search_chunks`, `vec_*`; before I-11) builds the new one beside it. `legacy_index.py` answers by words from the old tables until each kind is in the new index, then drops them and has the file written anew. With less free disk than twice the file, the old tables go first.
 * The engine's knowledge search, the memory node's recall and `search_memories` use the index through `ports.search` (`LocalSearchPort`).
 
 Memory (`memory.py`, I-9 rule 32):
@@ -311,19 +314,15 @@ Memory (`memory.py`, I-9 rule 32):
 * After a Chat or Build reply is written (`turn_semantics.turn.turn_finished`), the conversation is learned from with the turn's own model through the gateway, or, for a coding turn, the model of the account's newest answered LLM reply: the first exchange, then every two more, and a turn below that after `MEMORY_FLUSH_DELAY_SEC` (30 s). The prompts are the proxy's (`prompts/`, a test keeps them equal). No key, a failed call or learning switched off: nothing is learned and the reply's learned facts say so (empty).
 * Other modules plug in with `register_settings`, `register_consent`, `register_projects` and `register_model_picker`; unset, the switches are on, consent is taken as given, every project exists and the turn's model is used.
 
-Embeddings:
-
-* Granite is read from `<modelsDir>/granite-embedding-small-english-r2/` (its `manifest.json` must name the pinned revision).
-* CLS via `sentence_embedding`, cut at 512 tokens, unit length, at batch 1. The int8 model quantizes per batch, so batch 1 keeps a text's vector the same everywhere.
-* Chunks come from the engine's one chunker (`graph/chunker.py`, the port of `desktop-app/src/search/chunker.ts`), with ids `<item id>#<n>`.
+Embeddings: granite is read from `<modelsDir>/granite-embedding-small-english-r2/` (its `manifest.json`), at batch 1: the int8 model quantizes per batch, so batch 1 keeps a text's vector the same everywhere (`tests/test_embedding.py` holds the recorded ones).
 
 ## Layout
 
 * `config.py`: the launch line. `auth.py`: the token. `identity.py`: X-Identity.
 * `db.py`: the file and its migrations. `durability.py`, `events.py`, `cleanup.py`: DBOS, LangGraph, run events and retention on SQLite.
-* `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `vectors.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
+* `coding.py`: the coding binding over the host socket. `storage.py`, `blobs.py`, `credentials.py`, `gateway.py`, `mcp.py`: the Mac's ports.
 * `bind/`: the binding modules under the names the engine imports (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`).
-* `search.py`: the index and its indexer, and `ports.search`. `memory.py`: memories, their change log and learning.
+* `rag.py`, `search.py`, `indexer.py`, `legacy_index.py`: the search index over encoding_library, and `ports.search`. `memory.py`: memories, their change log and learning.
 * `routes/`: the `/api/v1` routers (`routes/memory.py`, `routes/search.py`, `routes/attachments.py`, `routes/voice.py`, ...), listed in `routes/__init__.py`, and the unknown-route answer (404 `ENGINE_ROUTE_UNKNOWN` for an /api/v1 path no module answers). `keys.py`: the key routes (`/store-api-key`, `/store-vendor-config`, `/embedding-keys*`, `/store-embedding-key`, `/store-vector-db-config`, and the WEB_SEARCH branch the `/tool-credentials` routes hand on). `models.py`: `/models`, `/providers`, `/validate-key` and the key check. `onboard.py`: `/onboard`, `/profile*`, `/save-ai-config`, consent and the first-run flags. These three live in this folder; `routes/` lists each with a one-line module.
 * `api.py`: health and partitions. `turns.py`: `/api/v1` on the engine's turn (`engine/turn_semantics/turn.py`, which the cloud serves at `/turns`), with the Mac's attachment check, run records and restart finalizers. `frames.py`: the relay over the engine's frames. `awake.py`: run activity for the power blocker.
 * `crash_reports.py`: crash and error reports through the host socket.

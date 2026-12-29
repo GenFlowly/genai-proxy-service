@@ -11,9 +11,8 @@ import unittest
 from unittest.mock import patch
 
 import ports
-from hosts.mac import db, memory, search
+from hosts.mac import db, memory, rag, search
 from hosts.mac.storage import SqliteStorage
-from hosts.mac.vectors import SqliteVectors
 
 PROXY_PROMPTS = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "genai-proxy-server", "src", "main",
                              "resources", "config", "prompts")
@@ -27,7 +26,7 @@ class _Memory(unittest.TestCase):
         db.migrate(path)
         self.database = db.Database(path)
         self.addCleanup(self.database.close)
-        self.store = SqliteStorage(self.database, vectors=SqliteVectors(self.database))
+        self.store = SqliteStorage(self.database)
         ports.install("storage", self.store)
         self.addCleanup(ports.uninstall, "storage")
         self.service = memory.install(self.store)
@@ -313,7 +312,7 @@ class LearnTest(_Memory):
                          ("anthropic", "claude-test"))
 
     def test_learned_memories_are_found_by_search(self):
-        idx = search.install(self.database, SqliteVectors(self.database), self.store)
+        idx = search.install(self.database, rag.open_rag(self.database, None), self.store)
         self.addCleanup(search.reset)
         self.conversation()
         self.message("U1", "I am allergic to peanuts.")
@@ -321,8 +320,8 @@ class LearnTest(_Memory):
         self.answer = {"operations": [{"op": "ADD", "text": "Is allergic to peanuts.", "kind": "EPISODIC"}]}
         self.learn("R1")
         search.indexer()._apply_queued()
-        self.assertEqual([h.doc_id.split(":", 1)[0] for h in idx.keyword("peanuts", ["local"], kinds=["memory"])],
-                         ["memory"])
+        hits, _ = idx.find("peanuts", "local", kinds=["memory"], top_n=5)
+        self.assertEqual([h.text for h in hits], ["Is allergic to peanuts."])
 
 
 class HelpersTest(unittest.TestCase):

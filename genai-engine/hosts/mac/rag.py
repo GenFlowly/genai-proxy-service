@@ -36,6 +36,9 @@ GRANITE = "granite-embedding-small-english-r2"
 TIKTOKEN_CACHE = "tiktoken_cache"
 # One call of the model takes this many chunks at most: a pass looks at the clock between two calls.
 CHUNKS_PER_CALL = 16
+# The least cosine at which a model's hit is one, where its manifest says none (measured: tests/test_search_answers.py).
+FLOORS = {GRANITE: 0.70}
+CANDIDATES = 100
 
 
 def tiktoken_cache_dir() -> Optional[str]:
@@ -50,6 +53,7 @@ def tiktoken_cache_dir() -> Optional[str]:
 def settings(models_dir: Optional[str]) -> RagConfig:
     config = RagConfig.from_env(default_mode=MODE_BATCH, metrics_host="mac", models_dir=models_dir)
     return replace(config, embed_pass_chunks=env_int("ENGINE_EMBED_PASS_CHUNKS", config.embed_pass_chunks),
+                   candidates=env_int("RAG_CANDIDATES", CANDIDATES),
                    local_batch=env_int("EMBED_BATCH", config.local_batch),
                    tiktoken_cache_dir=config.tiktoken_cache_dir or tiktoken_cache_dir())
 
@@ -60,7 +64,8 @@ class InstalledModels(ManifestRegistry):
     def spec(self, model_id: str) -> ModelSpec:
         if model_id not in self._load():
             self.reload()
-        return super().spec(model_id)
+        spec = super().spec(model_id)
+        return spec if spec.floor is not None else replace(spec, floor=FLOORS.get(spec.id))
 
 
 def open_rag(database, models_dir: Optional[str], *, vendors=None, registry=None) -> Rag:

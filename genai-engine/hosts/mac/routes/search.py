@@ -4,15 +4,20 @@ and /parts/search in their response shapes, answered from the one index
 /engine/search routes Electron feeds the agent-data folder through and the
 recall tools, the context pack and the Imported page search with.
 """
-import asyncio
 import json
 from typing import Callable, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from encoding_library.core.search.terms import snippet
+from encoding_library.core.types import MODE_KEYWORD_ONLY
+
 from hosts.mac import search
 from hosts.mac.identity import identity_of
+from hosts.mac.indexer import PAUSE_REASONS
+from hosts.mac.rag import AGENT_DATA, AGENT_DATA_KINDS
+from hosts.mac.threads import in_thread
 
 router = APIRouter()
 
@@ -71,16 +76,17 @@ def _rows(account_id: str, tables: tuple[str, ...]) -> list[dict]:
     return rows
 
 
-def _latest_rows(account_id: str, tables: tuple[str, ...], extractor) -> list[dict]:
+def _latest_rows(account_id: str, tables: tuple[str, ...], id_field: str) -> list[dict]:
     best: dict[str, tuple[int, dict]] = {}
     for row in _rows(account_id, tables):
-        doc = extractor(row)
-        if doc is None:
+        snapshot = row.get("snapshot")
+        body = {**row, **snapshot} if isinstance(snapshot, dict) else row
+        item_id = body.get(id_field) or body.get("id")
+        if not item_id or search.is_deleted(body):
             continue
-        body = search._body(row)
         version = int(body.get("version") or 0)
-        if doc.doc_id not in best or best[doc.doc_id][0] <= version:
-            best[doc.doc_id] = (version, {k: v for k, v in body.items() if k != "snapshot"})
+        if item_id not in best or best[item_id][0] <= version:
+            best[item_id] = (version, {k: v for k, v in body.items() if k != "snapshot"})
     out = [entry for _, entry in best.values()]
     out.sort(key=lambda b: str(b.get("updatedAt") or b.get("createdAt") or ""), reverse=True)
     return out
@@ -90,8 +96,8 @@ def _list(kind: str, account_id: str) -> list[dict]:
     if kind in _listers:
         return _listers[kind](account_id)
     if kind == "instruction":
-        return _latest_rows(account_id, ("Instructions",), search._instruction_doc)
-    return _latest_rows(account_id, ("Parts", "CustomerParts"), search._part_doc)
+        return _latest_rows(account_id, ("Instructions",), "instructionId")
+    return _latest_rows(account_id, ("Parts", "CustomerParts"), "partId")
 
 
 def _id_of(kind: str, entry: dict) -> Optional[str]:
@@ -104,10 +110,10 @@ def _ranked(kind: str, account_id: str, query: str, limit: int) -> list[dict]:
     if not query.strip():
         return listed[:limit]
     by_id = {_id_of(kind, entry): entry for entry in listed}
-    hits, _ = search.index().hybrid(query, [account_id], kinds=[kind], limit=limit * 4, candidates=CHUNK_CANDIDATES)
+    hits, _ = search.index().find(query, account_id, kinds=[kind], top_n=limit * 4)
     out, seen = [], set()
     for hit in hits:
-        item_id = hit.doc_id.split(":", 1)[1]
+        item_id = hit.ref.key
         if item_id in seen or item_id not in by_id:
             continue
         seen.add(item_id)
@@ -121,7 +127,7 @@ def _ranked(kind: str, account_id: str, query: str, limit: int) -> list[dict]:
 async def search_instructions(request: Request):
     ident = identity_of(request)
     query = request.query_params.get("q") or ""
-    found = await asyncio.to_thread(_ranked, "instruction", ident.partition, query,
+    found = await in_thread(_ranked, "instruction", ident.partition, query,
                                     INSTRUCTION_TOP_N if query.strip() else 10_000)
     return {"instructions": found}
 
@@ -136,7 +142,7 @@ async def search_parts(request: Request):
     if scope in _SERVER_ONLY_PART_SCOPES:
         return {"parts": []}
     limit = _limit(request.query_params.get("limit"), PART_DEFAULT_LIMIT, PART_MAX_LIMIT)
-    found = await asyncio.to_thread(_ranked, "part", ident.partition, request.query_params.get("q") or "", limit)
+    found = await in_thread(_ranked, "part", ident.partition, request.query_params.get("q") or "", limit)
     return {"parts": found}
 
 
@@ -144,7 +150,7 @@ async def search_parts(request: Request):
 
 def _conversation_visible(store, account_id: str, conversation_id: str, space: str) -> Optional[dict]:
     row = store.get_item(account_id, "Conversation", {"conversationId": conversation_id})
-    if row is None or search._deleted(row):
+    if row is None or search.is_deleted(row):
         return None
     if ("build" if str(row.get("space") or "").lower() == "build" else "chat") != space:
         return None
@@ -154,20 +160,16 @@ def _conversation_visible(store, account_id: str, conversation_id: str, space: s
 def unified(account_id: str, query: str, types: list[str], space: str, limit: int) -> list[dict]:
     kinds = []
     if "conversation" in types:
-        kinds.append("message")
+        kinds.append("conversation")
     if "memory" in types:
         kinds.append("memory")
     if not kinds:
         return []
-    hits, mode = search.index().hybrid(query, [account_id], kinds=kinds, limit=CHUNK_CANDIDATES,
-                                       candidates=CHUNK_CANDIDATES)
+    hits, _ = search.index().find(query, account_id, kinds=kinds, scopes=[space, None], top_n=CHUNK_CANDIDATES)
     store = _store()
     groups: dict[tuple[str, str], dict] = {}
     for hit in hits:
-        if hit.kind == "message":
-            key = ("conversation", hit.parent)
-        else:
-            key = ("memory", hit.doc_id.split(":", 1)[1])
+        key = (hit.ref.kind, hit.parent if hit.ref.kind == "conversation" else hit.ref.key)
         if key in groups:
             groups[key]["matchedChunks"] += 1
             continue
@@ -175,7 +177,7 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
     results = []
     for (kind, key), group in groups.items():
         hit = group["hit"]
-        semantic = mode == "semantic" and hit.vector_rank is not None
+        semantic = hit.vector_rank is not None
         result = {"type": kind, "key": key, "score": hit.cosine if semantic else None,
                   "matchedChunks": group["matchedChunks"], "createdAt": hit.created_at,
                   "match": "semantic" if semantic else "keyword"}
@@ -183,7 +185,7 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
             row = _conversation_visible(store, account_id, key, space)
             if row is None:
                 continue
-            result.update(title=(row.get("title") or "").strip() or None, snippet=search.snippet(hit.text, query))
+            result.update(title=(row.get("title") or "").strip() or None, snippet=snippet(hit.text, query))
         else:
             memory = store.get_item(account_id, "CustomerMemory", {"memoryId": key})
             if memory is None or not memory.get("text"):
@@ -209,34 +211,36 @@ async def unified_search(request: Request):
     raw_types = request.query_params.get("types")
     types = [t.strip().lower() for t in (raw_types or "").split(",") if t.strip()] or list(SEARCH_TYPES)
     limit = _limit(request.query_params.get("limit"), DEFAULT_LIMIT, MAX_LIMIT)
-    results = await asyncio.to_thread(unified, ident.partition, query, types, space, limit)
+    results = await in_thread(unified, ident.partition, query, types, space, limit)
     return {"results": results}
 
 
 # --- /engine/search: Electron's side ---------------------------------------------
 
-def _agent_doc(kind: str, raw: dict) -> Optional[search.Doc]:
+def _agent_doc(kind: str, raw: dict) -> Optional[dict]:
+    """What Index.put_agent_document takes, or None for a document that isn't one."""
     text = raw.get("text")
     if not isinstance(text, str):
         return None
+    created_at = raw.get("createdAt") if isinstance(raw.get("createdAt"), str) else None
     workspace = raw.get("workspaceId")
     meta = {"vendor": raw.get("vendor"), "rev": raw.get("rev"), "title": raw.get("title")}
     if kind == "turn":
         conversation_id, seq = raw.get("conversationId"), raw.get("seq")
         if not isinstance(conversation_id, str) or not conversation_id or seq is None:
             return None
-        return search.Doc(f"turn:{conversation_id}:{seq}", "turn", text, raw.get("createdAt"), scope=workspace,
-                          parent=conversation_id, meta={**meta, "sourceId": conversation_id, "sourceRef": str(seq)})
+        return dict(kind=kind, key=f"{conversation_id}:{seq}", text=text, created_at=created_at, scope=workspace,
+                    parent=conversation_id, meta={**meta, "sourceId": conversation_id, "sourceRef": str(seq)})
     path = raw.get("path")
     if not isinstance(path, str) or not path:
         return None
-    return search.Doc(f"note:{path}", "note", text, raw.get("createdAt"), scope=workspace, note=True,
-                      meta={**meta, "sourceId": path, "sourceRef": "1"})
+    return dict(kind=kind, key=path, text=text, created_at=created_at, scope=workspace, parent=None,
+                meta={**meta, "sourceId": path, "sourceRef": "1"})
 
 
 def _kind(body: dict) -> Optional[str]:
     kind = body.get("kind")
-    return kind if kind in search.AGENT_DATA_KINDS else None
+    return kind if kind in AGENT_DATA_KINDS else None
 
 
 async def _json(request: Request) -> Optional[dict]:
@@ -249,16 +253,11 @@ async def _json(request: Request) -> Optional[dict]:
 
 @router.get("/engine/search/revs")
 async def agent_revs(kind: str):
-    if kind not in search.AGENT_DATA_KINDS:
+    if kind not in AGENT_DATA_KINDS:
         return message(400, "INVALID_BODY")
 
-    def revs():
-        rows = search.index().db.conn().execute(
-            "SELECT doc_id, json_extract(meta, '$.rev') FROM search_docs WHERE account_id = ? AND kind = ?",
-            (search.AGENT_DATA, kind)).fetchall()
-        return {r[0]: r[1] for r in rows}
-
-    return {"revs": await asyncio.to_thread(revs)}
+    revs = await in_thread(search.index().agent_revs, kind)
+    return {"revs": {f"{kind}:{key}": rev for key, rev in revs.items()}}
 
 
 @router.post("/engine/search/documents")
@@ -275,14 +274,14 @@ async def agent_documents(request: Request):
             doc = _agent_doc(kind, raw) if isinstance(raw, dict) else None
             if doc is None:
                 out["refused"] += 1
-            elif search.index().put(search.AGENT_DATA, doc) is None:
-                out["skipped"] += 1
-            else:
+            elif search.index().put_agent_document(**doc):
                 out["changed"] += 1
+            else:
+                out["skipped"] += 1
         return out
 
-    out = await asyncio.to_thread(put)
-    search.indexer()._poke()
+    out = await in_thread(put)
+    search.indexer().poke()
     return out
 
 
@@ -294,9 +293,7 @@ async def agent_keep(request: Request):
     ids = (body or {}).get("ids")
     if kind is None or not isinstance(ids, list):
         return message(400, "INVALID_BODY")
-    prefix = f"{kind}:"
-    removed = await asyncio.to_thread(search.index().keep_only, search.AGENT_DATA, kind,
-                                      [prefix + str(i) for i in ids])
+    removed = await in_thread(search.index().keep_agent_documents, kind, [str(i) for i in ids])
     return {"removed": removed}
 
 
@@ -306,46 +303,41 @@ async def agent_query(request: Request):
     the context pack and the Imported page."""
     body = await _json(request) or {}
     query = body.get("q")
-    kinds = body.get("kinds") or list(search.AGENT_DATA_KINDS)
+    kinds = body.get("kinds") or list(AGENT_DATA_KINDS)
     workspaces = body.get("workspaceIds")
-    if (not isinstance(query, str) or not isinstance(kinds, list) or any(k not in search.AGENT_DATA_KINDS for k in kinds)
+    if (not isinstance(query, str) or not isinstance(kinds, list) or any(k not in AGENT_DATA_KINDS for k in kinds)
             or (workspaces is not None and not isinstance(workspaces, list))):
         return message(400, "INVALID_BODY")
     limit = _limit(str(body.get("limit") or ""), 20, search.MAX_HITS)
 
     def run():
-        hits, mode = search.index().hybrid(query, [search.AGENT_DATA], kinds=kinds, scopes=workspaces,
-                                           limit=limit, candidates=max(limit, search.CANDIDATES))
-        out = []
-        for hit in hits:
-            meta = search.index().doc_meta(search.AGENT_DATA, hit.doc_id) or {}
-            out.append({"kind": hit.kind, "sourceId": meta.get("sourceId"), "sourceRef": meta.get("sourceRef"),
-                        "workspaceId": hit.scope, "vendor": meta.get("vendor"), "createdAt": hit.created_at,
-                        "text": hit.text, "chunk": hit.chunk, "score": hit.score,
-                        "keywordRank": hit.keyword_rank, "vectorRank": hit.vector_rank})
-        return {"mode": mode, "hits": out}
+        hits, mode = search.index().find(query, AGENT_DATA, kinds=kinds, scopes=workspaces, top_n=limit)
+        return {"mode": "keyword" if mode == MODE_KEYWORD_ONLY else "semantic", "hits": [
+            {"kind": hit.ref.kind, "sourceId": hit.meta.get("sourceId"), "sourceRef": hit.meta.get("sourceRef"),
+             "workspaceId": hit.scope, "vendor": hit.meta.get("vendor"), "createdAt": hit.created_at,
+             "text": hit.text, "chunk": hit.ref.n, "score": hit.score,
+             "keywordRank": hit.keyword_rank, "vectorRank": hit.vector_rank} for hit in hits]}
 
-    return await asyncio.to_thread(run)
+    return await in_thread(run)
 
 
 @router.get("/engine/search/status")
 async def index_status():
-    return await asyncio.to_thread(search.indexer().status)
+    return await in_thread(search.indexer().status)
 
 
 @router.post("/engine/search/pause")
 async def index_pause(request: Request):
     body = await _json(request) or {}
     reasons = body.get("reasons")
-    if not isinstance(reasons, list) or any(r not in search.PAUSE_REASONS for r in reasons):
+    if not isinstance(reasons, list) or any(r not in PAUSE_REASONS for r in reasons):
         return message(400, "INVALID_BODY")
     search.indexer().pause(reasons)
-    return await asyncio.to_thread(search.indexer().status)
+    return await in_thread(search.indexer().status)
 
 
 @router.post("/engine/search/reindex")
 async def index_now():
-    indexer = search.indexer()
-    totals = await asyncio.to_thread(indexer.reconcile)
-    indexer._poke()
+    totals = await in_thread(search.indexer().reconcile)
+    search.indexer().poke()
     return totals

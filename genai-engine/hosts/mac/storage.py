@@ -9,6 +9,7 @@ import logging
 import uuid
 from typing import Iterable, Optional
 
+from hosts.mac import legacy_index
 from ports.storage import TABLE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -17,9 +18,6 @@ SYSTEM_ACCOUNT = "System"
 _MEMORY_PREFIX = "MEM#"
 _USAGE_PREFIX = "MEMUSE#"
 _database = None
-# Tables of other modules with account rows: name -> the key column below the
-# account. A partition's attach and removal cover them (hosts.mac.search's).
-KEYED_ACCOUNT_TABLES: dict[str, str] = {}
 
 
 def open_database(path: str):
@@ -46,16 +44,21 @@ def _key_of(table: str, key_or_item: dict) -> str:
 
 
 class SqliteStorage:
-    def __init__(self, db, vectors=None, blobs=None):
+    def __init__(self, db, blobs=None):
         self.db = db
-        self.vectors = vectors
         self.blobs = blobs
         self._listeners: list = []
+        self._partition_listeners: list = []
 
     def add_listener(self, listener) -> None:
         """listener(account_id, table, pk) after every item written or deleted
         through the port. It must be cheap and must not raise."""
         self._listeners.append(listener)
+
+    def add_partition_listener(self, listener) -> None:
+        """listener(partition) after a partition's rows were removed or became another's. What it
+        raises fails the call: the caller's next try, or the next start (db.INDEX_DUE), goes on with it."""
+        self._partition_listeners.append(listener)
 
     def _changed(self, account_id: str, table: str, pk: str) -> None:
         for listener in self._listeners:
@@ -296,8 +299,7 @@ class SqliteStorage:
                     cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (from_account,))
                     if table == "sync_marks":
                         continue
-                elif table.startswith("vec_") or table in KEYED_ACCOUNT_TABLES:
-                    key = KEYED_ACCOUNT_TABLES.get(table, "id")
+                elif key := legacy_index.key_of(table):
                     conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND {key} IN"
                                  f" (SELECT {key} FROM {table} WHERE account_id = ?)", (to_account, from_account))
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
@@ -306,14 +308,13 @@ class SqliteStorage:
                     cur = conn.execute(f"UPDATE {table} SET account_id = ? WHERE account_id = ?",
                                        (to_account, from_account))
                 out[table] = cur.rowcount
+            self._index_due(conn, from_account)
             return out
 
-        try:
-            out = self.db.write(attach)
-        finally:
-            self._forget_vectors()
+        out = self.db.write(attach)
         if self.blobs is not None:
             out["blobs"] = self.blobs.move_prefix(f"customers/{from_account}", f"customers/{to_account}")
+        self._partition_changed(from_account)
         return out
 
     def remove_partition(self, account_id: str, delete_workflows=None) -> dict:
@@ -345,20 +346,25 @@ class SqliteStorage:
                 out[table] = cur.rowcount
             conn.execute("DELETE FROM engine_meta WHERE key = ?", (META_SINCE.format(partition=account_id),))
             conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, ?)", (ERASE_DUE, uuid.uuid4().hex))
+            self._index_due(conn, account_id)
             return out
 
-        try:
-            out = self.db.write(remove)
-        finally:
-            self._forget_vectors()
+        out = self.db.write(remove)
         out["workflows"] = len(ids)
         if self.blobs is not None:
             out["blobs"] = self.blobs.remove_prefix(account_id) + self.blobs.remove_prefix(f"customers/{account_id}")
+        self._partition_changed(account_id)
         return out
 
-    def _forget_vectors(self) -> None:
-        if self.vectors is not None:
-            self.vectors.forget_all()
+    def _index_due(self, conn, partition: str) -> None:
+        from hosts.mac.db import INDEX_DUE
+
+        if self._partition_listeners:
+            conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, '1')", (INDEX_DUE + partition,))
+
+    def _partition_changed(self, partition: str) -> None:
+        for listener in self._partition_listeners:
+            listener(partition)
 
 
 def _with_children(conn, run_ids: list[str]) -> list[str]:
@@ -409,10 +415,7 @@ def _has_table(conn, name: str) -> bool:
 
 
 def _account_tables(conn) -> list[str]:
-    """Every table of ours with an account_id column: the fixed ones and each vector table."""
+    """Every table of ours with an account_id column."""
     from hosts.mac.db import ACCOUNT_TABLES
 
-    tables = list(ACCOUNT_TABLES)
-    tables += [t for t in KEYED_ACCOUNT_TABLES if _has_table(conn, t)]
-    tables += [r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]
-    return tables
+    return [*ACCOUNT_TABLES, *legacy_index.account_tables(conn)]

@@ -299,7 +299,7 @@ class PartitionTest(_Durable):
         conn = self.sidecar.db()
         try:
             deadline = time.time() + 30
-            while conn.execute("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?", (theirs,)).fetchone()[0] < 2:
+            while conn.execute("SELECT COUNT(*) FROM rag_chunks WHERE text LIKE ?", (f"%{theirs}%",)).fetchone()[0] < 2:
                 self.assertLess(time.time(), deadline, "the search index never had it")
                 time.sleep(0.1)
         finally:
@@ -316,7 +316,7 @@ class PartitionTest(_Durable):
             left = [r[0] for r in conn.execute("SELECT key FROM engine_meta WHERE key = 'erase_due' OR key LIKE '%cust-1%'")]
             self.assertEqual(left, [])
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-            self.assertTrue(conn.execute("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH ?", (mine,)).fetchone()[0])
+            self.assertTrue(conn.execute("SELECT COUNT(*) FROM rag_chunks WHERE text LIKE ?", (f"%{mine}%",)).fetchone()[0])
         finally:
             conn.close()
 

@@ -24,7 +24,6 @@ class State:
     def __init__(self):
         self.boot_task: asyncio.Task | None = None
         self.boot_error: str | None = None
-        self.embedder = None
 
 
 def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.AuthMiddleware:
@@ -57,11 +56,12 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
     @app.get("/engine/health")
     async def health():
         import durable_runtime
+        from hosts.mac import search
 
         return {
             "version": version,
             "ready": _ready(),
-            "modelLoaded": bool(state.embedder is not None and state.embedder.loaded),
+            "modelLoaded": search.model_ready(),
             "pendingRuns": await durable_runtime.pending_runs() if _ready() else 0,
             **({"error": state.boot_error} if state.boot_error else {}),
         }

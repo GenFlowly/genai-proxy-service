@@ -1,7 +1,8 @@
 """A made-up account for the search tests: chats, memories, instructions, parts
 and an agent folder's turns and notes, and questions with the items a person
 means by them. fixtures/search_answers.json holds what the search of engine
-0.1.2 (its own index, before encoding_library) answered to the same questions.
+0.1.2 (its own index, before encoding_library) answered to the same questions,
+fixtures/search_index_0.1.2.sql that index itself, with another account's one chat.
 
 An item is named by its kind and key, an exchange by the reply that ends it.
 """
@@ -185,6 +186,12 @@ def write_account(store, account: str = ACCOUNT) -> None:
     for key, (name, text) in PARTS.items():
         store.put_item(account, "Parts", {"partKey": f"{key}#0000000001", "partId": key, "version": 1, "name": name,
                                           "text": text, "createdAt": when()})
+
+
+def write_other_account(store) -> None:
+    store.put_item(OTHER, "Conversation", {"conversationId": "C-other", "title": "Boat", "createdAt": "2026-12-01T00:00:00Z"})
+    store.put_item(OTHER, "Message", {"messageId": "Q-other", "conversationId": "C-other", "text": "Is garlic good for sailors?",
+                                      "role": "user", "createdAt": "2026-12-01T00:00:01Z", "previousMessageId": ""})
 
 
 def agent_documents() -> dict[str, list[dict]]:
