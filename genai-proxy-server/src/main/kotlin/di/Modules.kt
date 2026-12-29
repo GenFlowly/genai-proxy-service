@@ -351,10 +351,11 @@ fun appModule(): Module = module {
         )
     }
     single { ConversationService(get(), get(), get(), get(), get(), get(), get()) }
-    single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get()) }
+    single { com.genflowly.service.ItemReaders(get(), get(), get()) }
+    single { com.genflowly.service.BlockService(get(), get(), get(), get(), get(), get(), readers = get()) }
     single {
         com.genflowly.service.ContentReportService(
-            get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get(),
+            get(), get(), get(), get(), get(), get(), get(), get(), get(), cacheVersionService = get(), parts = get(), readers = get(),
             retention = java.time.Duration.ofDays(get<AppConfig>().contentReportRetentionDays),
             reportsPageUrl = get<AppConfig>().adminPanelOrigins.firstOrNull()?.let { "$it/reports" },
         )
@@ -394,7 +395,7 @@ fun appModule(): Module = module {
     single {
         com.genflowly.service.AccountDeletionService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), entityVersions = get(), codingAudit = get(), codingJobs = get(),
-            authCache = get(), vectorDbAssignments = get(), escalation = get(),
+            authCache = get(), vectorDbAssignments = get(), escalation = get(), readers = get(),
         )
     }
     single {

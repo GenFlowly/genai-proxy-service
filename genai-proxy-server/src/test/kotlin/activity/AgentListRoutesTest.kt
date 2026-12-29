@@ -1,16 +1,19 @@
 package com.genflowly.activity
 
 import com.genflowly.activity.agent.registerAgentSpecRoutes
+import com.genflowly.activity.agent.registerDeleteAgentRoutes
 import com.genflowly.activity.agent.registerGetCustomerAgentsRoutes
 import com.genflowly.config.ConversationReads
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.ListRefusedException
+import com.genflowly.messages.NotFoundException
 import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.models.api.GetCustomerAgentsResponse
 import com.genflowly.service.AgentSpecService
 import com.genflowly.service.CustomerProfileService
 import com.genflowly.service.GraphService
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
@@ -43,6 +46,7 @@ class AgentListRoutesTest {
         install(Authentication) { listOf("auth0", "apiKey").forEach { bearer(it) { authenticate { token -> ApiKeyPrincipal(token.token) } } } }
         routing {
             registerGetCustomerAgentsRoutes(agents, mockk<CustomerProfileService>(relaxed = true), reads)
+            registerDeleteAgentRoutes(agents, mockk<CustomerProfileService>(relaxed = true))
             registerAgentSpecRoutes(specs, mockk<CustomerProfileService>(relaxed = true), reads)
         }
     }
@@ -73,5 +77,15 @@ class AgentListRoutesTest {
         assertEquals(HttpStatusCode.PayloadTooLarge to "AGENTS_TOO_LARGE", list.status to code(list.bodyAsText()))
         val export = client.get("/api/v1/agents/GRP-1/export") { bearerAuth("CU-1") }
         assertEquals(HttpStatusCode.PayloadTooLarge to "AGENT_EXPORT_TOO_LARGE", export.status to code(export.bodyAsText()))
+    }
+
+    @Test
+    fun `a deletion that failed never says there is no such agent`() = testApplication {
+        setUp()
+        coEvery { agents.deleteAgent("CU-1", "GRP-none") } throws NotFoundException(AgentMessage.AGENT_GRAPH_NOT_FOUND, mapOf("graphId" to "GRP-none"))
+        coEvery { agents.deleteAgent("CU-1", "GRP-busy") } throws IllegalStateException("contended")
+
+        assertEquals(HttpStatusCode.NotFound, client.delete("/api/v1/agents/GRP-none") { bearerAuth("CU-1") }.status)
+        assertEquals(HttpStatusCode.InternalServerError, client.delete("/api/v1/agents/GRP-busy") { bearerAuth("CU-1") }.status)
     }
 }

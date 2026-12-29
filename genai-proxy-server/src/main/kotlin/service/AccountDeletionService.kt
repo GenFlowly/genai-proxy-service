@@ -102,6 +102,8 @@ class AccountDeletionService(
     private val vectorDbAssignments: com.genflowly.repository.PlatformVectorDbAssignmentRepository? = null,
     /** What an unreachable vector DB or a refused Auth0 login leads to; without it the job just keeps retrying. */
     private val escalation: PurgeEscalation? = null,
+    /** Tells the people its instructions and parts were shared with, and their Macs, that they are gone; without it nobody hears. */
+    private val readers: ItemReaders? = null,
     private val clock: () -> Instant = Instant::now,
 ) : PurgeJobHandler {
     private val logger = LoggerFactory.getLogger(AccountDeletionService::class.java)
@@ -265,11 +267,11 @@ class AccountDeletionService(
         val instructions = purge.instructionIdsByCreator(customerId)
         val kept = instructions.intersect(instructionsUsedBySystemAgents())
         if (kept.isNotEmpty()) warn(job, "instructions_kept: ${kept.size} instruction(s) are used by System agents")
-        (instructions - kept).forEach { purge.scrubReportsOn(it); purge.deleteInstruction(it) }
+        (instructions - kept).forEach { purge.scrubReportsOn(it); takingAway(it) { purge.deleteInstruction(it) } }
         val parts = purge.partIdsByCreator(customerId)
         val keptParts = parts.intersect(partsUsedBySystemInstructions(kept))
         if (keptParts.isNotEmpty()) warn(job, "parts_kept: ${keptParts.size} part(s) are used by System instructions")
-        (parts - keptParts).forEach { purge.scrubReportsOn(it); purge.deletePart(it) }
+        (parts - keptParts).forEach { purge.scrubReportsOn(it); takingAway(it) { purge.deletePart(it) } }
         purge.ownedGraphIds(customerId).forEach { purge.deleteGraph(it) }
         purge.ownedNodeIds(customerId).forEach { purge.deleteNode(it) }
         purge.deleteRequestAgentOverrides(customerId)
@@ -285,6 +287,9 @@ class AccountDeletionService(
         for ((table, sortKey) in CONTENT_PARTITIONS) purge.deleteCustomerPartition(customerId, table, sortKey)
         logger.info("Deleted the content of customer {} ({} conversation(s))", customerId, owned.size)
     }
+
+    /** The account itself is told nothing: it is going, and its feed with it. */
+    private suspend fun takingAway(itemId: String, remove: suspend () -> Unit) = readers?.removing(itemId, owner = null, remove) ?: remove()
 
     /**
      * The customer's vectors, before the credentials that reach them: a

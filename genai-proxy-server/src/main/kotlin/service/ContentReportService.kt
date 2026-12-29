@@ -55,6 +55,8 @@ class ContentReportService(
     private val cacheVersionService: CacheVersionService? = null,
     /** Parts, reported and moderated as instructions are. */
     private val parts: PartService? = null,
+    /** Tells the people an item is taken away from, and their Macs. */
+    private val readers: ItemReaders = ItemReaders(shareRepository, null, null),
     /** How long a report is kept after it was filed or last resolved (DynamoDB TTL). */
     private val retention: Duration = DEFAULT_RETENTION,
     /** The admin panel's Reports page, linked from the support email; null leaves the link out. */
@@ -163,11 +165,8 @@ class ContentReportService(
                 if (report.status != ReportStatus.OPEN) throw ReportAlreadyResolvedException()
                 when (report.entityType) {
                     ReportedEntityType.CONVERSATION -> purgeRepository.deleteConversationShares(entityId)
-                    ReportedEntityType.INSTRUCTION -> purgeRepository.deleteEntityShares(entityId)
-                    ReportedEntityType.PART -> {
-                        purgeRepository.deleteEntityShares(entityId)
-                        parts?.changed(entityId, report.ownerCustomerId)
-                    }
+                    ReportedEntityType.INSTRUCTION, ReportedEntityType.PART ->
+                        readers.removing(entityId, report.ownerCustomerId) { purgeRepository.deleteEntityShares(entityId) }
                 }
                 reportRepository.reporterIdsFor(entityId).forEach { reporter ->
                     reportRepository.resolveIfOpen(entityId, reporter, ReportResolution.MADE_PRIVATE, note, adminCustomerId, now, clock().plus(retention))

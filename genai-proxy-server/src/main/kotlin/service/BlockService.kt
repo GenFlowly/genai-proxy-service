@@ -65,6 +65,8 @@ class BlockService(
     private val conversationRepository: ConversationRepository,
     private val instructionRepository: InstructionRepository,
     private val customerProfileRepository: CustomerProfileRepository,
+    /** Tells the one an item is taken away from, and their Mac. */
+    private val readers: ItemReaders = ItemReaders(shareRepository, null, null),
     private val clock: () -> Instant = Instant::now
 ) {
     private val logger = LoggerFactory.getLogger(BlockService::class.java)
@@ -145,7 +147,7 @@ class BlockService(
         val instructions = shareRepository.entitySharesWith(to)
             .filter { it.sharedBy == from || instructionCreator(it.entityId) == from }
             .map { it.entityId }
-        purgeRepository.deleteEntitySharesWith(to, instructions)
+        readers.removing(instructions, listOf(to)) { purgeRepository.deleteEntitySharesWith(to, instructions) }
     }
 
     private suspend fun instructionCreator(instructionId: String): String? =

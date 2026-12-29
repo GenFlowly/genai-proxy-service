@@ -90,6 +90,7 @@ class PartService(
     limits: ItemLimits = ItemLimits(),
 ) {
     private val publicItems = PublicItems(shares, ID_PREFIX, limits)
+    private val readers = ItemReaders(shares, cacheVersions, syncChanges)
 
     /** A part [customerId] can see, with their role on it and who else can. */
     data class Access(val role: ShareRole, val visibility: PartVisibility)
@@ -338,25 +339,13 @@ class PartService(
     }
 
     /**
-     * [partId] has a new version, a new share or is gone: its owner
+     * [partId] has a new version, a new share or lost one: its owner
      * ([creator], read when not given), everyone it's shared with and [also]
      * read their parts again (the System counter for the Library), their
      * Macs on their next sync pull.
      */
-    suspend fun changed(partId: String, creator: String? = null, also: Collection<String> = emptyList()) {
-        if (cacheVersions == null && syncChanges == null) return
-        val sharedWith = try {
-            shares.getSharesForEntity(partId).map { it.first }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.error(e) { "Couldn't read who $partId is shared with; their parts may stay stale" }
-            emptyList()
-        }
-        val everyone = listOfNotNull(creator ?: parts.getLatest(partId)?.creator) + sharedWith + also
-        cacheVersions?.bumpFor(CacheVersionRepository.Resource.PARTS, null, everyone)
-        syncChanges?.mark(everyone.filter { it != PUBLIC_CUSTOMER_ID }, BuildSyncService.PARTS, partId)
-    }
+    suspend fun changed(partId: String, creator: String? = null, also: Collection<String> = emptyList()) =
+        readers.changed(partId, listOfNotNull(creator) + also) { creator ?: parts.getLatest(partId)?.creator }
 
     /** [customerId] started or ended a draft: their list (which shows it) reads again. */
     suspend fun draftsChanged(customerId: String) {
@@ -425,7 +414,11 @@ class PartService(
      */
     suspend fun deletePart(customerId: String, partId: String, freezeOwn: Boolean = false) {
         val latest = parts.getLatest(partId, consistent = true)
-            ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+        if (latest == null) {
+            // What is left of a deletion that stopped after the part was gone: nobody loses anything by it.
+            if (!readers.toldOf(partId, customerId)) notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
+            return remove(partId, customerId)
+        }
         if (latest.creator != customerId) {
             accessOf(customerId, latest) ?: notFound(PartMessage.PART_NOT_FOUND, "name" to partId)
             forbidden(PartMessage.PART_DELETE_FORBIDDEN)
@@ -446,13 +439,19 @@ class PartService(
         }
         // Reports on it lose its text first, so a failure here fails the delete and a retry redoes both.
         purge?.scrubReportsOn(partId)
-        changed(partId, latest.creator)
-        parts.delete(partId)
-        versions.deleteItem(VersionedType.PART, partId)
-        followers?.deleteForPart(partId)
-        shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
-        logger.info { "Deleted part $partId for $customerId" }
-        deleteVectorsAsync(latest.creator, partId)
+        remove(partId, customerId)
+    }
+
+    /** Deletes [creator]'s part [partId] with all that is stored of it, its shares last: they say who is to be told of it. */
+    private suspend fun remove(partId: String, creator: String) {
+        readers.removing(partId, creator) {
+            parts.delete(partId)
+            versions.deleteItem(VersionedType.PART, partId)
+            followers?.deleteForPart(partId)
+            shares.getSharesForEntity(partId).forEach { (sharedWith, _) -> shares.unshareEntityWithCustomer(partId, sharedWith) }
+        }
+        logger.info { "Deleted part $partId for $creator" }
+        deleteVectorsAsync(creator, partId)
     }
 
     /** Hard-deletes [partId]'s chunks, kept under its creator [creator]; a failure leaves them orphaned, never fails the delete. */

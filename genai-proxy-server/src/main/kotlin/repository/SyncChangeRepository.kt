@@ -6,8 +6,11 @@ import com.genflowly.DynamoDBConstants.ENTITY_VERSIONS_TABLE
 import com.genflowly.DynamoDBConstants.ENTITY_VERSION_KEY
 import com.genflowly.DynamoDBConstants.SYNC_SEQ_KEY
 import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.Put
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem
@@ -31,24 +34,36 @@ class SyncChangeRepository(
 
     /** Renumbers [table]'s [itemId] for each of [customerIds]; the change it rides on stands, whatever becomes of it. */
     suspend fun mark(customerIds: Collection<String>, table: String, itemId: String, at: Instant = Instant.now()) {
-        for (customerId in customerIds.distinct()) {
-            sequence.numberStored("item") {
-                sequence.allocate(customerId) { seq ->
-                    listOf(
-                        TransactWriteItem.builder().put(
-                            Put.builder().tableName(ENTITY_VERSIONS_TABLE).item(
-                                mapOf(
-                                    ENTITY_KEY to s(feedKey(customerId)),
-                                    ENTITY_VERSION_KEY to s("$table#$itemId"),
-                                    CUSTOMER_ID_KEY to s(customerId),
-                                    SYNC_SEQ_KEY to AttributeValue.builder().n(seq.toString()).build(),
-                                    UPDATED_AT to s(at.toString()),
-                                )
-                            ).build()
-                        ).build()
-                    )
-                }
-            }
+        for (customerId in customerIds.distinct()) sequence.numberStored("item") { number(customerId, table, itemId, at) }
+    }
+
+    /** [mark] before a change that isn't made yet: a failure fails it. */
+    suspend fun note(customerIds: Collection<String>, table: String, itemId: String, at: Instant = Instant.now()) =
+        customerIds.distinct().forEach { number(it, table, itemId, at) }
+
+    /** Runs [mark], whose accounts couldn't be read, again until it goes through, as [BuildSyncSequenceRepository.numberStored] does. */
+    suspend fun later(mark: suspend () -> Unit) = sequence.numberStored("readers", mark)
+
+    /** Whether [table]'s [itemId] was ever numbered for [customerId]. */
+    suspend fun isNoted(customerId: String, table: String, itemId: String): Boolean = withContext(Dispatchers.IO) {
+        dynamoDbClient.getItem(
+            GetItemRequest.builder().tableName(ENTITY_VERSIONS_TABLE).key(key(customerId, table, itemId)).consistentRead(true).build()
+        ).item().orEmpty().isNotEmpty()
+    }
+
+    private suspend fun number(customerId: String, table: String, itemId: String, at: Instant) {
+        sequence.allocate(customerId) { seq ->
+            listOf(
+                TransactWriteItem.builder().put(
+                    Put.builder().tableName(ENTITY_VERSIONS_TABLE).item(
+                        key(customerId, table, itemId) + mapOf(
+                            CUSTOMER_ID_KEY to s(customerId),
+                            SYNC_SEQ_KEY to AttributeValue.builder().n(seq.toString()).build(),
+                            UPDATED_AT to s(at.toString()),
+                        )
+                    ).build()
+                ).build()
+            )
         }
     }
 
@@ -72,6 +87,9 @@ class SyncChangeRepository(
         }
         return lowest.rows()
     }
+
+    private fun key(customerId: String, table: String, itemId: String) =
+        mapOf(ENTITY_KEY to s(feedKey(customerId)), ENTITY_VERSION_KEY to s("$table#$itemId"))
 
     private fun s(value: String) = AttributeValue.builder().s(value).build()
 
