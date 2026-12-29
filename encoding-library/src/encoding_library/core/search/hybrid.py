@@ -2,13 +2,13 @@
 own, fused by reciprocal rank.
 
 The keyword leg asks the text index for the query's terms. The vector leg
-embeds the query once per model the partitions embed with, asks the vector
-store in each, and drops every hit under the cosine floor before the two are
+embeds the query once per vector space the partitions are searched in, asks the
+vector store in each model, and drops every hit under the cosine floor before the two are
 fused: the floor judges a similarity, never a fused score. A keyword hit that
 holds fewer than the policy's `min_terms` stays only when the vector leg found
 it too. A policy that asks for any word of the query, not for all, asks for
 the telling ones only (terms.telling_terms): every English text holds "the".
-Where nothing could be searched by meaning, a query of fewer words than
+Of what could not be searched by meaning, a query of fewer words than
 `min_terms` asks for the ones it has. Of a very long query the start is read:
 `query_max_chars` characters of it, and `query_max_words` words for the
 keyword leg.
@@ -28,7 +28,7 @@ which, since every item in the index has one:
   none is recorded. Its text is read from the vector store, for the results
   shown and no others (VectorIndex.texts).
 
-Only then is the leg cut to `candidates`: a store that does not record a scope
+Only then is a vector space's list cut to `candidates`: a store that does not record a scope
 or a parent leaves that filter out (VectorIndex.search), and the hits wanted
 may be behind others. The record store is asked about older items before the
 cut only when the cut, or a second search, depends on the answer; otherwise the
@@ -48,20 +48,30 @@ notes deleted before a delete removed them are still in customers' stores, and
 would hide what is behind them.
 
 A partition is searched whole when it is the searcher's own. Of a partition in
-`grants` only the granted items exist: the stores are asked for their keys and
+`grants` only the granted items exist: the text index is asked for their keys and
 every hit is checked again here, so an item shared with the searcher is found
 and nothing beside it is.
 
-The query goes to an embedding vendor with the searcher's own key and no
-other: `targets` names the searcher's partitions, and a search that is given
-the target of a partition it only has grants in is refused (ValueError). The
-granting partitions are asked in the searcher's models. An item embedded with
-another model is found by its words only.
+One customer searches, and only their vectors are searched. A granted item is
+found by its words alone: its vectors may be in a cluster of its owner's, and
+nobody's question, however it is written, goes to another customer's cluster,
+nor does a search wait for one or fail with it. The vector store is asked for
+one partition, the searcher's, and no code here has another to give it.
 
-The vector leg never fails a search. A partition with no target, a model that
-cannot embed now, a vendor or vector-store error: those partitions are
-answered by words, and `mode` says what the answer was made from. What fails
-in a granting partition takes nothing from the searcher's own. Every error of
+The query goes to an embedding vendor with the searcher's own key and no
+other: `targets` names the searcher, and a search that is given the target of
+anybody else is refused (ValueError).
+
+An account that moved to another model has vectors of the earlier one until its
+items are embedded again. With `earlier` every model the searcher has
+vectors of is searched: with the query's vector where the two share a space
+(ModelSpec.space), else embedded once more in that model, under that model's
+floor. Where the searcher has no key for it, or without `earlier`, those items
+are found by their words only; rag_search_models_skipped_total counts it.
+
+The vector leg never fails a search. No target, a model that
+cannot embed now, a vendor or vector-store error: the search is
+answered by words, and `mode` says what the answer was made from. Every error of
 a vendor or of the vector store sets `part_failed` (SearchResult), whatever
 was found without it. An error of the text index or of the record store is
 raised: what a searcher may see is not known without them.
@@ -69,15 +79,15 @@ raised: what a searcher may see is not known without them.
 import logging
 from collections import deque
 from dataclasses import dataclass, replace
-from typing import Collection, Hashable, Mapping, Optional, Sequence
+from typing import Callable, Collection, Hashable, Mapping, Optional, Sequence
 
 from encoding_library.core import metrics
 from encoding_library.core.config import POLICY_RECALL
 from encoding_library.core.embed.protocol import EmbeddingError
-from encoding_library.core.registry import ModelSpec
+from encoding_library.core.registry import LOCAL_VENDOR, ModelSpec, UnknownModel, split_model_id
 from encoding_library.core.search import terms as search_terms
 from encoding_library.core.search.fusion import reciprocal_rank_fusion
-from encoding_library.core.search.policy import GRANULARITY_CHUNK, Policy, search_policy
+from encoding_library.core.search.policy import GRANULARITY_CHUNK, GRANULARITY_PARENT, Policy, search_policy
 from encoding_library.core.types import (
     MODE_HYBRID, MODE_KEYWORD_ONLY, MODE_SEMANTIC_ONLY, ChunkRef, EmbedTarget, Hit, Item, SearchResult, StoredChunk,
     TextHit, VectorHit,
@@ -99,6 +109,10 @@ WIDER_TIMES = 20
 
 # partition -> the (kind, key) of the items the searcher may see there.
 Grants = Mapping[str, Collection[tuple[str, str]]]
+# (the searcher, a model they still have vectors of) -> what the query is embedded with in that model,
+# None when there is no key for it.
+EarlierTargets = Callable[[str, ModelSpec], Optional[EmbedTarget]]
+NO_KEY, NOT_INSTALLED, UNKNOWN_MODEL = "no_key", "not_installed", "unknown_model"
 
 
 def _allowed(value, wanted) -> bool:
@@ -113,16 +127,17 @@ class _Reach:
     kinds: Optional[Sequence[str]]
     scopes: Optional[Sequence[str]]
     parents: Optional[Sequence[str]]
+    searcher: Optional[str]
 
     @classmethod
-    def of(cls, partitions: Sequence[str], grants: Optional[Grants], kinds, scopes, parents) -> "_Reach":
+    def of(cls, partitions: Sequence[str], grants: Optional[Grants], kinds, scopes, parents, searcher) -> "_Reach":
         own = tuple(dict.fromkeys(partitions or ()))
         granted = {}
         for partition, items in (grants or {}).items():
             wanted = frozenset((kind, key) for kind, key in items if _allowed(kind, kinds))
             if wanted and partition not in own:
                 granted[partition] = wanted
-        return cls(own, granted, kinds, scopes, parents)
+        return cls(own, granted, kinds, scopes, parents, searcher)
 
     @property
     def partitions(self) -> list[str]:
@@ -135,32 +150,46 @@ class _Reach:
         return (self.sees(chunk.ref) and _allowed(chunk.ref.kind, self.kinds) and _allowed(chunk.scope, self.scopes)
                 and _allowed(chunk.parent, self.parents))
 
-    def asks(self, members: Optional[Collection[str]] = None) -> list[tuple[list[str], dict]]:
-        """(partitions, filters) of the calls that cover the reach, or the part of it in `members`."""
-        filters = {"scopes": self.scopes, "parents": self.parents}
+    def shows(self, item: Optional[Item]) -> bool:
+        """Whether an older item, as the record store gave it, is within the filters."""
+        return item is not None and _allowed(item.scope, self.scopes)
+
+    @property
+    def _filters(self) -> dict:
+        return {"scopes": self.scopes, "parents": self.parents}
+
+    @staticmethod
+    def _named(items: Collection[tuple[str, str]]) -> dict:
+        return {"kinds": sorted({kind for kind, _ in items}), "keys": sorted({key for _, key in items})}
+
+    def by_words(self) -> list[tuple[list[str], dict]]:
+        """(partitions, filters) of the calls to the text index that cover the reach."""
         calls = []
-        own = [p for p in self.own if members is None or p in members]
-        if own:
-            calls.append((own, {"kinds": self.kinds, **filters}))
-        granted = [p for p in self.granted if members is None or p in members]
-        if granted:
-            items = set().union(*(self.granted[p] for p in granted))
-            calls.append((granted, {"kinds": sorted({kind for kind, _ in items}), **filters,
-                                    "keys": sorted({key for _, key in items})}))
+        if self.own:
+            calls.append((list(self.own), {"kinds": self.kinds, **self._filters}))
+        if self.granted:
+            calls.append((list(self.granted), {**self._filters, **self._named(set().union(*self.granted.values()))}))
         return calls
+
+    def by_meaning(self) -> Optional[dict]:
+        """The filters of a search of the searcher's vectors; None when nothing of theirs is searched."""
+        if self.searcher in self.own:
+            return {"kinds": self.kinds, **self._filters}
+        if self.searcher in self.granted:
+            return {**self._filters, **self._named(self.granted[self.searcher])}
+        return None
 
 
 @dataclass(frozen=True)
 class _Ask:
     """One search of the vector store: what it was asked, and its hits within
-    the reach at or over the floor. `cut_short`: the (partition, kind) whose
+    the reach at or over the floor. `cut_short`: the kinds whose
     hits left out a filter, are as many as were asked for and are all at or
     over the floor, so that there may be more behind them. `full`: the same of
     all its hits, whatever filters were applied."""
     spec: ModelSpec
     vector: Sequence[float]
     floor: float
-    partitions: Sequence[str]
     filters: Mapping[str, object]
     hits: Sequence[VectorHit]
     cut_short: frozenset
@@ -177,38 +206,41 @@ def _over(hit: VectorHit, floor: float) -> bool:
     return isinstance(hit.cosine, (int, float)) and hit.cosine >= floor
 
 
-def _ask(rag, spec: ModelSpec, vector: Sequence[float], partitions: Sequence[str], filters: Mapping[str, object],
-         floor: float, reach: _Reach, policy: Policy) -> tuple[_Ask, int]:
+def _of_the_searcher(hits: Sequence[VectorHit], reach: _Reach) -> list[VectorHit]:
+    return [hit for hit in hits if hit.ref.partition == reach.searcher and reach.sees(hit.ref)]
+
+
+def _ask(rag, spec: ModelSpec, vector: Sequence[float], filters: Mapping[str, object], floor: float, reach: _Reach,
+         policy: Policy) -> tuple[_Ask, int]:
     """(the search and its hits, how many of them were under the floor)"""
     size = rag.config.candidates
-    found = [hit for hit in rag.vectors.search(partitions, spec, vector, top_k=size, **filters)
-             if hit.ref.partition in partitions and reach.sees(hit.ref)]
+    found = _of_the_searcher(rag.vectors.search(reach.searcher, spec, vector, top_k=size, **filters), reach)
     if policy.name == POLICY_RECALL:
         # Before the floor: the distribution the floor is tuned on.
         for hit in found:
             if isinstance(hit.cosine, (int, float)):
                 metrics.observe(metrics.RECALL_SCORE, float(hit.cosine), model=spec.name)
-    left_out: dict[tuple[str, str], list[VectorHit]] = {}
+    left_out: dict[str, list[VectorHit]] = {}
     for hit in found:
         if _unrecorded(hit, reach):
-            left_out.setdefault((hit.ref.partition, hit.ref.kind), []).append(hit)
-    cut_short = frozenset(of for of, hits in left_out.items()
+            left_out.setdefault(hit.ref.kind, []).append(hit)
+    cut_short = frozenset(kind for kind, hits in left_out.items()
                           if len(hits) >= size and all(_over(hit, floor) for hit in hits))
     kept = [hit for hit in found if _over(hit, floor)]
     full = len(found) >= size and len(kept) == len(found)
-    return _Ask(spec, vector, floor, partitions, filters, kept, cut_short, full), len(found) - len(kept)
+    return _Ask(spec, vector, floor, filters, kept, cut_short, full), len(found) - len(kept)
 
 
-def _worth_widening(ask: _Ask, reach: _Reach, sieve: "_Sieve") -> set[tuple[str, str]]:
-    """The (partition, kind) of a cut-short search that may hold more. One
+def _worth_widening(ask: _Ask, reach: _Reach, sieve: "_Sieve") -> set[str]:
+    """The kinds of a cut-short search that may hold more. One
     whose items say nothing in the filtered field in our own records either (a
     note has no scope) has none to find, however many are read."""
-    said: dict[tuple[str, str], list[bool]] = {}
+    said: dict[str, list[bool]] = {}
     for hit in ask.hits:
         says = sieve.says_the_filtered_fields(hit)
         if says is not None:
-            said.setdefault((hit.ref.partition, hit.ref.kind), []).append(says)
-    return {of for of in ask.cut_short if any(said.get(of, (True,)))}
+            said.setdefault(hit.ref.kind, []).append(says)
+    return {kind for kind in ask.cut_short if any(said.get(kind, (True,)))}
 
 
 class _Failures:
@@ -225,102 +257,135 @@ class _Failures:
             self.any = True
 
 
-def _wider(rag, ask: _Ask, more_of: Collection[tuple[str, str]], reach: _Reach, failures: _Failures) -> list[VectorHit]:
+def _wider(rag, ask: _Ask, more_of: Collection[str], reach: _Reach, failures: _Failures) -> list[VectorHit]:
     """The hits of the search asked again for WIDER_TIMES as many, in the
-    partitions and kinds of `more_of`, or as it was asked without any. The
+    kinds of `more_of`, or as it was asked without any. The
     search stands without them when the store fails."""
-    partitions, filters = ask.partitions, ask.filters
-    if more_of:
-        partitions = sorted({partition for partition, _ in more_of})
-        filters = {**ask.filters, "kinds": sorted({kind for _, kind in more_of})}
+    filters = {**ask.filters, "kinds": sorted(more_of)} if more_of else ask.filters
     try:
-        found = rag.vectors.search(partitions, ask.spec, ask.vector, top_k=rag.config.candidates * WIDER_TIMES, **filters)
+        found = rag.vectors.search(reach.searcher, ask.spec, ask.vector, top_k=rag.config.candidates * WIDER_TIMES, **filters)
     except Exception as e:
         failures.add(WIDER, e)
         return []
     metrics.count(metrics.ADAPTER_CALLS, adapter=ADAPTER, operation=WIDER)
-    return [hit for hit in found
-            if hit.ref.partition in partitions and reach.sees(hit.ref) and _over(hit, ask.floor)]
+    return [hit for hit in _of_the_searcher(found, reach) if _over(hit, ask.floor)]
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Group:
-    """The partitions asked with one vector: `target` is `payer`'s, a partition of the searcher's own."""
-    payer: str
+    """What is asked with one vector: the query as `target` embeds it, and the
+    models of that vector space it is asked in, the target's first."""
     target: EmbedTarget
-    own: list[str]
-    granting: Sequence[str]
+    models: list[str]
 
 
-def _groups(reach: _Reach, targets: Mapping[str, EmbedTarget]) -> list[_Group]:
-    """One group for each model and key of the searcher's. The granting
-    partitions are asked once in each model."""
-    groups: dict[tuple[str, Optional[str]], _Group] = {}
-    models: set[str] = set()
-    for partition in reach.own or targets:
-        target = targets.get(partition)
-        if target is None:
+def _in_space(rag, groups: Sequence[_Group], spec: ModelSpec) -> Optional[_Group]:
+    for group in groups:
+        try:
+            if rag.spec(group.target.model_id).space == spec.space:
+                return group
+        except UnknownModel:
             continue
-        group = groups.get((target.model_id, target.key))
-        if group is None:
-            granting = () if target.model_id in models else tuple(reach.granted)
-            models.add(target.model_id)
-            group = groups[(target.model_id, target.key)] = _Group(partition, target, [], granting)
-        if partition in reach.own:
-            group.own.append(partition)
-    return [group for group in groups.values() if group.own or group.granting]
+    return None
 
 
-def _own_targets(partitions: Sequence[str], grants: Optional[Grants],
-                 targets: Optional[Mapping[str, EmbedTarget]]) -> dict[str, EmbedTarget]:
-    """The targets, which are the searcher's own or refused: those of the
-    partitions searched whole, or, where only granted items are searched, the
-    one of the partition that searches."""
+def _groups(rag, reach: _Reach, target: Optional[EmbedTarget], earlier: Optional[EarlierTargets],
+            failures: _Failures) -> list[_Group]:
+    """The searcher's model, and with `earlier` every other one they still have
+    vectors of. One whose space is asked already is asked with that vector;
+    for another the query is embedded once more, with the key `earlier` has
+    for it. Without one its items are found by words only, and so are those of
+    a local model that is not installed any more."""
+    if target is None or reach.by_meaning() is None:
+        return []
+    groups = [_Group(target, [target.model_id])]
+    if earlier is None or rag.vectors is None:
+        return groups
+    try:
+        found = rag.vectors.models(reach.searcher, kinds=reach.kinds, besides=[target.model_id])
+    except Exception as e:
+        failures.add("vector_models", e)
+        return groups
+    for model_id in found:
+        try:
+            spec = rag.spec(model_id)
+            group = _in_space(rag, groups, spec)
+            if group is not None:
+                group.models.append(model_id)
+                continue
+            theirs = earlier(reach.searcher, spec)
+            if theirs is None:
+                metrics.count(metrics.SEARCH_MODELS_SKIPPED, model=spec.id, code=NO_KEY)
+            else:
+                groups.append(_Group(theirs, [model_id]))
+        except UnknownModel:
+            # Without its name, which is whatever the store was told.
+            gone = _is_local(model_id)
+            metrics.count(metrics.SEARCH_MODELS_SKIPPED, model="", code=NOT_INSTALLED if gone else UNKNOWN_MODEL)
+            failures.any = failures.any or not gone
+        except Exception as e:
+            failures.add("earlier_target", e)
+    return groups
+
+
+def _is_local(model_id: str) -> bool:
+    try:
+        return split_model_id(model_id)[0] == LOCAL_VENDOR
+    except UnknownModel:
+        return False
+
+
+def _own_target(partitions: Sequence[str], grants: Optional[Grants], targets: Optional[Mapping[str, EmbedTarget]],
+                searcher: Optional[str]) -> tuple[Optional[str], Optional[EmbedTarget]]:
+    """(who searches, what their query is embedded with). `targets` is the
+    searcher's or refused: a grant makes nobody the searcher."""
     given = {partition: target for partition, target in (targets or {}).items() if target is not None}
-    if partitions:
-        strange = set(given) - set(partitions)
+    if searcher is None:
+        searcher = next(iter(partitions or given), None)
+        strange = set(given) - {searcher} or (set(given) & set(grants or ()) - set(partitions or ()))
     else:
-        strange = set(given) if len(given) > 1 else set(given) & set(grants or ())
+        strange = set(given) - {searcher}
     if strange:
-        raise ValueError("targets holds the searcher's own partitions only: a query is never embedded with another's key")
-    return given
+        raise ValueError("targets holds the searcher's own only: a query is never embedded with another's key")
+    return searcher, given.get(searcher)
 
 
-def _group_asks(rag, group: _Group, query: str, reach: _Reach, policy: Policy, failures: _Failures) -> Optional[list[_Ask]]:
-    """The searches of one group; None when it could not be searched by meaning.
-    Each granting partition is asked by itself: another customer's store that
-    does not answer fails its own part."""
-    operation, target = "available", group.target
+def _group_asks(rag, group: _Group, query: str, reach: _Reach, policy: Policy,
+                embedded: Mapping[str, Sequence[float]], failures: _Failures) -> Optional[list[_Ask]]:
+    """The searches of one group; None when it could not be searched by
+    meaning. An earlier model that fails fails its own part."""
+    operation, target, filters = "available", group.target, reach.by_meaning()
     asks: list[_Ask] = []
     under = 0
 
-    def ask(members: Sequence[str]) -> None:
+    def ask(model_id: str) -> None:
         nonlocal under
-        for partitions, filters in reach.asks(members):
-            asked, dropped = _ask(rag, spec, vector, partitions, filters, floor, reach, policy)
-            asks.append(asked)
-            under += dropped
+        asked, dropped = _ask(rag, rag.spec(model_id), vector, filters, floor, reach, policy)
+        asks.append(asked)
+        under += dropped
 
+    first, *others = group.models
     try:
-        if not rag.can_embed(target):
+        made_with = next((model_id for model_id in group.models if model_id in embedded), None)
+        if made_with is None and not rag.can_embed(target):
             return None
         operation = "embed_query"
-        spec = rag.spec(target.model_id)
-        vector = rag.embed_query(group.payer, target, query)
+        spec = rag.spec(made_with or target.model_id)
+        vector = embedded[made_with] if made_with is not None else rag.embed_query(reach.searcher, target, query)
         operation = "vector_search"
         floor = policy.floor_for(rag.config, spec)
-        ask(group.own)
+        ask(first)
     except Exception as e:
         failures.add(operation, e)
         return None
-    for partition in group.granting:
+    for model_id in others:
         try:
-            ask([partition])
+            ask(model_id)
         except Exception as e:
             failures.add("vector_search", e)
     if under:
         metrics.count(metrics.VECTOR_FLOOR_DROPPED, under)
-    return asks or None
+    return asks
 
 
 def _merged(*found: Sequence[VectorHit]) -> list[VectorHit]:
@@ -349,7 +414,8 @@ class _Sieve:
     the next page, or in one read of its own when there is none; it is not
     asked when the absent chunk is itself chunk 0."""
 
-    def __init__(self, rag, reach: _Reach, stored: dict[ChunkRef, StoredChunk]):
+    def __init__(self, rag, reach: _Reach, stored: dict[ChunkRef, StoredChunk],
+                 vouched: dict[tuple[str, str, str], Optional[Item]]):
         self._rag = rag
         self._reach = reach
         self._stored = stored
@@ -362,7 +428,7 @@ class _Sieve:
         self._older: list[VectorHit] = []
         self._unknown: list[VectorHit] = []
         # What the record store said of the older items it was asked about; None for one it does not show.
-        self.vouched: dict[tuple[str, str, str], Optional[Item]] = {}
+        self.vouched = vouched
 
     def read(self, hits: Sequence[VectorHit]) -> None:
         page_size, start = max(self._size, 2 * self._read), 0
@@ -452,8 +518,7 @@ class _Sieve:
             self._held.append(hit)
 
     def shows(self, item: Optional[Item]) -> bool:
-        """Whether an older item, as the record store gave it, is within the filters."""
-        return item is not None and _allowed(item.scope, self._reach.scopes)
+        return self._reach.shows(item)
 
     def _ask_records(self) -> None:
         hits = [_hit_of_older(hit) for hit in {hit.ref.item: hit for hit in reversed(self._older)}.values()]
@@ -464,20 +529,16 @@ class _Sieve:
             self._keep_older(hit)
 
 
-def _vector_leg(rag, query: str, reach: _Reach, policy: Policy, targets: Mapping[str, EmbedTarget],
-                sieve: _Sieve, top_n: int, failures: _Failures) -> tuple[bool, dict[ChunkRef, ModelSpec]]:
-    """Puts the leg's hits through the sieve. Whether any group was searched,
-    and the model each hit was found in."""
-    answered = [asks for group in _groups(reach, targets)
-                if (asks := _group_asks(rag, group, query, reach, policy, failures)) is not None]
-    asks = [ask for group in answered for ask in group]
+def _read_asks(rag, asks: Sequence[_Ask], reach: _Reach, sieve: _Sieve, top_n: int,
+               failures: _Failures) -> dict[ChunkRef, ModelSpec]:
+    """Puts the hits of one vector space through its sieve. The model each was found in."""
     hits = _merged(*(ask.hits for ask in asks))
     models: dict[ChunkRef, ModelSpec] = {}
     for ask in asks:
         for hit in ask.hits:
             models.setdefault(hit.ref, ask.spec)
     sieve.read(hits)
-    again: list[tuple[_Ask, Collection[tuple[str, str]]]] = []
+    again: list[tuple[_Ask, Collection[str]]] = []
     if any(ask.cut_short for ask in asks) and not sieve.enough():
         again = [(ask, more_of) for ask in asks if (more_of := _worth_widening(ask, reach, sieve))]
     if not again and any(ask.full for ask in asks) and sieve.refused_below(min(top_n, rag.config.candidates)):
@@ -489,11 +550,51 @@ def _vector_leg(rag, query: str, reach: _Reach, policy: Policy, targets: Mapping
             for hit in found:
                 models.setdefault(hit.ref, ask.spec)
         sieve.read(more)
-    return bool(answered), models
+    return models
+
+
+@dataclass(frozen=True)
+class _Meaning:
+    """What the vector leg found: `hits` by result, best first, and the model
+    each hit was found in. `searched`: whether any model was asked. `vouched`:
+    what the record store already said of older items (_Sieve.vouched)."""
+    searched: bool
+    hits: Mapping[Hashable, VectorHit]
+    models: Mapping[ChunkRef, ModelSpec]
+    vouched: Mapping[tuple[str, str, str], Optional[Item]]
+
+
+def _vector_leg(rag, groups: Sequence[_Group], query: str, reach: _Reach, policy: Policy,
+                embedded: Mapping[str, Sequence[float]], stored: dict[ChunkRef, StoredChunk], top_n: int,
+                unit: Callable[[ChunkRef], Hashable], failures: _Failures) -> _Meaning:
+    """Each vector space makes a list of its own. A cosine of one says nothing
+    beside one of another, so the lists are put together by rank: a result
+    stands where its better list has it, and counts once, because an item
+    being embedded again has vectors in both."""
+    spaces: dict[tuple[str, int], list[_Ask]] = {}
+    for group in groups:
+        for ask in _group_asks(rag, group, query, reach, policy, embedded, failures) or ():
+            spaces.setdefault(ask.spec.space, []).append(ask)
+    vouched: dict[tuple[str, str, str], Optional[Item]] = {}
+    models: dict[ChunkRef, ModelSpec] = {}
+    ranked: list[tuple[int, int, Hashable, VectorHit]] = []
+    for which, asks in enumerate(spaces.values()):
+        sieve = _Sieve(rag, reach, stored, vouched)
+        found_in = _read_asks(rag, asks, reach, sieve, top_n, failures)
+        best: dict[Hashable, VectorHit] = {}
+        for hit in sieve.standing():
+            best.setdefault(unit(hit.ref), hit)
+        ranked += [(rank, which, found_unit, hit) for rank, (found_unit, hit) in enumerate(best.items())]
+        for hit in best.values():
+            models.setdefault(hit.ref, found_in[hit.ref])
+    hits: dict[Hashable, VectorHit] = {}
+    for _, _, found_unit, hit in sorted(ranked, key=lambda entry: entry[:2]):
+        hits.setdefault(found_unit, hit)
+    return _Meaning(bool(spaces), hits, models, vouched)
 
 
 def _keyword_leg(rag, terms: Sequence[str], words: Sequence[str], reach: _Reach, policy: Policy) -> list[TextHit]:
-    found = [hit for partitions, filters in reach.asks()
+    found = [hit for partitions, filters in reach.by_words()
              for hit in rag.text.search(partitions, terms, limit=rag.config.candidates, match_all=policy.match_all,
                                         identifier_words=words, **filters)
              if reach.holds(hit.chunk)]
@@ -530,20 +631,31 @@ def _pair(items: Sequence[Item], hits: Sequence[Hit]) -> list[tuple[Item, Hit]]:
     return pairs
 
 
-def _shown(rag, reach: _Reach, hits: Sequence[Hit], sieve: _Sieve, older: Collection[ChunkRef]) -> list[tuple[Item, Hit]]:
+def _shown(rag, reach: _Reach, hits: Sequence[Hit], vouched: Mapping[tuple[str, str, str], Optional[Item]],
+           older: Collection[ChunkRef]) -> list[tuple[Item, Hit]]:
     """The hits the record store shows, each with its result, in their order.
     What it said of an older item before the cut is not asked again."""
-    unasked = [hit for hit in hits if sieve.vouched.get(hit.ref.item) is None]
+    unasked = [hit for hit in hits if vouched.get(hit.ref.item) is None]
     pairs = _pair(rag.records.hydrate(reach.partitions, unasked), unasked) if unasked or not hits else []
-    pairs = [(item, hit) for item, hit in pairs if hit.ref not in older or sieve.shows(item)]
+    pairs = [(item, hit) for item, hit in pairs if hit.ref not in older or reach.shows(item)]
     if len(unasked) == len(hits):
         return pairs
     items = {hit.ref: item for item, hit in pairs}
-    asked = {hit.ref: sieve.vouched[hit.ref.item] for hit in hits if sieve.vouched.get(hit.ref.item) is not None}
+    asked = {hit.ref: vouched[hit.ref.item] for hit in hits if vouched.get(hit.ref.item) is not None}
     return [(item, hit) for hit in hits if (item := items.get(hit.ref) or asked.get(hit.ref)) is not None]
 
 
-def _with_texts(rag, pairs: list[tuple[Item, Hit]], older: Collection[ChunkRef],
+def _one_per_parent(pairs: Sequence[tuple[Item, Hit]]) -> list[tuple[Item, Hit]]:
+    """The best result under each parent. After the record store dropped what
+    it does not show: another item of the parent then stands for it."""
+    best: dict[tuple, tuple[Item, Hit]] = {}
+    for item, hit in pairs:
+        group = hit.ref.item if hit.parent is None else (hit.ref.partition, hit.ref.kind, None, hit.parent)
+        best.setdefault(group, (item, hit))
+    return list(best.values())
+
+
+def _with_texts(rag, reach: _Reach, pairs: list[tuple[Item, Hit]], older: Collection[ChunkRef],
                 models: Mapping[ChunkRef, ModelSpec], failures: _Failures) -> list[tuple[Item, Hit]]:
     """The results, those of older items with their text from the vector store.
     One it has no text of, or cannot be asked about now, stays without."""
@@ -554,7 +666,7 @@ def _with_texts(rag, pairs: list[tuple[Item, Hit]], older: Collection[ChunkRef],
     texts: dict[ChunkRef, str] = {}
     for refs in by_model.values():
         try:
-            texts.update(rag.vectors.texts(refs, models[refs[0]]))
+            texts.update(rag.vectors.texts(reach.searcher, refs, models[refs[0]]))
         except Exception as e:
             failures.add(TEXTS, e)
     return [(item, replace(hit, text=texts.get(hit.ref, "")) if hit.ref in older else hit) for item, hit in pairs]
@@ -563,24 +675,33 @@ def _with_texts(rag, pairs: list[tuple[Item, Hit]], older: Collection[ChunkRef],
 def hybrid(rag, partitions: Sequence[str], query: str, *, kinds: Optional[Sequence[str]] = None,
            scopes: Optional[Sequence[str]] = None, parents: Optional[Sequence[str]] = None, top_n: int = 20,
            policy: Optional[Policy] = None, targets: Optional[Mapping[str, EmbedTarget]] = None,
-           grants: Optional[Grants] = None) -> SearchResult:
+           grants: Optional[Grants] = None, earlier: Optional[EarlierTargets] = None,
+           embedded: Optional[Mapping[str, Sequence[float]]] = None, searcher: Optional[str] = None) -> SearchResult:
     """The best `top_n` results for the query in the searcher's own `partitions`
-    and among the items `grants` names in other ones. Whoever calls decides
-    what is granted: nothing else is ever returned.
+    and among the items `grants` names in other ones, which their words alone
+    find. Whoever calls decides what is granted: nothing else is ever returned.
 
-    `targets` gives the EmbedTarget of each of `partitions`; one without is
-    searched by words only. With no `partitions`, it may hold the one target
-    of whoever searches. Any other partition's target is a ValueError."""
+    `searcher` says who searches: the first of `partitions` when it is left
+    out, or else whose target is given. With no `partitions` they may be among
+    `grants` themselves, for a search of some of their own items only.
+    `targets` holds the searcher's EmbedTarget; without it the search is by
+    words only. Anybody else's is a ValueError.
+
+    With `earlier`, their items are also searched in every other model they
+    have vectors of. `embedded` has the query's vectors by model id, where the
+    host made them already: no vendor is asked for one in those models."""
     policy = policy or search_policy(rag.config)
-    own = _own_targets(partitions, grants, targets)
+    searcher, target = _own_target(partitions, grants, targets, searcher)
     with metrics.timed(metrics.SEARCH_LATENCY, leg=LEG_TOTAL):
-        result = _search(rag, _Reach.of(partitions, grants, kinds, scopes, parents), query or "", top_n, policy, own)
+        result = _search(rag, _Reach.of(partitions, grants, kinds, scopes, parents, searcher), query or "", top_n, policy, target,
+                         earlier, embedded or {})
     metrics.count(metrics.SEARCH_REQUESTS, policy=policy.name, mode=result.mode)
     return result
 
 
 def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
-            targets: Mapping[str, EmbedTarget]) -> SearchResult:
+            target: Optional[EmbedTarget], earlier: Optional[EarlierTargets],
+            embedded: Mapping[str, Sequence[float]]) -> SearchResult:
     query = search_terms.cut(query, rag.config.query_max_chars)
     if not query.strip() or not reach.partitions or top_n <= 0:
         return SearchResult([], [], MODE_KEYWORD_ONLY)
@@ -600,18 +721,16 @@ def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
     failures = _Failures()
     with metrics.timed(metrics.SEARCH_LATENCY, leg=LEG_VECTOR):
         stored = {hit.chunk.ref: hit.chunk for hit in text_hits}
-        sieve = _Sieve(rag, reach, stored)
-        searched, models = _vector_leg(rag, query, reach, policy, targets, sieve, top_n, failures)
-        vector_hits = sieve.standing()
-    older = {hit.ref for hit in vector_hits if hit.ref not in stored}
+        groups = _groups(rag, reach, target, earlier, failures)
+        meaning = _vector_leg(rag, groups, query, reach, policy, embedded, stored, top_n, unit, failures)
+    by_meaning, searched = meaning.hits, meaning.searched
+    older = {hit.ref for hit in by_meaning.values() if hit.ref not in stored}
 
-    by_meaning: dict[Hashable, VectorHit] = {}
-    for hit in vector_hits:
-        by_meaning.setdefault(unit(hit.ref), hit)
     by_words: dict[Hashable, tuple[TextHit, int]] = {}
     too_few = 0
-    needed = policy.min_terms if searched else min(policy.min_terms, max(1, len(terms)))
+    by_words_alone = min(policy.min_terms, max(1, len(terms)))
     for hit in text_hits:
+        needed = policy.min_terms if searched and hit.chunk.ref.partition == reach.searcher else by_words_alone
         held = _held(hit, terms, words, policy, needed)
         if held < needed and unit(hit.chunk.ref) not in by_meaning:
             too_few += 1
@@ -638,11 +757,13 @@ def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
                         keyword_rank=keyword_rank, vector_rank=vector_rank, score=score))
 
     if rag.records is not None:
-        pairs = _shown(rag, reach, hits, sieve, older)
+        pairs = _shown(rag, reach, hits, meaning.vouched, older)
     else:
         pairs = [(Item(hit.ref.partition, hit.ref.kind, hit.ref.key, created_at=hit.created_at, meta=dict(hit.meta)), hit)
                  for hit in hits]
-    pairs = _with_texts(rag, pairs[:top_n], older, models, failures)
+    if policy.granularity == GRANULARITY_PARENT:
+        pairs = _one_per_parent(pairs)
+    pairs = _with_texts(rag, reach, pairs[:top_n], older, meaning.models, failures)
     shown_by = search_terms.snippet_words(wording)
     items = [replace(item, snippet=item.snippet or search_terms.snippet_of(hit.text, shown_by), score=hit.cosine,
                      match=hit.match) for item, hit in pairs]

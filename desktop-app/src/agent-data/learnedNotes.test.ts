@@ -51,7 +51,10 @@ describe('learned notes', () => {
     expect(fs.readdirSync(path.join(dir, 'quarantine'))).toHaveLength(4);
     expect(fs.existsSync(path.join(dir, 'old.md'))).toBe(true);
     expect(store.listNotes(dir).map((n) => n.name).sort()).toEqual(['MEMORY', 'bare', 'dev-ports', 'old']);
-    expect(describeLearned(outcome)).toBe('Notes for next time: 3 learned notes kept, 4 set aside (big.md: too long; empty.md: no text; key.md: looks like it holds a key; notes.txt: not markdown).');
+    expect(describeLearned(outcome)).toEqual({
+      text: 'Notes for next time: 3 learned notes kept, 4 set aside (big.md: too long; empty.md: no text; key.md: looks like it holds a key; notes.txt: not markdown).',
+      kept: 3, setAside: 4,
+    });
   });
 
   it('says nothing when the run wrote nothing, and a changed old note is checked again', () => {

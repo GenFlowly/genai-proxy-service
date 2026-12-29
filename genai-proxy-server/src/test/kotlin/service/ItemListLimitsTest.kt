@@ -17,6 +17,7 @@ import com.genflowly.models.ShareRole
 import com.genflowly.models.VersionedType
 import com.genflowly.models.api.InstructionResponse
 import com.genflowly.observability.Metrics
+import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.CustomerBlock
 import com.genflowly.utils.HeapWeight
@@ -122,7 +123,7 @@ class ItemListLimitsTest {
         assertEquals((1..4).map { "INS-$it" to "v10 $long" }, listed.map { it.id to it.instruction }.sortedBy { it.first })
         assertEquals((1..4).map { "INS-$it#10" }.toSet(), read.toSet())
         read.clear()
-        coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } returns listOf(hit("INS-2"))
+        coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } returns SearchAnswer(listOf(hit("INS-2")))
         assertEquals(listOf("INS-2" to 10), lists.instructions.searchInstructions(ada, "words").instructions.map { it.id to it.version })
         assertTrue(read.all { it == "INS-2#10" }, "a search reads its hits only: $read")
 
@@ -264,13 +265,14 @@ class ItemListLimitsTest {
         assertEquals(mapOf("INS-public" to ShareRole.VIEW, "INS-eve" to ShareRole.VIEW), list(public).associate { it.id to it.role })
 
         writer.blocks.block(CustomerBlock(eve, bob, null, null, "2026-01-01T00:00:00Z"))
-        coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } returns listOf(hit("INS-eve"), hit("INS-private"), hit("INS-public"))
+        coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } returns
+            SearchAnswer(listOf(hit("INS-eve"), hit("INS-private"), hit("INS-public")))
 
         assertEquals(listOf("INS-public"), list(bob).map { it.id })
         assertEquals(listOf("INS-public"), lists.instructions.templates(bob).instructions.map { it.id })
         assertEquals(listOf("INS-public"), lists.instructions.searchInstructions(bob, "words").instructions.map { it.id })
         assertEquals(listOf("INS-public"), lists.instructions.getCustomerInstructions(bob).instructions.map { it.id })
-        coVerify { lists.retrieval.search(bob, "words", any(), any(), mapOf("instructions" to listOf("INS-public"))) }
+        coVerify { lists.retrieval.search(bob, "words", any(), any(), mapOf("instructions" to mapOf(ada to listOf("INS-public")))) }
     }
 
     @Test

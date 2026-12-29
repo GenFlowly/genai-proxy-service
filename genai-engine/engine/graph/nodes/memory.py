@@ -9,9 +9,10 @@ from typing import Optional
 from encoding_library.observability import count, observe
 from graph import off_loop
 from graph.bounded_cache import BoundedCache
-from graph.entitlements import can_search_vectors
+from graph.entitlements import can_search
 from graph.state import RetrievalState
 import ports
+from ports import clock
 from ports.cloud.lazy import boto3, Key
 
 logger = logging.getLogger(__name__)
@@ -330,8 +331,62 @@ def _local_scores(local, customer_id: str, query: str, recallable_by_key: dict, 
     return best_score
 
 
+def _asked_of_the_unified_index(among, top_k: int, min_score: float, min_score_given: bool) -> dict:
+    """The question as ports.cloud.rag.search takes it: only memories of [among] are kept."""
+    from ports.cloud import rag
+
+    return {"kinds": [rag.MEMORY], "top_n": max(top_k * 4, 16), "floor": min_score if min_score_given else None,
+            "default_floor": min_score, "keep": lambda found: found.key in among}
+
+
+def unified_matches(customer_id: str, query: str, among, top_k: int, min_score: float, *, use: str,
+                    min_score_given: bool = True) -> dict[str, Optional[float]]:
+    """The memories of [among] the unified index finds, best first, each with
+    its raw cosine; None for one only its words found. Blocks."""
+    from ports.cloud import rag
+
+    answer = rag.search(customer_id, query, use=use, **_asked_of_the_unified_index(among, top_k, min_score, min_score_given))
+    return {found.key: found.cosine for found in answer.found}
+
+
+def compare_with_the_unified_index(customer_id: str, query: str, among, top_k: int, min_score: float, *, use: str,
+                                   min_score_given: bool, best_score: dict[str, float], models: dict[str, str],
+                                   embedded: dict[str, list]) -> None:
+    """[models]: the name of the model each memory was found in."""
+    from ports.cloud import rag
+
+    if not rag.compares(use):
+        return
+    asked = _asked_of_the_unified_index(set(among), top_k, min_score, min_score_given)
+    ranked = sorted(best_score.items(), key=lambda kv: kv[1], reverse=True)[:asked["top_n"]]
+    rag.compare(customer_id, query, [rag.Before(rag.MEMORY, key, score, models[key]) for key, score in ranked], use=use,
+                embedded=embedded, **asked)
+
+
+def _recall_is_unified() -> bool:
+    if ports.installed("search") is not None:
+        return False
+    from ports.cloud import rag
+
+    return rag.answers(rag.RECALL)
+
+
+def _unified_scores(customer_id: str, query: str, recallable_by_key: dict, top_k: int, min_score: float,
+                    min_score_given: bool) -> dict[str, float]:
+    """Raw cosine per recallable memory from the unified index. One only its
+    words found ranks as one at the floor."""
+    from ports.cloud import rag
+
+    matches = unified_matches(customer_id, query, recallable_by_key, top_k, min_score, use=rag.RECALL,
+                              min_score_given=min_score_given)
+    for score in matches.values():
+        if score is not None:
+            observe("memory_recall_score", score)
+    return {key: min_score if score is None else score for key, score in matches.items()}
+
+
 def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallable_by_key: dict, top_k: int,
-                  min_score: float) -> dict[str, float]:
+                  min_score: float, min_score_given: bool) -> dict[str, float]:
     """Raw cosine per recallable memory from the customer's memory collections."""
     # Lazy import, same reason as _milvus_client.
     from ports.cloud.lazy import cloud_module
@@ -346,6 +401,8 @@ def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallabl
         return {}
 
     best_score: dict[str, float] = {}
+    found_in: dict[str, str] = {}
+    embedded: dict[str, list] = {}
     for (model_type, model_name), collection_names in grouped.items():
         vector = _embed_query(customer_id, query, model_type, model_name)
         if vector is None:
@@ -354,6 +411,7 @@ def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallabl
                 "Node memory: query embedding failed for model %s/%s", model_type, model_name
             )
             continue
+        embedded[f"{model_type}/{model_name}"] = vector
         for collection_name in collection_names:
             search_res = client.search(
                 collection_name=collection_name,
@@ -381,6 +439,9 @@ def _cloud_scores(state: RetrievalState, customer_id: str, query: str, recallabl
                         continue
                     if score > best_score.get(key, -1.0):
                         best_score[key] = score
+                        found_in[key] = model_name
+    compare_with_the_unified_index(customer_id, query, recallable_by_key, top_k, min_score, use="recall",
+                                   min_score_given=min_score_given, best_score=best_score, models=found_in, embedded=embedded)
     return best_score
 
 
@@ -391,23 +452,28 @@ def _recall_episodic(
     min_score: float,
     recency_weight: float,
     half_life_days: float,
+    min_score_given: bool = True,
 ) -> list[dict]:
     """Stored memories related to the current message, best ranking first:
     [{"memory": <ddb item>, "score": float}], at most top_k. Ranking blends
     the raw cosine with a bounded recency boost; "score" stays the raw cosine
-    (it is what the floor gated and what the metric observed)."""
+    (it is what the floor gated and what the metric observed).
+    min_score_given False: min_score is the node's default, which a
+    deployment's floor for recall replaces."""
     query = (state.get("original_query") or "").strip()
     if not query:
         return []
     customer_id = state["customer_id"]
     if (local := ports.installed("search")) is not None:
         best_score = _local_scores(local, customer_id, query, recallable_by_key, top_k, min_score)
+    elif _recall_is_unified():
+        best_score = _unified_scores(customer_id, query, recallable_by_key, top_k, min_score, min_score_given)
     else:
-        best_score = _cloud_scores(state, customer_id, query, recallable_by_key, top_k, min_score)
+        best_score = _cloud_scores(state, customer_id, query, recallable_by_key, top_k, min_score, min_score_given)
     if not best_score:
         return []
 
-    now = datetime.now(timezone.utc)
+    now = clock.now()
     use_recency = recency_weight > 0 and half_life_days > 0
 
     def _ranking(kv: tuple[str, float]) -> float:
@@ -561,9 +627,8 @@ def memory(node_id: Optional[str] = None):
         recallable_by_key.update({i["memoryId"]: i for i in overflow_core})
 
         recalled: list[dict] = []
-        # EPISODIC recall embeds the message and searches the vector DB, so
-        # it needs both; without them only CORE memories apply.
-        if recall_top_k > 0 and recallable_by_key and can_search_vectors(state.get("entitlements")):
+        # Without a search for this customer only CORE memories apply.
+        if recall_top_k > 0 and recallable_by_key and can_search(state.get("entitlements"), "recall"):
             try:
                 recalled = await off_loop.search(
                     state["customer_id"],
@@ -575,6 +640,7 @@ def memory(node_id: Optional[str] = None):
                     recall_min_score,
                     recall_recency_weight,
                     recall_half_life_days,
+                    raw_min_score is not None,
                 )
             except Exception:
                 count("memory_recall_failure_total", source="node")

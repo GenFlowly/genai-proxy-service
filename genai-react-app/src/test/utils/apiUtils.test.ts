@@ -147,6 +147,13 @@ describe('fetchWithRetry', () => {
         expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
+    it('asks once for a search that failed at its vendor: the server tried already', async () => {
+        global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'SEARCH_UNAVAILABLE' }), { status: 502 }));
+        const response = await fetchWithRetry('https://api.example.com/search?q=x', { retries: 3, backoff: 1 });
+        expect(response.status).toBe(502);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('still retries a 503 that is not a PAYGO refusal', async () => {
         (global.fetch as jest.Mock)
             .mockResolvedValueOnce(coded(503, { error: 'busy', code: 'SOMETHING_ELSE' }))

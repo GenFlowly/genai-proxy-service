@@ -1,6 +1,7 @@
 """A fake Electron host socket and a real sidecar process for the Mac tests."""
 import asyncio
 import base64
+import inspect
 import json
 import os
 import secrets
@@ -13,9 +14,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 import httpx
 
+from hosts.mac.clock import AHEAD_HEADER
 from hosts.mac.tests import sandbox
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -65,7 +68,9 @@ class Script:
         self.wrapped_answer = lambda items: {"accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items], "kept": []}
         # Keys the sidecar asked the app to seal and upload (keys up, UA-634), and what the app answers.
         self.uploaded_keys: list[dict] = []
-        self.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"], "uploadedAt": "2026-12-24T12:30:00Z"} for i in items],
+        self.not_taken: list[tuple[str, list[str]]] = []
+        self.not_taken_answer: Callable[[], object] = dict
+        self.upload_answer = lambda items: {"uploaded": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items],
                                             "failed": []}
         self.searches: list[dict] = []
         # Prompts whose call the gateway can't get to the vendor (502 VENDOR_UNREACHABLE).
@@ -106,6 +111,8 @@ class FakeCloud:
         self.rejected: list[str] = []
         self.calls: list[str] = []
         self.refused: list[str] = []
+        # How far our API's clock is ahead of this Mac's, as the app would say with every answer.
+        self.ahead_s: Callable[[], float] | None = None
         self._files: dict[str, tuple[str, str, str]] = {}
         # What our API has of further accounts; `api` is the first one's. And every call with its partition.
         self.others: dict[str, object] = {}
@@ -299,14 +306,21 @@ def build_fake_host(token: bytes, script: Script):
         body = await request.json()
         items = body.get("keys") or []
         script.wrapped_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
-        return script.wrapped_answer(items)
+        answer = script.wrapped_answer(items)
+        return await answer if inspect.isawaitable(answer) else answer
 
     @app.post("/host/keys/upload")
     async def upload_keys(request: Request):
         body = await request.json()
         items = body.get("keys") or []
         script.uploaded_keys.append({"partition": request.headers.get("x-engine-partition"), "keys": items})
-        return script.upload_answer(items)
+        answer = script.upload_answer(items)
+        return await answer if inspect.isawaitable(answer) else answer
+
+    @app.post("/host/keys/not-taken")
+    async def keys_not_taken(request: Request):
+        script.not_taken.append((request.headers.get("x-engine-partition"), (await request.json())["names"]))
+        return script.not_taken_answer()
 
     @app.post("/host/keys/{namespace}/{vendor}/promote")
     async def promote_key(namespace: str, vendor: str, request: Request):
@@ -459,7 +473,8 @@ def build_fake_host(token: bytes, script: Script):
         status, body = script.cloud.respond(request.method, f"/{path}", dict(request.query_params), dict(request.headers), raw)
         if isinstance(body, bytes):
             return Response(body, status_code=status, media_type="application/octet-stream")
-        return JSONResponse(body, status_code=status)
+        ahead_s = script.cloud.ahead_s
+        return JSONResponse(body, status_code=status, headers={AHEAD_HEADER: str(round(ahead_s() * 1000))} if ahead_s else None)
 
     @app.post("/host/sync-status")
     async def sync_status(request: Request):

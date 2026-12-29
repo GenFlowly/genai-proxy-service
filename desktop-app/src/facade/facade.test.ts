@@ -58,6 +58,8 @@ describe('the facade', () => {
   let token: string | null = TOKEN;
   const log = jest.fn();
   const accountGone = jest.fn();
+  // Whose token there is; a test signs somebody else in while a call is on its way.
+  let signedInNow = 'cus_1';
   const registry = new HandlerRegistry();
   registry.registerAll(emptyHandlers());
   registry.register('conversations.list', async (request) => json({ conversations: [], partition: request.partition, space: request.query.get('space') }));
@@ -76,8 +78,9 @@ describe('the facade', () => {
     routes: buildRoutes(),
     registry,
     identity: () => identity,
-    token: async () => token,
+    token: async (account) => (account === signedInNow ? token : null),
     apiOrigin: api.origin,
+    online: () => true,
     fetch: (url, init) => fetch(url, init),
     userAgent: 'GenflowlyDesktop/0.2.1 test',
     accountGone,
@@ -98,6 +101,7 @@ describe('the facade', () => {
     api.seen.length = 0;
     identity = LOCAL;
     token = TOKEN;
+    signedInNow = 'cus_1';
     log.mockClear();
     accountGone.mockClear();
   });
@@ -341,6 +345,15 @@ describe('the facade', () => {
       }
     });
 
+    it("isn't sent with another account's token when that one signed in meanwhile (UA-859)", async () => {
+      identity = SIGNED_IN;
+      signedInNow = 'cus_2';
+      for (const [method, route] of [['DELETE', '/v1/tools/wiki'], ['DELETE', '/v1/account'], ['GET', '/v1/instructions']]) {
+        expect([route, (await call(method, route)).status]).toEqual([route, 503]);
+      }
+      expect(api.seen).toEqual([]);
+    });
+
     it("answers OFFLINE when the server can't be reached, or there is no token to send", async () => {
       identity = SIGNED_IN;
       const unreachable = await createFacade({ ...options(), apiOrigin: 'http://127.0.0.1:9' })(new Request(`${ORIGIN}/api/v1/instructions`, { headers: { authorization: auth() } }));
@@ -357,13 +370,20 @@ describe('the facade', () => {
       ['a deletion the network changed under', 'DELETE', 'net::ERR_NETWORK_CHANGED', 502, FACADE_CODES.ANSWER_LOST],
       ['a change that waited too long, sent or not', 'POST', 'net::ERR_CONNECTION_TIMED_OUT', 502, FACADE_CODES.ANSWER_LOST],
       ['a read', 'GET', 'net::ERR_CONNECTION_RESET', 503, FACADE_CODES.OFFLINE],
-      ['a change with no network to go out on', 'POST', 'net::ERR_INTERNET_DISCONNECTED', 503, FACADE_CODES.OFFLINE],
-      ['a change whose server has no address', 'POST', 'net::ERR_NAME_NOT_RESOLVED', 503, FACADE_CODES.OFFLINE],
+      // Chromium may have sent it before, and says how its last try failed.
+      ['a change whose network was gone at the last try', 'POST', 'net::ERR_INTERNET_DISCONNECTED', 502, FACADE_CODES.ANSWER_LOST],
     ])('says what became of %s (UA-851)', async (_what, method, reason, status, code) => {
       identity = SIGNED_IN;
       const cut = createFacade({ ...options(), fetch: async () => { throw new Error(reason); } });
       const response = await cut(new Request(`${ORIGIN}/api/v1/instructions`, { method, headers: { authorization: auth() } }));
       expect([response.status, (await response.json()).code]).toEqual([status, code]);
+    });
+
+    it("a change doesn't go out while this Mac has no way to our API, and is OFFLINE; a read is tried", async () => {
+      identity = SIGNED_IN;
+      const cut = createFacade({ ...options(), online: () => false });
+      const send = async (method: string) => (await cut(new Request(`${ORIGIN}/api/v1/instructions`, { method, headers: { authorization: auth() } }))).status;
+      expect([await send('POST'), await send('DELETE'), api.seen.length, await send('GET'), api.seen.length]).toEqual([503, 503, 0, 200, 1]);
     });
 
     it('tells the identity service when the server says the account is gone, on the account routes only', async () => {

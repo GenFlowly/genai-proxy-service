@@ -67,7 +67,9 @@ def _source(result: dict) -> Source:
     entity = result.get("entity") or {}
     data_type = str(result.get("source_collection") or "").split("_", 1)[0]
     title = entity.get("title") or result.get("conversation_title") or ""
-    head = f"{_KIND_LABELS.get(data_type, 'Document')} · similarity {result.get('distance', 0.0):.2f}"
+    similarity = result.get("distance", 0.0)
+    how = "matches the words" if similarity is None else f"similarity {similarity:.2f}"
+    head = f"{_KIND_LABELS.get(data_type, 'Document')} · {how}"
     body = (entity.get("note_value") or "").strip()
     return Source(
         title=title.strip(),
@@ -141,10 +143,11 @@ class SearchKnowledgeBaseTool(GraphTool):
         except (TypeError, ValueError):
             top_k = _DEFAULT_TOP_K
         top_k = max(1, min(top_k, _TOP_K_CAP))
+        min_score_given = True
         try:
             min_score = float(args.get("min_score"))
         except (TypeError, ValueError):
-            min_score = _DEFAULT_MIN_SCORE
+            min_score, min_score_given = _DEFAULT_MIN_SCORE, False
         min_score = max(0.0, min(min_score, 1.0))
 
         logger.info(
@@ -191,6 +194,7 @@ class SearchKnowledgeBaseTool(GraphTool):
                 search_params=_DEFAULT_SEARCH_PARAMS,
                 exclude_message_ids=set(window.get("exclude_message_ids") or []),
                 conversation_keys=conversation_keys,
+                threshold_given=min_score_given,
             )
         except EmbeddingKeyMissing:
             # Chat stays ungrounded rather than failing the turn: no stored
@@ -250,12 +254,14 @@ class SearchKnowledgeBaseTool(GraphTool):
                     "likely does not cover this topic."
                 )
             )
+        # A hybrid answer is in the order of both lists, not of the similarity alone.
+        order = "best match" if any("match" in r for r in results) else "highest similarity"
         # The host numbers these with the turn's other sources and renders
         # them, so the answer cites a note the way it cites a web page.
         return ToolResult(
             content=(
                 f"Knowledge base results for '{query}' ({len(results)} match(es), "
-                "highest similarity first). Use them where they are relevant; if "
+                f"{order} first). Use them where they are relevant; if "
                 "they do not cover the question, you may search again with "
                 "different keywords."
             ),

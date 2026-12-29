@@ -132,16 +132,18 @@ async def write_title(partition: str, conversation_id: str, fallback: str, promp
     title = " ".join(content.strip().strip('"').split())[:TITLE_CHARS]
     if not title:
         return None
+    from items import conversations
+
     storage = ports.installed("storage")
 
-    def keep():
+    def keep(_conn):
         row = storage.get_item(partition, "Conversation", {"conversationId": conversation_id})
         if row is None or (row.get("title") or "") not in ("", fallback):
             return False
-        storage.update_item(partition, "Conversation", {"conversationId": conversation_id}, {"title": title})
+        conversations.change(storage, partition, row, {"title": title})
         return True
 
-    return title if await asyncio.to_thread(keep) else None
+    return title if await asyncio.to_thread(storage.db.write, keep) else None
 
 
 async def titled(timeout: float) -> None:

@@ -420,13 +420,16 @@ class ZillizVectors:
 
     `timeout_seconds` (RagConfig.vector_timeout_seconds) is what one request
     may take, and what `client_for` may; making a collection has
-    `load_wait_seconds` when that is more."""
+    `load_wait_seconds` when that is more.
+
+    `undescribed_model`: the model of the collections that carry its name and
+    say of no model that they were made with it."""
 
     def __init__(self, client_for: Callable[[str], Any], kinds: Mapping[str, ZillizKind] = DEFAULT_KINDS, *,
                  default_client: str = "", consistency_level: Optional[str] = None,
                  search_params: Optional[Mapping[str, Any]] = None, insert_batch: int = DEFAULT_INSERT_BATCH,
                  max_filter_chars: int = DEFAULT_MAX_FILTER_CHARS, load_wait_seconds: float = DEFAULT_LOAD_WAIT_SECONDS,
-                 timeout_seconds: float = RagConfig.vector_timeout_seconds):
+                 timeout_seconds: float = RagConfig.vector_timeout_seconds, undescribed_model: Optional[str] = None):
         self._client_for = client_for
         self._kinds = dict(kinds)
         self._default_client = default_client
@@ -436,6 +439,7 @@ class ZillizVectors:
         self._max_filter_chars = max(1, int(max_filter_chars))
         self._load_wait_seconds = float(load_wait_seconds)
         self._timeout_seconds = float(timeout_seconds)
+        self._undescribed_model = undescribed_model
         if self._timeout_seconds <= 0:
             raise ValueError("a request needs some time")
 
@@ -657,7 +661,7 @@ class ZillizVectors:
                     removed += self._delete(client, name, expression)
             return removed
 
-    def search(self, partitions: Sequence[str], spec: ModelSpec, vector: Sequence[float], *,
+    def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
                parents: Optional[Sequence[str]] = None, top_k: int = 50,
                keys: Optional[Sequence[str]] = None) -> list[VectorHit]:
@@ -665,41 +669,43 @@ class ZillizVectors:
             query = [float(x) for x in vector]
             if len(query) != spec.dims:
                 raise ValueError(f"{spec.id} vectors have {spec.dims} dimensions")
-            partitions = [_partition(p) for p in dict.fromkeys(partitions)]
+            _partition(partition)
             if not any(query) or top_k <= 0 or any(f is not None and not f for f in (kinds, scopes, parents, keys)):
                 return []
             wanted = self._kinds if kinds is None else {k: self._kinds[k] for k in dict.fromkeys(kinds) if k in self._kinds}
             hits: list[VectorHit] = []
             unchecked: list[VectorHit] = []
-            for partition in partitions:
-                client = self._client(partition)
-                existing = set(client.list_collections())
-                for kind, shape, place in [(k, s, p) for k, s in wanted.items() for p in _places(s)]:
-                    name = _named(place.token, spec.name)
-                    if name not in existing:
-                        continue
-                    asked = [(shape.key_field, keys), (shape.scope_field, scopes), (shape.parent_field, parents)]
-                    conditions = [(field_name, values) for field_name, values in asked if field_name and values is not None]
-                    recorded = all(field_name for field_name, values in asked if values is not None)
-                    limit = min(top_k if recorded else top_k * UNRECORDED_OVERFETCH, MAX_TOP_K)
-                    for expression in self._filters(partition, *conditions, rows=place.rows):
-                        found = client.search(collection_name=name, data=[query], filter=expression, limit=limit,
-                                              output_fields=self._output_fields(shape),
-                                              search_params=dict(self._search_params), **self._read_options)
-                        (hits if recorded else unchecked).extend(
-                            self._hit(partition, kind, shape, hit) for hit in (found[0] if found else ()))
+            client = self._client(partition)
+            existing = set(client.list_collections())
+            for kind, shape, place in [(k, s, p) for k, s in wanted.items() for p in _places(s)]:
+                name = _named(place.token, spec.name)
+                if name not in existing:
+                    continue
+                asked = [(shape.key_field, keys), (shape.scope_field, scopes), (shape.parent_field, parents)]
+                conditions = [(field_name, values) for field_name, values in asked if field_name and values is not None]
+                recorded = all(field_name for field_name, values in asked if values is not None)
+                limit = min(top_k if recorded else top_k * UNRECORDED_OVERFETCH, MAX_TOP_K)
+                for expression in self._filters(partition, *conditions, rows=place.rows):
+                    found = client.search(collection_name=name, data=[query], filter=expression, limit=limit,
+                                          output_fields=self._output_fields(shape),
+                                          search_params=dict(self._search_params), **self._read_options)
+                    (hits if recorded else unchecked).extend(
+                        self._hit(partition, kind, shape, hit) for hit in (found[0] if found else ()))
             return _once(_once(hits)[:top_k] + _once(unchecked))
 
-    def texts(self, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
+    def texts(self, partition: str, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
         with metrics.adapter_call(ADAPTER, "texts"):
-            wanted: dict[tuple[str, str], set[ChunkRef]] = {}
+            _partition(partition)
+            wanted: dict[str, set[ChunkRef]] = {}
             for ref in refs:
-                if ref.kind in self._kinds:
-                    wanted.setdefault((_partition(ref.partition), ref.kind), set()).add(ref)
+                if ref.partition == partition and ref.kind in self._kinds:
+                    wanted.setdefault(ref.kind, set()).add(ref)
+            if not wanted:
+                return {}
+            client = self._client(partition)
             found: dict[ChunkRef, str] = {}
-            for (partition, kind), chunks in wanted.items():
+            for kind, chunks in wanted.items():
                 shape = self._kinds[kind]
-                client = self._client(partition)
                 ids = [stored for ref in chunks for stored in stored_ids(partition, shape, ref.key, ref.n)]
                 for name, theirs in self._existing(client, shape, spec):
                     for expression in self._filters(partition, (ID_FIELD, ids), rows=theirs):
@@ -807,6 +813,37 @@ class ZillizVectors:
                     if row.get(shape.key_field):
                         found[row[shape.key_field]] = (row.get(shape.parent_field) or None) if shape.parent_field else None
             return found
+
+    def _model_of(self, client, name: str, token: str) -> Optional[str]:
+        """The id of the model a collection was made with, None when it cannot be told or is not the one it is named by."""
+        meta = parse_description((client.describe_collection(name) or {}).get("description")) or {}
+        vendor, model_name = meta.get("model_type"), meta.get("model_name")
+        if not vendor or not model_name:
+            if self._undescribed_model is None:
+                return None
+            vendor, model_name = split_model_id(self._undescribed_model)
+        return f"{vendor}/{model_name}" if name == _named(token, model_name) else None
+
+    def models(self, partition: str, *, kinds: Optional[Sequence[str]] = None, besides: Sequence[str] = ()) -> list[str]:
+        with metrics.adapter_call(ADAPTER, "models"):
+            _partition(partition)
+            wanted = self._kinds if kinds is None else {k: self._kinds[k] for k in dict.fromkeys(kinds) if k in self._kinds}
+            left_out = {split_model_id(model)[1] for model in besides}
+            tokens = sorted({place.token for shape in wanted.values() for place in _places(shape)}, key=len, reverse=True)
+            client = self._client(partition)
+            found: dict[str, str] = {}
+            # A platform cluster has every customer's collections: what says that these rows are there is a row.
+            for name, theirs in self._collections(client, wanted, None):
+                token = next(t for t in tokens if name.startswith(t + "_"))
+                named = name[len(token) + 1:]
+                if named in found or any(name == _named(token, model) for model in left_out):
+                    continue
+                if client.query(collection_name=name, filter=customer_filter(partition, theirs), output_fields=[ID_FIELD],
+                                limit=1, **self._read_options):
+                    model = self._model_of(client, name, token)
+                    if model is not None:
+                        found[named] = model
+            return sorted(found.values())
 
     def describe(self, kind: str, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:
         """`partition` is required: a collection lives on its customer's cluster."""

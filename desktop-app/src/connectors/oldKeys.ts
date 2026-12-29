@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { JsonFile } from '../runner/jsonFile';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Secrets } from '../runner/secrets';
 import type { Partition, StoredConnector } from '../store/buildStore';
 import { BUILT_IN_TOOL_TYPES, type ConnectorKeys, type OldKeysWaiting } from './keys';
@@ -159,7 +159,7 @@ export class OldConnectorKeys {
         decided = true;
         await this.finish(ref);
       } catch (error) {
-        this.deps.log('old connector key waits', { message: String((error as Error).message).slice(0, 200) });
+        this.deps.log('old connector key waits', { error: describeError(error) });
       }
     }
     return decided;

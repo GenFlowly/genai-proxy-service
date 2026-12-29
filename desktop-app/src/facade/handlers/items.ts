@@ -50,9 +50,17 @@ export interface VersionRecord<S> {
   authorName: string | null;
 }
 
+/**
+ * Names one save of a draft. Drawn, not counted: a window can hold the number of a draft that was published or discarded
+ * since, and no later draft of the item may get that number again. Above the numbers that drafts used to count from 1, as
+ * a new item's first draft still starts at, and below 2^53, which the page reads exactly (randomInt's own limit is 2^48).
+ */
+export const newRev = (): number => crypto.randomInt(2 ** 32, 2 ** 48);
+
 /** What an item's draft keeps in the store (the proxy's draft row). */
 export interface DraftRecord<S> {
   baseVersion: number;
+  /** Names this save, for the next change to send back (newRev). */
   rev: number;
   snapshot: S;
   restoredFrom: number | null;

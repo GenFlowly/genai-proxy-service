@@ -1,5 +1,5 @@
-"""An exception's text quotes what a vendor or a database was sent, so no log line of the cloud host
-has it: content_logging.guard_error_texts, and the lines that build their text themselves."""
+"""An exception's text quotes what a vendor or a database was sent, so no log line has it, of the cloud
+host or the Mac's (hosts/mac/tests/test_content_logging.py): content_logging.guard_error_texts, and the lines that build their text themselves."""
 import contextlib
 import importlib.util
 import io
@@ -150,7 +150,7 @@ class GuardTest(unittest.TestCase):
 
         told = [line["message"] for line in lines(log)]
         self.assertNotIn(WORD, json.dumps(told))
-        self.assertEqual(told[:2] + told[3:], ["Error executing workflow 7: ValueError"] * 2 + ["The cause was Refused (code 1100)", "It had ['Refused (code 1100)']", "a line that quotes an error: ValueError",
+        self.assertEqual(told[:2] + told[3:], ["Error executing workflow 7: ValueError"] * 2 + ["The cause was Refused (code 1100)", "It had ['Refused (code 1100)']", "a line whose values don't fit: %d of them",
                                                                                                          "nothing of it", "a task failed: ValueError"])
         self.assertIn('File "/app/graph/nodes/memory.py"', told[2])
 
@@ -184,6 +184,15 @@ class GuardTest(unittest.TestCase):
         for file in (f"/usr/local/lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages/dbos/_queue.py", os.path.join(os.path.dirname(os.__file__), "asyncio", "base_events.py")):
             with self.subTest(file=file):
                 self.assertEqual(written_in(file), ["a line that quotes an error: Refused (code 1100)", f"Workflow {run} failed"])
+
+    def test_a_thread_that_leaves_has_not_failed(self):
+        def log(logger):
+            for end in (SystemExit(WORD), ValueError(WORD)):
+                thread = threading.Thread(target=fail, args=(end,))
+                thread.start()
+                thread.join()
+
+        self.assertEqual([line["message"] for line in lines(log, "engine")], ["a thread failed"])
 
     def test_an_exception_the_guard_cannot_read_fails_no_log_call(self):
         class Odd(Exception):
@@ -321,7 +330,7 @@ class LineTest(unittest.TestCase):
         """The guard sees an exception, not a string made of one."""
         made = re.compile(r"logger\.\w+\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?(?:\bstr\((?:e|exc|error|err)\)|\brepr\((?:e|exc|error|err)\)|\{(?:e|exc|error|err)[}!:]|\berror_text\(|safe_client\.redact\((?:e|exc)\b)")
         found = [f"{path.relative_to(ENGINE)}:{text[:at.start()].count(chr(10)) + 1}"
-                 for folder in ("engine", "hosts/cloud", "ports") for path in sorted((ENGINE / folder).rglob("*.py"))
+                 for folder in ("engine", "hosts/cloud", "hosts/mac", "ports") for path in sorted((ENGINE / folder).rglob("*.py")) if "tests" not in path.parts
                  for text in [path.read_text()] for at in made.finditer(text)]
         self.assertEqual(found, [])
 

@@ -1,7 +1,7 @@
 """The Mac's push is cut by the row, not by the item: an item's chunks come in
 several calls, in either order, and a call without an answer comes again. The
-cloud ends with the whole item and with nothing of its earlier text. The same
-with the Mac's own push code: hosts/mac/tests/test_sync_vectors.py."""
+cloud ends with the whole item and with nothing of its earlier text. Macs of
+before I-11 still push."""
 import itertools
 import unittest
 

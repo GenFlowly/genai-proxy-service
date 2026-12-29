@@ -2,8 +2,8 @@
 
 Read the root `AGENTS.md` first. The Lambdas here read customers' documents, emails and notes,
 embed them with the customer's key and write vectors to the customer's vector database. This
-file also covers `encoding-library/` (the Lambdas and the cloud's engine install it from the checkout,
-the Mac's engine from PyPI as `genflowly-encoding-library`). `development.md` is the developer guide.
+file also covers `encoding-library/` (the Lambdas and the engine, in the cloud and
+on the Mac, take it from the checkout). `development.md` is the developer guide.
 
 ## Layout
 

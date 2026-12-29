@@ -57,6 +57,7 @@ struct PartsListView: View {
     @State private var failed = false
     @State private var query = ""
     @State private var found: [PartResponse]?
+    @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
 
     private var key: String { scope == .all ? "mine" : scope.rawValue }
@@ -94,6 +95,7 @@ struct PartsListView: View {
             if scope == .library {
                 InputTextWithHint(placeholder: L("instructionsPage.lists.searchLibrary"), text: $query)
                     .accessibilityIdentifier("parts-library-search")
+                SearchNotice(code: notice)
                 if let target = router.addingPartTo {
                     DetailBanner(text: L("instructionsPage.partsList.addingTo", ["name": instructionName(target)]))
                 }
@@ -142,12 +144,14 @@ struct PartsListView: View {
     private func search(_ value: String) {
         searchTask?.cancel()
         found = nil
+        notice = nil
         guard !value.isEmpty else { return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
             if let results = try? await PartService.search(token: token, query: value, scope: .library, limit: PartService.pageSize), !Task.isCancelled {
-                found = results
+                found = results.parts
+                notice = results.notice
             }
         }
     }

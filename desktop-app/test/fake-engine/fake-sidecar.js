@@ -15,6 +15,7 @@
  *   ignoreSigterm    keeps running on SIGTERM (the supervisor must SIGKILL it)
  *   rssMb            holds this many MiB of memory
  *   pendingRuns      what health reports
+ *   says             what it writes at start: [stream, text], one after the other
  * Each start appends a line to <dataDir>/fake-engine-starts.jsonl: pid, argv, cwd, the env's names
  * (never values), whether the token was found anywhere but stdin.
  */
@@ -105,6 +106,7 @@ async function main() {
   const leaked = process.argv.some((a) => a.includes(launch.token)) || Object.values(process.env).some((v) => String(v).includes(launch.token));
   fs.appendFileSync(path.join(dataDir, 'fake-engine-starts.jsonl'), `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), env: Object.keys(process.env).sort(), tokenLeaked: leaked, crashReports: launch.crashReports, wokeFromSleep: launch.wokeFromSleep === true, at: started })}\n`);
   let settings = knobs(dataDir);
+  for (const [stream, text] of settings.says ?? []) await new Promise((resolve) => process[stream].write(`${text}\n`, resolve));
   if (settings.crashOnStart) process.exit(settings.exitCode ?? 3);
   if (settings.crashAfterMs) setTimeout(() => process.exit(settings.exitCode ?? 3), settings.crashAfterMs);
   if (settings.rssMb) globalThis.held = Buffer.alloc(settings.rssMb * 1048576, 1);

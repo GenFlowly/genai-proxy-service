@@ -5,7 +5,7 @@ import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
 import { newToken } from '../../src/engine/auth';
-import { CALL_TOTAL_MS, CloudGateway, cloudRoutes, MAX_FILE_BYTES } from '../../src/engine/cloud';
+import { AHEAD_HEADER, aheadBy, CALL_TOTAL_MS, CloudGateway, cloudRoutes, MAX_FILE_BYTES } from '../../src/engine/cloud';
 import { VendorGateway } from '../../src/engine/gateway';
 import { EngineHost, type CodingPort, type McpPort } from '../../src/engine/hostServer';
 import { engineRequest, openRequest } from '../../src/engine/unixHttp';
@@ -65,6 +65,7 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
   let fileOrigins: string[] = [];
   let allowLoopbackHttp = true;
   let limits: { idle?: number; total?: number; file?: number } = {};
+  let engineVersion = '0.1.1';
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng-cloud-'));
@@ -79,14 +80,21 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     fileOrigins = ['https://*.s3.amazonaws.com'];
     allowLoopbackHttp = true;
     limits = {};
+    engineVersion = '0.1.1';
+    host = newHost();
+    await host.start(socket, engineToken);
+  });
+
+  const newHost = (): EngineHost => {
     const stub = <T>() => ({}) as T;
-    host = new EngineHost({
+    return new EngineHost({
       gateway: new VendorGateway({ key: async () => null, log: () => undefined }),
       coding: stub<CodingPort>(),
       mcp: stub<McpPort>(),
       cloud: new CloudGateway({
         apiOrigin: api.url,
         runnerId: RUNNER,
+        engineVersion,
         userAgent: UA,
         token: async (partition) => {
           asked.push(partition);
@@ -108,8 +116,15 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
       knownPartition: (p) => ['local', 'cus_1', 'cus_2'].includes(p),
       log: () => undefined,
     });
+  };
+
+  /** The app again, paired with another engine. */
+  const restart = async (version: string) => {
+    await host.stop();
+    engineVersion = version;
+    host = newHost();
     await host.start(socket, engineToken);
-  });
+  };
 
   afterEach(async () => {
     await host.stop();
@@ -219,12 +234,49 @@ describe("the sidecar's way to our API and our bucket (UA-829)", () => {
     expect(bucket.seen).toEqual([]);
   });
 
+  it("says with each answer how far our API's clock is ahead of this Mac's, by the answer's own date", async () => {
+    for (const off of [3_600_000, -3_600_000, 0]) {
+      api.answerWith((seen, res) => json(200, {}, { date: new Date(Date.now() + off).toUTCString() })(seen, res));
+      const said = Number((await call('GET', '/cloud/api/v1/sync/build')).headers[AHEAD_HEADER]);
+      expect(Math.abs(said - off)).toBeLessThan(3_000);
+    }
+    api.answerWith((seen, res) => { res.sendDate = false; json(200, {})(seen, res); });
+    expect((await call('GET', '/cloud/api/v1/sync/build')).headers[AHEAD_HEADER]).toBeUndefined();
+    token = null;
+    expect((await call('GET', '/cloud/api/v1/sync/build')).headers[AHEAD_HEADER]).toBeUndefined();
+  });
+
+  it('an answer that took long, or during which the clock was set, says nothing of it', () => {
+    const [date, at] = ['Mon, 28 Dec 2026 12:00:00 GMT', Date.UTC(2026, 11, 28, 12)];
+    expect(aheadBy(date, at - 3_600_000, at - 3_599_000)).toBe(3_600_000);
+    expect(aheadBy(date, at, at + 5_000)).toBe(-2_000);
+    for (const now of [at + 5_001, at + 3_600_000, at - 1]) expect(aheadBy(date, at, now)).toBeNull();
+    expect([aheadBy(null, at, at), aheadBy('soon', at, at)]).toEqual([null, null]);
+  });
+
   it('follows no redirect and says no address', async () => {
     api.answerWith((_seen, res) => res.writeHead(302, { location: `${bucket.url}/stolen` }).end());
     const answer = await call('GET', '/cloud/api/v1/sync/build');
     expect(answer.status).toBe(302);
     expect(answer.headers.location).toBeUndefined();
     expect(bucket.seen).toEqual([]);
+  });
+
+  it.each(['0.1.2', '0.1.10', '0.2.0', '1.0.0'])("refuses the vectors of engine %s: a later engine's stay on the Mac", async (version) => {
+    await restart(version);
+    for (const path of ['/api/v1/sync/vectors', '/api/v1/sync/vectors/delete']) {
+      expect(await call('POST', `/cloud${path}`, { body: '{}' })).toMatchObject({ status: 403, body: { code: 'CLOUD_NOT_ALLOWED' } });
+    }
+    expect(api.seen).toEqual([]);
+    expect((await call('GET', '/cloud/api/v1/sync/build')).status).toBe(200);
+  });
+
+  it.each(['0.1.0', '0.1.1'])("lets engine %s push and delete an account's vectors", async (version) => {
+    await restart(version);
+    for (const path of ['/api/v1/sync/vectors', '/api/v1/sync/vectors/delete']) {
+      expect((await call('POST', `/cloud${path}`, { body: '{}' })).status).toBe(200);
+      expect(await call('POST', `/cloud${path}`, { partition: 'local', body: '{}' })).toMatchObject({ status: 401 });
+    }
   });
 
   it('takes a push up to the size our API takes, and answers a bigger one as our API does', async () => {

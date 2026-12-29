@@ -55,7 +55,7 @@ class SqliteVectorsTest(unittest.TestCase):
         self.spec = _spec()
 
     def _keys(self, partition=P1, index=None, vector=(1, 0, 0, 0), **filters):
-        return [h.ref.key for h in (index or self.index).search([partition], self.spec, vector, **filters)]
+        return [h.ref.key for h in (index or self.index).search(partition, self.spec, vector, **filters)]
 
     # --- the cache ---------------------------------------------------------------
     def test_a_write_or_delete_after_a_search_is_seen_by_the_next_one(self):
@@ -196,7 +196,7 @@ class SqliteVectorsTest(unittest.TestCase):
             try:
                 for i in range(10):
                     self.index.upsert(P1, "memory", self.spec, [VectorRow(f"{n}-{i}", 0, [1, n, i, 0])])
-                    self.index.search([P1], self.spec, [1, 0, 0, 0])
+                    self.index.search(P1, self.spec, [1, 0, 0, 0])
             except Exception as e:
                 errors.append(e)
 
@@ -231,7 +231,7 @@ class SqliteVectorsTest(unittest.TestCase):
         self.index.upsert(P1, "memory", self.spec, [row])
         self.db.close()
         again = SqliteVectors(self.db)
-        (hit,) = again.search([P1], self.spec, [1, 0, 0, 0])
+        (hit,) = again.search(P1, self.spec, [1, 0, 0, 0])
         self.assertEqual((hit.ref.key, hit.ref.n, hit.scope, hit.parent, hit.meta), ("a", 2, "s", "p", {"é": [1, "x"]}))
         self.assertEqual(again.describe("memory", self.spec).revision, "r1")
 
@@ -259,7 +259,7 @@ class SqliteVectorsTest(unittest.TestCase):
         with self.assertRaises(sqlite3.Error):
             self.index.upsert(P1, "memory", self.spec, [VectorRow("a", n, [0, 1, 0, 0]) for n in range(2)])
         self.assertEqual(self.index.count(P1, self.spec), 3)
-        self.assertAlmostEqual(self.index.search([P1], self.spec, [1, 0, 0, 0])[0].cosine, 1.0, places=3)
+        self.assertAlmostEqual(self.index.search(P1, self.spec, [1, 0, 0, 0])[0].cosine, 1.0, places=3)
 
     def test_a_value_float16_cannot_hold_is_refused(self):
         for bad in (1e6, float("nan"), float("inf")):
@@ -270,7 +270,7 @@ class SqliteVectorsTest(unittest.TestCase):
     def test_equal_cosines_answer_in_key_then_chunk_order(self):
         rows = [VectorRow(key, n, [1, 0, 0, 0]) for key in ("b", "a", "c") for n in (1, 0)]
         self.index.upsert(P1, "memory", self.spec, rows)
-        found = [(h.ref.key, h.ref.n) for h in self.index.search([P1], self.spec, [1, 0, 0, 0], top_k=4)]
+        found = [(h.ref.key, h.ref.n) for h in self.index.search(P1, self.spec, [1, 0, 0, 0], top_k=4)]
         self.assertEqual(found, [("a", 0), ("a", 1), ("b", 0), ("b", 1)])
 
     def test_a_mismatch_is_logged_by_code_without_the_partition_or_the_key(self):

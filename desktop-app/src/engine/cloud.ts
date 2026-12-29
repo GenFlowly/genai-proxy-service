@@ -4,6 +4,7 @@ import https from 'https';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import type { ReadableStream } from 'stream/web';
+import { olderThan } from '../adapters/models';
 import { LOCAL_PARTITION } from '../facade/types';
 import { onAttachmentOrigin } from '../main/appScheme';
 import type { LogFields } from '../runner/log';
@@ -29,11 +30,19 @@ export function cloudRoutes(runnerId: string): CloudRoute[] {
     { method: 'POST', path: '/api/v1/sync/build' },
     { method: 'POST', path: FILES_ROUTE },
     { method: 'GET', path: '/api/v1/sync/embedding-model' },
-    { method: 'POST', path: '/api/v1/sync/vectors' },
-    { method: 'POST', path: '/api/v1/sync/vectors/delete' },
     { method: 'GET', path: `/api/v1/devices/${runnerId}/keys` },
   ];
 }
+
+/**
+ * The last engine that may push the vectors it made: what the app was released with. A later one's vectors stay on the
+ * Mac, so its calls to these routes are refused.
+ */
+export const LAST_ENGINE_THAT_PUSHES_VECTORS = '0.1.1';
+const VECTOR_ROUTES: CloudRoute[] = [
+  { method: 'POST', path: '/api/v1/sync/vectors' },
+  { method: 'POST', path: '/api/v1/sync/vectors/delete' },
+];
 
 /** The most bytes one file may have, either way: the sidecar's own cap (ENGINE_SYNC_BLOB_MAX_BYTES). */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -55,6 +64,8 @@ export interface CloudGatewayOptions {
   apiOrigin: string;
   /** This Mac's runner id: the only device whose keys the sidecar may ask for. */
   runnerId: string;
+  /** The engine the app is paired with (resources/engine/engine.json). */
+  engineVersion: string;
   /** The desktop marker, which the cloud's update gate reads (main/userAgent.ts). */
   userAgent: string;
   /** The access token of the partition while the app is signed in to that account, fresh; null otherwise. */
@@ -94,6 +105,18 @@ async function readUpTo(req: http.IncomingMessage, limit: number): Promise<strin
     else chunks.length = 0;
   }
   return size <= limit ? Buffer.concat(chunks).toString('utf8') : null;
+}
+
+/** How far our API's clock is ahead of this Mac's, for the sidecar (hosts/mac/clock.py), which stamps rows in the cloud's time. */
+export const AHEAD_HEADER = 'x-cloud-ahead-ms';
+/** An answer that took longer says too little: by half of that the difference may be wrong. */
+const MAX_CLOCK_TRIP_MS = 5_000;
+
+/** The difference by an answer's date, which is in whole seconds and from between `sent` and `now`; null where it can't be told. */
+export function aheadBy(date: string | null, sent: number, now: number): number | null {
+  const at = Date.parse(date ?? '');
+  const took = now - sent;
+  return Number.isNaN(at) || took < 0 || took > MAX_CLOCK_TRIP_MS ? null : Math.round(at + 500 - (sent + now) / 2);
 }
 
 const parsed = (text: string): unknown => {
@@ -168,7 +191,8 @@ export class CloudGateway {
   private readonly files = new Map<string, FileTarget>();
 
   constructor(private readonly options: CloudGatewayOptions) {
-    this.routes = cloudRoutes(options.runnerId);
+    const pushesVectors = !olderThan(LAST_ENGINE_THAT_PUSHES_VECTORS, options.engineVersion);
+    this.routes = [...cloudRoutes(options.runnerId), ...(pushesVectors ? VECTOR_ROUTES : [])];
   }
 
   /** `/cloud<path>` on the host socket. */
@@ -201,7 +225,9 @@ export class CloudGateway {
     const limits = AbortSignal.any([left.signal, idle.signal, AbortSignal.timeout(health ? HEALTH_TIMEOUT_MS : callTotalMs)]);
     res.once('close', () => idle.stop());
     let answer: Response;
+    let ahead: number | null;
     let text: string | null = null;
+    const sent = Date.now();
     try {
       answer = await this.options.fetch(url.href, {
         method,
@@ -210,6 +236,7 @@ export class CloudGateway {
         signal: limits,
         redirect: 'manual',
       });
+      ahead = aheadBy(answer.headers.get('date'), sent, Date.now());
       idle.moved();
       if (path === FILES_ROUTE && answer.status === 200) text = await answer.text();
     } catch {
@@ -223,7 +250,7 @@ export class CloudGateway {
       text = JSON.stringify(named);
     }
     this.options.log('cloud', { route: this.label(path), method, status: answer.status, ms: Date.now() - started });
-    res.writeHead(answer.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.writeHead(answer.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(ahead !== null && { [AHEAD_HEADER]: String(ahead) }) });
     if (text !== null || !answer.body) {
       res.end(text ?? '');
       return;

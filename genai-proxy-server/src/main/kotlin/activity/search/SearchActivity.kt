@@ -94,10 +94,10 @@ fun Route.registerSearchRoutes(
                     call.respond(HttpStatusCode.OK, SearchResponse(results = emptyList()))
                     return@get
                 }
-                val results = unifiedSearchService.search(customerId, query, limit, searched, space)
-                    .filter { !keyCaller || it.type in DEVELOPER_SEARCH_TYPES }
+                val found = unifiedSearchService.search(customerId, query, limit, searched, space)
+                val results = found.results.filter { !keyCaller || it.type in DEVELOPER_SEARCH_TYPES }
 
-                call.respond(HttpStatusCode.OK, SearchResponse(results = results))
+                call.respond(HttpStatusCode.OK, found.copy(results = results))
             } catch (e: Exception) {
                 if (call.respondSearchFailure(e)) return@get
                 call.respondInternalError(e)

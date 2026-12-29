@@ -1,5 +1,5 @@
 import fs from 'fs';
-import type { LogFields } from '../runner/log';
+import { describeError, LogFields } from '../runner/log';
 import type { Vendor } from './model';
 
 export interface WatchedFolder {
@@ -129,7 +129,7 @@ export class AgentDataWatcher {
     try {
       const watcher = this.watch(dir, { recursive: true }, (_event, filename) => this.changed(entry, filename));
       watcher.on('error', (error: Error) => {
-        this.deps.log('watch failed, will look again', { vendor, path: dir, message: error.message });
+        this.deps.log('watch failed, will look again', { vendor, path: dir, error: describeError(error) });
         watcher.close();
         if (entry.watcher === watcher) entry.watcher = null;
         if (this.started && !entry.retry) {
@@ -144,7 +144,7 @@ export class AgentDataWatcher {
       entry.missingLogged = false;
       this.deps.log('watching', { vendor, path: dir });
     } catch (error) {
-      this.deps.log('watch failed', { vendor, path: dir, message: error instanceof Error ? error.message : String(error) });
+      this.deps.log('watch failed', { vendor, path: dir, error: describeError(error) });
     }
   }
 
@@ -168,7 +168,7 @@ export class AgentDataWatcher {
     entry.running = true;
     this.deps.log('live import started', { vendor });
     this.deps.importVendor(vendor)
-      .catch((error: unknown) => this.deps.log('live import failed', { vendor, message: error instanceof Error ? error.message : String(error) }))
+      .catch((error: unknown) => this.deps.log('live import failed', { vendor, error: describeError(error) }))
       .then(() => {
         entry.running = false;
         this.versionCount++;

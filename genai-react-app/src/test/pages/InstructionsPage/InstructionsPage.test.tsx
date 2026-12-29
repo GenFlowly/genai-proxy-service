@@ -175,6 +175,17 @@ describe('the sidebar', () => {
         expect(instructionService.searchInstructions).toHaveBeenCalledWith('tok', 'help')
     })
 
+    test('a search by keyword says what a key adds, and only while searching', async () => {
+        ;(instructionService.searchInstructions as jest.Mock).mockResolvedValue({ instructions: [GPA], notice: 'SEARCH_KEYWORD_ONLY' })
+        renderAt('/instructions/INS-VC')
+        await screen.findByTestId('instruction-sheet')
+        const search = screen.getByTestId('instructions-search')
+        await userEvent.type(search, 'help')
+        expect(await screen.findByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.')
+        await userEvent.clear(search)
+        expect(screen.queryByTestId('search-notice')).not.toBeInTheDocument()
+    })
+
     test('a failed search says so', async () => {
         ;(instructionService.searchInstructions as jest.Mock).mockRejectedValue(new Error('down'))
         renderAt('/instructions/INS-VC')

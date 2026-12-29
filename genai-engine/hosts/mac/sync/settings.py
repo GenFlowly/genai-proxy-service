@@ -8,13 +8,16 @@ was removed, unless it is pending here, this Mac's own (a bundled agent's
 preference) or one the server refused (its mark says so, until it is changed
 here again). Key values never come this way: the cloud's connector
 keys are Electron's to upload, sealed, and the snapshot only says which
-connectors have one (`cloud`, kept on the row for Electron to read).
+connectors have one (`cloud`, kept on the row for Electron to read) and which
+keys the cloud has, since when (`connectorKeys`, kept beside the rows for it).
 """
+import json
 import logging
 from typing import Callable, Optional
 
 from hosts.mac.sync import state as sync_state
 from hosts.mac.sync.state import TOMBSTONES_TABLE, applying, key_of
+from ports.storage import TABLE_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +27,9 @@ TABLE_OF_WIRE = {wire: table for table, wire in WIRE.items()}
 MAC_KEYS = "macKeys"
 # The snapshot's word for a connector whose key the cloud holds.
 CLOUD = "cloud"
+# engine_meta, per account: the snapshot's `connectorKeys` as {name: savedAt}, or null where the server doesn't say.
+META_CONNECTOR_KEYS = "cloud_connector_keys:{partition}"
 BUNDLED_PREFERENCE = "agent#bundled:"
-# A refusal that keeps a chat's preference waiting with the chat itself (requeued for an unknown parent).
-WAITS_FOR_CHAT = "CONVERSATION_NOT_FOUND"
 
 
 def _text(value) -> Optional[str]:
@@ -103,10 +106,10 @@ def preference_row(row: dict) -> dict:
 # --- push ---------------------------------------------------------------------------------
 
 def add_settings(storage, state, account: str, requeued: set, fits: Callable[[object, int], bool], body: dict, pushed: list,
-                 named: bool, mac_keys: Optional[dict]) -> Optional[str]:
+                 named: bool, mac_keys: Optional[dict], marks: dict) -> Optional[str]:
     """The pending connectors, Mac-run servers, this Mac's keys and (when `named`: everything a
-    preference may name went in this push or is up already) the preferences, into `body`. Returns
-    the macKeys row's JSON when it went, for the client to remember what it told the server."""
+    preference may name went in this push or is up already) the preferences, into `body`. `marks` are
+    the ones read before the rows. Returns the macKeys row's JSON when it went, for the client to remember what it told the server."""
     import json
 
     stale: list[tuple[str, str]] = []
@@ -116,7 +119,7 @@ def add_settings(storage, state, account: str, requeued: set, fits: Callable[[ob
         row = storage.get_item(account, CONNECTORS, key_of(CONNECTORS, pk))
         connector_id = connector_id_of(row) if row is not None else None
         if row is not None and connector_id is None:
-            state.refuse(account, [(CONNECTORS, pk)], sync_state.NO_PLACE)
+            state.refuse(account, [(CONNECTORS, pk)], sync_state.NO_PLACE, marks)
             continue
         if row is None:
             stale.append((CONNECTORS, pk))
@@ -166,7 +169,7 @@ def add_settings(storage, state, account: str, requeued: set, fits: Callable[[ob
         pushed.append((PREFERENCES, pk))
         rows += 1
     if stale:
-        state.unmark(account, stale)
+        state.unmark(account, stale, marks)
     return said
 
 
@@ -195,7 +198,8 @@ def rows_of_refusal(storage, account: str, table: str, item_id: str) -> list[tup
 
 def rename_connectors(storage, state, account: str, id_map: dict) -> None:
     """The server keeps a connector under another id (its name was taken): the MCP row and every
-    preference naming it follow; a spec's id is its slug here already."""
+    preference naming it follow, and so does what waits to go up of it, its deletion here included; a
+    spec's id is its slug here already."""
     from items import connectors
 
     for old, new in id_map.items():
@@ -206,7 +210,12 @@ def rename_connectors(storage, state, account: str, id_map: dict) -> None:
             storage.delete_item(account, CONNECTORS, {"toolId": old})
             if storage.get_item(account, CONNECTORS, {"toolId": new}) is None:
                 storage.put_item(account, CONNECTORS, {**row, "toolId": new, "name": new})
-            state.unmark(account, [(CONNECTORS, old)])
+            state.moved(account, CONNECTORS, old, new)
+        tombstone = storage.get_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{CONNECTORS}#{old}"})
+        if row is None and tombstone is not None:
+            storage.delete_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{CONNECTORS}#{old}"})
+            storage.put_item(account, TOMBSTONES_TABLE, {**tombstone, "tombstoneKey": f"{CONNECTORS}#{new}", "itemId": new})
+            state.moved(account, TOMBSTONES_TABLE, f"{CONNECTORS}#{old}", f"{CONNECTORS}#{new}")
         for preference in storage.query(account, PREFERENCES):
             servers = preference.get("mcpServers") or []
             renamed = [{**s, "id": new} if s.get("kind") == "connector" and s.get("id") == old else s for s in servers]
@@ -214,29 +223,35 @@ def rename_connectors(storage, state, account: str, id_map: dict) -> None:
                 storage.put_item(account, PREFERENCES, {**preference, "mcpServers": renamed})
 
 
-def clamp(storage, account: str, table: str, item_id: str, updated_at: str) -> None:
-    """The server kept a row with its own time (a clock too far ahead): the row takes it."""
+def clamp(storage, account: str, table: str, item_id: str, updated_at: str, since: set) -> None:
+    """The server kept a row with its own time (a clock too far ahead): the row takes it, but one written `since`."""
     for key_table, pk in rows_of_refusal(storage, account, table, item_id):
         row = storage.get_item(account, key_table, key_of(key_table, pk))
-        if row is not None:
+        if row is not None and (key_table, pk) not in since:
             storage.put_item(account, key_table, {**row, "updatedAt": updated_at})
 
 
 # --- pull: the snapshot ----------------------------------------------------------------------
 
-def _keeps(state, account: str, keys: list[tuple[str, str]], rows: list[dict], updated_at: str) -> bool:
-    """A row this Mac changed later and hasn't pushed yet stays as it is (the push settles it)."""
-    from hosts.mac.sync.rows import after
+def _kept(storage, state, account: str, table: str, rows: list[dict], updated_at: str, began: int) -> list[dict]:
+    """The rows as they stay when this Mac changed one of them after the run began, or later than the cloud
+    did, and hasn't pushed it yet (the push settles it); none when the cloud's copy comes in."""
+    from hosts.mac.sync.rows import after, kept_here
 
-    pending = any(state.is_pending(account, table, pk) for table, pk in keys)
-    return pending and rows != [] and not any(after(updated_at, r.get("updatedAt")) for r in rows)
+    pks = [row[TABLE_KEYS[table]] for row in rows]
+    here = [kept_here(storage, state, account, table, pk, row, updated_at, began) for pk, row in zip(pks, rows)]
+    if any(here):
+        return [kept or row for kept, row in zip(here, rows)]
+    if any(state.is_pending(account, table, pk) for pk in pks) and not any(after(updated_at, r.get("updatedAt")) for r in rows):
+        return rows
+    return []
 
 
 def _pending_delete(state, account: str, table: str, item_id: str) -> bool:
     return state.is_pending(account, TOMBSTONES_TABLE, f"{table}#{item_id}")
 
 
-def _apply_connector(storage, state, account: str, pulled: dict) -> int:
+def _apply_connector(storage, state, account: str, pulled: dict, began: int) -> int:
     from items import connectors
     from items.connectors import CLOUD_KEY
 
@@ -249,8 +264,8 @@ def _apply_connector(storage, state, account: str, pulled: dict) -> int:
     local = connector_rows(storage, account, connector_id)
     credential_ref = pulled.get("credentialRef") if isinstance(pulled.get("credentialRef"), str) else ""
     cloud = pulled.get(CLOUD) is True
-    if _keeps(state, account, [(CONNECTORS, r["toolId"]) for r in local], local, updated_at):
-        for row in local:
+    if kept := _kept(storage, state, account, CONNECTORS, local, updated_at, began):
+        for row in kept:
             if row.get("credentialRef", "") == credential_ref:
                 storage.put_item(account, CONNECTORS, {**row, CLOUD_KEY: cloud})
         return 0
@@ -301,7 +316,7 @@ def _apply_connector(storage, state, account: str, pulled: dict) -> int:
 
 
 
-def _apply_server(storage, state, account: str, pulled: dict) -> int:
+def _apply_server(storage, state, account: str, pulled: dict, began: int) -> int:
     from items import connectors
 
     server_id, updated_at = _text(pulled.get("id")), _text(pulled.get("updatedAt"))
@@ -312,8 +327,8 @@ def _apply_server(storage, state, account: str, pulled: dict) -> int:
     local = storage.get_item(account, SERVERS, {"serverId": server_id})
     macs = [{"id": m["id"], "name": m["name"]} for m in pulled.get("macs") or []
             if isinstance(m, dict) and _text(m.get("id")) and isinstance(m.get("name"), str)]
-    if _keeps(state, account, [(SERVERS, server_id)], [local] if local else [], updated_at):
-        storage.put_item(account, SERVERS, {**local, "macs": macs})
+    if kept := _kept(storage, state, account, SERVERS, [local] if local else [], updated_at, began):
+        storage.put_item(account, SERVERS, {**kept[0], "macs": macs})
         return 0
     # The wire has no argument schemas: the ones reported on this Mac stay with the tools of the same command.
     same = local and [local.get("command"), local.get("args") or []] == [pulled["command"], pulled.get("args") or []]
@@ -331,7 +346,7 @@ def _apply_server(storage, state, account: str, pulled: dict) -> int:
     return 1
 
 
-def _apply_preference(storage, state, account: str, pulled: dict) -> int:
+def _apply_preference(storage, state, account: str, pulled: dict, began: int) -> int:
     from items import coding_preferences
 
     scope, item_id, level, updated_at = pulled.get("scope"), _text(pulled.get("id")), _text(pulled.get("level")), _text(pulled.get("updatedAt"))
@@ -341,7 +356,7 @@ def _apply_preference(storage, state, account: str, pulled: dict) -> int:
     if _pending_delete(state, account, PREFERENCES, pk):
         return 0
     local = storage.get_item(account, PREFERENCES, {"scope": pk})
-    if _keeps(state, account, [(PREFERENCES, pk)], [local] if local else [], updated_at):
+    if _kept(storage, state, account, PREFERENCES, [local] if local else [], updated_at, began):
         return 0
     servers = [{"kind": s["kind"], "id": s["id"]} for s in pulled.get("mcpServers") or []
                if isinstance(s, dict) and s.get("kind") in coding_preferences.KINDS and _text(s.get("id"))]
@@ -355,52 +370,81 @@ def _removable(state, account: str, table: str, pk: str) -> bool:
     return not state.is_marked(account, table, pk)
 
 
-def apply_snapshot(storage, state, account: str, settings: dict) -> dict:
+def _keep_connector_keys(storage, account: str, rows) -> None:
+    """Also that the server doesn't say, so that the settings aren't asked for again for it."""
+    said = None
+    if isinstance(rows, list):
+        said = {row["credentialRef"]: row["savedAt"] for row in rows
+                if isinstance(row, dict) and _text(row.get("credentialRef")) and _text(row.get("savedAt"))}
+    storage.db.set_meta(META_CONNECTOR_KEYS.format(partition=account), json.dumps(said))
+
+
+def connector_keys(storage, account: str) -> Optional[dict]:
+    """The connector keys the account's last settings snapshot said the cloud has: by name, the `savedAt` of
+    each as the server wrote it. None where it didn't say, or none came yet."""
+    kept = storage.db.meta(META_CONNECTOR_KEYS.format(partition=account))
+    return None if kept is None else json.loads(kept)
+
+
+def known_hash(storage, state, account: str) -> Optional[str]:
+    """The hash of the snapshot that is applied, for a pull to leave the same one out. None while the one that
+    was applied didn't bring the connector keys here: an earlier version of this engine left them."""
+    known = storage.db.meta(META_CONNECTOR_KEYS.format(partition=account)) is not None
+    return state.get(account)["settings_hash"] if known else None
+
+
+def apply_snapshot(storage, state, account: str, settings: dict, began: int) -> dict:
     """The pull's settings snapshot: every connector, Mac-run server and coding preference the account
-    has is written, unless this Mac changed it later and hasn't pushed that yet; a row of the
-    partition the snapshot doesn't name was removed there, unless it is pending, refused, or this
-    Mac's own. Returns the counts and what the removals leave for Electron's vault: the account's
-    keys none of its connectors uses any more, and each removed server's secret names."""
-    out = {"written": 0, "removed": 0, "removedKeys": [], "removedServers": []}
+    has is written, unless this Mac changed it after the run `began`, or later than the cloud did, and
+    hasn't pushed that yet; a row of the partition the snapshot doesn't name was removed there, unless it
+    is pending, refused, or this Mac's own. All of it in one write, so nothing written here falls in
+    between. Returns the counts and what the removals leave for Electron's vault: the account's keys none
+    of its connectors uses any more, and each removed server's secret names."""
     with applying():
-        seen = set()
-        for pulled in settings.get("connectors") or []:
-            if isinstance(pulled, dict) and _text(pulled.get("id")):
-                seen.add(pulled["id"])
-                out["written"] += _apply_connector(storage, state, account, pulled)
-        removed_refs = set()
-        for row in storage.query(account, CONNECTORS):
-            connector_id = connector_id_of(row)
-            if connector_id is None or connector_id in seen or not _removable(state, account, CONNECTORS, row["toolId"]):
-                continue
-            storage.delete_item(account, CONNECTORS, {"toolId": row["toolId"]})
-            if row.get("credentialRef"):
-                removed_refs.add(row["credentialRef"])
-            out["removed"] += 1
-        if removed_refs:
-            # The account's own connectors alone: Electron keeps a key per account, and another account's of that name is not this one.
-            in_use = {row.get("credentialRef") for row in storage.query(account, CONNECTORS)}
-            out["removedKeys"] = sorted(removed_refs - in_use)
-        seen = set()
-        for pulled in settings.get("localMcpServers") or []:
-            if isinstance(pulled, dict) and _text(pulled.get("id")):
-                seen.add(pulled["id"])
-                out["written"] += _apply_server(storage, state, account, pulled)
-        for row in storage.query(account, SERVERS):
-            if row["serverId"] in seen or not _removable(state, account, SERVERS, row["serverId"]):
-                continue
-            storage.delete_item(account, SERVERS, {"serverId": row["serverId"]})
-            out["removedServers"].append({"id": row["serverId"], "secretNames": list(row.get("secretNames") or [])})
-            out["removed"] += 1
-        seen = set()
-        for pulled in settings.get("codingPreferences") or []:
-            if isinstance(pulled, dict) and isinstance(pulled.get("scope"), str) and _text(pulled.get("id")):
-                seen.add(f"{pulled['scope']}#{pulled['id']}")
-                out["written"] += _apply_preference(storage, state, account, pulled)
-        for row in storage.query(account, PREFERENCES):
-            pk = row["scope"]
-            if pk in seen or pk.startswith(BUNDLED_PREFERENCE) or not _removable(state, account, PREFERENCES, pk):
-                continue
-            storage.delete_item(account, PREFERENCES, {"scope": pk})
-            out["removed"] += 1
+        return storage.db.write(lambda _conn: _snapshot(storage, state, account, settings, began))
+
+
+def _snapshot(storage, state, account: str, settings: dict, began: int) -> dict:
+    out = {"written": 0, "removed": 0, "removedKeys": [], "removedServers": []}
+    _keep_connector_keys(storage, account, settings.get("connectorKeys"))
+    seen = set()
+    for pulled in settings.get("connectors") or []:
+        if isinstance(pulled, dict) and _text(pulled.get("id")):
+            seen.add(pulled["id"])
+            out["written"] += _apply_connector(storage, state, account, pulled, began)
+    removed_refs = set()
+    for row in storage.query(account, CONNECTORS):
+        connector_id = connector_id_of(row)
+        if connector_id is None or connector_id in seen or not _removable(state, account, CONNECTORS, row["toolId"]):
+            continue
+        storage.delete_item(account, CONNECTORS, {"toolId": row["toolId"]})
+        if row.get("credentialRef"):
+            removed_refs.add(row["credentialRef"])
+        out["removed"] += 1
+    if removed_refs:
+        # The account's own connectors alone: Electron keeps a key per account, and another account's of that name is not this one.
+        in_use = {row.get("credentialRef") for row in storage.query(account, CONNECTORS)}
+        out["removedKeys"] = sorted(removed_refs - in_use)
+    seen = set()
+    for pulled in settings.get("localMcpServers") or []:
+        if isinstance(pulled, dict) and _text(pulled.get("id")):
+            seen.add(pulled["id"])
+            out["written"] += _apply_server(storage, state, account, pulled, began)
+    for row in storage.query(account, SERVERS):
+        if row["serverId"] in seen or not _removable(state, account, SERVERS, row["serverId"]):
+            continue
+        storage.delete_item(account, SERVERS, {"serverId": row["serverId"]})
+        out["removedServers"].append({"id": row["serverId"], "secretNames": list(row.get("secretNames") or [])})
+        out["removed"] += 1
+    seen = set()
+    for pulled in settings.get("codingPreferences") or []:
+        if isinstance(pulled, dict) and isinstance(pulled.get("scope"), str) and _text(pulled.get("id")):
+            seen.add(f"{pulled['scope']}#{pulled['id']}")
+            out["written"] += _apply_preference(storage, state, account, pulled, began)
+    for row in storage.query(account, PREFERENCES):
+        pk = row["scope"]
+        if pk in seen or pk.startswith(BUNDLED_PREFERENCE) or not _removable(state, account, PREFERENCES, pk):
+            continue
+        storage.delete_item(account, PREFERENCES, {"scope": pk})
+        out["removed"] += 1
     return out

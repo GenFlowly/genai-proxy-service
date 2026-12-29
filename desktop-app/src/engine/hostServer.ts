@@ -102,6 +102,8 @@ export interface EngineHostOptions {
   wrappedKeys?: WrappedKeysPort;
   /** `POST /host/keys/upload`: the named keys of the partition, read from the vault, sealed and saved in the cloud (UA-634, keys up); without it the route answers 404. */
   uploadKeys?(partition: string, items: VendorKeyUploadItem[]): Promise<VendorKeyUploadOutcome>;
+  /** `POST /host/keys/not-taken`: the cloud has later keys of these vendors than the partition's own, by their labels, and can't hand them over: the person is to be told; without it the route answers 404. */
+  keysNotTaken?(partition: string, names: string[]): void;
   agents?: AgentsPort;
   /** `/cloud/*`: the sidecar's sync calls to our API and its files to and from our bucket (UA-829); without it those routes answer 404. */
   cloud?: Pick<CloudGateway, 'handle'>;
@@ -128,6 +130,8 @@ const KEY_VENDOR = /^[a-z0-9_]{1,40}$/;
 const MAX_WRAPPED_KEYS = 200;
 const MAX_UPLOADED_KEYS = 50;
 const CLOUD_VENDOR = /^[A-Za-z0-9_.-]{1,64}$/;
+/** How a key's vendor is named to the person (hosts/mac/sync/keys.py label). */
+const KEY_LABEL = /^[A-Za-z0-9 _.()-]{1,64}$/;
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -190,6 +194,7 @@ function isWrappedKeyItem(value: unknown): value is WrappedKeyItem {
     && typeof item.updatedAt === 'string' && typeof item.setOn === 'string'
     && (item.label === undefined || typeof item.label === 'string')
     && (item.localUpdatedAt === undefined || item.localUpdatedAt === null || typeof item.localUpdatedAt === 'string')
+    && (item.localEndpoint === undefined || item.localEndpoint === null || typeof item.localEndpoint === 'string')
     && (item.setHere === undefined || typeof item.setHere === 'boolean');
 }
 
@@ -328,7 +333,8 @@ export class EngineHost implements HostSocket {
    * `{"keys": [...]}` opens keys the cloud encrypted for this Mac's device key and answers which were
    * taken (`{accepted, kept}`); `POST /host/keys/upload` with `{"keys": [{kind, vendor, namespace,
    * name, ...}]}` seals the named keys for the cloud and saves them there, answering
-   * `{uploaded, failed}`. No answer ever carries a value, and the log has the namespace and the
+   * `{uploaded, failed}`; `POST /host/keys/not-taken` with `{"names": [...]}` has the person told that
+   * the cloud keeps another key of those vendors. No answer ever carries a value, and the log has the namespace and the
    * vendor only.
    */
   private async keys(req: http.IncomingMessage, res: http.ServerResponse, url: URL, method: string, partition: string): Promise<void> {
@@ -336,6 +342,7 @@ export class EngineHost implements HostSocket {
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts.length === 3 && parts[2] === 'wrapped' && method === 'POST') return this.wrappedKeys(req, res, partition);
     if (parts.length === 3 && parts[2] === 'upload' && method === 'POST') return this.uploadKeys(req, res, partition);
+    if (parts.length === 3 && parts[2] === 'not-taken' && method === 'POST') return this.keysNotTaken(req, res, partition);
     if (!keys) {
       req.resume();
       return refuse(res, 404, 'NOT_FOUND');
@@ -390,13 +397,22 @@ export class EngineHost implements HostSocket {
     const items = body?.keys;
     if (!Array.isArray(items) || items.length > MAX_WRAPPED_KEYS || !items.every(isWrappedKeyItem)) return refuse(res, 400, 'INVALID_INPUT');
     try {
-      const outcome = await port.apply(partition, items);
+      const outcome = await port.apply(partition, items, () => res.destroyed);
       this.options.log('engine wrapped keys', { accepted: outcome.accepted.length, kept: outcome.kept.length });
       return send(res, 200, outcome);
     } catch {
       this.options.log('engine wrapped keys not opened', { count: items.length });
       return refuse(res, 503, 'KEY_STORE_UNAVAILABLE');
     }
+  }
+
+  private async keysNotTaken(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {
+    const body = await readJson(req).catch(() => undefined) as { names?: unknown } | null | undefined;
+    if (!this.options.keysNotTaken) return refuse(res, 404, 'NOT_FOUND');
+    const names = body?.names;
+    if (!Array.isArray(names) || names.length > MAX_UPLOADED_KEYS || !names.every((name) => typeof name === 'string' && KEY_LABEL.test(name))) return refuse(res, 400, 'INVALID_INPUT');
+    this.options.keysNotTaken(partition, names);
+    return send(res, 200, {});
   }
 
   private async uploadKeys(req: http.IncomingMessage, res: http.ServerResponse, partition: string): Promise<void> {

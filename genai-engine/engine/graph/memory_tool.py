@@ -29,6 +29,7 @@ graph_tools stays extractable (stdlib + httpx only).
 """
 import asyncio
 import logging
+from typing import Optional
 
 from content_logging import redact
 from encoding_library.observability import count
@@ -47,12 +48,13 @@ _DEFAULT_MIN_SCORE = 0.4
 _SEARCH_SECONDS = 20.0
 
 
-def _render_results(query: str, rows: list[tuple[dict, float]]) -> str:
-    """Numbered memories with kind/category/recency and similarity — enough
-    context for the model to weigh staleness instead of trusting blindly."""
+def _render_results(query: str, rows: list[tuple[dict, Optional[float]]], order: str) -> str:
+    """Numbered memories with kind/category/recency and similarity (None for
+    one only its words found) — enough context for the model to weigh
+    staleness instead of trusting blindly."""
     lines = [
         f"Stored memories about this user matching '{query}' "
-        f"({len(rows)} match(es), highest similarity first):",
+        f"({len(rows)} match(es), {order} first):",
         "",
     ]
     for i, (memory, score) in enumerate(rows, 1):
@@ -63,7 +65,8 @@ def _render_results(query: str, rows: list[tuple[dict, float]]) -> str:
         updated = str(memory.get("updatedAt") or "")[:10]
         if updated:
             meta.append(f"updated {updated}")
-        lines.append(f"[{i}] {memory['text']} ({'; '.join(meta)}; similarity {score:.2f})")
+        meta.append("matches the words" if score is None else f"similarity {score:.2f}")
+        lines.append(f"[{i}] {memory['text']} ({'; '.join(meta)})")
     lines.append("")
     lines.append(
         "These were learned from earlier conversations and notes and may be out "
@@ -75,17 +78,41 @@ def _render_results(query: str, rows: list[tuple[dict, float]]) -> str:
     return "\n".join(lines)
 
 
+def _answered_by_the_unified_index() -> bool:
+    import ports
+
+    if ports.installed("search") is not None:
+        return False
+    from ports.cloud import rag
+
+    return rag.answers(rag.TOOL)
+
+
 def _ranked(
-    customer_id: str, query: str, top_k: int, min_score: float, by_key: dict[str, dict]
-) -> list[tuple[str, float]] | None:
-    """The memories of `by_key` that match, best first, as (memoryId, score); None when none is indexed yet."""
+    customer_id: str, query: str, top_k: int, min_score: float, by_key: dict[str, dict], min_score_given: bool = True
+) -> list[tuple[str, Optional[float]]] | None:
+    """The memories of `by_key` that match, best first, as (memoryId, score), the score None for one only its words
+    found; None when none is indexed yet."""
     # Imported here, like in run().
-    from graph.nodes.memory import _RECALL_SEARCH_PARAMS, _embed_query, _memory_collections, _milvus_client
+    from graph.nodes.memory import (
+        _RECALL_SEARCH_PARAMS,
+        _embed_query,
+        _memory_collections,
+        _milvus_client,
+        compare_with_the_unified_index,
+        unified_matches,
+    )
     import ports
 
     if (local := ports.installed("search")) is not None:
         return local.memories(customer_id, query, top_k=top_k, min_score=min_score, among=set(by_key))
+    from ports.cloud import rag as unified_index
     from ports.cloud.lazy import cloud_module
+
+    if _answered_by_the_unified_index():
+        matches = unified_matches(customer_id, query, by_key, top_k, min_score, use=unified_index.TOOL,
+                                  min_score_given=min_score_given)
+        return list(matches.items())[:top_k]
 
     customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
     client = off_loop.limited(_milvus_client(customer_id))
@@ -93,6 +120,8 @@ def _ranked(
     if not grouped:
         return None
     best_score: dict[str, float] = {}
+    found_in: dict[str, str] = {}
+    embedded: dict[str, list] = {}
     for (model_type, model_name), collection_names in grouped.items():
         vector = _embed_query(customer_id, query, model_type, model_name)
         if vector is None:
@@ -102,6 +131,7 @@ def _ranked(
                 model_type, model_name,
             )
             continue
+        embedded[f"{model_type}/{model_name}"] = vector
         for collection_name in collection_names:
             search_res = client.search(
                 collection_name=collection_name,
@@ -125,6 +155,10 @@ def _ranked(
                         continue
                     if score > best_score.get(key, -1.0):
                         best_score[key] = score
+                        found_in[key] = model_name
+    compare_with_the_unified_index(customer_id, query, by_key, top_k, min_score, use=unified_index.TOOL,
+                                   min_score_given=min_score_given, best_score=best_score, models=found_in,
+                                   embedded=embedded)
     return sorted(best_score.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
 
 
@@ -193,10 +227,11 @@ class SearchMemoriesTool(GraphTool):
         except (TypeError, ValueError):
             top_k = _DEFAULT_TOP_K
         top_k = max(1, min(top_k, _TOP_K_CAP))
+        min_score_given = True
         try:
             min_score = float(args.get("min_score"))
         except (TypeError, ValueError):
-            min_score = _DEFAULT_MIN_SCORE
+            min_score, min_score_given = _DEFAULT_MIN_SCORE, False
         min_score = max(0.0, min(min_score, 1.0))
 
         logger.info(
@@ -241,7 +276,8 @@ class SearchMemoriesTool(GraphTool):
 
         try:
             found = await off_loop.search(
-                context.customer_id, _SEARCH_SECONDS, _ranked, context.customer_id, query, top_k, min_score, by_key)
+                context.customer_id, _SEARCH_SECONDS, _ranked, context.customer_id, query, top_k, min_score, by_key,
+                min_score_given)
         except Exception as e:
             count("memory_recall_failure_total", source="tool")
             logger.error("search_memories: FAILED — %s", e, exc_info=True)
@@ -254,10 +290,12 @@ class SearchMemoriesTool(GraphTool):
                     "not be checked against them."
                 )
             )
-        return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage)
+        return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage,
+                            order="best match" if _answered_by_the_unified_index() else "highest similarity")
 
     @staticmethod
-    def _answer(query, ranked, by_key, memory_context, customer_id, min_score, record_usage) -> ToolResult:
+    def _answer(query, ranked, by_key, memory_context, customer_id, min_score, record_usage,
+                order="highest similarity") -> ToolResult:
         if not ranked:
             return ToolResult(
                 content=(
@@ -269,5 +307,5 @@ class SearchMemoriesTool(GraphTool):
             )
         record_usage(memory_context, customer_id, [(key, "search") for key, _ in ranked], "tool")
         return ToolResult(
-            content=_render_results(query, [(by_key[key], score) for key, score in ranked])
+            content=_render_results(query, [(by_key[key], score) for key, score in ranked], order)
         )

@@ -21,6 +21,8 @@ import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchAnswer
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlock
@@ -83,8 +85,10 @@ class SearchAccessContractTest {
     private val readableInstructions = ReadableInstructions(instructionRows) { reader, id, creator -> instructions.canRead(reader, id, creator) }
     private val parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions)
     private val readableItems = ReadableItems.by(readableInstructions, parts)
+    private var answeredBy: String? = null
+    private var partFailed = false
     private val search = UnifiedSearchService(
-        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { found } }, conversations, memories,
+        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found, answeredBy, partFailed) } }, conversations, memories,
         mockk(relaxed = true),
         instructions = readableInstructions, parts = parts,
     )
@@ -100,7 +104,7 @@ class SearchAccessContractTest {
     /** What [who] is shown when the index answers every kind with a hit on [keys]. */
     private suspend fun shownTo(who: String, vararg keys: Pair<String, String>): List<SearchResultItem> {
         found = keys.map { (kind, key) -> hit(kind, key) }
-        return search.search(who, "plan", 50, null, Space.CHAT)
+        return search.search(who, "plan", 50, null, Space.CHAT).results
     }
 
     private suspend fun titles(who: String, id: String) = shownTo(who, "instructions" to "INS-$id", "parts" to "PRT-$id").map { it.type to it.title }
@@ -131,9 +135,11 @@ class SearchAccessContractTest {
     }
 
     /** What [who] is shown of the text of item [id], an instruction and a part, for a search for [query] that found [indexed]. */
-    private suspend fun textShown(who: String, id: String, indexed: String, query: String = "holiday", match: String = SearchResultItem.MATCH_SEMANTIC): List<String> {
+    private suspend fun textShown(who: String, id: String, indexed: String, query: String = "holiday", match: String = SearchResultItem.MATCH_SEMANTIC,
+                                  mode: String? = null): List<String> {
+        answeredBy = mode
         found = listOf(hit("instructions", "INS-$id", indexed, match), hit("parts", "PRT-$id", indexed, match))
-        return search.search(who, query, 50, null, Space.CHAT).map { it.snippet }
+        return search.search(who, query, 50, null, Space.CHAT).results.map { it.snippet }
     }
 
     @Test
@@ -155,6 +161,28 @@ class SearchAccessContractTest {
         assertEquals(emptyList(), textShown("CU-reader", "1", before))
         assertEquals(emptyList(), textShown("CU-reader", "1", "Water the plants on Mondays."))
         assertEquals(emptyList(), textShown("CU-else", "1", "Water the plants on Mondays."))
+    }
+
+    @Test
+    fun `a sentence taken out is not confirmed by the unified index's old chunk of it, and what is left is found`(): Unit = runBlocking {
+        val before = "The key is under the blue pot. Water the plants on Mondays."
+        store("1", "CU-owner", "House", text = before)
+        store("1", "CU-owner", "House", version = 2, text = "Water the plants on Mondays.")
+        suspend fun shown(who: String, query: String, indexed: String = before, match: String = SearchResultItem.MATCH_KEYWORD, mode: String? = "hybrid") =
+            textShown(who, "1", indexed, query = query, match = match, mode = mode)
+
+        assertEquals(emptyList(), shown("CU-owner", "the blue pot"))
+        assertEquals(emptyList(), shown("CU-owner", "the blue pot", "The key is under the blue pot.", SearchResultItem.MATCH_SEMANTIC))
+        assertEquals(emptyList(), shown("CU-owner", "the blue pot", mode = "keyword_only"))
+        for (query in listOf("water the pla", "plants, Mondays!")) {
+            assertEquals(List(2) { "Water the plants on Mondays." }, shown("CU-owner", query), query)
+            assertEquals(emptyList(), shown("CU-else", query), query)
+        }
+        assertEquals(emptyList(), shown("CU-owner", "plants, Mondays!", mode = null))
+
+        partFailed = true
+        assertFailsWith<SearchUnavailableException> { shown("CU-owner", "the blue pot") }
+        assertEquals(List(2) { "Water the plants on Mondays." }, shown("CU-owner", "plants"))
     }
 
     @Test
@@ -299,9 +327,9 @@ class SearchAccessContractTest {
         val chats = (1..10).map { chatWithTwoRows(rows(), "CU-owner", "Chat $it") }
         // Another instance each time: the first remembers whose a chat is.
         suspend fun titles() = UnifiedSearchService(
-            mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } returns chats.map { hit("conversation", it) } }, rows(), memories,
+            mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } returns SearchAnswer(chats.map { hit("conversation", it) }) }, rows(), memories,
             mockk(relaxed = true), instructions = mockk(), parts = mockk(), reads = reads,
-        ).search("CU-owner", "plan", 50, null, Space.CHAT).map { it.title }
+        ).search("CU-owner", "plan", 50, null, Space.CHAT).results.map { it.title }
         suspend fun whileFull(client: String, block: suspend () -> Unit) {
             val full = CompletableDeferred<Unit>()
             val done = CompletableDeferred<Unit>()

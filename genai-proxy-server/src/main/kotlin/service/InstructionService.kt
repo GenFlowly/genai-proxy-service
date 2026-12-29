@@ -775,9 +775,8 @@ class InstructionService(
      * by words. Hits are hydrated back from the accessible-latest set —
      * content always comes from DDB, and only an instruction whose current
      * text answers the query is a result ([IndexHits]). A blank query returns
-     * all latest instructions. A customer without a vector DB gets
-     * [com.genflowly.providers.SearchNotConfiguredException] before anything
-     * is searched; other index failures propagate to the caller.
+     * all latest instructions. An index that couldn't be searched is an error,
+     * never an empty answer.
      */
     suspend fun searchInstructions(customerId: String, query: String): GetCustomerInstructionListResponse = reads.leased(customerId) {
         val q = query.trim()
@@ -788,13 +787,12 @@ class InstructionService(
 
         val visible = gathered(customerId) { visibleTo(customerId, it) }
         val searched = visible.all.map { it.id }
-        customerEntitlementService.requireSearchable(customerId)
         val found = retrievalServerClient.found(
             customerId,
             q,
             limit = SEMANTIC_SEARCH_TOP_N,
             types = listOf("instructions"),
-            allowedKeys = mapOf("instructions" to searched)
+            allowedFrom = mapOf("instructions" to visible.all.groupBy({ it.creator }, { it.id }))
         )
         val searchedIds = searched.toSet()
         val roles = HashMap<String, ShareRole>()
@@ -810,7 +808,7 @@ class InstructionService(
             }
             mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>().also { answering.gatherInto(it, gathering, roles::getValue) }
         }
-        GetCustomerInstructionListResponse(responsesOf(customerId, rows))
+        GetCustomerInstructionListResponse(responsesOf(customerId, rows), found.mode, customerEntitlementService.searchNotice(customerId, found.mode)?.name)
     }
 
     /**

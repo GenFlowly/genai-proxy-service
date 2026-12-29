@@ -116,7 +116,7 @@ class BatchLifecycleTest(PipelineCase):
         self.assertEqual(self.queue(), {})
         self.assertEqual(self.job_ids(), [])
         self.assertEqual(self.semantic("fox"), ["n1"])
-        hit = self.rag.vectors.search(["A"], SMALL, hash_vector("fox", SMALL.dims))[0]
+        hit = self.rag.vectors.search("A", SMALL, hash_vector("fox", SMALL.dims))[0]
         self.assertEqual((hit.scope, hit.parent, dict(hit.meta)), ("s1", "p1", {"title": "T"}))
         self.assertEqual(self.vendor.calls, [])
 

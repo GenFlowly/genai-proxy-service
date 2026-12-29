@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -253,7 +254,7 @@ class BlobSyncTest(unittest.IsolatedAsyncioTestCase):
 
         out = h.storage.attach_partition("local", P)
 
-        self.assertEqual((out["attachments"], out["blob_sync"], out["blobs"]), (1, 1, 1))
+        self.assertEqual((out["attachments"], out["blob_sync"], out["blobs"], h.storage.files_due()), (1, 1, 1, False))
         self.assertEqual(self.folder.read(moved), PNG)
         self.assertIsNone(self.folder.size(local))
         self.assertEqual(h.storage.get_item(P, "Message", {"messageId": message_id})["attachments"][0]["s3Key"], moved)
@@ -278,6 +279,84 @@ class BlobSyncTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["blob_sync"], 1)
         self.assertIsNone(self.sync.marks.row(P, key))
         self.assertFalse(os.path.exists(os.path.join(self.folder.root, "customers", P)))
+        self.assertFalse(h.storage.files_due())
+
+    # --- cut off between the rows and the files -------------------------------------------------
+    def cut_off(self, after: int, change) -> None:
+        """The change's rows are written, and `after` of its files dealt with, when the engine ends."""
+        def ends(*prefixes):
+            keys = self.folder.list(prefixes[0] + "/")[:after]
+            for key in keys:
+                self.folder.move(key, prefixes[1] + key[len(prefixes[0]):]) if len(prefixes) == 2 else self.folder.delete(key)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(FolderBlobs, "move_prefix", lambda _self, *prefixes: ends(*prefixes)), \
+                mock.patch.object(FolderBlobs, "remove_prefix", lambda _self, *prefixes: ends(*prefixes)):
+            with self.assertRaises(KeyboardInterrupt):
+                change()
+
+    async def test_an_attach_that_was_cut_off_before_its_files_moved_is_finished_and_they_go_up(self):
+        from hosts.mac.sync import only_here
+
+        h = self.h
+        keys = sorted(self.blob(partition="local") for _ in range(3))
+        self.mine_with()
+        chat = h.conversation("Mine", partition="local")
+        h.storage.put_item("local", "Message", {"messageId": str(uuid.uuid4()), "conversationId": chat, "role": "user", "text": "look", "sequence": 0,
+                                                "previousMessageId": "", "createdAt": h.stamp(), "updatedAt": h.stamp(), "attachments": [ref(k) for k in keys]})
+        self.cut_off(1, lambda: h.storage.attach_partition("local", P))
+        moved = [key.replace("customers/local/", f"customers/{P}/") for key in keys]
+        self.assertEqual([self.folder.size(key) is not None for key in moved], [True, False, False])
+        self.assertEqual(only_here.count(h.storage, P), 4 + 3, "two chats with a message each and three files")
+        # A sync before it is finished finds two of them missing, and doesn't take them for deleted.
+        h.sign_in()
+        await h.synced()
+        self.assertEqual((sorted(h.server.blobs), only_here.count(h.storage, P)), (moved[:1], 2))
+        # Written since: it is This Mac's own.
+        later = self.blob(partition="local")
+
+        self.assertEqual(h.storage.finish_files(), 2)
+        self.assertEqual((h.storage.files_due(), self.folder.list("customers/local/")), (False, [later]))
+        await h.client.sync_now()
+        await h.synced()
+        self.assertEqual((sorted(h.server.blobs), only_here.count(h.storage, P)), (moved, 0))
+
+    async def test_a_removal_that_was_cut_off_before_its_files_went_is_finished(self):
+        h = self.h
+        self.mine_with(self.blob(), self.blob())
+        partial = os.path.join(self.folder.root, "customers", P, "attachments", ".blob-half")
+        with open(partial, "wb") as f:
+            f.write(PNG)
+        self.cut_off(0, lambda: h.storage.remove_partition(P, delete_workflows=lambda ids: None))
+        self.assertEqual(h.storage.query(P, "Message"), [])
+        self.assertEqual(len(self.folder.list(f"customers/{P}/")), 2)
+        # The account came back since, with a file of its own; and somebody else's was never meant.
+        since, other = self.blob(), self.blob(partition=f"{P}2")
+
+        self.assertEqual(h.storage.finish_files(), 3)
+        self.assertEqual((h.storage.files_due(), self.folder.list("customers/"), os.path.exists(partial)), (False, sorted([since, other]), False))
+        self.folder.delete(since)
+        self.folder.prune(f"customers/{P}")
+        self.assertEqual(os.listdir(os.path.join(self.folder.root, "customers")), [f"{P}2"])
+
+    async def test_the_next_attach_or_removal_finishes_the_one_before_it_first(self):
+        h = self.h
+        mine = self.blob(partition="local")
+        self.cut_off(0, lambda: h.storage.attach_partition("local", P))
+        h.storage.attach_partition("local", "cust-2")
+        self.assertEqual(self.folder.list("customers/"), [mine.replace("customers/local/", f"customers/{P}/")])
+        self.cut_off(0, lambda: h.storage.remove_partition(P, delete_workflows=lambda ids: None))
+        h.storage.remove_partition("cust-2", delete_workflows=lambda ids: None)
+        self.assertEqual((self.folder.list("customers/"), h.storage.files_due()), ([], False))
+
+    async def test_a_change_that_wasnt_made_moves_no_file(self):
+        h = self.h
+        mine, theirs = self.blob(partition="local"), self.blob()
+        for change in (lambda: h.storage.attach_partition("local", P), lambda: h.storage.remove_partition(P, delete_workflows=lambda ids: None)):
+            with mock.patch.object(h.storage, "_note_files", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    change()
+        self.assertEqual((h.storage.finish_files(), self.folder.list("customers/")), (0, sorted([mine, theirs])))
 
 
 if __name__ == "__main__":

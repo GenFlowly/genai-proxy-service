@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { PillButton, SettingsCard, SettingsRow, StatusPill } from '@genflowly/component-library'
+import { PillButton, SettingsCard, SettingsRow, StatusPill, ToggleRow } from '@genflowly/component-library'
 import i18n from '../../../../i18n'
 import { useToast } from '../../../../context/ToastContext'
 import { localTime } from '../../../../utils/serverMessage'
-import { MacSearchBridge, MacSearchChunkKind, MacSearchModel, MacSearchStatus, searchBridge } from '../../../../utils/macBridge'
+import { MacEmbeddingSetting, MacSearchBridge, MacSearchChunkKind, MacSearchModel, MacSearchStatus, searchBridge } from '../../../../utils/macBridge'
 import { SettingsFrame } from '../SettingsFrame'
 import { useSettingsShell } from '../../SettingsShellContext'
 import styles from './MacAppPages.module.scss'
@@ -33,8 +33,8 @@ export function phaseKey(status: MacSearchStatus): string {
 /**
  * Mac app › Search (UA-472): where the local search index stands, chunks indexed in all and per
  * kind, the running pass's progress, Index now and Pause or Resume, and the embedding models on
- * this Mac with the active one. Everything comes through the Mac app's bridge; the status follows
- * the app's events while the page is open.
+ * this Mac with the active one, and the switch that embeds with the account's own key. Everything
+ * comes through the Mac app's bridge; the status follows the app's events while the page is open.
  */
 export function MacSearchSettings(): React.ReactElement {
     const { t } = useTranslation()
@@ -43,6 +43,7 @@ export function MacSearchSettings(): React.ReactElement {
     const bridge = searchBridge()
 
     const [status, setStatus] = useState<MacSearchStatus | null>(null)
+    const [embedding, setEmbedding] = useState<MacEmbeddingSetting | null>(null)
     const [loading, setLoading] = useState(true)
     const [failed, setFailed] = useState(false)
     const [busy, setBusy] = useState<string | null>(null)
@@ -54,7 +55,9 @@ export function MacSearchSettings(): React.ReactElement {
         }
         try {
             setFailed(false)
+            const setting = bridge.getEmbeddingSetting?.().catch(() => null) ?? null
             setStatus(await bridge.searchStatus())
+            setEmbedding(await setting)
         } catch (error) {
             console.error(error)
             setFailed(true)
@@ -97,6 +100,10 @@ export function MacSearchSettings(): React.ReactElement {
         const next = await mac.setActiveModel(model.id)
         showToast(t(`${KEY}.modelSwitchedToast`, { model: model.id }))
         return next
+    })
+
+    const switchAccountKey = (on: boolean) => run('account-key', async mac => {
+        if (mac.setEmbeddingSetting) setEmbedding(await mac.setEmbeddingSetting(on))
     })
 
     const size = narrow ? 'lg' : 'md'
@@ -144,8 +151,11 @@ export function MacSearchSettings(): React.ReactElement {
                             action={<span className={styles.meta} data-testid="mac-search-indexed">{t(`${KEY}.indexedOf`, { indexed: status.chunks.indexed, total: status.chunks.total })}</span>}
                             stackOnNarrow={false}
                         >
-                            {status.pausedBy.length > 0 && (
+                            {(status.pausedBy.length > 0 || status.semantic === 'paused_offline') && (
                                 <span className={styles.pills}>
+                                    {status.semantic === 'paused_offline' && (
+                                        <StatusPill kind="neutral" data-testid="mac-search-offline">{t(`${KEY}.pausedOffline`)}</StatusPill>
+                                    )}
                                     {status.pausedBy.map(reason => (
                                         <StatusPill key={reason} kind="neutral" data-testid={`mac-search-paused-${reason}`}>{t(`${KEY}.pausedBy.${reason}`)}</StatusPill>
                                     ))}
@@ -242,6 +252,16 @@ export function MacSearchSettings(): React.ReactElement {
                                 )}
                             </SettingsRow>
                         ))}
+                        {embedding && (embedding.hasKey || embedding.useAccountKey) && (
+                            <ToggleRow
+                                label={t(`${KEY}.accountKey`)}
+                                description={t(`${KEY}.accountKeyHint`)}
+                                checked={embedding.useAccountKey}
+                                disabled={busy !== null}
+                                onChange={on => void switchAccountKey(on)}
+                                data-testid="mac-search-account-key"
+                            />
+                        )}
                     </SettingsCard>
                 </>
             )}

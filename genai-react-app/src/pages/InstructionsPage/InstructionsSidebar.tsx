@@ -9,6 +9,7 @@ import MobileMenuBody from '../../components/widgets/MobileMenuBody/MobileMenuBo
 import InstructionCards, { PartsView } from './InstructionCards'
 import { sortedForSidebar } from './instructionLabels'
 import { hostRefusalText } from '../../components/common/AccountHint/AccountHint'
+import SearchNotice from '../../components/common/SearchNotice/SearchNotice'
 import styles from './InstructionsPage.module.scss'
 
 const WIDTH_STORAGE_KEY = 'instructions_sidebar_width_rem'
@@ -54,6 +55,7 @@ function useRows(query: string, instructions: InstructionResponse[]) {
         searching: trimmed !== '',
         loading: serverSearch && search.isFetching,
         failed: serverSearch && search.isError,
+        notice: serverSearch && !search.isFetching ? search.data?.notice : null,
     }
 }
 
@@ -68,7 +70,7 @@ export default function InstructionsSidebar(props: InstructionsNavProps): React.
     const [query, setQuery] = useState('')
     const searchRef = useRef<HTMLDivElement>(null)
     const focusSearchOnExpand = useRef(false)
-    const { rows, searching, loading, failed } = useRows(query, props.instructions)
+    const { rows, searching, loading, failed, notice } = useRows(query, props.instructions)
 
     useEffect(() => {
         if (!isInstructionsSidebarExpanded || !focusSearchOnExpand.current) return
@@ -152,6 +154,7 @@ export default function InstructionsSidebar(props: InstructionsNavProps): React.
                 />
             }
         >
+            <SearchNotice notice={notice} />
             <InstructionCards
                 instructions={rows}
                 total={props.instructions.length}
@@ -173,7 +176,7 @@ export default function InstructionsSidebar(props: InstructionsNavProps): React.
 export function InstructionsMenuContent({ onClose, ...props }: InstructionsNavProps & { onClose: () => void }): React.ReactElement {
     const { t } = useTranslation()
     const [query, setQuery] = useState('')
-    const { rows, searching, loading, failed } = useRows(query, props.instructions)
+    const { rows, searching, loading, failed, notice } = useRows(query, props.instructions)
     const close = <A extends unknown[]>(action: (...args: A) => void) => (...args: A) => {
         action(...args)
         onClose()
@@ -181,6 +184,7 @@ export function InstructionsMenuContent({ onClose, ...props }: InstructionsNavPr
 
     return (
         <MobileMenuBody searchValue={query} onSearchChange={setQuery} searchPlaceholder={t('instructionsPage.search')}>
+            <SearchNotice notice={notice} onLeave={onClose} />
             <InstructionCards
                 menu
                 instructions={rows}

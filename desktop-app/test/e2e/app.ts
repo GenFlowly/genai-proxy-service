@@ -40,14 +40,20 @@ function recordSentBearers(app: ElectronApplication, apiOrigin: string): void {
 }
 
 /**
- * CI mode never runs a real coding CLI: Claude Code is the fake CLI, answering its version and a
- * signed-in status from the recorded fixtures. Codex and OpenCode aren't installed, whatever this
- * Mac has (paths with nothing there), unless a test points one at the fake CLI.
+ * CI mode never runs a real coding CLI: whatever this Mac has, each one is a path with nothing
+ * there unless a test points it at the fake CLI. Even asking OpenCode for its models writes to the
+ * person's own database.
  */
-export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
-  GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
+export const NO_CLI_ENV: Record<string, string> = {
+  GENFLOWLY_CLI_PATH_CLAUDE_CODE: path.join(os.tmpdir(), 'no-claude-code-in-ci-mode'),
   GENFLOWLY_CLI_PATH_CODEX: path.join(os.tmpdir(), 'no-codex-in-ci-mode'),
   GENFLOWLY_CLI_PATH_OPENCODE: path.join(os.tmpdir(), 'no-opencode-in-ci-mode'),
+};
+
+/** Claude Code as the fake CLI, answering its version and a signed-in status from the recorded fixtures. */
+export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
+  ...NO_CLI_ENV,
+  GENFLOWLY_CLI_PATH_CLAUDE_CODE: FAKE_CLI_PATH,
   GENFLOWLY_CLI_PASS_ENV: FAKE_CLI_ENV.join(','),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('claude-code', 'version'),
@@ -60,8 +66,8 @@ export const FAKE_CLAUDE_CODE_ENV: Record<string, string> = {
  * installed then: the answers are Codex's, so Claude Code's checks would replay the job's fixture.
  */
 export const FAKE_CODEX_ENV: Record<string, string> = {
+  ...NO_CLI_ENV,
   GENFLOWLY_CLI_PATH_CODEX: FAKE_CLI_PATH,
-  GENFLOWLY_CLI_PATH_CLAUDE_CODE: path.join(os.tmpdir(), 'no-claude-code-in-this-test'),
   FAKE_CLI_ANSWERS: JSON.stringify({
     '--version': fixturePath('codex', 'version'),
     'login status': fixturePath('codex', 'auth-signed-in'),
@@ -118,6 +124,7 @@ export async function launchApp(
     ...(process.env as Record<string, string>),
     GENFLOWLY_USER_DATA_DIR: userDataDir,
     ...harnessEnv(process.env),
+    ...(!LIVE && NO_CLI_ENV),
     ...(options.startUrl && { ...FAKE_CLAUDE_CODE_ENV, ...CLEAN_SHELL_ENV }),
     // Someone is at this Mac to answer the run's dialogs, whoever is using it while the suite runs.
     GENFLOWLY_TEST_ATTENDED: '1',
@@ -466,12 +473,16 @@ function runFolders(runnerId: string | null, pid: number | undefined): string[] 
     || (pid !== undefined && name.startsWith('unbiase-opencode-') && owner(name) === String(pid)));
 }
 
-/** Every file under a folder that contains the text, for checking a secret never reached disk. A running app's files come and go meanwhile. */
+/**
+ * Every file under a folder that contains the text, for checking a secret never reached disk: as UTF-8, and as
+ * Chromium writes a page's storage, UTF-16LE. A running app's files come and go meanwhile.
+ */
 export function filesContaining(dir: string, text: string): string[] {
   const found: string[] = [];
   const contains = (file: string) => {
     try {
-      return fs.readFileSync(file).includes(text);
+      const bytes = fs.readFileSync(file);
+      return bytes.includes(text) || bytes.includes(Buffer.from(text, 'utf16le'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;

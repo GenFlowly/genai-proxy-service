@@ -45,7 +45,7 @@ describe('the facade logs no instruction or part text (probe 10)', () => {
     wireBuildHandlers(registry, store);
     const log = jest.fn();
     const fetch = jest.fn(async () => new Response('{}'));
-    const facade = createFacade({ routes: buildRoutes(knownIdsFrom(store)), registry, identity: () => LOCAL, token: async () => null, apiOrigin: 'https://api.example.test', fetch, log });
+    const facade = createFacade({ routes: buildRoutes(knownIdsFrom(store)), registry, identity: () => LOCAL, token: async () => null, apiOrigin: 'https://api.example.test', online: () => true, fetch, log });
     const api = async (method: string, apiPath: string, body?: unknown) => {
       const response = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1${apiPath}`, {
         method, headers: { authorization: `Bearer ${hostToken('local')}`, 'content-type': 'application/json' }, ...(body !== undefined && { body: JSON.stringify(body) }),

@@ -260,7 +260,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     h.engine.start();
     h.identity.set(SIGNED_IN);
     await synced(h);
-    expect(h.log).toHaveBeenCalledWith('attach not offered', { reason: 'ENGINE_STARTING' });
+    expect(h.log).toHaveBeenCalledWith('attach not offered', { error: expect.stringContaining('(ENGINE_STARTING)') });
     expect(h.engine.status()).toMatchObject({ phase: 'idle', offer: null });
     await h.engine.offerAttach();
     expect(h.engine.status().offer).toMatchObject({ conversations: 1 });
@@ -356,8 +356,10 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
           if (options.countsFail) throw new SyncError('ENGINE_STARTING');
           return ENGINE_COUNTS;
         }),
+        erased: jest.fn(async () => undefined),
         keysQuiet: jest.fn(async () => undefined),
         keySet: jest.fn(async () => undefined),
+        keyAddress: jest.fn(async () => null),
       };
       return { engine, calls };
     }
@@ -397,7 +399,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       await synced(h);
       expect(offers).toHaveLength(2);
       expect(offers[1]).toMatchObject({ conversations: 1, agents: 0 });
-      expect(h.log).toHaveBeenCalledWith('attach counts from the store', { reason: 'ENGINE_STARTING' });
+      expect(h.log).toHaveBeenCalledWith('attach counts from the store', { error: expect.stringContaining('(ENGINE_STARTING)') });
     });
 
     it('a sign-out while the sidecar is still counting raises no offer', async () => {

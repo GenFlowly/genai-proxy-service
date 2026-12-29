@@ -42,7 +42,8 @@ def count(storage, account: str) -> Optional[int]:
         found |= {(row[0], row[1]) for row in conn.execute(query, (account,))}
     found |= {(memory_ops.TABLE, str(op.get("target"))) for op in memory_ops.pending(storage, account)}
     found |= {(usage.TABLE, day) for day in usage.waiting(storage, account)}
-    found |= {("blobs", key) for key in BlobMarks(storage.db).only_here(account) if storage.blobs is None or storage.blobs.size(key) is not None}
+    moving = storage.files_due()
+    found |= {("blobs", key) for key in BlobMarks(storage.db).only_here(account) if moving or storage.blobs is None or storage.blobs.size(key) is not None}
     return len(found)
 
 

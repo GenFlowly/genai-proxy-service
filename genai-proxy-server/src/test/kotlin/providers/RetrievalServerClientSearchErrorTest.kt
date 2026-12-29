@@ -125,12 +125,12 @@ class RetrievalServerClientSearchErrorTest {
 
     @Test
     fun `a successful search returns its hits`() = runTest {
-        val hits = client(
+        val answer = client(
             HttpStatusCode.OK,
             """{"results":[{"type":"notes","key":"N-1","score":0.8,"snippet":"s","title":"t","matched_chunks":2}]}"""
         ).search()
-        assertEquals(listOf("N-1"), hits.map { it.key })
-        assertEquals(2, hits.single().matchedChunks)
+        assertEquals(listOf("N-1"), answer.hits.map { it.key })
+        assertEquals(2, answer.hits.single().matchedChunks)
     }
 
     @Test
@@ -140,7 +140,7 @@ class RetrievalServerClientSearchErrorTest {
             """{"results":[{"type":"conversation","key":"C-1","score":0.8,"snippet":"s","title":"t","match":"semantic"},""" +
                 """{"type":"conversation","key":"C-2","score":null,"snippet":"s","title":"t","match":"keyword"},""" +
                 """{"type":"parts","key":"P-1","snippet":"s","title":"t","match":"keyword"}]}"""
-        ).search()
+        ).search().hits
         assertEquals(listOf("C-1" to 0.8, "C-2" to null, "P-1" to null), hits.map { it.key to it.score })
         assertEquals(listOf("semantic", "keyword", "keyword"), hits.map { it.match })
     }

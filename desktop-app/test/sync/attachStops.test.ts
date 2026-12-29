@@ -153,7 +153,7 @@ class Mac {
           return { status: 200, body: {} };
         },
       } as never,
-      keys: vendorKeys(vault), held: (partition, vendorKey) => client.attach!.holds(partition, { vendorKey }), tokenRejected: async () => undefined, log: () => undefined,
+      keys: vendorKeys(vault), addressOf: async () => null, held: (partition, vendorKey) => client.attach!.holds(partition, { vendorKey }), tokenRejected: async () => undefined, log: () => undefined,
     });
     const vendorDown = wrappedKeysPort({ vault, deviceId: 'r', privateKey: async () => DEVICE_KEY, syncing: () => client.attach!.syncing, inUse: (partition) => account() === partition, notice: () => undefined, log: () => undefined });
     const vendorKind = attachableVendorKeys(written, {

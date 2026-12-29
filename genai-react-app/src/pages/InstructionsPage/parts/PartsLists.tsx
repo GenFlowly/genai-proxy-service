@@ -14,6 +14,7 @@ import { ServerMessageError } from '../../../utils/serverMessage'
 import { NEW_INSTRUCTION_PATH, NEW_PART_PATH, instructionPath, partPath } from '../instructionPaths'
 import { readerVisibility } from '../partInfo'
 import { AccountHint, useAccountHint } from '../../../components/common/AccountHint/AccountHint'
+import SearchNotice from '../../../components/common/SearchNotice/SearchNotice'
 import pageStyles from '../InstructionsPage.module.scss'
 import styles from './PartPages.module.scss'
 
@@ -212,7 +213,7 @@ export function LibraryView({ addTo }: { addTo: string | null }): React.ReactEle
         queryKey: [PART_SEARCH_QUERY_KEY, customerId, 'library-page', debounced, cacheVersions?.parts ?? null],
         queryFn: async () => {
             try {
-                return (await searchParts(await getAccessTokenSilently(), debounced, 'library', LIBRARY_SEARCH_LIMIT)).parts
+                return await searchParts(await getAccessTokenSilently(), debounced, 'library', LIBRARY_SEARCH_LIMIT)
             } catch (error) {
                 if (error instanceof ServerMessageError && error.status === 409 && SEARCH_NOT_SET_UP.includes(error.code ?? '')) return null
                 throw error
@@ -224,7 +225,7 @@ export function LibraryView({ addTo }: { addTo: string | null }): React.ReactEle
     })
     const parts = useMemo(() => {
         if (!debounced) return all.data?.parts ?? []
-        if (search.data) return search.data
+        if (search.data) return search.data.parts
         if (search.data === null) {
             const needle = debounced.toLowerCase()
             return (all.data?.parts ?? []).filter(part => part.name.toLowerCase().includes(needle) || part.text.toLowerCase().includes(needle))
@@ -251,6 +252,7 @@ export function LibraryView({ addTo }: { addTo: string | null }): React.ReactEle
                             data-testid="library-search"
                         />
                     </div>
+                    {debounced && !search.isFetching && <SearchNotice notice={search.data?.notice} />}
                     <ListBody
                         parts={parts}
                         loading={debounced ? search.isFetching && search.data === undefined : all.isPending}

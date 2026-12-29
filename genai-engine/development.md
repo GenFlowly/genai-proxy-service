@@ -5,7 +5,7 @@
 The engine runs in two places (I-9): in the cloud behind the proxy, and on the Mac as a sidecar. The folder is `genai-engine/` at the repo root (UA-659); the Fly app, its image and env names stay `retrieval-server`. The cloud image builds from the repo root, because it installs `encoding-library/` from there: `docker build -t <name> -f genai-engine/Dockerfile .`, and on Fly `flyctl deploy --config genai-engine/fly.toml` from the root. The root `.dockerignore` names what the build may copy.
 
 - `engine/` — graph runtime, nodes, LLM factory, tools, streaming, activity, turn setup (`turn_setup.py`), durable workflows (`runs.py`). A source root: its modules keep their own top-level names (`graph`, `streaming`, `runs`, ...), so log lines, pickled step outputs and checkpoints are what they were. `engine.<name>` imports are refused.
-- `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
+- `ports/` — the few places the engine touches the world. Object ports (`storage`, `blobs`, `vectors`, `credentials`, `gateway`, `mcp`, `sync`, `clock`) are Protocols a host installs with `ports.install()`; with none installed the engine's own cloud path runs, unchanged. `ports/cloud/` wraps that path as explicit implementations. Durability and coding are binding modules the engine imports by name (`durable_runtime`, `run_events`, `run_cleanup`, `coding_jobs`); each host puts its own on the path.
 - `hosts/cloud/` — the FastAPI app as deployed (`app.py`, `routes/`) and the Postgres bindings. A source root too; the Dockerfile copies `engine/` and `hosts/cloud/` flat into `/app`, so the image is laid out as before the split (`tests/test_layout.py` checks every imported module is copied).
 - `hosts/mac/` — the sidecar (`python -m hosts.mac`); `hosts/mac/README.md` is the contract with Electron. How the Mac app runs it (the sockets and the token, the engine package, the supervisor, running the sidecar from this tree in development, the hidden live check) is in `desktop-app/README.md`, section "Engine".
 
@@ -17,11 +17,63 @@ The cloud image runs the series in the repository's `.python-version` (3.12): it
 
 ## The encoding library
 
-The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[legacy,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac's engine still installs the published package at the version its lock names, so the code here must run with that version too.
+The cloud image installs `encoding_library` from this repository's `encoding-library/`, never from an index: `requirements.txt` names the folder with the extras the engine needs (`../encoding-library[legacy,zilliz,prometheus]`), the lock holds their third-party packages, and the image builds and installs the folder with `--no-index`. So a push that changes `encoding-library/**` deploys the engine. The Mac app's package build copies the same folder in (`desktop-app/scripts/engine/build.js`).
 
 The library's chunker counts tokens with tiktoken's `gpt2`, which tiktoken would download on first use. The image holds the files of `encoding-library/tiktoken_cache/` in `/opt/tiktoken_cache`, and its build loads them once without a network. `RAG_TIKTOKEN_CACHE_DIR` names that folder once the engine runs the library's core.
 
 A venv for the cloud suite: `pip install --require-hashes --no-deps -r requirements.lock.txt`, then `pip install --no-deps -e ../encoding-library`, whose source it then runs as you edit it.
+
+## The unified index (search, the tools, memory recall)
+
+`ports/cloud/rag.py` asks the one hybrid search of encoding-library: Postgres for the words, each customer's own cluster
+for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
+encoding-library's README has the search itself, its settings and its `rag_*` metrics.
+
+It is off until a deployment names what it is for. Without the first two variables nothing of it is built or imported.
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
+| `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
+| `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
+| `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
+| `RAG_POSTGRES_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. |
+| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. The comparison has `RAG_COMPARE_PARALLEL` more of its own. |
+| `RAG_FLOORS` | none | The least similarity by use: `search:0.5,recall:0.6`. |
+| `RAG_COMPARE_SECONDS` | 5 | How long a comparison may take. |
+| `RAG_COMPARE_PARALLEL` | 2 | How many run at a time, on as many connections of their own. One more is left out. |
+
+A use that is named is answered as before until the index is ready: built from these settings, and its text table has
+answered. What is in the way is logged as `rag_not_ready` with a code when the server starts, and counted in
+`rag_not_ready_total`: `text_table_missing` until the table is made (`ensure_schema()`), `ConfigError` or a
+`DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
+the table, is asked again every minute, and `rag_ready` says when the uses were switched over. From then on a store that
+fails is an error of the search, never an empty answer.
+
+A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,
+model or cluster setting cannot be read (`rag_target_unreadable_total`); when the words find nothing either, that is an
+error. Items that others shared are found by their words only: no customer's cluster is ever asked another's question.
+
+<a id="rag-connections"></a>
+**Connections.** The durable runs use 7 connections per machine (`DBOS_POOL_SIZE` 4, `CHECKPOINTER_POOL_MAX` 3) of the
+session pooler, 14 with two machines, and it has 15. One is left, so the text index goes over the transaction pooler,
+where a connection takes a place in the database only while a statement runs:
+
+| | per machine | two machines | over |
+|---|---|---|---|
+| durable runs, checkpoints | 4 + 3 = 7 | 14 | session pooler (5432), 15 places |
+| searches, comparisons | 4 + 2 = 6 | 12 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
+
+Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
+is prepared, and every setting is made inside the transaction it is for.
+
+**Compare before you switch.** A comparison runs beside the answer, embeds nothing, and counts:
+
+| Metric | Labels | Says |
+|---|---|---|
+| `rag_compare_hits_total` | `policy` (the use), `result` | results in both (`kept`), only in today's because of the floor (`below_floor`) or for another reason (`lost`), only in the new one (`added`) |
+| `rag_compare_first_total` | `policy`, `result` | the same of today's first result |
+| `rag_compare_total` | `policy`, `result`, `code` | comparisons that ended (`ok`), took too long (`late`), were left out (`skipped`) or failed |
 
 ## Observability: metrics & logging
 
@@ -54,7 +106,7 @@ Setup is already done once in `app.py` — `configure_observability(service="ret
 One loop writes every reply of a server, so a blocking call inside an `async def` stops them all for as long as it waits.
 
 - Our own tables, KMS and S3: `await asyncio.to_thread(fn, ...)`.
-- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools and for `POST /search`, 50 s for the Mac's vectors (`/vectors/upsert`, `/vectors/delete`), 120 s for the `similarity` tool. The routes then answer 504. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there. The library repeats a failed call: `vector_db_endpoints.install()` gives each of its tries only the time that is left, and none after it.
+- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools and for `POST /search`, 50 s for the Mac's vectors (`/vectors/upsert`, `/vectors/delete`), 120 s for the `similarity` tool. The routes then answer 504. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there. `create_embeddings` gives the vendor the time that is left. The library repeats a failed call: `vector_db_endpoints.install()` gives each of its tries only the time that is left, and none after it.
 - The name of a host that a customer or a model chose: `await safe_client.beside_the_loop(check, url, customer_id=...)`, 10 s, then refused (`UNSAFE_REQUEST_HOST_UNRESOLVED`). At most 2 of its 8 threads per customer; a name that no thread was free for is `UNSAFE_REQUEST_LOOKUPS_BUSY`.
 
 `tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between.
@@ -215,7 +267,7 @@ The two connector endpoints take a URL the USER typed, which is why they live
 here rather than in the proxy — this is where the SSRF-hardened client
 (`graph_tools/providers/safe_client.py`) is. That module refuses non-https
 destinations, any host resolving to loopback/private/link-local/reserved space or
-to a special-purpose block Python 3.11 doesn't know (CGNAT, NAT64, benchmarking,
+to a special-purpose block spelled out in the module (CGNAT, NAT64, benchmarking,
 IPv4-mapped, ...), internal names (`.internal`, `.local`, `.flycast`,
 single labels; `SAFE_CLIENT_DENIED_HOST_SUFFIXES` adds more), redirects,
 unbounded time or size, and caller-set transport headers. The connection goes to

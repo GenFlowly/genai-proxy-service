@@ -53,6 +53,7 @@ export interface RecallText {
  * filters: nothing from another workspace, nothing that isn't a turn or a note.
  */
 export interface Searcher {
+  /** Rejects when nothing was found and a part of it could not be searched: nothing is said to be missing on a guess. */
   search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]>;
   read(ref: string, offset: number, filters: Pick<RecallFilters, 'workspaceIds'>): Promise<RecallText | null>;
 }
@@ -115,6 +116,9 @@ function cap(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
+/** Said in place of "nothing matches": it isn't known. */
+export const SEARCH_FAILED = 'The search of past work failed, so it is not known whether anything matches. Try again later, or go on without it.';
+
 /** The hits as the model reads them: numbered, each with its source, snippet and ref. */
 export function formatHits(query: string, hits: RecallHit[]): string {
   if (!hits.length) return `Nothing in past work in this folder matches "${query}".`;
@@ -147,8 +151,13 @@ export function recallHandlers(searcher: Searcher, workspaceId: string) {
         const kind = kindArg(args.kind);
         if (kind === null) return text('kind must be "conversation", "note", "memory" or "any".', true);
         const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.max(1, Math.min(RECALL_MAX_HITS, Math.floor(args.limit))) : RECALL_DEFAULT_HITS;
-        const hits = (await searcher.search(query, { workspaceIds, ...(kind && { kind }) }, limit)).slice(0, limit);
-        return text(formatHits(query, hits));
+        let hits: RecallHit[];
+        try {
+          hits = await searcher.search(query, { workspaceIds, ...(kind && { kind }) }, limit);
+        } catch {
+          return text(SEARCH_FAILED, true);
+        }
+        return text(formatHits(query, hits.slice(0, limit)));
       }
       if (name === READ_MEMORY_TOOL) {
         const ref = typeof args.ref === 'string' ? args.ref.trim() : '';

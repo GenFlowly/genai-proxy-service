@@ -74,7 +74,7 @@ from encoding_library.core.pipeline.stores import (
     JobRow, PendingItem,
 )
 from encoding_library.core.registry import ModelSpec, UnknownModel, split_model_id
-from encoding_library.core.types import EmbedTarget, StoredChunk, VectorRow
+from encoding_library.core.types import WORDS_ONLY, EmbedTarget, StoredChunk, VectorRow
 
 if TYPE_CHECKING:
     from encoding_library.core.rag import Rag
@@ -1092,6 +1092,11 @@ def _load(run: _Run, item: PendingItem, *, records: bool) -> Optional[list[Store
         return None
     if records and not _exists(run.rag, item, chunks):
         _forget(run.rag, item)
+        run.tally["dropped"] += 1
+        return None
+    if chunks[0].meta.get(WORDS_ONLY):
+        run.rag.pending.close(item.partition, item.kind, item.key, item.version)
+        run.rag.progress.forget(*item.item)
         run.tally["dropped"] += 1
         return None
     return chunks

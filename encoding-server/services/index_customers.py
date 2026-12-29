@@ -13,6 +13,7 @@ import os
 from typing import Any, Callable, Mapping, Optional
 
 from encoding_library.adapters.zilliz import ZillizVectors
+from encoding_library.core.account_model import MODEL_SETTINGS, VENDORS, account_models, default_model
 from encoding_library.core.config import MODE_BATCH
 from encoding_library.core.types import EmbedTarget
 from encoding_library.observability import count
@@ -32,13 +33,6 @@ logger = logging.getLogger(__name__)
 vector_db_endpoints.install()
 
 INDEX_CHATS = "indexChats"
-# The choice of a model, as the proxy reads it (CustomerProfileRepository.chosenEmbeddingModel): the first that is set.
-MODEL_CHOICE = ("embeddingModelConversations", "embeddingModel", "embeddingModelNotes")
-# As EmbeddingConstants.vendorFor and defaultModelFor of the proxy.
-MODEL_PREFIXES = {"voyage": "voyage", "openai": "text-embedding"}
-DEFAULT_MODELS = {"voyage": "voyage-4-large", "openai": "text-embedding-3-small"}
-# With a key of each and no choice, the vendor whose key serves embeddings alone (AccountEmbeddingModelService).
-VENDORS = ("voyage", "openai")
 # What a vendor asks for tokens embedded in a batch job, of its normal price: "33% discount"
 # (docs.voyageai.com/docs/batch-inference), "50% cost discount" (developers.openai.com/api/docs/guides/batch).
 BATCH_PRICE = {"voyage": 0.67, "openai": 0.5}
@@ -133,28 +127,19 @@ def may_embed(customer_id: str, kind: str) -> bool:
 
 # --- model and key -----------------------------------------------------------
 def _default_model(vendor: str) -> str:
-    """EMBEDDING_DEFAULT_MODELS as the proxy reads it: "voyage=voyage-4-large,openai=..."."""
-    for entry in os.environ.get("EMBEDDING_DEFAULT_MODELS", "").split(","):
-        name, _, model = entry.partition("=")
-        if name.strip().lower() == vendor and model.strip():
-            return model.strip()
-    return DEFAULT_MODELS[vendor]
+    return default_model(vendor, os.environ.get("EMBEDDING_DEFAULT_MODELS"))
 
 
 def _models(customer_id: str) -> list[tuple[str, str]]:
     """(vendor, model) the customer may embed with, the first one they have a key for being theirs."""
-    stored = _preferences(customer_id, *MODEL_CHOICE)
-    chosen = next((value for value in (str((stored.get(name) or {}).get("S") or "").strip() for name in MODEL_CHOICE)
-                   if value), "")
-    models = [(vendor, chosen) for vendor in VENDORS if chosen.startswith(MODEL_PREFIXES[vendor])]
-    return models + [(vendor, _default_model(vendor)) for vendor in VENDORS if vendor not in dict(models)]
+    stored = _preferences(customer_id, *MODEL_SETTINGS)
+    return account_models({name: value.get("S") for name, value in stored.items()}, os.environ.get("EMBEDDING_DEFAULT_MODELS"))
 
 
 def target(customer_id: str) -> Optional[EmbedTarget]:
-    """The model and the key the customer embeds with, by the proxy's rule
-    (AccountEmbeddingModelService): the model they chose when they have its
-    vendor's key, else the default of a vendor they have a key for. None
-    without a key, or without a cluster to keep the vectors in."""
+    """The model and the key the customer embeds with, by the rule the search
+    asks by too (core.account_model). None without a key, or without a cluster
+    to keep the vectors in."""
     model_id = f"{VENDORS[0]}/{_default_model(VENDORS[0])}"
     try:
         for vendor, model in _models(customer_id):

@@ -130,14 +130,14 @@ def without_error_texts(record: logging.LogRecord, keep_exception: bool = False)
     for key, value in list(vars(record).items()):
         if key not in _RECORD_FIELDS:
             setattr(record, key, told(value))
+    try:
+        line = record.getMessage()
+    except Exception:  # the handler would leave out a line whose values don't fit
+        line = record.msg = f"a line whose values don't fit: {record.msg}"
+        record.args = ()
     if texts:
         library = record.pathname.startswith(_LIBRARIES[0]) or _LIBRARIES[1] in record.pathname
-        try:
-            line = record.getMessage()
-            quotes = any(text in line for text in texts) or library and not _pieces(line).isdisjoint(piece for text in texts for piece in _pieces(text))
-        except Exception:  # logging would print the arguments of a line they don't fit
-            quotes = True
-        if quotes:
+        if any(text in line for text in texts) or library and not _pieces(line).isdisjoint(piece for text in texts for piece in _pieces(text)):
             record.msg, record.args = f"a line that quotes an error: {describe_error(raised or handled)}", ()
     if raised is not None and not isinstance(raised, ErrorWithoutText):
         told_info = (ErrorWithoutText, ErrorWithoutText(describe_error(raised)), record.exc_info[2])
@@ -175,5 +175,7 @@ def guard_error_texts(keep_exception: bool = False) -> None:
     warnings.showwarning = lambda message, category, filename, lineno, file=None, line=None: logger.warning(
         "%s at %s:%d", category.__name__, filename, lineno)
     sys.excepthook = lambda kind, error, frames: logger.critical("uncaught", exc_info=(kind, error, frames))
-    threading.excepthook = lambda args: logger.error("a thread failed", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+    # A thread that leaves with SystemExit hasn't failed: Python's own hook says nothing of it either.
+    threading.excepthook = lambda args: args.exc_type is SystemExit or logger.error(
+        "a thread failed", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
     sys.unraisablehook = lambda args: logger.error("a failure nobody could catch", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))

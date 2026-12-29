@@ -7,7 +7,7 @@ the threads the saves and the reads of our own tables use either. One customer h
 A thread can't be stopped from outside. When its time is over, or its reply is cancelled, a search ends before its
 next step: `check()` before a vendor's call, and `limited(client)`, whose every call checks and has the time that is
 left as its own limit. The library repeats a failed call: vector_db_endpoints gives each try `in_time`, so none begins
-after the search's time.
+after the search's time. An embedding vendor is asked within the library's own time limit, which `search` sets.
 """
 import asyncio
 import contextvars

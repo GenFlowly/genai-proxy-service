@@ -16,6 +16,8 @@ export interface LaunchMessage {
   hostSocket: string;
   dataDir: string;
   modelsDir: string;
+  /** The models the person downloaded, beside the bundled ones. */
+  downloadedModelsDir?: string;
   /** The version the app is paired with: the health route must answer it, or the sidecar is `failed`. */
   engineVersion: string;
   /** The person's "Send crash reports" setting at launch: the sidecar's SDK starts only when it is on. */
@@ -31,6 +33,9 @@ export const PYTHON = 'bin/python3.11';
 /** The sidecar's exit codes that mean restarting won't help: its version isn't the paired one, or its database is a newer engine's. */
 export const EXIT_VERSION_MISMATCH = 65;
 export const EXIT_SCHEMA_TOO_NEW = 66;
+
+/** What each line the sidecar's own log writes to stderr starts with: such a line has no error's text. Whatever a library prints lacks it. */
+export const LOG_MARK = '\u001f';
 
 /** `X-Identity` on every api request: the mode, the partition the request reads and writes, and the user. */
 export interface IdentityHeader {

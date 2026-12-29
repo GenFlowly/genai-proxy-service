@@ -879,7 +879,7 @@ struct PartPickerSheet: View {
                 async let shared = PartService.search(token: token, query: value, scope: .shared)
                 async let library = PartService.search(token: token, query: value, scope: .library)
                 let (own, others, everyone) = try await (mine, shared, library)
-                if !Task.isCancelled { found = [.mine: own, .shared: others, .library: everyone] }
+                if !Task.isCancelled { found = [.mine: own.parts, .shared: others.parts, .library: everyone.parts] }
             } catch {
                 // The lists stay filtered on the device.
             }

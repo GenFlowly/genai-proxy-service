@@ -2,7 +2,10 @@
 listing cursors, tombstones and the space rule."""
 import datetime
 import json
+import re
 from typing import Callable, Iterable, Optional
+
+from ports import clock
 
 TOMBSTONES = "ItemTombstones"
 SPACE_CHAT = "chat"
@@ -24,8 +27,23 @@ class Refused(Exception):
 
 
 def now_iso() -> str:
-    """UTC, as the proxy stamps rows (Instant.toString), at microseconds."""
-    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return clock.now_iso()
+
+
+def just_after(stamp) -> str:
+    """The time a millisecond after `stamp`, or now when that isn't one."""
+    try:
+        at = datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", stamp).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return now_iso()
+    later = (at + datetime.timedelta(milliseconds=1)).astimezone(datetime.timezone.utc)
+    return later.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def later_than(*stamps) -> str:
+    """Now, or a millisecond after the latest of `stamps` (None left out) when the clock is behind
+    it: the sync goes by time, and drops a change that isn't later than what it changes."""
+    return max([now_iso(), *(just_after(stamp) for stamp in stamps if stamp)])
 
 
 def missing(name: str) -> Refused:
@@ -99,12 +117,13 @@ def page(rows: list[dict], keys: tuple[str, ...], size: int, cursor, *, descendi
 
 
 def tombstone(storage, account_id: str, table: str, item_id: str, deleted_at: Optional[str] = None,
-              kept: Optional[dict] = None, space: Optional[str] = None) -> str:
+              kept: Optional[dict] = None, space: Optional[str] = None, last: Optional[str] = None) -> str:
     """Records that the partition's `table` row `item_id` was deleted, for sync
     to carry to the account's other devices. The row itself is gone; `kept` is
     what sync restores when the account's other side refuses the delete (a
-    part another person's instruction places): the latest row and its followers."""
-    stamp = deleted_at or now_iso()
+    part another person's instruction places): the latest row and its followers. A deletion now is later
+    than `last`, the time the row had."""
+    stamp = deleted_at or later_than(last)
     row = {"tombstoneKey": f"{table}#{item_id}", "table": table, "itemId": item_id, "deletedAt": stamp, "updatedAt": stamp}
     if kept:
         row["kept"] = kept

@@ -221,15 +221,19 @@ describe('wireBuildHandlers', () => {
     const at = `/v1/versioning/agents/${agent.graphId}`;
     expect(await send({ path: `${at}/draft` })).toMatchObject({ handlerName: 'versioning.draftGet', status: 200, body: { publishedVersion: 1, draft: null, snapshot: null } });
     const snapshot = { ...graphOf(agent), name: 'Renamed' };
-    expect(await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 1, rev: null, snapshot } })).toMatchObject({ handlerName: 'versioning.draftPut', status: 200, body: { draft: { rev: 1 }, snapshot: { name: 'Renamed' } } });
-    expect(await send({ path: `${at}/versions`, query: { limit: '50' } })).toMatchObject({ handlerName: 'versioning.versions', status: 200, body: { publishedVersion: 1, versions: [{ version: 1, reason: 'CREATED' }], draft: { rev: 1 } } });
+    const revIn = (answer: { body: unknown }): number => (answer.body as { draft: { rev: number } }).draft.rev;
+    const saved = await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 1, rev: null, snapshot } });
+    expect(saved).toMatchObject({ handlerName: 'versioning.draftPut', status: 200, body: { draft: { baseVersion: 1 }, snapshot: { name: 'Renamed' } } });
+    expect(await send({ path: `${at}/versions`, query: { limit: '50' } })).toMatchObject({ handlerName: 'versioning.versions', status: 200, body: { publishedVersion: 1, versions: [{ version: 1, reason: 'CREATED' }], draft: { rev: revIn(saved) } } });
     expect(await send({ path: `${at}/versions/1` })).toMatchObject({ handlerName: 'versioning.version', status: 200, body: { summary: { version: 1 }, snapshot: { name: 'Fix the build' } } });
     expect(await send({ path: `${at}/versions/9` })).toMatchObject({ handlerName: 'versioning.version', status: 404, body: { code: 'VERSION_NOT_FOUND' } });
-    expect(await send({ method: 'POST', path: `${at}/restore`, body: { version: 1, rev: 1 } })).toMatchObject({ handlerName: 'versioning.restore', status: 200, body: { draft: { rev: 2, restoredFrom: 1 } } });
-    expect(await send({ method: 'POST', path: `${at}/commit`, body: { rev: 2, message: 'Back to the first' } })).toMatchObject({ handlerName: 'versioning.commit', status: 200, body: { version: 2 } });
+    const restored = await send({ method: 'POST', path: `${at}/restore`, body: { version: 1, rev: revIn(saved) } });
+    expect(restored).toMatchObject({ handlerName: 'versioning.restore', status: 200, body: { draft: { restoredFrom: 1 } } });
+    expect(await send({ method: 'POST', path: `${at}/commit`, body: { rev: revIn(restored), message: 'Back to the first' } })).toMatchObject({ handlerName: 'versioning.commit', status: 200, body: { version: 2 } });
     expect(await send({ path: `${at}/versions` })).toMatchObject({ body: { publishedVersion: 2, versions: [{ version: 2, reason: 'RESTORED', message: 'Back to the first' }, { version: 1 }], draft: null } });
-    expect(await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 2, rev: null, snapshot } })).toMatchObject({ status: 200, body: { draft: { rev: 1 } } });
-    expect(await send({ method: 'DELETE', path: `${at}/draft`, query: { rev: '1' } })).toMatchObject({ handlerName: 'versioning.draftDelete', status: 200, body: { publishedVersion: 2, draft: null } });
+    const again = await send({ method: 'PUT', path: `${at}/draft`, body: { baseVersion: 2, rev: null, snapshot } });
+    expect(again).toMatchObject({ status: 200, body: { draft: { baseVersion: 2 } } });
+    expect(await send({ method: 'DELETE', path: `${at}/draft`, query: { rev: String(revIn(again)) } })).toMatchObject({ handlerName: 'versioning.draftDelete', status: 200, body: { publishedVersion: 2, draft: null } });
     expect(await send({ path: '/v1/versioning/memories/m1/draft' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'LOGIN_REQUIRED', params: { feature: 'account' } } });
     const cached: HostIdentity = { mode: 'cached', user: { id: 'cus_1', name: 'Neel' } };
     expect(await send({ path: '/v1/versioning/memories/m1/draft', identity: cached, partition: 'cus_1' })).toMatchObject({ handlerName: 'versioning.draftGet', status: 403, body: { code: 'OFFLINE' } });
@@ -268,9 +272,9 @@ describe('wireBuildHandlers: instructions and parts (UA-545)', () => {
     const started = await send({ method: 'POST', path: '/v1/instruction/draft', body: { name: 'Analyst', blocks: [{ type: 'text', text: 'Intro.' }, { type: 'part', partId, version: null }] } });
     const instructionId = started.body!.id as string;
     expect(await send({ method: 'POST', path: `/v1/versioning/instructions/${instructionId}/commit`, body: { rev: 1 } })).toMatchObject({ route: 'versioning.commit', status: 200, body: { version: 1 } });
-    expect(await send({ method: 'PUT', path: `/v1/versioning/parts/${partId}/draft`, body: { baseVersion: 1, rev: null, snapshot: { name: 'Citations', text: 'Cite every source.' } } }))
-      .toMatchObject({ route: 'versioning.draftPut', status: 200, body: { draft: { rev: 1 } } });
-    expect(await send({ method: 'POST', path: `/v1/versioning/parts/${partId}/commit`, body: { rev: 1 } })).toMatchObject({ route: 'versioning.commit', status: 200, body: { version: 2 } });
+    const saved = await send({ method: 'PUT', path: `/v1/versioning/parts/${partId}/draft`, body: { baseVersion: 1, rev: null, snapshot: { name: 'Citations', text: 'Cite every source.' } } });
+    expect(saved).toMatchObject({ route: 'versioning.draftPut', status: 200, body: { draft: { baseVersion: 1 } } });
+    expect(await send({ method: 'POST', path: `/v1/versioning/parts/${partId}/commit`, body: { rev: (saved.body!.draft as { rev: number }).rev } })).toMatchObject({ route: 'versioning.commit', status: 200, body: { version: 2 } });
     expect(await send({ path: '/v1/instruction/version', query: { instructionId, version: '2' } })).toMatchObject({ route: 'instructions.version', status: 200, body: { instruction: 'Intro.\n\nCite every source.' } });
     expect(await send({ path: `/v1/versioning/instructions/${instructionId}/versions` })).toMatchObject({ route: 'versioning.versions', body: { publishedVersion: 2 } });
     expect(await send({ path: `/v1/parts/${partId}/followers` })).toMatchObject({ route: 'parts.followers', body: { followers: [{ instructionId, mode: 'latest' }] } });

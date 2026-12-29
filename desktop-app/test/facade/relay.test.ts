@@ -1,7 +1,9 @@
 import fs from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import os from 'os';
 import path from 'path';
+import { ConnectorKeys } from '../../src/connectors/keys';
 import { newToken } from '../../src/engine/auth';
 import { authedServer, closeServer, listenOn, openRequest, requestPartition } from '../../src/engine/unixHttp';
 import { emptyHandlers } from '../../src/facade/empties';
@@ -169,6 +171,7 @@ describe('the relay to the engine sidecar (UA-610)', () => {
     token: async () => ACCESS,
     onboardClaims: () => ({ sub: 'auth0|cus_1', name: 'Neel' }),
     apiOrigin,
+    online: () => true,
     fetch: (url, init) => fetch(url, init),
     log: (event, fields) => logged.push({ event, fields: fields as Record<string, unknown> }),
     relay: link(),
@@ -273,8 +276,8 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       method, headers: { authorization: auth(), 'content-type': 'application/json', 'x-device': '{"id":"spoofed"}' }, ...(body !== undefined && { body: JSON.stringify(body) }),
     }));
     /** A call without a body as the relay runs it once the sidecar can take it: Electron's part is done then. */
-    const taken = async (half: VaultHalf, request: Parameters<VaultHalf['before']>[0]) => {
-      const prepared = await half.before(request, null);
+    const taken = async (half: VaultHalf, request: Parameters<VaultHalf['before']>[0], body: Buffer | null = null) => {
+      const prepared = await half.before(request, body);
       if (!(prepared instanceof Response)) await prepared.commit?.();
     };
     beforeEach(() => { keys = connectorKeys(new MemoryVault()); kept = {}; secretsHeld.clear(); });
@@ -315,6 +318,26 @@ describe('the relay to the engine sidecar (UA-610)', () => {
       expect(keys.has('cus_1', 'pets_key')).toBe(false);
       expect(JSON.parse(sidecar.seen[0].body.toString('utf8'))).toEqual({ toolType: 'pets_key', authType: 'api_key', settings: { region: 'eu' } });
       expect(sidecar.seen[0].body.toString('utf8')).not.toContain(value);
+    });
+
+    it("what a typed key may take the place of in the cloud is asked once the account's items were read afresh (UA-890)", async () => {
+      let read = 'before';
+      keys = new ConnectorKeys({ vault: new MemoryVault(), addresses: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'keys-')), 'a.json'), inCloud: () => read });
+      const half = vaultHalf({ keys, items: { ...items, load: async () => { read = 'afresh'; } }, localSecrets: { has: async () => false }, device: { id: 'mac-1', name: 'Mine' } });
+      const request = { method: 'POST', path: '/v1/tool-credentials', headers: new Headers(), partition: 'cus_1' } as unknown as Parameters<typeof half.before>[0];
+      await taken(half, request, Buffer.from(JSON.stringify({ toolType: 'pets_key', credentials: { api_key: 'x' } })));
+      expect(keys.replaces('cus_1', 'pets_key')).toBe('afresh');
+    });
+
+    it('keeps a key under the name the sidecar and the cloud read, and none under one they would read otherwise (UA-810)', async () => {
+      const store = (toolType: string) => send('POST', '/v1/tool-credentials', { toolType, authType: 'api_key', credentials: { api_key: 'v' } });
+      for (const toolType of ['CRM\u0085', '\u0085CRM', 'WEB_SEARCH\u0085']) {
+        const answer = await store(toolType);
+        expect([answer.status, await answer.json()]).toEqual([400, { code: 'KEY_NAME_INVALID', error: expect.stringContaining('invisible character') }]);
+      }
+      expect([sidecar.seen, keys.refs(P)]).toEqual([[], []]);
+      await store('\u001cCRM ');
+      expect([keys.refs(P), JSON.parse(sidecar.seen[0].body.toString('utf8')).toolType]).toEqual([['CRM'], 'CRM']);
     });
 
     it('refuses a sealed body and settings for a key this Mac lacks, without asking the sidecar; WEB_SEARCH goes to it as it came', async () => {

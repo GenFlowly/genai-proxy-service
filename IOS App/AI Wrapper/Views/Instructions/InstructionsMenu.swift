@@ -18,6 +18,7 @@ struct InstructionsMenuContent: View {
     @State private var partsOpen = true
     @State private var found: [InstructionResponse]?
     @State private var searchFailed = false
+    @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -72,6 +73,7 @@ struct InstructionsMenuContent: View {
         SidebarWidget(variant: .directory, title: L("instructionsPage.cards.instructions"), collapsible: true, isExpanded: instructionsOpen, onToggle: { instructionsOpen.toggle() }) {
             HuggingScrollView {
                 VStack(spacing: 0) {
+                    SearchNotice(code: notice, onLeave: onClose).padding(.horizontal, 8).padding(.bottom, notice == nil ? 0 : 6)
                     let rows = rows
                     if rows.isEmpty {
                         Text(emptyText)
@@ -190,13 +192,17 @@ struct InstructionsMenuContent: View {
         searchTask?.cancel()
         found = nil
         searchFailed = false
+        notice = nil
         guard value.count >= Self.serverSearchMinChars, auth.isAuthenticated else { return }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
             do {
                 let results = try await InstructionService.searchInstructions(token: token, query: value)
-                if !Task.isCancelled { found = results }
+                if !Task.isCancelled {
+                    found = results.instructions
+                    notice = results.notice
+                }
             } catch {
                 if !Task.isCancelled {
                     found = []

@@ -1,14 +1,14 @@
-import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { compileSources } from '../helpers/compiled';
+import { ELECTRON_TEST_MS, runElectron } from '../helpers/realElectron';
 
 interface Outcome { answers: Record<string, unknown>; late: unknown; opened: string[]; closedBy: string; windowsAtEnd: number; ms: number; again?: [number, number] }
 
 /** The real dialogs and gates, in Electron and hidden, with questions from a run, agents and Settings waiting at once (test/helpers/dialogQuit.js). */
 describe('the app quits while questions wait (UA-803)', () => {
-  jest.setTimeout(120_000);
+  jest.setTimeout(ELECTRON_TEST_MS);
   let dir: string;
   beforeAll(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dialog-quit-'));
@@ -20,7 +20,7 @@ describe('the app quits while questions wait (UA-803)', () => {
     const spec = path.join(dir, `${by}.json`);
     const out = path.join(dir, `${by}-out.json`);
     fs.writeFileSync(spec, JSON.stringify({ sources: dir, out, by }));
-    execFileSync(process.execPath, [path.join(__dirname, '../../node_modules/electron/cli.js'), path.join(__dirname, '../helpers/dialogQuit.js'), spec], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 60_000 });
+    runElectron('dialogQuit.js', spec);
     return JSON.parse(fs.readFileSync(out, 'utf8')) as Outcome;
   };
   const UNANSWERED = {

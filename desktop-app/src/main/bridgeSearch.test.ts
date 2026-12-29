@@ -11,6 +11,7 @@ const STATUS: SearchStatus = {
   progress: { done: 40, total: 100, ratePerMinute: 400, etaSeconds: 9 },
   lastIndexedAt: null,
   lastError: null,
+  semantic: 'ready',
 };
 
 function setup() {
@@ -25,6 +26,8 @@ function setup() {
       if (id !== 'granite-embedding-small-english-r2') throw new Error(`No embedding model "${id}" is installed.`);
       return STATUS;
     }),
+    embeddingSetting: jest.fn(async () => ({ useAccountKey: false, hasKey: true })),
+    setEmbeddingSetting: jest.fn(async (useAccountKey: boolean) => ({ useAccountKey, hasKey: true })),
   };
   const deps = { search, log } as unknown as SettingsBridgeDeps;
   return { bridge: settingsBridge(deps), search, log, fail: () => (pending = Promise.reject(new Error('busy'))) };
@@ -45,7 +48,7 @@ describe('the search calls of the bridge (UA-472)', () => {
 
   it('refuses every call until the app wires a search service', async () => {
     const bridge = settingsBridge({ log: jest.fn() } as unknown as SettingsBridgeDeps);
-    for (const call of [bridge.searchStatus, bridge.indexNow, bridge.pauseIndexing, bridge.resumeIndexing]) await expect(call()).rejects.toThrow('Search is not available in this Mac app.');
+    for (const call of [bridge.searchStatus, bridge.indexNow, bridge.pauseIndexing, bridge.resumeIndexing, bridge.getEmbeddingSetting]) await expect(call()).rejects.toThrow('Search is not available in this Mac app.');
     await expect(bridge.setActiveModel('x')).rejects.toThrow('Search is not available in this Mac app.');
   });
 
@@ -65,6 +68,15 @@ describe('the search calls of the bridge (UA-472)', () => {
     expect(search.setActiveModel).toHaveBeenCalledTimes(2);
   });
 
+  it("reads and sets the account's embedding switch, with on or off alone: which account it is of never comes from the page", async () => {
+    const { bridge, search } = setup();
+    expect(await bridge.getEmbeddingSetting()).toEqual({ useAccountKey: false, hasKey: true });
+    expect(await bridge.setEmbeddingSetting(true, 'someone-else')).toEqual({ useAccountKey: true, hasKey: true });
+    expect(search.setEmbeddingSetting).toHaveBeenCalledWith(true);
+    for (const wrong of ['true', 1, { useAccountKey: true }, undefined]) await expect(bridge.setEmbeddingSetting(wrong)).rejects.toThrow('Say on or off.');
+    expect(search.setEmbeddingSetting).toHaveBeenCalledTimes(1);
+  });
+
   it('sends the status only to the main window showing our site, on the channel the preload subscribes to', () => {
     const send = jest.fn();
     const target = (url: string) => ({ isDestroyed: () => false, getURL: () => url, send });
@@ -73,6 +85,6 @@ describe('the search calls of the bridge (UA-472)', () => {
     expect(sendSearchStatus(target('https://evil.example/'), STATUS, ['unbiase-app://app'])).toBe(false);
     expect(sendSearchStatus(null, STATUS, ['unbiase-app://app'])).toBe(false);
     expect(SEARCH_STATUS_EVENT).toBe(PRELOAD_SEARCH_STATUS_EVENT);
-    for (const call of ['searchStatus', 'indexNow', 'pauseIndexing', 'resumeIndexing', 'setActiveModel'] as const) expect(PRELOAD_CHANNELS[call]).toBe(BRIDGE_CHANNELS[call]);
+    for (const call of ['searchStatus', 'indexNow', 'pauseIndexing', 'resumeIndexing', 'setActiveModel', 'getEmbeddingSetting', 'setEmbeddingSetting'] as const) expect(PRELOAD_CHANNELS[call]).toBe(BRIDGE_CHANNELS[call]);
   });
 });

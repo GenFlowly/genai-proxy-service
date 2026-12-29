@@ -130,11 +130,13 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
       }),
       remove: jest.fn(async (partition: string) => { calls.push(`engine remove ${partition}`); if (refuse) throw new SyncError(refuse); }),
       counts: jest.fn(async (_partition: string, _withinMs?: number) => counts),
+      erased: jest.fn(async () => { calls.push('erased'); }),
       keysQuiet: jest.fn(async () => undefined),
       keySet: jest.fn(async () => undefined),
+      keyAddress: jest.fn(async () => null),
     };
     const engine = fakeEngine();
-    const signOut = jest.fn(async () => undefined);
+    const signOut = jest.fn(async () => void calls.push('signed out'));
     const log = jest.fn();
     const who = { identity };
     let cloud: VendorKeysInCloud | null = { keys: [], answered: true };
@@ -422,7 +424,7 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     h.who.identity = { mode: 'signedIn', user: USER };
     await h.client.identityChanged();
     expect(h.client.status().offer).toBeNull();
-    expect(h.log).toHaveBeenCalledWith('attach not offered yet', expect.objectContaining({ reason: expect.any(String) }));
+    expect(h.log).toHaveBeenCalledWith('attach not offered yet', { error: expect.stringContaining('(ENGINE_STARTING)') });
     await expect(h.client.offerAttach()).rejects.toMatchObject({ code: 'ENGINE_STARTING' });
     // The accounts' list does without the numbers.
     expect((await h.client.partitions()).map((p) => [p.id, p.counts])).toEqual([['cus_1', null]]);
@@ -528,7 +530,9 @@ describe('the bridge with the engine on: the offer, attach, removal and the acco
     expect(h.signOut).not.toHaveBeenCalled();
     await h.client.removeAccountData('cus_1');
     expect(h.signOut).toHaveBeenCalledTimes(1);
-    expect(h.calls.at(-1)).toBe('store remove cus_1');
+    // Before the wait for the file: until then the sidecar has to refuse the account the app says it is (UA-840).
+    await h.client.erased();
+    expect(h.calls.slice(2)).toEqual(['engine remove cus_1', 'signed out', 'store remove cus_1', 'erased']);
     await expect(h.client.removeAccountData('nobody')).rejects.toThrow('Not an account on this Mac.');
     h.refuseWith('PARTITION_BUSY');
     h.store.upsertAccount({ id: 'cus_3', kind: 'customer' });

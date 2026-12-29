@@ -380,6 +380,8 @@ struct PartListResponse: Codable, Equatable {
     var parts: [PartResponse]
     /// Pass as `cursor` for the next page; nil on the last one.
     var nextCursor: String?
+    /// The code of a message about how a search ran (SEARCH_KEYWORD_ONLY).
+    var notice: String?
 }
 
 /// What `GET /parts` lists.
@@ -627,6 +629,8 @@ struct RestoreVersionRequest: Codable {
 
 struct GetCustomerInstructionListResponse: Codable {
     var instructions: [InstructionResponse]
+    /// The code of a message about how a search ran (SEARCH_KEYWORD_ONLY).
+    var notice: String?
 }
 
 // MARK: - Conversation history (src/models/conversationHistory.models.ts)

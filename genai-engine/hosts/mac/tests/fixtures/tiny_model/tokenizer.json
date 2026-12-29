@@ -1,0 +1,1 @@
+{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":{"type":"Lowercase"},"pre_tokenizer":{"type":"Whitespace"},"post_processor":null,"decoder":null,"model":{"type":"WordLevel","vocab":{"[UNK]":0,"pasta":1,"sauce":2,"garlic":3,"tomato":4,"bike":5,"tyre":6,"chain":7,"wheel":8,"piano":9,"scale":10,"chord":11,"tempo":12},"unk_token":"[UNK]"}}

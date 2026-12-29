@@ -326,6 +326,7 @@ describe('the keys port on the host socket (UA-615)', () => {
   const scrubbed: string[] = [];
   const lines: string[] = [];
   const uploads: { partition: string; items: unknown[] }[] = [];
+  const notTaken: unknown[] = [];
   let partition: string | null = LOCAL_PARTITION;
 
   beforeEach(async () => {
@@ -335,6 +336,7 @@ describe('the keys port on the host socket (UA-615)', () => {
     scrubbed.length = 0;
     lines.length = 0;
     uploads.length = 0;
+    notTaken.length = 0;
     partition = LOCAL_PARTITION;
     const noCoding = { start: () => ({ status: 400, code: 'INVALID_INPUT' }), get: () => null, events: () => null, ended: () => null, questions: () => [], watch: () => () => undefined, answer: () => false, stop: () => false };
     host = new EngineHost({
@@ -342,9 +344,10 @@ describe('the keys port on the host socket (UA-615)', () => {
       coding: noCoding,
       mcp: { call: async () => null, connector: async () => null },
       keys: vaultKeysPort(vault, (value) => scrubbed.push(value)),
+      keysNotTaken: (p, names) => void notTaken.push([p, names]),
       uploadKeys: async (p, items) => {
         uploads.push({ partition: p, items });
-        return { uploaded: items.map((i) => ({ kind: i.kind, vendor: i.vendor, uploadedAt: '2026-12-24T12:30:00Z' })), failed: [] };
+        return { uploaded: items.map((i) => ({ kind: i.kind, vendor: i.vendor })), failed: [] };
       },
       runActive: () => undefined,
       knownPartition: (p) => p === LOCAL_PARTITION || p === 'cus_other',
@@ -393,16 +396,41 @@ describe('the keys port on the host socket (UA-615)', () => {
     expect((await call('GET', '/host/keys')).body.keys).toEqual([]);
   });
 
+  it('removes a key with its staged copy, and says so only when both are gone', async () => {
+    await call('PUT', '/host/keys/llm/openai', { value: KEY });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    const removal = jest.spyOn(vault, 'delete').mockRejectedValueOnce(new Error('locked'));
+    expect((await call('DELETE', '/host/keys/llm/openai')).status).toBeGreaterThanOrEqual(500);
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    removal.mockRestore();
+    expect((await call('DELETE', '/host/keys/llm/openai')).status).toBe(200);
+    expect(await vault.get('llm', 'local/openai')).toBeNull();
+    expect(await vault.get('llm', 'local/openai#staged')).toBeNull();
+    expect((await call('POST', '/host/keys/llm/openai/promote')).body).toEqual({ promoted: false });
+  });
+
+  it('says that a key was put in its place once it is, whatever becomes of the staged copy, and not when it could not be', async () => {
+    await call('PUT', '/host/keys/llm/openai', { value: KEY });
+    await call('PUT', '/host/keys/llm/openai', { value: NEW_KEY, staged: true });
+    const set = jest.spyOn(vault, 'set').mockRejectedValueOnce(new Error('locked'));
+    expect((await call('POST', '/host/keys/llm/openai/promote')).status).toBeGreaterThanOrEqual(500);
+    expect(await vault.get('llm', 'local/openai')).toBe(KEY);
+    set.mockRestore();
+    jest.spyOn(vault, 'delete').mockRejectedValueOnce(new Error('locked'));
+    expect(await call('POST', '/host/keys/llm/openai/promote')).toEqual({ status: 200, body: { promoted: true } });
+    expect(await vault.get('llm', 'local/openai')).toBe(NEW_KEY);
+  });
+
   it('hands the named keys of the partition to the uploader and answers what it said, never a value; refuses a bad item, 404 without an uploader', async () => {
     partition = 'cus_other';
     const items = [
-      { kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai' },
-      { kind: 'vectordb', vendor: 'Zilliz', endpoint: 'https://z.example', namespace: 'vectordb', name: 'zilliz' },
-      { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settings: { maxResults: '5' } },
+      { kind: 'llm', vendor: 'OPENAI', aiVendor: 'OPENAI', namespace: 'llm', name: 'openai', knownSavedAt: 'none' },
+      { kind: 'vectordb', vendor: 'Zilliz', namespace: 'vectordb', name: 'zilliz' },
+      { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settings: { maxResults: '5' }, settingsOnly: true },
     ];
     expect(await call('POST', '/host/keys/upload', { keys: items })).toEqual({ status: 200, body: {
-      uploaded: [{ kind: 'llm', vendor: 'OPENAI', uploadedAt: '2026-12-24T12:30:00Z' }, { kind: 'vectordb', vendor: 'Zilliz', uploadedAt: '2026-12-24T12:30:00Z' },
-        { kind: 'search', vendor: 'WEB_SEARCH', uploadedAt: '2026-12-24T12:30:00Z' }],
+      uploaded: [{ kind: 'llm', vendor: 'OPENAI' }, { kind: 'vectordb', vendor: 'Zilliz' },
+        { kind: 'search', vendor: 'WEB_SEARCH' }],
       failed: [],
     } });
     expect(uploads).toEqual([{ partition: 'cus_other', items }]);
@@ -410,6 +438,8 @@ describe('the keys port on the host socket (UA-615)', () => {
     for (const bad of [
       { kind: 'ssh', vendor: 'X', namespace: 'llm', name: 'openai' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'connector', name: 'openai' },
       { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'Open..AI' }, { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', settings: { a: 1 } },
+      { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', settings: { a: '1' }, settingsOnly: true }, { kind: 'search', vendor: 'WEB_SEARCH', namespace: 'search', name: 'tavily', settingsOnly: true },
+      { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', knownSavedAt: 1 }, { kind: 'llm', vendor: 'OPENAI', namespace: 'llm', name: 'openai', knownSavedAt: 'x'.repeat(65) },
     ]) expect((await call('POST', '/host/keys/upload', { keys: [bad] })).status).toBe(400);
     expect((await call('POST', '/host/keys/upload', { keys: 'x' })).status).toBe(400);
     expect(uploads).toHaveLength(1);
@@ -430,6 +460,13 @@ describe('the keys port on the host socket (UA-615)', () => {
     } finally {
       await bare.stop();
     }
+  });
+
+  it("has the person told of the vendors the cloud keeps another key of, by the labels the sidecar gives and nothing longer", async () => {
+    partition = 'cus_other';
+    expect((await call('POST', '/host/keys/not-taken', { names: ['OpenAI', 'Together AI'] })).status).toBe(200);
+    for (const names of ['OpenAI', ['<b>OpenAI</b>'], ['x'.repeat(65)], [1], undefined]) expect((await call('POST', '/host/keys/not-taken', { names })).status).toBe(400);
+    expect(notTaken).toEqual([['cus_other', ['OpenAI', 'Together AI']]]);
   });
 
   it('refuses a bad namespace, vendor or value, an unknown partition, and a call with no partition', async () => {

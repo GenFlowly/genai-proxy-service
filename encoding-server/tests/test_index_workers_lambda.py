@@ -142,7 +142,7 @@ class PollTest(WorkersCase):
         self.assertEqual([("memory_voyage_4_large", f"MEM#00{n}") for n in range(3)], self.vectors(customer))
         self.assertEqual([], self.queued(customer))
         rag = index_rag.index()
-        hits = rag.vectors.search([customer], rag.spec("voyage/voyage-4-large"), hash_vector("A kettle, the 1th.", 1024),
+        hits = rag.vectors.search(customer, rag.spec("voyage/voyage-4-large"), hash_vector("A kettle, the 1th.", 1024),
                                   kinds=["memory"], top_k=1)
         self.assertEqual(["MEM#001"], [hit.ref.key for hit in hits])
         self.work("poll")

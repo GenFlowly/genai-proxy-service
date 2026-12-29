@@ -1,14 +1,16 @@
 name: Mac Engine Tests
 
 # The engine sidecar on Apple silicon (UA-602, I-9 rules 10 and 16), on every push to development that
-# touches its code: genai-engine (the engine is its code), the app's side of it (src/engine: the
-# supervisor, sandbox and package check the smoke test runs) and the package build. main isn't tested
-# again: it only gets development's tree, through the development → main PR (UA-662).
+# touches its code: genai-engine (the engine is its code), encoding-library (the package build copies
+# it in beside the engine), the app's side of it (src/engine: the supervisor, sandbox and package check
+# the smoke test runs) and the package build. main isn't tested again: it only gets development's tree,
+# through the development → main PR (UA-662).
 on:
   push:
     branches: [development]
     paths:
       - 'genai-engine/**'
+      - 'encoding-library/**'
       - 'desktop-app/src/engine/**'
       - 'desktop-app/scripts/engine/**'
       - 'desktop-app/test/security/**'
@@ -36,20 +38,9 @@ jobs:
         with:
           python-version: '3.11'
           cache: 'pip'
-          cache-dependency-path: genai-engine/hosts/mac/requirements.lock.txt
-
-      # The same push that bumps the encoding-library pin also publishes it; pip can race the PyPI
-      # upload (see dev-proxy-server.yml), so the pin is waited for first.
-      - name: Wait for the pinned encoding-library on PyPI
-        working-directory: genai-engine
-        run: |
-          VERSION=$(sed -n 's/^genflowly-encoding-library==\(.*\)$/\1/p' hosts/mac/requirements.lock.txt | head -1)
-          for i in $(seq 1 60); do
-            if pip download -q --no-deps --no-cache-dir --only-binary :all: -d "$RUNNER_TEMP/encoding-library-probe" \
-                "genflowly-encoding-library==${VERSION}" > /dev/null 2>&1; then exit 0; fi
-            echo "waiting for genflowly-encoding-library ${VERSION} on PyPI (${i}/60)"; sleep 10
-          done
-          echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
+          cache-dependency-path: |
+            genai-engine/hosts/mac/requirements.lock.txt
+            encoding-library/requirements-build.lock.txt
 
       # The Mac tree's packages, from the Mac host's lock, the one source of them (scripts/engine/build.js
       # installs the same). The Mac suite skips its granite tests without ENGINE_TEST_MODELS_DIR, so no model is fetched.
@@ -57,8 +48,10 @@ jobs:
         working-directory: genai-engine
         run: |
           python -m pip install --upgrade pip
-          pip install --no-deps "$RUNNER_TEMP"/encoding-library-probe/genflowly_encoding_library-*.whl
           pip install --no-deps -r hosts/mac/requirements.lock.txt
+          # The library from this checkout, as the package build copies it.
+          pip install --require-hashes --no-deps --only-binary=:all: -r ../encoding-library/requirements-build.lock.txt
+          pip install --no-index --no-build-isolation --no-deps ../encoding-library
           # The Mac tree has no boto3, pymilvus or psycopg-pool, so the cloud suite is not run here
           # (dev-proxy-server.yml runs it on Linux); the layout test proves the engine imports
           # without them, and the Mac suite proves the host.

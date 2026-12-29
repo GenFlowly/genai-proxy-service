@@ -2,6 +2,8 @@ import { JsonFile } from '../runner/jsonFile';
 import type { CredentialMap, Secrets } from '../runner/secrets';
 import type { Partition, StoredConnector } from '../store/buildStore';
 import { connectorOrigins, originsOf } from './origins';
+import type { Sealed } from './sealing';
+import { ktTrim } from './toolValidator';
 
 /**
  * A remote connector's key on this Mac (P-UA-41, UA-663). It belongs to one partition (This Mac or an
@@ -10,20 +12,36 @@ import { connectorOrigins, originsOf } from './origins';
  * to. A connector's address can come from the account, so an address is never added by a sync.
  */
 
+/**
+ * The name a connector gives its key, or a key is kept under, as the page sends it; '' without one. Read
+ * as the engine's half and the cloud read it (items/connectors.py key_name, http_tool.py), which JavaScript's
+ * own trim doesn't: genai-engine/tests/fixtures/key_names.json has the cases. Null for one with U+0085 in
+ * it, which each of them would read as another name: it is refused with KEY_NAME_INVALID.
+ */
+export const typedKeyName = (value: unknown): string | null => (typeof value !== 'string' ? '' : value.includes('\u0085') ? null : ktTrim(value));
+
 /** The keys the platform's own tools keep under their toolType (DynamoDBConstants.BUILT_IN_TOOL_TYPES): never a connector's, and never removed with one. */
 export const BUILT_IN_TOOL_TYPES: ReadonlySet<string> = new Set(['WEB_SEARCH']);
 
-/** The file the addresses each key goes to are kept in, in the app's profile only. */
+/** The file the addresses each key goes to are kept in, and what the cloud has of each, in the app's profile only. */
 export const CONNECTOR_KEY_ADDRESSES_FILE = 'connector-key-addresses.json';
 
 /**
  * A key that isn't known to be the one the cloud has. `typed`: the person's own later word, so it goes
  * up in the place of the cloud's. The others go up only where the cloud has none. `moved`: it came with
- * "Sync this Mac" and nobody was asked about one the cloud may have. `old`: an earlier version kept it,
- * and that one never sent up a key typed again, so the cloud's may be this one or an older one.
+ * "Sync this Mac" and nobody was asked about one the cloud may have, or the cloud kept another one.
+ * `old`: an earlier version kept it, and that one never sent up a key typed again, so the cloud's may be
+ * this one or an older one.
  */
 export type ChangedHere = 'typed' | 'moved' | 'old';
 const CHANGED_HERE: ReadonlySet<unknown> = new Set<ChangedHere>(['typed', 'moved', 'old']);
+
+/**
+ * Which key the cloud has by a name: its `savedAt` as the server wrote it, which is only ever compared
+ * as text, or NONE_STORED.
+ */
+export type CloudKey = string;
+export const NONE_STORED: CloudKey = 'none';
 
 interface AddressesFile {
   version: 1;
@@ -31,6 +49,12 @@ interface AddressesFile {
   partitions: Record<Partition, Record<string, string[]>>;
   /** The same way: the keys that changed here since the cloud took them. */
   changed?: Record<Partition, Record<string, ChangedHere>>;
+  /** The same way: the cloud's key each may take the place of, where that is known. */
+  replaces?: Record<Partition, Record<string, CloudKey>>;
+  /** The same way: the key as it was sent to the cloud, sealed for it alone, while no answer to that came. */
+  sent?: Record<Partition, Record<string, Sealed>>;
+  /** The same way, the vendor keys too, by their label: those the cloud kept another one of, until the person was told. */
+  untold?: Record<Partition, Record<string, true>>;
 }
 
 /** A key read for one use. */
@@ -80,7 +104,15 @@ function put<T>(all: ByKey<T>, partition: Partition, credentialRef: string, valu
   all.set(partition, refs);
 }
 
-/** Where each key goes, and which ones changed here since the cloud took them. A damaged file is no address for any key. */
+interface KeptOfKeys {
+  origins: ByKey<string[]>;
+  changed: ByKey<ChangedHere>;
+  replaces: ByKey<CloudKey>;
+  sent: ByKey<Sealed>;
+  untold: ByKey<true>;
+}
+
+/** Where each key goes, which ones changed here since the cloud took them and which of the cloud's each may replace. A damaged file is no address for any key. */
 class KeyAddresses {
   private readonly file: JsonFile<AddressesFile>;
 
@@ -88,12 +120,15 @@ class KeyAddresses {
     this.file = new JsonFile<AddressesFile>(filePath, () => ({ version: 1, partitions: {} }));
   }
 
-  private read(): { origins: ByKey<string[]>; changed: ByKey<ChangedHere> } {
+  private read(): KeptOfKeys {
     const value = this.file.read() as Partial<AddressesFile> | null;
     const known = value && typeof value === 'object' && value.version === 1 ? value : null;
     return {
       origins: byKey(known?.partitions, (origins) => (Array.isArray(origins) ? origins.filter((o): o is string => typeof o === 'string') : [])),
       changed: byKey(known?.changed, (how) => (CHANGED_HERE.has(how) ? how as ChangedHere : null)),
+      replaces: byKey(known?.replaces, (its) => (typeof its === 'string' && its ? its : null)),
+      sent: byKey(known?.sent, (its) => (typeof (its as Sealed | null)?.keyId === 'string' ? its as Sealed : null)),
+      untold: byKey(known?.untold, (its) => (its === true ? its : null)),
     };
   }
 
@@ -103,6 +138,18 @@ class KeyAddresses {
 
   changed(partition: Partition, credentialRef: string): ChangedHere | null {
     return this.read().changed.get(partition)?.get(credentialRef) ?? null;
+  }
+
+  replaces(partition: Partition, credentialRef: string): CloudKey | null {
+    return this.read().replaces.get(partition)?.get(credentialRef) ?? null;
+  }
+
+  sent(partition: Partition, credentialRef: string): Sealed | null {
+    return this.read().sent.get(partition)?.get(credentialRef) ?? null;
+  }
+
+  untold(partition: Partition): string[] {
+    return [...(this.read().untold.get(partition)?.keys() ?? [])];
   }
 
   /** The key's addresses are these and no other; none forgets them all. Whether anything changed. */
@@ -116,20 +163,31 @@ class KeyAddresses {
     return true;
   }
 
-  mark(partition: Partition, credentialRef: string, how: ChangedHere | null): void {
+  /** The key is another one, or the cloud answered about it: what was sent before that, or untold, is over. */
+  mark(partition: Partition, credentialRef: string, how: ChangedHere | null, replaces: CloudKey | null = null, untold = false): void {
+    this.keep(partition, credentialRef, { changed: how, replaces, sent: null, untold: untold || null });
+  }
+
+  /** Writes what differs from what is kept of the key. */
+  keep(partition: Partition, credentialRef: string, of: { changed?: ChangedHere | null; replaces?: CloudKey | null; sent?: Sealed | null; untold?: true | null }): void {
     const all = this.read();
-    if ((all.changed.get(partition)?.get(credentialRef) ?? null) === how) return;
-    put(all.changed, partition, credentialRef, how);
-    this.write(all);
+    let differs = false;
+    for (const [field, value] of Object.entries(of) as [keyof typeof of, unknown][]) {
+      const kept = all[field] as ByKey<unknown>;
+      if ((kept.get(partition)?.get(credentialRef) ?? null) === value) continue;
+      put(kept, partition, credentialRef, value);
+      differs = true;
+    }
+    if (differs) this.write(all);
   }
 
   forgetPartition(partition: Partition): void {
     const all = this.read();
-    if ([all.origins.delete(partition), all.changed.delete(partition)].includes(true)) this.write(all);
+    if (Object.values(all).map((kept) => kept.delete(partition)).includes(true)) this.write(all);
   }
 
-  private write({ origins, changed }: { origins: ByKey<string[]>; changed: ByKey<ChangedHere> }): void {
-    this.file.write({ version: 1, partitions: asRecord(origins), changed: asRecord(changed) });
+  private write({ origins, changed, replaces, sent, untold }: KeptOfKeys): void {
+    this.file.write({ version: 1, partitions: asRecord(origins), changed: asRecord(changed), replaces: asRecord(replaces), sent: asRecord(sent), untold: asRecord(untold) });
   }
 }
 
@@ -173,12 +231,15 @@ export interface ConnectorKeysOptions {
   /** The addresses file's path. */
   addresses: string;
   old?: OldKeysWaiting;
+  /** The cloud's key by that name as this Mac knows it now (KeyUploader.known): what one that is typed now may replace. Null where it doesn't know. */
+  inCloud?(partition: Partition, credentialRef: string): CloudKey | null;
 }
 
 export class ConnectorKeys {
   private readonly vault: Secrets;
   private readonly addresses: KeyAddresses;
   private readonly old: OldKeysWaiting | undefined;
+  private readonly inCloud: NonNullable<ConnectorKeysOptions['inCloud']>;
   private readonly listeners: ((change: KeyChange) => void)[] = [];
   /** Counts what `unchanged` compares: up when a change of a key begins, and again when it ended. */
   private readonly revisions = new Map<string, number>();
@@ -190,6 +251,7 @@ export class ConnectorKeys {
     this.vault = options.vault;
     this.addresses = new KeyAddresses(options.addresses);
     this.old = options.old;
+    this.inCloud = options.inCloud ?? (() => null);
   }
 
   /** Hears each change once it is done. */
@@ -237,7 +299,7 @@ export class ConnectorKeys {
         return this.changed(partition, credentialRef);
       }
       this.old?.settled(partition, credentialRef);
-      return this.write(partition, credentialRef, JSON.stringify(credentials), origins, 'typed');
+      return this.write(partition, credentialRef, JSON.stringify(credentials), origins, 'typed', this.inCloud(partition, credentialRef));
     });
   }
 
@@ -290,9 +352,46 @@ export class ConnectorKeys {
     return this.has(partition, credentialRef) ? this.addresses.changed(partition, credentialRef) : null;
   }
 
-  /** The cloud took `held`: the key is no longer one it doesn't have, unless it changed again meanwhile. */
-  uploaded(partition: Partition, credentialRef: string, held: Pick<HeldKey, 'unchanged'>): void {
-    if (held.unchanged()) this.addresses.mark(partition, credentialRef, null);
+  /** The cloud's key the partition's may take the place of: the one it had when this one was typed, or this one itself once the cloud took it. Null where that isn't known. */
+  replaces(partition: Partition, credentialRef: string): CloudKey | null {
+    return this.has(partition, credentialRef) ? this.addresses.replaces(partition, credentialRef) : null;
+  }
+
+  /**
+   * The cloud took `held`, `as` its own key: the key is no longer one it doesn't have, unless it changed
+   * again meanwhile. Another one typed on the way knew the cloud's key of before (`was`), which `held`
+   * replaced, so it may replace `held`.
+   */
+  uploaded(partition: Partition, credentialRef: string, held: Pick<HeldKey, 'unchanged' | 'same'>, as: CloudKey | null = null, was: CloudKey | null = null): void {
+    const { addresses } = this;
+    const [changed, replaces] = [addresses.changed(partition, credentialRef), addresses.replaces(partition, credentialRef)];
+    if (held.same()) addresses.mark(partition, credentialRef, held.unchanged() ? null : changed, as);
+    else if (changed === 'typed' && replaces === was) addresses.mark(partition, credentialRef, changed, as);
+  }
+
+  /** The cloud has another key by that name and keeps it: the partition's stays here, and goes up only where the cloud has none. The person is to be told. */
+  notTaken(partition: Partition, credentialRef: string): void {
+    this.addresses.mark(partition, credentialRef, 'moved', null, true);
+  }
+
+  /** The names of the partition's keys the cloud kept another one of that the person wasn't told of yet, also before a restart. */
+  untold(partition: Partition): string[] {
+    return this.addresses.untold(partition);
+  }
+
+  /** The person is to be told of the key by that name, a vendor's by its label, or was. */
+  tellOf(partition: Partition, name: string, untold: boolean): void {
+    this.addresses.keep(partition, name, { untold: untold || null });
+  }
+
+  /** The key as it was sent to the cloud, while no answer to that came: the cloud takes the very same again as no other key, also after a restart. */
+  sentAs(partition: Partition, credentialRef: string): Sealed | null {
+    return this.addresses.sent(partition, credentialRef);
+  }
+
+  /** The key goes to the cloud `as` this; null where that can't be sent again. */
+  goesAs(partition: Partition, credentialRef: string, as: Sealed | null): void {
+    this.addresses.keep(partition, credentialRef, { sent: as });
   }
 
   /** The origins the partition's key may be sent to. */
@@ -333,10 +432,10 @@ export class ConnectorKeys {
   }
 
   /** The addresses go before the key changes and come back after it, so a key is never kept beside another one's; that it `changed` is kept before it does. */
-  private async write(partition: Partition, credentialRef: string, text: string, origins: readonly string[], changed: ChangedHere | null): Promise<void> {
+  private async write(partition: Partition, credentialRef: string, text: string, origins: readonly string[], changed: ChangedHere | null, replaces: CloudKey | null = null): Promise<void> {
     this.changing(partition, credentialRef);
     this.addresses.put(partition, credentialRef, []);
-    if (changed) this.addresses.mark(partition, credentialRef, changed);
+    if (changed) this.addresses.mark(partition, credentialRef, changed, replaces);
     try {
       await this.vault.set('connector-key', keyName(partition, credentialRef), text);
       this.addresses.put(partition, credentialRef, origins);

@@ -149,6 +149,27 @@ describe('InstructionPickerModal', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    test('a search by keyword shows its results and what a key adds; the recent ones say nothing', async () => {
+        mockSearch.mockResolvedValue({ instructions: [searchedInstruction], notice: 'SEARCH_KEYWORD_ONLY' });
+        const onClose = jest.fn();
+        render(
+            <MemoryRouter>
+                <InstructionPickerModal isOpen onClose={onClose} onSelect={jest.fn()} />
+            </MemoryRouter>
+        );
+
+        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
+
+        expect(await screen.findByText('H1B Tax Advisor')).toBeInTheDocument();
+        expect(screen.getByTestId('search-notice')).toHaveTextContent('Results by keyword. Add an embedding key for meaning-based search.');
+        await userEvent.clear(screen.getByTestId('instruction-picker-search'));
+        expect(screen.queryByTestId('search-notice')).not.toBeInTheDocument();
+
+        await userEvent.type(screen.getByTestId('instruction-picker-search'), 'tax');
+        await userEvent.click(await screen.findByRole('link', { name: 'Open Settings' }));
+        expect(onClose).toHaveBeenCalled();
+    });
+
     test('a search that failed for another reason keeps the generic error', async () => {
         jest.spyOn(console, 'error').mockImplementation(() => {});
         mockSearch.mockRejectedValue(new SearchError('502', 502, 'SEARCH_UNAVAILABLE'));

@@ -184,7 +184,7 @@ class VectorIndexConformance(OverAnAdapter):
         self.assertEqual(self.index.count(self.P1, self.a), 4)
         self.assertEqual(self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("item", 0, vec(0, 1))]), 1)
         self.assertEqual(self.index.count(self.P1, self.a), 1)
-        hits = self.index.search([self.P1], self.a, vec(0, 1))
+        hits = self.index.search(self.P1, self.a, vec(0, 1))
         self.assertEqual(self.keys(hits), [("item", 0)])
         self.assertAlmostEqual(hits[0].cosine, 1.0, places=self.COSINE_PLACES)
 
@@ -192,13 +192,13 @@ class VectorIndexConformance(OverAnAdapter):
         rows = [VectorRow("one", 0, vec(1)), VectorRow("one", 1, vec(0, 1)), VectorRow("two", 0, vec(0, 0, 1))]
         self.index.upsert(self.P1, self.KIND, self.a, rows)
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("one", 0, vec(0, 0, 0, 1))])
-        self.assertEqual(sorted(self.keys(self.index.search([self.P1], self.a, vec(1, 1, 1, 1)))), [("one", 0), ("two", 0)])
+        self.assertEqual(sorted(self.keys(self.index.search(self.P1, self.a, vec(1, 1, 1, 1)))), [("one", 0), ("two", 0)])
 
     def test_one_upsert_carries_several_items_and_chunks(self):
         rows = [VectorRow(f"item-{i}", n, vec(1, i, n)) for i in range(3) for n in range(3)]
         self.assertEqual(self.index.upsert(self.P1, self.KIND, self.a, rows), 9)
         self.assertEqual(self.index.count(self.P1, self.a), 9)
-        self.assertEqual(sorted(self.keys(self.index.search([self.P1], self.a, vec(1, 1, 1)))),
+        self.assertEqual(sorted(self.keys(self.index.search(self.P1, self.a, vec(1, 1, 1)))),
                          sorted((r.key, r.n) for r in rows))
 
     def test_the_same_key_in_two_kinds_is_two_items(self):
@@ -222,7 +222,7 @@ class VectorIndexConformance(OverAnAdapter):
         rows = [VectorRow(key, 0, vec(1, i)) for i, key in enumerate(keys)]
         self.assertEqual(self.index.upsert(self.P1, self.KIND, self.a, rows), len(keys))
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow("other", 0, vec(1))])
-        found = {h.ref.key for h in self.index.search([self.P1], self.a, vec(1, 1), top_k=50)}
+        found = {h.ref.key for h in self.index.search(self.P1, self.a, vec(1, 1), top_k=50)}
         self.assertEqual(found, set(keys))
         for key in keys:
             self.assertEqual(self.index.delete(self.P1, self.KIND, keys=[key]), 1, repr(key))
@@ -236,7 +236,7 @@ class VectorIndexConformance(OverAnAdapter):
         self.index.upsert(self.P1, self.KIND, self.a, rows)
         self.index.upsert(self.P1, self.OTHER_KIND, self.a, [VectorRow("one", 0, vec(1))])
         self.assertEqual(self.index.delete(self.P1, self.KIND, keys=["one", "three", "absent"]), 3)
-        self.assertEqual(self.keys(self.index.search([self.P1], self.a, vec(1, 1, 1), kinds=[self.KIND])), [("two", 0)])
+        self.assertEqual(self.keys(self.index.search(self.P1, self.a, vec(1, 1, 1), kinds=[self.KIND])), [("two", 0)])
         self.assertEqual(self.index.count(self.P1, self.a, self.OTHER_KIND), 1)
 
     def test_delete_by_keys_needs_the_kind(self):
@@ -265,7 +265,7 @@ class VectorIndexConformance(OverAnAdapter):
         self.assertEqual(self.index.delete(self.P1), 15)
         self.assertEqual(self.index.count(self.P1, self.a), 0)
         self.assertEqual(self.index.count(self.P1, b), 0)
-        self.assertEqual(self.index.search([self.P1], self.a, vec(1)), [])
+        self.assertEqual(self.index.search(self.P1, self.a, vec(1)), [])
 
     def test_delete_in_one_model_leaves_the_others(self):
         b = self.spec("b")
@@ -288,9 +288,9 @@ class VectorIndexConformance(OverAnAdapter):
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow("k-one", 0, vec(0, 1)), VectorRow("theirs", 0, vec(1))])
         self.assertEqual(self.index.count(self.P1, self.a), 5)
         self.assertEqual(self.index.count(self.P2, self.a), 2)
-        self.assertEqual({h.ref.partition for h in self.index.search([self.P1], self.a, vec(1))}, {self.P1})
-        self.assertEqual(sorted(self.keys(self.index.search([self.P2], self.a, vec(1, 1)))), [("k-one", 0), ("theirs", 0)])
-        self.assertEqual(self.index.search(["CU-CONF-NOBODY"], self.a, vec(1)), [])
+        self.assertEqual({h.ref.partition for h in self.index.search(self.P1, self.a, vec(1))}, {self.P1})
+        self.assertEqual(sorted(self.keys(self.index.search(self.P2, self.a, vec(1, 1)))), [("k-one", 0), ("theirs", 0)])
+        self.assertEqual(self.index.search("CU-CONF-NOBODY", self.a, vec(1)), [])
         self.assertEqual(self.index.count("CU-CONF-NOBODY", self.a), 0)
 
         self.assertEqual(self.index.delete(self.P2, self.KIND, keys=["k-one", "k-eight"]), 1)
@@ -306,19 +306,16 @@ class VectorIndexConformance(OverAnAdapter):
         self.assertEqual(self.index.count(self.P1, self.a), 3)
         self.assertEqual(self.index.count(self.P2, self.a), 1)
 
-    def test_a_search_over_several_partitions_merges_them_best_first(self):
+    def test_a_search_finds_nothing_of_another_partition(self):
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("mine", 0, vec(0.8, 0.6))])
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow("theirs", 0, vec(1)), VectorRow("far", 0, vec(0, 1))])
-        hits = self.index.search([self.P1, self.P2], self.a, vec(1))
-        self.assertEqual([(h.ref.partition, h.ref.key) for h in hits],
-                         [(self.P2, "theirs"), (self.P1, "mine"), (self.P2, "far")])
-        self.assertEqual(len(self.index.search([self.P1, self.P2], self.a, vec(1), top_k=2)), 2)
-        self.assertEqual(self.index.search([], self.a, vec(1)), [])
+        self.assertEqual([h.ref for h in self.index.search(self.P1, self.a, vec(1))], [self.ref("mine")])
+        self.assertEqual([h.ref.key for h in self.index.search(self.P2, self.a, vec(1))], ["theirs", "far"])
 
     # --- search ----------------------------------------------------------------
     def test_search_answers_by_cosine_best_first(self):
         self.seed()
-        hits = self.index.search([self.P1], self.a, vec(1))
+        hits = self.index.search(self.P1, self.a, vec(1))
         self.assertEqual([h.ref.key for h in hits], ["k-one", "k-eight", "k-six", "k-zero", "k-minus"])
         for hit, cosine in zip(hits, (1.0, 0.8, 0.6, 0.0, -1.0)):
             self.assertAlmostEqual(hit.cosine, cosine, places=self.COSINE_PLACES)
@@ -326,59 +323,59 @@ class VectorIndexConformance(OverAnAdapter):
 
     def test_cosine_ignores_the_length_of_the_stored_and_the_query_vector(self):
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("long", 0, vec(8, 6)), VectorRow("short", 0, vec(0.01))])
-        hits = self.index.search([self.P1], self.a, vec(25))
+        hits = self.index.search(self.P1, self.a, vec(25))
         self.assertEqual([h.ref.key for h in hits], ["short", "long"])
         self.assertAlmostEqual(hits[0].cosine, 1.0, places=self.COSINE_PLACES)
         self.assertAlmostEqual(hits[1].cosine, 0.8, places=self.COSINE_PLACES)
 
     def test_top_k_cuts_the_answer(self):
         self.seed()
-        self.assertEqual([h.ref.key for h in self.index.search([self.P1], self.a, vec(1), top_k=2)], ["k-one", "k-eight"])
-        self.assertEqual(len(self.index.search([self.P1], self.a, vec(1), top_k=50)), 5)
-        self.assertEqual(self.index.search([self.P1], self.a, vec(1), top_k=0), [])
+        self.assertEqual([h.ref.key for h in self.index.search(self.P1, self.a, vec(1), top_k=2)], ["k-one", "k-eight"])
+        self.assertEqual(len(self.index.search(self.P1, self.a, vec(1), top_k=50)), 5)
+        self.assertEqual(self.index.search(self.P1, self.a, vec(1), top_k=0), [])
 
     def test_chunks_of_one_item_answer_each_with_their_number(self):
         rows = [VectorRow("item", 0, vec(0.6, 0.8)), VectorRow("item", 1, vec(1)), VectorRow("item", 12, vec(0.8, 0.6))]
         self.index.upsert(self.P1, self.KIND, self.a, rows)
-        self.assertEqual(self.keys(self.index.search([self.P1], self.a, vec(1))), [("item", 1), ("item", 12), ("item", 0)])
+        self.assertEqual(self.keys(self.index.search(self.P1, self.a, vec(1))), [("item", 1), ("item", 12), ("item", 0)])
 
     def test_a_zero_query_vector_finds_nothing(self):
         self.seed()
-        self.assertEqual(self.index.search([self.P1], self.a, vec(0)), [])
+        self.assertEqual(self.index.search(self.P1, self.a, vec(0)), [])
 
     def test_a_search_sees_only_its_models_rows(self):
         b = self.spec("b")
         self.seed()
         self.index.upsert(self.P1, self.KIND, b, [VectorRow("in-b", 0, vec(1))])
-        self.assertEqual([h.ref.key for h in self.index.search([self.P1], b, vec(1))], ["in-b"])
+        self.assertEqual([h.ref.key for h in self.index.search(self.P1, b, vec(1))], ["in-b"])
         self.assertEqual(self.index.count(self.P1, b), 1)
-        self.assertEqual(self.index.search([self.P1], self.spec("never-written"), vec(1)), [])
+        self.assertEqual(self.index.search(self.P1, self.spec("never-written"), vec(1)), [])
 
     def test_kinds_filter(self):
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("m", 0, vec(1))])
         self.index.upsert(self.P1, self.OTHER_KIND, self.a, [VectorRow("n", 0, vec(0.8, 0.6))])
         self.index.upsert(self.P1, self.PARENT_KIND, self.a, [VectorRow("c", 0, vec(0.6, 0.8), parent="conv")])
         search = self.index.search
-        self.assertEqual([h.ref.kind for h in search([self.P1], self.a, vec(1))],
+        self.assertEqual([h.ref.kind for h in search(self.P1, self.a, vec(1))],
                          [self.KIND, self.OTHER_KIND, self.PARENT_KIND])
-        self.assertEqual([h.ref.key for h in search([self.P1], self.a, vec(1), kinds=[self.OTHER_KIND])], ["n"])
-        self.assertEqual([h.ref.key for h in search([self.P1], self.a, vec(1), kinds=[self.PARENT_KIND, self.KIND])],
+        self.assertEqual([h.ref.key for h in search(self.P1, self.a, vec(1), kinds=[self.OTHER_KIND])], ["n"])
+        self.assertEqual([h.ref.key for h in search(self.P1, self.a, vec(1), kinds=[self.PARENT_KIND, self.KIND])],
                          ["m", "c"])
-        self.assertEqual(search([self.P1], self.a, vec(1), kinds=[]), [])
-        self.assertEqual(search([self.P1], self.a, vec(1), kinds=["a-kind-nobody-registered"]), [])
+        self.assertEqual(search(self.P1, self.a, vec(1), kinds=[]), [])
+        self.assertEqual(search(self.P1, self.a, vec(1), kinds=["a-kind-nobody-registered"]), [])
 
     def test_scopes_filter(self):
         self.index.upsert(self.P1, self.KIND, self.a, [
             VectorRow("in-a", 0, vec(1), scope="scope-a"), VectorRow("in-b", 0, vec(0.8, 0.6), scope='scope "b"'),
             VectorRow("in-none", 0, vec(0.6, 0.8))])
         search = self.index.search
-        self.assertEqual([h.ref.key for h in search([self.P1], self.a, vec(1))], ["in-a", "in-b", "in-none"])
-        self.assertEqual([h.ref.key for h in search([self.P1], self.a, vec(1), scopes=["scope-a"])], ["in-a"])
-        self.assertEqual([h.ref.key for h in search([self.P1], self.a, vec(1), scopes=['scope "b"', "scope-a"])],
+        self.assertEqual([h.ref.key for h in search(self.P1, self.a, vec(1))], ["in-a", "in-b", "in-none"])
+        self.assertEqual([h.ref.key for h in search(self.P1, self.a, vec(1), scopes=["scope-a"])], ["in-a"])
+        self.assertEqual([h.ref.key for h in search(self.P1, self.a, vec(1), scopes=['scope "b"', "scope-a"])],
                          ["in-a", "in-b"])
-        self.assertEqual(search([self.P1], self.a, vec(1), scopes=["scope-z"]), [])
-        self.assertEqual(search([self.P1], self.a, vec(1), scopes=[]), [])
-        hit = search([self.P1], self.a, vec(1), scopes=["scope-a"])[0]
+        self.assertEqual(search(self.P1, self.a, vec(1), scopes=["scope-z"]), [])
+        self.assertEqual(search(self.P1, self.a, vec(1), scopes=[]), [])
+        hit = search(self.P1, self.a, vec(1), scopes=["scope-a"])[0]
         self.assertEqual((hit.scope, hit.parent), ("scope-a", None))
 
     def test_parents_filter(self):
@@ -389,31 +386,28 @@ class VectorIndexConformance(OverAnAdapter):
         search = self.index.search
         unrecorded = [] if self.RECORDS_KINDS_PARENT else ["no-parent"]
         for parents, expected in ((["conv-1"], ["msg-1", "msg-3"]), (["conv-2", "conv-9"], ["msg-2"]), (["conv-9"], [])):
-            hits = search([self.P1], self.a, vec(1), parents=parents)
+            hits = search(self.P1, self.a, vec(1), parents=parents)
             self.assertEqual([h.ref.key for h in hits if h.parent is not None], expected)
             self.assertEqual([h.ref.key for h in hits if h.parent is None], unrecorded)
-            hits = search([self.P1], self.a, vec(1), parents=parents, kinds=[self.PARENT_KIND])
+            hits = search(self.P1, self.a, vec(1), parents=parents, kinds=[self.PARENT_KIND])
             self.assertEqual([h.ref.key for h in hits], expected)
-        self.assertEqual(search([self.P1], self.a, vec(1), parents=[]), [])
-        self.assertEqual(len(search([self.P1], self.a, vec(1))), 4)
-        (hit,) = search([self.P1], self.a, vec(1), parents=["conv-2"], kinds=[self.PARENT_KIND])
+        self.assertEqual(search(self.P1, self.a, vec(1), parents=[]), [])
+        self.assertEqual(len(search(self.P1, self.a, vec(1))), 4)
+        (hit,) = search(self.P1, self.a, vec(1), parents=["conv-2"], kinds=[self.PARENT_KIND])
         self.assertEqual((hit.parent, hit.scope), ("conv-2", None))
 
-    def test_keys_filter_finds_only_those_items_and_only_in_the_partitions_asked(self):
+    def test_keys_filter_finds_only_those_items_and_only_in_the_partition_asked(self):
         for partition, near in ((self.P1, 0.8), (self.P2, 1.0)):
             self.index.upsert(partition, self.KIND, self.a, [
                 VectorRow("shared", 0, vec(near, 0.6)), VectorRow("shared", 1, vec(0.1, 1)), VectorRow("other", 0, vec(1))])
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow("only-theirs", 0, vec(1))])
         search = self.index.search
-        found = search([self.P1], self.a, vec(1), keys=["shared", "only-theirs", "absent"])
+        found = search(self.P1, self.a, vec(1), keys=["shared", "only-theirs", "absent"])
         self.assertEqual([(h.ref.partition, h.ref.key, h.ref.n) for h in found],
                          [(self.P1, "shared", 0), (self.P1, "shared", 1)])
-        both = search([self.P1, self.P2], self.a, vec(1), keys=["shared"])
-        self.assertEqual([(h.ref.partition, h.ref.n) for h in both], [(self.P2, 0), (self.P1, 0), (self.P1, 1), (self.P2, 1)])
-        self.assertEqual(search([self.P1], self.a, vec(1), keys=["only-theirs"]), [])
-        self.assertEqual(search([self.P1], self.a, vec(1), keys=[]), [])
-        self.assertEqual(search([], self.a, vec(1), keys=["shared"]), [])
-        self.assertEqual(len(search([self.P1], self.a, vec(1), keys=None)), 3)
+        self.assertEqual(search(self.P1, self.a, vec(1), keys=["only-theirs"]), [])
+        self.assertEqual(search(self.P1, self.a, vec(1), keys=[]), [])
+        self.assertEqual(len(search(self.P1, self.a, vec(1), keys=None)), 3)
 
     def test_keys_combine_with_kinds_parents_and_top_k(self):
         for kind in (self.KIND, self.OTHER_KIND, self.PARENT_KIND):
@@ -421,22 +415,22 @@ class VectorIndexConformance(OverAnAdapter):
                 VectorRow("one", 0, vec(1), parent="p"), VectorRow("two", 0, vec(0.8, 0.6), parent="q"),
                 VectorRow("three", 0, vec(0.6, 0.8), parent="p")])
         search = self.index.search
-        found = search([self.P1], self.a, vec(1), kinds=[self.OTHER_KIND], keys=["three", "two"])
+        found = search(self.P1, self.a, vec(1), kinds=[self.OTHER_KIND], keys=["three", "two"])
         self.assertEqual([(h.ref.kind, h.ref.key) for h in found], [(self.OTHER_KIND, "two"), (self.OTHER_KIND, "three")])
-        self.assertEqual(len(search([self.P1], self.a, vec(1), keys=["three"])), 3)
-        found = search([self.P1], self.a, vec(1), kinds=[self.PARENT_KIND], keys=["three", "two"], parents=["p"])
+        self.assertEqual(len(search(self.P1, self.a, vec(1), keys=["three"])), 3)
+        found = search(self.P1, self.a, vec(1), kinds=[self.PARENT_KIND], keys=["three", "two"], parents=["p"])
         self.assertEqual([h.ref.key for h in found], ["three"])
-        found = search([self.P1], self.a, vec(1), kinds=[self.KIND], keys=["three", "two"], top_k=1)
+        found = search(self.P1, self.a, vec(1), kinds=[self.KIND], keys=["three", "two"], top_k=1)
         self.assertEqual([h.ref.key for h in found], ["two"])
-        self.assertEqual(search([self.P1], self.a, vec(1), kinds=[], keys=["one"]), [])
+        self.assertEqual(search(self.P1, self.a, vec(1), kinds=[], keys=["one"]), [])
 
     def test_a_key_in_the_filter_is_a_value_never_an_expression(self):
         awkward = ['"] or customer_id != "', 'x") or (id != "', "back\\slash", "MEM#1", "new\nline", "日本"]
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow(key, 0, vec(1, i)) for i, key in enumerate(awkward)])
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow("theirs", 0, vec(1))])
-        self.assertEqual({h.ref.key for h in self.index.search([self.P1], self.a, vec(1), keys=awkward)}, set(awkward))
+        self.assertEqual({h.ref.key for h in self.index.search(self.P1, self.a, vec(1), keys=awkward)}, set(awkward))
         for key in awkward:
-            hits = self.index.search([self.P1], self.a, vec(1), keys=[key])
+            hits = self.index.search(self.P1, self.a, vec(1), keys=[key])
             self.assertEqual([(h.ref.partition, h.ref.key) for h in hits], [(self.P1, key)], repr(key))
 
     def test_five_thousand_keys_answer_as_one_filter_merged_by_cosine(self):
@@ -445,24 +439,24 @@ class VectorIndexConformance(OverAnAdapter):
         rows = [VectorRow(keys[i], 0, vec(c, math.sqrt(1 - c * c))) for i, c in stored.items()]
         self.index.upsert(self.P1, self.KIND, self.a, [*rows, VectorRow("not-asked-for", 0, vec(1))])
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow(keys[1], 0, vec(1))])
-        found = self.index.search([self.P1], self.a, vec(1), keys=keys)
+        found = self.index.search(self.P1, self.a, vec(1), keys=keys)
         self.assertEqual([h.ref.key for h in found], [keys[i] for i in (3700, 1234, 4999, 2500, 0)])
-        found = self.index.search([self.P1], self.a, vec(1), keys=keys, top_k=2)
+        found = self.index.search(self.P1, self.a, vec(1), keys=keys, top_k=2)
         self.assertEqual([h.ref.key for h in found], [keys[3700], keys[1234]])
 
     def test_filters_combine(self):
         self.index.upsert(self.P1, self.PARENT_KIND, self.a, [
             VectorRow("both", 0, vec(1), scope="s", parent="p"), VectorRow("scope-only", 0, vec(1), scope="s", parent="q"),
             VectorRow("parent-only", 0, vec(1), scope="t", parent="p")])
-        hits = self.index.search([self.P1], self.a, vec(1), kinds=[self.PARENT_KIND], scopes=["s"], parents=["p"])
+        hits = self.index.search(self.P1, self.a, vec(1), kinds=[self.PARENT_KIND], scopes=["s"], parents=["p"])
         self.assertEqual([h.ref.key for h in hits], ["both"])
-        self.assertEqual(self.index.search([self.P1], self.a, vec(1), kinds=[self.KIND], scopes=["s"], parents=["p"]), [])
+        self.assertEqual(self.index.search(self.P1, self.a, vec(1), kinds=[self.KIND], scopes=["s"], parents=["p"]), [])
 
     def test_a_hit_carries_what_the_row_was_stored_with(self):
         self.index.upsert(self.P1, self.PARENT_KIND, self.a, [VectorRow(
             "msg", 3, vec(1), version=7, text="the chunk's text", scope="s", parent="conv",
             created_at="2026-12-01T10:00:00Z", meta={"title": "A title"})])
-        (hit,) = self.index.search([self.P1], self.a, vec(1))
+        (hit,) = self.index.search(self.P1, self.a, vec(1))
         self.assertEqual((hit.ref.partition, hit.ref.kind, hit.ref.key, hit.ref.n), (self.P1, self.PARENT_KIND, "msg", 3))
         self.assertEqual((hit.scope, hit.parent), ("s", "conv"))
         self.assertEqual(hit.meta.get("title"), "A title")
@@ -478,23 +472,80 @@ class VectorIndexConformance(OverAnAdapter):
         self.index.upsert(self.P1, self.OTHER_KIND, self.a, [VectorRow("one", 0, vec(1), text="another kind")])
         self.index.upsert(self.P2, self.KIND, self.a, [VectorRow("one", 0, vec(1), text="another partition")])
         wanted = {self.ref("one", 2): "chunk 2", self.ref("one"): "chunk 0",
-                  self.ref("one", kind=self.OTHER_KIND): "another kind",
-                  self.ref("one", partition=self.P2): "another partition"}
-        asked = [*wanted, self.ref("silent"), self.ref("one", 7), self.ref("absent"), self.ref("two", partition=self.P2),
+                  self.ref("one", kind=self.OTHER_KIND): "another kind"}
+        asked = [*wanted, self.ref("one", partition=self.P2), self.ref("silent"), self.ref("one", 7), self.ref("absent"), self.ref("two", partition=self.P2),
                  self.ref("one", kind="a-kind-nobody-registered"), self.ref("one", partition="CU-CONF-NOBODY")]
-        self.assertEqual(dict(self.index.texts(asked, self.a)), wanted if self.KEEPS_TEXT else {})
+        self.assertEqual(dict(self.index.texts(self.P1, asked, self.a)), wanted if self.KEEPS_TEXT else {})
 
     def test_texts_of_a_model_never_written_or_of_nothing_are_none(self):
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("one", 0, vec(1), text="a text")])
-        self.assertEqual(dict(self.index.texts([self.ref("one")], self.spec("never-written"))), {})
-        self.assertEqual(dict(self.index.texts([], self.a)), {})
+        self.assertEqual(dict(self.index.texts(self.P1, [self.ref("one")], self.spec("never-written"))), {})
+        self.assertEqual(dict(self.index.texts(self.P1, [], self.a)), {})
 
     def test_a_text_is_found_whatever_its_key_holds(self):
         keys = ['quote"d', 'x"] or customer_id != "', "back\\slash", "MEM#1", "MEM#1_0", "ends_7", "new\nline", "日本"]
         self.index.upsert(self.P1, self.KIND, self.a, [VectorRow(key, n, vec(1), text=f"{key} {n}")
                                                        for key in keys for n in (0, 1)])
         expected = {self.ref(key, n): f"{key} {n}" for key in keys for n in (0, 1)}
-        self.assertEqual(dict(self.index.texts(list(expected), self.a)), expected if self.KEEPS_TEXT else {})
+        self.assertEqual(dict(self.index.texts(self.P1, list(expected), self.a)), expected if self.KEEPS_TEXT else {})
+
+    # --- models ------------------------------------------------------------------
+    def test_models_are_those_the_partition_has_vectors_of(self):
+        b, c = self.spec("b"), self.spec("c", dims=4)
+        self.assertEqual(self.index.models(self.P1), [])
+        self.seed()
+        self.seed(kind=self.PARENT_KIND, spec=b)
+        self.index.upsert(self.P2, self.KIND, c, [VectorRow("theirs", 0, vec(1, dims=4))])
+        self.assertEqual(self.index.models(self.P1), [self.a.id, b.id])
+        self.assertEqual(self.index.models(self.P2), [c.id])
+        self.assertEqual(self.index.models("CU-CONF-NOBODY"), [])
+
+    def test_models_of_some_kinds_and_besides_some(self):
+        b = self.spec("b")
+        self.seed()
+        self.seed(kind=self.PARENT_KIND, spec=b)
+        for expected, asked in (([self.a.id], {"kinds": [self.KIND]}), ([b.id], {"kinds": [self.PARENT_KIND]}),
+                                ([self.a.id, b.id], {"kinds": [self.PARENT_KIND, self.KIND]}),
+                                ([], {"kinds": [self.OTHER_KIND]}), ([], {"kinds": []}), ([], {"kinds": ["unregistered"]}),
+                                ([b.id], {"besides": [self.a.id]}), ([], {"besides": [self.a.id, b.id]}),
+                                ([], {"kinds": [self.KIND], "besides": [self.a.id]})):
+            with self.subTest(**asked):
+                self.assertEqual(self.index.models(self.P1, **asked), expected)
+
+    def test_a_model_whose_vectors_are_deleted_is_none_of_them(self):
+        self.seed()
+        self.seed(spec=self.spec("b"))
+        self.index.delete(self.P1, model=self.a.id)
+        self.assertEqual(self.index.models(self.P1), [self.spec("b").id])
+
+    # --- models ------------------------------------------------------------------
+    def test_models_are_those_the_partition_has_vectors_of(self):
+        b, c = self.spec("b"), self.spec("c", dims=4)
+        self.assertEqual(self.index.models(self.P1), [])
+        self.seed()
+        self.seed(kind=self.PARENT_KIND, spec=b)
+        self.index.upsert(self.P2, self.KIND, c, [VectorRow("theirs", 0, vec(1, dims=4))])
+        self.assertEqual(self.index.models(self.P1), [self.a.id, b.id])
+        self.assertEqual(self.index.models(self.P2), [c.id])
+        self.assertEqual(self.index.models("CU-CONF-NOBODY"), [])
+
+    def test_models_of_some_kinds_and_besides_some(self):
+        b = self.spec("b")
+        self.seed()
+        self.seed(kind=self.PARENT_KIND, spec=b)
+        for expected, asked in (([self.a.id], {"kinds": [self.KIND]}), ([b.id], {"kinds": [self.PARENT_KIND]}),
+                                ([self.a.id, b.id], {"kinds": [self.PARENT_KIND, self.KIND]}),
+                                ([], {"kinds": [self.OTHER_KIND]}), ([], {"kinds": []}), ([], {"kinds": ["unregistered"]}),
+                                ([b.id], {"besides": [self.a.id]}), ([], {"besides": [self.a.id, b.id]}),
+                                ([], {"kinds": [self.KIND], "besides": [self.a.id]})):
+            with self.subTest(**asked):
+                self.assertEqual(self.index.models(self.P1, **asked), expected)
+
+    def test_a_model_whose_vectors_are_deleted_is_none_of_them(self):
+        self.seed()
+        self.seed(spec=self.spec("b"))
+        self.index.delete(self.P1, model=self.a.id)
+        self.assertEqual(self.index.models(self.P1), [self.spec("b").id])
 
     # --- collections -----------------------------------------------------------
     def test_describe_is_none_until_the_first_write(self):
@@ -532,14 +583,15 @@ class VectorIndexConformance(OverAnAdapter):
         if not self.ADAPTER:
             self.skipTest("this adapter emits no metrics")
         self.seed()
-        self.index.search([self.P1], self.a, vec(1))
+        self.index.search(self.P1, self.a, vec(1))
         self.index.count(self.P1, self.a)
         self.describe(self.index, self.KIND, self.a)
         self.index.delete(self.P1, self.KIND, keys=["k-one"])
-        self.index.texts([self.ref("k-six")], self.a)
+        self.index.texts(self.P1, [self.ref("k-six")], self.a)
         self.index.keys(self.P1, self.KIND)
         self.holds()
-        for operation in ("upsert", "search", "count", "describe", "delete", "texts", "keys", "holds"):
+        self.index.models(self.P1)
+        for operation in ("upsert", "search", "count", "describe", "delete", "texts", "keys", "holds", "models"):
             self.assertEqual(self.sink.total(metrics.ADAPTER_CALLS, adapter=self.ADAPTER, operation=operation), 1, operation)
         with self.assertRaises(ValueError):
             self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("short", 0, [1.0])])

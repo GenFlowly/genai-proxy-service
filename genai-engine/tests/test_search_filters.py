@@ -121,7 +121,7 @@ class PartsSearchTests(unittest.TestCase):
 
         result = self._search(client, types=["parts"], allowed_keys={"parts": []})
 
-        self.assertEqual(result, {"results": []})
+        self.assertEqual(result, {"results": [], "part_failed": False})
         self.assertEqual(client.searches, [])
 
     def test_the_notes_and_emails_left_in_a_vector_db_are_never_searched(self):
@@ -133,7 +133,7 @@ class PartsSearchTests(unittest.TestCase):
         for types, searched in ((None, others), (["notes", "instructions"], ["instructions_voyage_4_large"]), (["notes", "email"], [])):
             with self.subTest(types=types):
                 client = _FakeMilvus({"notes_voyage_4_large": [note], "email_voyage_4_large": [email]})
-                self.assertEqual(self._search(client, types=types), {"results": []})
+                self.assertEqual(self._search(client, types=types), {"results": [], "part_failed": False})
                 self.assertEqual([name for name, _, _ in client.searches], searched)
 
 

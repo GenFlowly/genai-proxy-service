@@ -478,7 +478,7 @@ A PAYGO customer with no vector DB of their own gets a platform cluster (`encodi
 ### What a search shows, and what a Mac may push
 
 - **The index finds, DynamoDB shows.** Every search asks the engine through `RetrievalServerClient.found` (`service/IndexHits.kt`): the search bar (`UnifiedSearchService`), the instruction search (`searchInstructions`) and the part search (`searchParts`). `RetrievalServerClient.search` gives the engine's hits as they come, so it is marked `@UncheckedHits` and code that calls it doesn't compile.
-- **A hit is a result only by what the item says now.** An instruction or a part, the customer's own or shared with them, goes through `Hit.answeredBy`: `CurrentText` picks the passage out of the current text, where a line or a sentence of the found chunk still stands and the query has no word that only the chunk says, else where all the query's words are. A hit with neither is left out. `Hit.ofTheirOwn` is for what nobody else can open (conversations, memories). `found` asks for 50 hits more than the caller wants; `shown` looks them up only when others are left out, and the next one takes the place.
+- **A hit is a result only by what the item says now.** An instruction or a part, the customer's own or shared with them, goes through `Hit.answeredBy`: `CurrentText` picks the passage out of the current text, where a line or a sentence of the found chunk still stands and the query has no word that only the chunk says, else where all the query's words are. A hit with neither is left out. `Hit.ofTheirOwn` is for what nobody else can open (conversations, memories). `found` asks for 50 hits more than the caller wants; `shown` looks them up only when others are left out, and the next one takes the place. When the unified index answered (`mode` is set), "all the query's words" goes by that index's own rule (`IndexWords`). The engine says with every answer, of the unified index and of the collections, whether a part of the search failed (`part_failed`). When it did and nothing can be shown, `shown` throws: an empty answer always means no match.
 - **What may be shown is decided after the engine answered.** It can take seconds, so the instruction and the part search read the found items' newest versions, shares and blocks then (`rolesNow`, one batched read of each of the last two).
 - **`POST /api/v1/sync/vectors`** takes the instructions and parts the account may read at that moment, its own and those shared with it (`ReadableItems`, by the check the search uses), and chats only with the `indexChats` preference. Rows it doesn't take are left out without a word: a released Mac app marks a push as sent on a 200, whatever `upserted` says, and sends it all again on any other answer. When it can't read whether it may take a row, it answers 503 and takes none.
 
@@ -778,9 +778,7 @@ before a user report surfaced it.
 - The engine's image and the Lambdas' install `encoding-library/` from this
   repository, by path (`encoding-server/development.md`, "The shared library");
   the locks hold the third-party packages its extras need. The Mac's engine
-  installs the published `genflowly-encoding-library`, and its workflow waits for
-  the pinned version to be servable on PyPI: the publish workflow runs on the
-  same push.
+  package carries the folder too (`genai-engine/hosts/mac/README.md`).
 
 ### Memory-safety review rules (Python)
 

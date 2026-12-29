@@ -162,6 +162,17 @@ class KindsAndPoliciesTest(unittest.TestCase):
         self.assertEqual(search_policy(config).floor_for(config, None), 0.6)
         self.assertEqual(search_policy(config, floor=0.2).floor_for(config, granite), 0.2)
 
+    def test_a_policy_s_own_floor_stands_over_the_model_s_and_under_the_call_s(self):
+        config = RagConfig.from_env({"RAG_FLOORS": " search:0.3, recall:0.5 ,"})
+        granite = ModelSpec(id="g", vendor="onnx", name="g", dims=384, max_tokens=512, floor=0.45)
+        self.assertEqual(search_policy(config).floor_for(config, granite), 0.3)
+        self.assertEqual(tool_policy(config).floor_for(config, granite), 0.45)
+        self.assertEqual(recall_policy(config).floor_for(config, None), 0.5)
+        self.assertEqual(search_policy(config, floor=0.0).floor_for(config, granite), 0.0)
+        for value in ("search", "search:high", "search:1.5", "bar:0.5", "search:nan"):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "RAG_FLOORS"):
+                RagConfig.from_env({"RAG_FLOORS": value})
+
 
 if __name__ == "__main__":
     unittest.main()

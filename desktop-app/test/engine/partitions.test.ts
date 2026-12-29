@@ -71,14 +71,33 @@ describe("the sidecar's partition routes as the sync engine calls them (UA-630)"
     expect(await engine.counts('local')).toEqual({ conversations: 3, projects: 6, agents: 1, jobs: 0, instructions: 2, parts: 4, connectors: 1, onlyHere: 25 });
     await engine.keysQuiet('cus_1');
     await engine.keySet('cus_1', { namespace: 'llm', vendor: 'openai' });
+    answer = () => ({ status: 200, body: { address: 'https://z.example' } });
+    expect(await engine.keyAddress('cus_1', 'zilliz')).toBe('https://z.example');
+    answer = () => ({ status: 200, body: { address: null } });
+    expect(await engine.keyAddress('cus_1', 'other')).toBeNull();
     expect(seen).toEqual([
       { method: 'POST', path: '/engine/partitions/attach', body: { from: 'local', to: 'cus_1' }, partition: null },
       { method: 'DELETE', path: '/engine/partitions/cus_1', body: null, partition: null },
       { method: 'GET', path: '/engine/partitions/local/counts', body: null, partition: null },
       { method: 'POST', path: '/engine/partitions/cus_1/keys-quiet', body: null, partition: null },
       { method: 'POST', path: '/engine/partitions/cus_1/key-set', body: { namespace: 'llm', vendor: 'openai' }, partition: null },
+      { method: 'GET', path: '/engine/partitions/cus_1/key-address/zilliz', body: null, partition: null },
+      { method: 'GET', path: '/engine/partitions/cus_1/key-address/other', body: null, partition: null },
     ]);
     expect(log.mock.calls.map(([event]) => event)).toEqual(['engine partition attached', 'engine partition removed']);
+  });
+
+  it('waits until what was removed left the file; a sidecar that gives up, fails or is too old for it holds nothing up', async () => {
+    for (const [reply, logged] of [
+      [{ status: 200, body: { erased: true } }, []], [{ status: 200, body: { erased: false } }, ['engine partition not erased yet']],
+      [{ status: 404, body: { detail: 'Not Found' } }, ['engine partition call refused', 'engine partition not erased yet']],
+    ] as const) {
+      log.mockClear();
+      answer = () => reply;
+      await partitions().erased();
+      expect(log.mock.calls.map(([event]) => event)).toEqual(logged);
+    }
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual(Array(3).fill('GET /engine/partitions/erased'));
   });
 
   it('a 409 PARTITION_BUSY is a coded failure that may be tried again; a missing count is zero, but what is only on this Mac is then unknown', async () => {

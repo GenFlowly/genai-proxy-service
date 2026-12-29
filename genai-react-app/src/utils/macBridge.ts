@@ -596,6 +596,14 @@ export interface MacSearchStatus {
     lastIndexedAt: string | null
     /** A code the page translates, such as SEARCH_MODEL_LOAD_FAILED. */
     lastError: string | null
+    /** Whether search goes by meaning too; absent from an older Mac app. */
+    semantic?: 'ready' | 'rebuilding' | 'paused_offline'
+}
+
+/** The account's "Use my embedding key on this Mac": the switch, and whether this Mac holds a key it could use. */
+export interface MacEmbeddingSetting {
+    useAccountKey: boolean
+    hasKey: boolean
 }
 
 /** The Mac app's bridge with the local search calls (UA-472), within version 3; feature-detected. */
@@ -607,6 +615,9 @@ export interface MacSearchBridge extends MacBridge {
     resumeIndexing(): Promise<MacSearchStatus>
     /** Makes an installed model the active one; its vectors are made on the next pass. */
     setActiveModel(id: string): Promise<MacSearchStatus>
+    /** Null for This Mac, which has no such switch. Both are absent from an older Mac app. */
+    getEmbeddingSetting?(): Promise<MacEmbeddingSetting | null>
+    setEmbeddingSetting?(useAccountKey: boolean): Promise<MacEmbeddingSetting>
     onSearchStatus(handler: (status: MacSearchStatus) => void): () => void
 }
 

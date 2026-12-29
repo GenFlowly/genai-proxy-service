@@ -2,6 +2,7 @@ import { importerFor } from './importers/registry';
 import type { ImportContext } from './importers/types';
 import { AgentDataStore } from './store';
 import type { FromWorker, ToWorker, WorkerPort } from './workerProtocol';
+import { describeError } from '../runner/log';
 
 /**
  * One import, in a process of its own, so the app stays responsive and a crash in a vendor's
@@ -18,7 +19,7 @@ export async function runWorker(port: WorkerPort, exit: (code: number) => void =
     void (async () => {
       const importer = importerFor(message.vendor);
       if (!importer) {
-        port.send({ type: 'failed', message: `No importer for ${message.vendor}.` });
+        port.send({ type: 'failed', message: `No importer for ${message.vendor}.`, error: 'NO_IMPORTER' });
         exit(2);
         return;
       }
@@ -37,7 +38,7 @@ export async function runWorker(port: WorkerPort, exit: (code: number) => void =
         port.send({ type: 'done', summary });
         exit(0);
       } catch (error) {
-        port.send({ type: 'failed', message: (error as Error).message || String(error) });
+        port.send({ type: 'failed', message: (error as Error).message || String(error), error: describeError(error) });
         exit(1);
       } finally {
         store?.close();

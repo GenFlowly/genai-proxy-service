@@ -26,7 +26,7 @@ rules for changing the code.
 | -- | -- | -- | -- |
 | Ingestion Lambdas (`encoding-server/`) | write the cloud's indexes | the earlier API | project 2, with the *index Lambdas* |
 | Cloud engine (`genai-engine/hosts/cloud`) | search the cloud's indexes | the earlier API and its own search; it still writes some vectors itself | writes stop in project 2, search moves in project 3 |
-| Mac sidecar (`genai-engine/hosts/mac`) | write and search, on SQLite, offline | its own chunker, index and search | project 4 |
+| Mac sidecar (`genai-engine/hosts/mac`) | write and search, on SQLite, offline | yes | |
 | A later desktop app | the same as the Mac | | |
 
 - The projects are those of Linear initiative I-11, "Unified RAG".
@@ -68,6 +68,7 @@ encoding_library/
 ├── core/                 the algorithms and the ports; imports only the standard library
 │   ├── rag.py            Rag, the one object a host builds
 │   ├── config.py         the RAG_* variables; nothing else reads the environment
+│   ├── account_model.py  which model an account embeds with: one rule for writing and for searching
 │   ├── registry.py       what is known about a model: size, chunk sizes, floor, prefixes
 │   ├── types.py          Doc, Chunk, Hit, Item, EmbedTarget
 │   ├── metrics.py        the metric names and the labels they may carry
@@ -92,7 +93,7 @@ encoding_library/
 | `Vendor` | `VoyageVendor`, `OpenAIVendor` | `OnnxVendor` (local models) | `HashVendor` | `vendor.py` |
 | `BatchEmbedder` | `VoyageBatch`, `OpenAIBatch` | none | `HashBatch` | `batch_embedder.py` |
 | `ModelRegistry` | `DynamoRegistry` | `ManifestRegistry` | `StaticRegistry` | none |
-| `Transport` | `DirectTransport` | the Mac app's gateway: not built yet (project 4) | | none |
+| `Transport` | `DirectTransport` | `GatewayTransport` of the engine (`hosts/mac/embed_gateway.py`): the app's gateway | | none |
 
 - `adapters/s3vectors.py` is a stub for Amazon S3 Vectors. It has never called AWS and is not used.
 - A vendor without a batch endpoint still works in batch mode: the sweep embeds the rows itself, with
@@ -143,11 +144,10 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 
 ### The Mac path
 
-Not built yet (project 4). The adapters are ready.
-
-- The calls are the same as in the cloud: `ingest`, `search`, `delete`, and `sweep`, `poll` and `embed_pending` on a
-  timer of the app. Without these an item of a batch kind never gets vectors. `RAG_DEFAULT_MODE=sync` embeds every
-  kind in the save, and they are needed all the same, for what a save could not embed.
+- The host is `genai-engine/hosts/mac` (`rag.py`, `search.py`, `indexer.py`).
+- The calls are the same as in the cloud: `ingest`, `search` and `delete`. A save writes the words and queues the item,
+  and `embed_pending` in a loop of the sidecar makes the vectors while the Mac may work. There are no batch jobs, so no
+  `sweep` and no `poll`.
 - Text index, vectors, queue and items are in one SQLite file.
 - A local model makes the vectors, so there is no network and no key. The account's vendor key can be
   used instead. That is off by default.
@@ -159,7 +159,8 @@ Not built yet (project 4). The adapters are ready.
 | Lambdas own every cloud write | One writer means one queue, one set of retries, and one place to check. (The engine still writes some vectors until project 2.) |
 | One chunker for every model, the Mac's included: the recursive splitter, 1,000 tokens with 200 of overlap | A text has the same chunks on every host. The cloud's stored vectors were made from these chunks, so they stay valid. A model whose limit is under 1,000 tokens gets smaller chunks. |
 | The text index is Postgres in the cloud and SQLite on the Mac | The cloud already has a Postgres (Supabase) covered by a BAA, the contract HIPAA asks for. SQLite needs no server. The library cuts the words itself, so both stores find and rank the same. |
-| Old items are not copied into the text index (owner, 2026-12-26) | The vectors the customer already has find them. An item enters the text index when it is saved again. |
+| Old items are not copied into the text index (owner, 2026-12-26) | The vectors the customer already has find them. An item enters the text index when it is saved again. Until then only its owner finds it: for whoever it is shared with, words are all there is. |
+| A shared item is found by its words only (2026-12-29) | Its vectors are in its owner's cluster. Asking there would send one customer's question to another's server, and let a slow or missing cluster of theirs fail the search. |
 | In Zilliz a part's vectors lie among the instructions', and the row says which of the two it is (UA-881) | A customer's free cluster holds five collections, and none was left for parts. The earlier `parts_{model}` collections are still read and emptied. |
 | No stemming: `run` does not find `running` | Stemming follows one language's rules and damages names and codes. Search by meaning covers other forms of a word. |
 | Hybrid search everywhere: words and meaning | Words find names, codes and rare terms. Meaning finds the same idea in other words. |
@@ -167,9 +168,9 @@ Not built yet (project 4). The adapters are ready.
 | In the knowledge tool and in memory recall, a hit found by words alone needs two matching words | One shared word is too weak a reason to put a text in front of a model. |
 | Batch for conversations and memories. Immediate for instructions and parts | Batch costs less, and the item is already found by its words. Instructions and parts are few, and people use them right after saving. |
 | A cutoff of 12 hours | No item waits for a cheap batch without end. After the cutoff it is embedded with a normal call. See [Known limits](#8-known-limits) for the exceptions. |
-| Vectors made on the Mac never sync to the cloud | The cloud embeds synced items itself, so it has one writer and one model per customer. The text is embedded twice, and that cost is accepted. (The Mac's current code still pushes vectors. Project 4 removes that.) |
+| Vectors made on the Mac never sync to the cloud | The cloud embeds synced items itself, so it has one writer and one model per customer. The text is embedded twice, and that cost is accepted. |
 | Python 3.12, and 3.11 until the Mac app is on it | One version on every host, so one tested library runs everywhere. Until then the whole suite runs on 3.12 (`encoding-library-tests.yml`), and without the services also on 3.11 and 3.13 (`publish-encoding-library.yml`). |
-| Hosts install the library from this repository. The cloud's engine and the Lambdas do. The Mac app still installs it from PyPI, at the version its lock file names | A host then always runs the library of its own commit. Until every host does, `dependencies` in `pyproject.toml` stays what the published package needs. |
+| Hosts install the library from this repository, never from PyPI. The cloud's engine and the Lambdas install the checkout's folder; the Mac app's package build copies its source in (`desktop-app/scripts/engine/build.js`) | A host always runs the library of its own commit. |
 | Contextual models (`voyage-context-*`) are supported. They read 25 chunks of a document at a time | Such a model reads a chunk together with its neighbours. The stored vectors were made 25 chunks at a time, and another number would give other vectors. |
 | "Index my chats" is about the embedding of stored chats only. With it off, a chat is still found by its words, but its text goes to no vendor and it has no vectors | Embedding sends the text to a vendor. The text index does not. |
 | Own keys only (the owner's rule). The index and the search embed with the customer's own key and never with a platform key | An account without an embedding key of its own is searched by words. Both sides follow the rule, so neither has vectors that the other does not know of. |
@@ -267,6 +268,11 @@ assert result.mode == "keyword_only"
   The workers ask the store once per page and kind which items have vectors, and then once about each item it names.
   They close the rows of those that have all of theirs. While the store does not answer they buy nothing. For that, a
   failed connection must raise [the right kind of error](#7-what-the-host-does).
+- **A short exchange is found by its words, never embedded.** An exchange whose two sides hold fewer than 20
+  characters together ("ok", "thanks") says too little to be found by its meaning. The record stores mark it
+  `WORDS_ONLY` in `Doc.meta`, and a host may mark any `Doc` so. Nothing of it is queued, sent to a vendor or kept in
+  the vector index, and `queue_missing` leaves it out. An edit that makes it longer embeds it. An exchange without a
+  word is not indexed.
 - A text over `RAG_MAX_DOCUMENT_CHARS` raises `DocumentTooLarge` (`document_too_large`) and changes nothing.
   Making the same call again does not help.
 - With `records`, `ingest` asks whether the item still exists, before it writes the text and again at the end.
@@ -398,7 +404,8 @@ assert [item.key for item in rag.search(["customer-1"], "kettle").items] == ["me
 
 `queue_missing` queues the items of a kind that the text index holds and that have no vectors of the
 target's model. Use it when a customer turns consent on, adds a first key, or changes the model. It reads the
-text index only, never the source tables, and it sends nothing itself.
+text index only, never the source tables, and it sends nothing itself. Vectors of another model of the same
+`family` count as the target's own, so a change within a family embeds nothing again.
 
 ```python
 switched_off.clear()  # the customer turned it on again
@@ -455,11 +462,13 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
 | `recall_policy` | memory recall | two telling words, or be found by meaning too | item |
 
 - **Filters:** `kinds`, `scopes`, `parents`. An empty list matches nothing. `None` does not filter.
-- **The floor** is the first of these that is set: the policy's, the model's, `RAG_FLOOR`. For example,
-  `search_policy(rag.config, floor=0.5)`.
+- **The floor** is the first of these that is set: the call's (`search_policy(rag.config, floor=0.5)`), the policy's in
+  `RAG_FLOORS`, the model's, `RAG_FLOOR`.
+- **One result per chat:** `search_policy(rag.config, granularity="parent")` gives the best item under each parent. An
+  item without a parent is a result of its own.
 - **`mode`** is `hybrid`, `keyword_only`, or `semantic_only` (the query holds no usable word).
 - **`part_failed`** is true when a vendor or the vector store failed for any part of the search: one model of
-  several, one partition that shared an item, a second look for more. `mode` can be `hybrid` all the same. It is
+  several, a second look for more. `mode` can be `hybrid` all the same. It is
   one flag without a reason; the log and `rag_adapter_errors_total{adapter="search"}` have the code. Every host
   follows this rule:
 
@@ -470,13 +479,31 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
   | nothing | `True` | answers with an error, never with "nothing found" |
 
   A partition without a target or a key, a model that cannot be asked here (`can_embed` is `False`), and items
-  that still wait to be embedded are no failure. An error of the text index or of the record store is raised, also
+  that still wait to be embedded are no failure. Nor are the vectors of a local model that is not installed any more:
+  it can be asked no more than one without a key. Vectors of a vendor's model the registry does not know are a failure:
+  they are there and were not searched. An error of the text index or of the record store is raised, also
   when the search by meaning would have found something: without them it is not known what the searcher may see.
 - **Only a customer's own key embeds.** The index and the search never use a platform key. An account without an
   embedding key of its own has no target: its texts are written without vectors and are found by their words. A host
   passes no other key in `targets`, not even when it has one.
 - **A very long query** is read from its start: `RAG_QUERY_MAX_CHARS` characters of it are embedded, and
   `RAG_QUERY_MAX_WORDS` words of those are looked at for the words to search for.
+
+An account that moved to another model still has vectors of the earlier one. `earlier` has them searched too, until the
+items are embedded again:
+
+```python
+result = rag.search(["customer-1"], "dentist", targets=mine, earlier=lambda partition, spec: EmbedTarget(spec.id, "a key"))
+assert result.items
+```
+
+- It is called only for a model the partition has vectors of (`VectorIndex.models`), and gives the target for it, or
+  `None` without a key. Those items are then found by words, and `rag_search_models_skipped_total` counts it.
+- Models of one `family` (Voyage's 4 series) share a vector space: the query is embedded once for all of them. Every
+  other family is one more embedding, with a floor of its own.
+- Cosines of two families cannot be compared. Each family makes its own list, and an item stands where its better list
+  has it.
+- `embedded={"voyage/voyage-4-large": vector}` gives a query's vectors that the host has already.
 
 `grants` adds single items that other partitions shared with the searcher:
 
@@ -489,12 +516,17 @@ assert {item.key for item in result.items} == {"memory-1", "shared"}  # and neve
 ```
 
 - The host decides what is shared. The library returns the named items and nothing else of that partition.
-- `targets` holds the searcher's own partitions only: the question is embedded with the searcher's key and on
-  their bill, never with the owner's. Another partition's target raises `ValueError`. When only granted items are
-  searched (`partitions` is empty), it may hold the one target of whoever searches.
-- A shared item is found by meaning when its owner uses the same model as the searcher, and else by its words
-  only. A search without a target finds it by its words only too.
-- The owner's vector store is asked with the question's vector, never with its words.
+- **A shared item is found by its words, never by its meaning.** Only the searcher's own vectors are searched. The owner's
+  may be in a cluster of the owner's, and the question, as text or as a vector, never goes to another customer's cluster.
+  A slow cluster of one owner, or none at all, therefore changes nothing for anybody else. `VectorIndex.search` takes
+  one partition, so an adapter cannot be asked for more.
+- What that costs: a shared item that says the same in other words is not found, and one that is not in the text index
+  yet is not found at all. An old item enters it when its owner saves it again ([Decisions](#3-decisions)).
+- `targets` holds the searcher's one target: the question is embedded with the searcher's key and on
+  their bill, never with the owner's. Another partition's target raises `ValueError`. The searcher is the first of
+  `partitions`; any other partition there is searched by words too.
+- To search only some of the searcher's own items, leave `partitions` empty, name them in `grants` too, and say who
+  searches: `rag.search([], "dentist", grants={"customer-1": [...], ...}, targets=mine, searcher="customer-1")`.
 
 ### Delete
 
@@ -605,13 +637,14 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | `rag_text_index_lag_seconds` | the time from the save to being found by words. Only for saves that came with `saved_at` |
 | `rag_vector_index_lag_seconds` | the time from being queued to having vectors |
 | `rag_search_requests_total` (`policy`, `mode`) | how many searches ran without meaning (`mode="keyword_only"`) |
+| `rag_search_models_skipped_total` (`model`, `code`) | a search left out vectors of an earlier model. `code="no_key"`: the account has no key for it any more. `code="not_installed"`: it is a local model that was removed. `code="unknown_model"`: the registry does not have it |
 | `rag_collection_param_mismatch_total` | a collection holds chunks cut in two ways |
 
 ### The adapters of the cloud and of the Mac
 
-No host builds either yet. Building the
-objects opens no connection. A host installs the extras of the adapters it uses (`pyproject.toml`): `[sqlite,onnx]` for
-the Mac's, `[aws,dynamo,postgres,zilliz,voyage,openai]` for the cloud's.
+The index Lambdas build theirs in `encoding-server/services/index_rag.py`, the Mac's sidecar in
+`genai-engine/hosts/mac/rag.py`. Building the objects opens no connection. A host installs the extras of the adapters
+it uses (`pyproject.toml`): `[sqlite,onnx]` for the Mac's, `[aws,dynamo,postgres,zilliz,voyage,openai]` for the cloud's.
 
 ```python
 from encoding_library.adapters import openai, voyage
@@ -685,6 +718,10 @@ mac = Rag(
 )
 ```
 
+`SqliteRecords(db, unanswered=True)` also gives a user's message that no reply answers, as a document under its own id.
+It is gone from the records once a reply is there. The host then ingests the reply and deletes the question's document,
+and at every start deletes those whose record is gone: it may have died between the two.
+
 ## 5. Configuration
 
 Four layers. Each one wins over the one before:
@@ -716,6 +753,7 @@ them to an adapter or to its scheduler.
 | `RAG_DEFAULT_MODE` | `batch` | library | `sync` or `batch`, for a kind that has no mode of its own |
 | `RAG_TYPE_MODES` | none | library | modes by kind: `instruction:sync,part:sync`. `register_kind(mode=)` wins over it |
 | `RAG_FLOOR` | `0.6` | library | the least cosine of a hit by meaning, for a model without its own floor |
+| `RAG_FLOORS` | none | library | the floor by policy, over the models' own: `search:0.5,recall:0.6` |
 | `RAG_MIN_TERMS` | `search:1,tool:2,recall:2` | library | the words a keyword-only hit must hold, by policy |
 | `RAG_CANDIDATES` | `50` | library | how many hits each of the two searches gives |
 | `RAG_QUERY_MAX_CHARS` | `32000` | library | the characters of a query that are read and embedded. The rest is left out |
@@ -816,7 +854,7 @@ class MyTextIndexTest(TextIndexConformance, unittest.TestCase):
 
 - **Hosted model:** a row in the `EmbeddingModelRegistry` table, keyed `modelType` (the vendor) and
   `modelName`. It needs `dims` and `maxTokens`. Optional: `chunkSize`, `chunkOverlap`, `floor`,
-  `contextual`, `batchCapable`, `queryPrefix`, `documentPrefix`. Well-known models are in `HOSTED_MODELS` in
+  `family` (the name of a vector space it shares with other models), `contextual`, `batchCapable`, `queryPrefix`, `documentPrefix`. Well-known models are in `HOSTED_MODELS` in
   `adapters/dynamo_registry.py` and need no row.
 - **Local model:** a folder `<RAG_MODELS_DIR>/<model id>/` with a `manifest.json` and the files it lists,
   with their hashes. The names there are `chunkSizeTokens` and `chunkOverlapTokens`. `ManifestRegistry` reads the
@@ -885,6 +923,8 @@ The library does none of this for you:
 - **Keys.** Decrypt the customer's vendor key and pass it in the `EmbedTarget`. On the Mac pass none: a local model
   needs none, and for a vendor the gateway adds it. The gateway's `Transport` says so with `injects_key = True`. Without
   that, a vendor that gets no key is not asked, and the item waits.
+- **The model.** `core.account_model.account_models(settings)` gives the models an account may embed with; the first it
+  has a key for is its model. Whoever writes its vectors and whoever searches them take it from there.
 - **Each customer's own clients.** `ZillizVectors` asks the host for a client per partition. The host
   checks the address first: https only, never a private address
   (`encoding-server/services/vector_db_endpoints.py`). For a cluster that customers share, it returns the
@@ -1025,7 +1065,8 @@ or images. Only the earlier API has code for email.
 - In the knowledge tool and in recall, words such as `the` and `is` do not count as matching words. The list
   is English only.
 - There, a query with one telling word finds nothing by that word alone, only by meaning. Where nothing can be
-  searched by meaning, as for a customer without an embedding key, one such word is enough.
+  searched by meaning, as for a customer without an embedding key or for an item that somebody shared, one such word is
+  enough.
 - In a search bar, all words must be in the same chunk. A query uses 8 words at most, the longest ones.
 - **The text index scores 1,000 chunks at most per search.** The chunks that hold the most and the rarest
   words of the query go first, then the newest. For a very common word in a large partition, an older chunk
@@ -1128,10 +1169,12 @@ It enforces:
 - a time limit of 300 seconds and a size limit of 128 MB per answer. Both hold for everything the server sends,
   the headers and what follows a packed body included. The size counts before and after unpacking
 
-On the Mac, the app's gateway takes this place (project 4).
+On the Mac the engine's `GatewayTransport` takes this place. The engine has neither a key nor a network: the call
+goes to the app over a local socket, and the app adds the key of the account that it names and calls the vendor.
 
 **Every read is scoped.** Every search and every read of an item names its partitions. The hybrid search checks
-each hit again, so a store that answers too much leaks nothing. Shared items come only from `grants`. Only the
+each hit again, so a store that answers too much leaks nothing. Shared items come only from `grants`, and
+are looked for in the text index only: no search opens another customer's vector store. Only the
 sweeps read the queue across partitions, and its rows hold ids, versions and times, never text.
 
 **Never logged, never in a metric label:** text, queries, keys, the Postgres address, customer ids and item
@@ -1207,8 +1250,13 @@ here, in the same commit.
 | `get_milvus_clients_for_delete` | The platform's cluster comes first. The customer's own cluster behind it is opened by the first call made on it, so what is wrong with it is raised then. A row whose connection is not whole raises `VectorDBUnusable`, which is no `VectorDBNotConfigured`: nothing is deleted yet, so try again. |
 | `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
-| `get_embedding_model`, `get_embedding_model_for_customer` | They take `timeout_seconds`: the time a request to the vendor has, with its tries in `create_embeddings`. Without it nothing changes. |
+| `create_embeddings` | Within `core.net.time_limit` a request to a hosted model has what is left of the limit, with all its tries. Outside one nothing changes. |
+| `get_embedding_model`, `get_embedding_model_for_customer` | A Voyage client no longer loads the model's tokenizer when it is built. One is loaded for all clients of a model, by the first texts that may not fit one request, and never within a time limit. Where there is none, a text counts as its bytes: more requests, never one too large. |
 | `rag.search` | `SearchResult.part_failed` is new. Nothing found with it set is an error and not "nothing found" (§4). |
+| `rag.search` | It takes `earlier`, which has the vectors of an account's earlier models searched too, and `embedded`, a query's vectors the host has already. Without them nothing changes (§4). |
+| `SearchPolicy`, `RAG_FLOORS` | `granularity="parent"` gives one result under each parent. `RAG_FLOORS` sets the floor of each policy. |
+| `VectorIndex.search`, `VectorIndex.texts` | They take one `partition`, the searcher's, and no list of them. Shared items are found by words only (§4). |
+| `VectorIndex.models` | It is new, and every adapter of a host's own needs it for `earlier`. |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
 | `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |

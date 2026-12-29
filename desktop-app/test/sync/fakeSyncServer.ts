@@ -12,11 +12,16 @@ import { FrozenPart, InstructionBlock, renderBlocks } from '../../src/facade/ins
  * Our API's Build sync routes, in memory, with the server's rules: UUIDv4 ids, the row and byte
  * caps, agents first with an id map, last writer wins by updatedAt, tombstones win, messages
  * insert-only, jobs idempotent with sequence-checked events, a clock clamp, a cursor over every
- * change, and 426 below the minimum version. Parts and instructions as BuildSyncService does
+ * change, and 426 below the minimum version. As strict as the server wherever it compares times: a
+ * pushed row is taken only when it is later than what is there, never at the same time, and one that
+ * isn't is dropped without a word. A conversation has three clocks: `updatedAt` for its title,
+ * project, agent and read mark, `pinUpdatedAt` for its pin, and `activityAt`, which orders the lists
+ * and which no push compares. Parts and instructions as BuildSyncService does
  * them (UA-548): parts, then instructions, each made with the server's own id (PRT-, INS-) and the
  * Mac's kept as its client id, answered in partIds and instructionIds (Mac ids only); a known one
  * changed only by its creator or an EDIT sharee (else SYNC_FORBIDDEN) when the push is later than
- * its latest version, which is then stamped with the server's time; an instruction's part ids
+ * its latest version, an instruction's last edit (a version a part's change or deletion made of it
+ * is none), and then stamped with the server's time; an instruction's part ids
  * translated through the same push's map, SYNC_UNKNOWN_PART for one the server doesn't have, a
  * part block pinned past the part's latest pinned to it and the row clamped; the text rendered
  * here; a part's new version re-rendered into the instructions that follow it; tombstones by the
@@ -52,6 +57,8 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
  */
 const UUID_ANY = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CLOCK_AHEAD_MS = 5 * 60_000;
+const MAX_TITLE_LENGTH = 200;
+const NEW_CONVERSATION = { title: null, projectId: null, pinnedAt: null, pinUpdatedAt: null, lastReadAt: null, lastReplyAt: null, agentId: null, parentConversationId: null, client: null, space: 'build' };
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 
@@ -74,6 +81,9 @@ function instantOf(value: unknown): number | null {
   const at = Date.parse(value);
   return Number.isFinite(at) ? at : null;
 }
+
+/** Whether instant `a` is later than `b` (isAfter), for the kinds whose times the server reads as instants. */
+const isAfter = (a: string, b: string): boolean => (instantOf(a) ?? 0) > (instantOf(b) ?? 0);
 
 /** Instant.toString: no fraction when it is whole seconds. */
 const javaInstant = (at: number): string => new Date(at).toISOString().replace('.000Z', 'Z');
@@ -144,6 +154,8 @@ export interface FakeItem {
   id: string;
   clientId: string;
   updatedAt: string;
+  /** An instruction's last edit: a version that a part's change or deletion made of it is none. */
+  editedAt?: string;
   deletedAt?: string | null;
   name: string;
   creator: string;
@@ -169,7 +181,12 @@ export class FakeSyncServer {
   readonly localServers = new Map<string, FakeLocalServer>();
   readonly preferences = new Map<string, FakePreference>();
   /** Stored tool credentials by toolType: a sealed one as `sealed:v1:` + base64 of its JSON, never opened here. */
-  readonly toolCredentials = new Map<string, { authType: string; stored: string }>();
+  readonly toolCredentials = new Map<string, { authType: string; stored: string; savedAt: string }>();
+  /** What each POST /tool-credentials said it may take the place of (UA-890). */
+  readonly knownSavedAts: (string | undefined)[] = [];
+  private keySaves = 0;
+  /** The code each of these conversations is refused with, whatever is in it. */
+  readonly refuse = new Map<string, string>();
   /** Every row a push had refused, across pushes. */
   readonly refusals: { table: string; id: string; code: string; params?: Record<string, unknown> }[] = [];
   /** Every POST /tool-credentials or /store-api-key body that carried the key itself rather than sealed. */
@@ -192,11 +209,14 @@ export class FakeSyncServer {
   minimumVersion: string | null = null;
   now: () => number = Date.now;
   private changes: Change[] = [];
-  private seq = 0;
+  /** The number of the last change: the cursor of a client that has them all. */
+  seq = 0;
   private server: http.Server | null = null;
   url = '';
 
   async start(): Promise<this> {
+    // Making the pair can take longer than a client waits for its answer.
+    sealingKeyPair();
     this.server = http.createServer((req, res) => void this.handle(req, res));
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));
     this.url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
@@ -208,9 +228,11 @@ export class FakeSyncServer {
     this.server?.closeAllConnections();
   }
 
-  /** A change made on another client: the row is stored and the cursor moves. */
+  /** A change made on another client: the row as it left it at its `updatedAt`, its pin with it unless that has a time of its own. */
   putConversation(row: FakeRow): void {
-    this.conversations.set(row.id, { ...this.conversations.get(row.id), ...row });
+    const existing = this.conversations.get(row.id);
+    const pinned = (row.pinnedAt ?? null) !== (existing?.pinnedAt ?? null) && 'pinnedAt' in row ? { pinUpdatedAt: row.updatedAt } : {};
+    this.conversations.set(row.id, { ...NEW_CONVERSATION, ...existing, activityAt: row.updatedAt, ...pinned, ...row });
     this.record('conversations', row.id);
   }
 
@@ -249,13 +271,14 @@ export class FakeSyncServer {
     return item;
   }
 
-  /** An instruction made or changed on another client: its blocks rendered here as its next version. */
-  putInstruction(row: { id?: string; name: string; blocks: InstructionBlock[]; creator?: string; role?: FakeItem['role']; updatedAt?: string }): FakeItem {
+  /** An instruction made or changed on another client: its blocks rendered here as its next version. Not `edited`: a part's deletion made it. */
+  putInstruction(row: { id?: string; name: string; blocks: InstructionBlock[]; creator?: string; role?: FakeItem['role']; updatedAt?: string; edited?: boolean }): FakeItem {
     const id = row.id ?? `INS-${crypto.randomUUID()}`;
     const existing = this.instructions.get(id);
     const item: FakeItem = existing ?? { id, clientId: id, updatedAt: '', name: row.name, creator: row.creator ?? FAKE_ACCOUNT, role: row.role ?? 'OWNER', versions: [] };
     item.name = row.name;
     item.updatedAt = row.updatedAt ?? new Date(this.now()).toISOString();
+    if (row.edited !== false) item.editedAt = item.updatedAt;
     item.versions.push(this.rendered(row.name, row.blocks));
     this.instructions.set(id, item);
     this.record('instructions', id);
@@ -408,7 +431,7 @@ export class FakeSyncServer {
     const limit = new Date(this.now() + CLOCK_AHEAD_MS).toISOString();
     const clamp = (table: string, row: Record<string, unknown>): string => {
       const updatedAt = String(row.updatedAt);
-      if (updatedAt <= limit) return updatedAt;
+      if (!isAfter(updatedAt, limit)) return updatedAt;
       const taken = new Date(this.now()).toISOString();
       clamped.push({ table, id: row.id, updatedAt: taken });
       return taken;
@@ -431,7 +454,7 @@ export class FakeSyncServer {
       if (!existing) {
         this.parts.set(serverId, { id: serverId, clientId: String(row.id), updatedAt: this.commitTime(), name, creator: FAKE_ACCOUNT, role: 'OWNER', creatorName: null, visibility: 'private', versions: [{ name, text: snapshot.text }] });
         this.record('parts', serverId);
-      } else if (existing.updatedAt < updatedAt) {
+      } else if (isAfter(updatedAt, existing.updatedAt) && !(existing.name === name && latestOf(existing).text === snapshot.text)) {
         this.putPart({ id: existing.id, name, text: snapshot.text, updatedAt: this.commitTime() });
       }
       if (serverId !== row.id) partIds[String(row.id)] = serverId;
@@ -473,7 +496,7 @@ export class FakeSyncServer {
       const name = typeof row.name === 'string' ? row.name : String(snapshot.name ?? '');
       const latest = existing ? (latestOf(existing) as { name: string; blocks: unknown }) : null;
       const same = !!latest && latest.name === name && JSON.stringify(latest.blocks) === JSON.stringify(blocks);
-      if (!existing || (existing.updatedAt < updatedAt && !same)) {
+      if (!existing || (isAfter(updatedAt, existing.editedAt ?? existing.updatedAt) && !same)) {
         if (!existing) this.instructions.set(serverId, { id: serverId, clientId: String(row.id), updatedAt: '', name, creator: FAKE_ACCOUNT, role: 'OWNER', versions: [] });
         this.putInstruction({ id: serverId, name, blocks, updatedAt: this.commitTime() });
       }
@@ -494,8 +517,8 @@ export class FakeSyncServer {
       const existing = [...this.agents.values()].find((a) => a.clientId === row.id || a.id === row.id);
       const serverId = existing?.id ?? crypto.randomUUID();
       const updatedAt = clamp('agents', row);
-      if (!existing || existing.updatedAt < updatedAt) {
-        this.agents.set(serverId, { id: serverId, clientId: String(row.id), updatedAt, spec: { ...(row.spec as object), graphId: serverId } });
+      if (!existing || (isAfter(updatedAt, existing.updatedAt) && !existing.deletedAt)) {
+        this.agents.set(serverId, { id: serverId, clientId: String(row.id), updatedAt: this.commitTime(), spec: { ...(row.spec as object), graphId: serverId } });
         this.record('agents', serverId);
       }
       agentIds[String(row.id)] = serverId;
@@ -522,7 +545,7 @@ export class FakeSyncServer {
           }
           for (const own of placing) {
             const latest = latestOf(own) as { blocks: InstructionBlock[]; frozen: Record<string, FrozenPart> };
-            this.putInstruction({ id: own.id, name: own.name, blocks: latest.blocks.map((b): InstructionBlock => (b.type === 'part' && b.partId === item.id ? { type: 'text', text: latest.frozen[item.id]?.text ?? '' } : b)) });
+            this.putInstruction({ id: own.id, edited: false, name: own.name, blocks: latest.blocks.map((b): InstructionBlock => (b.type === 'part' && b.partId === item.id ? { type: 'text', text: latest.frozen[item.id]?.text ?? '' } : b)) });
           }
         }
         this.deleteItem(row.table, item.id, new Date(this.now()).toISOString());
@@ -546,36 +569,49 @@ export class FakeSyncServer {
       this.record('projects', String(row.id));
     }
     for (const row of rows('conversations')) {
+      const refused = this.refuse.get(String(row.id));
+      if (refused) {
+        rejected.push({ table: 'conversations', id: row.id, code: refused });
+        continue;
+      }
       const existing = this.conversations.get(String(row.id));
-      if (existing?.deletedAt) continue;
-      if (row.projectId && !this.projects.get(String(row.projectId))) {
-        rejected.push({ table: 'conversations', id: row.id, code: 'SYNC_UNKNOWN_PARENT' });
-        continue;
-      }
-      const agentId = typeof row.agentId === 'string' ? (agentIds[row.agentId] ?? row.agentId) : null;
-      if (agentId && !String(agentId).startsWith('bundled:') && !this.agents.has(agentId)) {
-        rejected.push({ table: 'conversations', id: row.id, code: 'SYNC_UNKNOWN_AGENT' });
-        continue;
-      }
+      const space = row.space ?? 'build';
       const updatedAt = clamp('conversations', row);
-      if (existing && existing.updatedAt >= updatedAt) continue;
+      // A chat has no agent of its own, and a project the account doesn't have is none.
+      let agentId = space === 'build' && typeof row.agentId === 'string' ? row.agentId : null;
+      if (agentId && UUID_V4.test(agentId)) {
+        agentId = agentIds[agentId] ?? [...this.agents.values()].find((a) => a.clientId === agentId || a.id === agentId)?.id ?? null;
+        if (!agentId) {
+          rejected.push({ table: 'conversations', id: row.id, code: 'SYNC_UNKNOWN_AGENT' });
+          continue;
+        }
+      }
+      const project = this.projects.get(String(row.projectId ?? ''));
+      // The times are DynamoDB strings: compared as text.
+      if (existing && (existing.deletedAt || existing.space !== space || existing.updatedAt >= updatedAt)) continue;
+      const sent = Object.fromEntries(Object.entries({ lastReadAt: row.lastReadAt, lastReplyAt: row.lastReplyAt, agentId }).filter(([, value]) => value != null));
       this.conversations.set(String(row.id), {
-        pinnedAt: null, ...existing, id: String(row.id), title: row.title ?? null, projectId: row.projectId ?? null, lastReadAt: row.lastReadAt ?? null, agentId, client: row.client ?? null,
-        createdAt: existing?.createdAt ?? row.createdAt, updatedAt,
+        ...NEW_CONVERSATION, client: row.client ?? null, createdAt: row.createdAt, activityAt: updatedAt, space, ...existing, ...sent, id: String(row.id),
+        title: String(row.title ?? '').slice(0, MAX_TITLE_LENGTH) || null, projectId: project && !project.deletedAt ? project.id : null, updatedAt,
+        ...(space === 'chat' && { activityAt: this.commitTime() }),
       });
       this.record('conversations', String(row.id));
     }
     for (const row of rows('pins')) {
       const existing = this.conversations.get(String(row.id));
-      if (!existing || existing.deletedAt) continue;
       const updatedAt = clamp('pins', row);
-      if (existing.updatedAt > updatedAt) continue;
-      this.conversations.set(String(row.id), { ...existing, pinnedAt: row.pinnedAt ?? null, updatedAt: existing.updatedAt > updatedAt ? existing.updatedAt : updatedAt });
+      if (!existing) {
+        rejected.push({ table: 'pins', id: row.id, code: 'SYNC_UNKNOWN_CONVERSATION' });
+        continue;
+      }
+      if (existing.deletedAt || existing.space !== (row.space ?? 'build') || String(existing.pinUpdatedAt ?? '') >= updatedAt) continue;
+      this.conversations.set(String(row.id), { ...existing, pinnedAt: row.pinnedAt ?? null, pinUpdatedAt: updatedAt, ...(existing.space === 'chat' && { activityAt: this.commitTime() }) });
       this.record('conversations', String(row.id));
     }
     for (const row of rows('messages')) {
       if (this.messages.has(String(row.id))) continue;
-      if (!this.conversations.get(String(row.conversationId))) {
+      const chat = this.conversations.get(String(row.conversationId));
+      if (!chat) {
         rejected.push({ table: 'messages', id: row.id, code: 'SYNC_UNKNOWN_CONVERSATION' });
         continue;
       }
@@ -588,6 +624,8 @@ export class FakeSyncServer {
       const instruction = named && this.instructions.has(named) ? { instructionId: named, instructionVersion: row.instructionVersion === undefined ? null : String(row.instructionVersion) } : {};
       this.messages.set(String(row.id), { ...rest, ...instruction, sequence: this.sequenceFor(String(row.conversationId)) });
       this.record('messages', String(row.id));
+      this.conversations.set(chat.id, { ...chat, activityAt: this.commitTime(), ...(chat.space === 'chat' && row.role === 'assistant' && { lastReplyAt: row.createdAt }) });
+      this.record('conversations', chat.id);
     }
     for (const entry of rows('jobs')) {
       const record = entry.record as Record<string, unknown>;
@@ -627,8 +665,8 @@ export class FakeSyncServer {
         const row = this.conversations.get(change.id)!;
         if (row.deletedAt) page.tombstones.push({ table: 'conversations', id: row.id, deletedAt: row.deletedAt });
         else {
-          page.conversations.push({ title: null, projectId: null, pinnedAt: null, lastReadAt: null, lastReplyAt: null, agentId: null, parentConversationId: null, client: null, ...row, activityAt: row.updatedAt });
-          page.pins.push({ id: row.id, pinnedAt: row.pinnedAt ?? null, updatedAt: row.updatedAt });
+          page.conversations.push(Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'pinUpdatedAt')));
+          page.pins.push({ id: row.id, pinnedAt: row.pinnedAt ?? null, space: row.space, updatedAt: row.pinUpdatedAt ?? row.pinnedAt ?? row.createdAt });
         }
       } else if (change.table === 'projects') {
         const row = this.projects.get(change.id)!;
@@ -678,7 +716,14 @@ export class FakeSyncServer {
 
   /** A key saved on the website, sealed in the browser. */
   storeKey(toolType: string): void {
-    this.toolCredentials.set(toolType, { authType: 'api_key', stored: 'sealed:v1:website' });
+    this.keep(toolType, 'api_key', 'sealed:v1:website');
+  }
+
+  /** The very same sealed key again keeps its time; any other is another key. */
+  private keep(toolType: string, authType: string, stored: string): void {
+    if (this.toolCredentials.get(toolType)?.stored === stored) return;
+    this.keySaves += 1;
+    this.toolCredentials.set(toolType, { authType, stored, savedAt: new Date(this.now()).toISOString().replace('Z', `${String(this.keySaves).padStart(3, '0')}Z`) });
   }
 
   /** A Mac-run server added on another Mac or the website. */
@@ -723,8 +768,8 @@ export class FakeSyncServer {
   openKey(customerId: string, toolType: string): unknown {
     const stored = this.toolCredentials.get(toolType)?.stored;
     if (!stored?.startsWith('sealed:v1:')) return null;
-    const text = this.openSealed(JSON.parse(Buffer.from(stored.slice('sealed:v1:'.length), 'base64').toString('utf8')) as Sealed, sealingAad(customerId, toolType));
     try {
+      const text = this.openSealed(JSON.parse(Buffer.from(stored.slice('sealed:v1:'.length), 'base64').toString('utf8')) as Sealed, sealingAad(customerId, toolType));
       return text === null ? null : JSON.parse(text);
     } catch {
       return null;
@@ -751,8 +796,8 @@ export class FakeSyncServer {
     }
   }
 
-  /** The pull's settings snapshot (BuildSyncService.settings): each list in id order, and the SHA-256 of the three. */
-  settings(): { hash: string; connectors: Record<string, unknown>[]; localMcpServers: Record<string, unknown>[]; codingPreferences: Record<string, unknown>[] } {
+  /** The pull's settings snapshot (BuildSyncService.settings): each list in id order, and the SHA-256 of them all. */
+  settings(): { hash: string; connectors: Record<string, unknown>[]; localMcpServers: Record<string, unknown>[]; codingPreferences: Record<string, unknown>[]; connectorKeys: Record<string, unknown>[] } {
     const keys = new Set(this.toolCredentials.keys());
     const tools = [...this.tools.values()];
     const mcp = tools.filter((t) => t.provider === 'mcp').map((t) => ({
@@ -779,6 +824,7 @@ export class FakeSyncServer {
       })),
       codingPreferences: [...this.preferences.values()].sort((a, b) => (a.scope !== b.scope ? (a.scope < b.scope ? -1 : 1) : a.id < b.id ? -1 : 1))
         .map((p) => ({ scope: p.scope, id: p.id, level: p.level, mcpServers: p.mcpServers.map((m) => ({ kind: m.kind, id: m.id })), updatedAt: p.updatedAt || p.setAt })),
+      connectorKeys: [...this.toolCredentials].filter(([ref]) => !BUILT_IN_TOOL_TYPES.includes(ref)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([credentialRef, { savedAt }]) => ({ credentialRef, savedAt })),
     };
     return { hash: crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex'), ...body };
   }
@@ -809,11 +855,11 @@ export class FakeSyncServer {
       return { status: 503, body: { code: 'KEY_SEALING_UNAVAILABLE' } };
     }
     const publicKey = sealingKeyPair().publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-    return { status: 200, body: { keyId: this.staleKeyIds.shift() ?? this.sealingKeyId, algorithm: SEALING_ALGORITHM, publicKey } };
+    return { status: 200, body: { keyId: this.staleKeyIds.shift() ?? this.sealingKeyId, algorithm: SEALING_ALGORITHM, publicKey, takesKnownSavedAt: true } };
   }
 
   private storeCredential(text: string): { status: number; body: unknown } {
-    let body: { toolType?: unknown; authType?: unknown; credentials?: unknown; sealed?: Record<string, unknown> } | null;
+    let body: { toolType?: unknown; authType?: unknown; credentials?: unknown; sealed?: Record<string, unknown>; knownSavedAt?: string } | null;
     try {
       body = JSON.parse(text);
     } catch {
@@ -827,14 +873,19 @@ export class FakeSyncServer {
     const authType = typeof body.authType === 'string' ? body.authType : 'api_key';
     if (body.credentials !== undefined) {
       this.plainKeys.push(body);
-      this.toolCredentials.set(body.toolType, { authType, stored: 'plain' });
+      this.keep(body.toolType, authType, 'plain');
     } else {
       const sealed = body.sealed;
       const shape = this.sealedShape(sealed);
       if (shape) return shape;
-      this.toolCredentials.set(body.toolType, { authType, stored: `sealed:v1:${Buffer.from(JSON.stringify(sealed)).toString('base64')}` });
+      const stored = `sealed:v1:${Buffer.from(JSON.stringify(sealed)).toString('base64')}`;
+      const now = this.toolCredentials.get(body.toolType);
+      this.knownSavedAts.push(body.knownSavedAt);
+      if (now && now.stored !== stored && body.knownSavedAt !== undefined && body.knownSavedAt !== now.savedAt) return { status: 409, body: { code: 'KEY_CHANGED_MEANWHILE', params: { name: body.toolType } } };
+      this.keep(body.toolType, authType, stored);
     }
-    return { status: 200, body: { toolCredentialStatus: { toolType: body.toolType, authType, connected: true, connectedAt: javaInstant(this.now()), settings: null } } };
+    const { savedAt } = this.toolCredentials.get(body.toolType)!;
+    return { status: 200, body: { toolCredentialStatus: { toolType: body.toolType, authType, connected: true, connectedAt: javaInstant(this.now()), savedAt, settings: null } } };
   }
 
   /** `POST /store-api-key` as the proxy answers it since UA-635: a sealed key is kept as it came, a plain one is recorded as a leak. */

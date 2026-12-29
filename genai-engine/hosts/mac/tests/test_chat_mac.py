@@ -2,10 +2,13 @@
 a vendor this Mac has no key for is refused with a code before anything is
 written; with a key the model writes the new conversation's title; a
 conversation the cloud ran, pulled into the store, goes on here."""
+import asyncio
 import json
 import sqlite3
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from hosts.mac.tests.harness import FakeHost, Script, Sidecar, cleanup, short_dir, stream_turn
 
@@ -290,6 +293,37 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(missing.exception.vendor, "Anthropic")
         self.names = frozenset({("llm", "openai"), ("llm", "anthropic")})
         chat.preflight("local", {"agentId": "mixed"}, {"aiVendor": "OPENAI"})
+
+    def test_a_name_a_person_gave_a_chat_during_the_model_call_stays_and_a_deleted_chat_stays_away(self):
+        import ports
+        from hosts.mac import chat, db
+        from hosts.mac.storage import SqliteStorage
+
+        base = short_dir("eng")
+        self.addCleanup(cleanup, base)
+        db.migrate(f"{base}/engine.sqlite")
+        database = db.Database(f"{base}/engine.sqlite")
+        self.addCleanup(database.close)
+        store = SqliteStorage(database)
+        ports.install("storage", store)
+        key = {"conversationId": "C1"}
+        does = {"nothing": (lambda: None, "Capital of Portugal"),
+                "renamed": (lambda: store.update_item("local", "Conversation", key, {"title": "Mine"}), "Mine"),
+                "deleted": (lambda: store.delete_item("local", "Conversation", key), None)}
+
+        class Model:
+            async def ainvoke(self, _messages):
+                work()
+                return SimpleNamespace(content="Capital of Portugal")
+
+        credentials = SimpleNamespace(llm=lambda partition, provider: None)
+        for what, (work, title) in does.items():
+            with self.subTest(what), mock.patch("graph.llm_factory.get_llm", lambda *a, **kw: Model()), \
+                    mock.patch.object(ports, "installed", lambda port: {"storage": store, "credentials": credentials}.get(port)):
+                store.put_item("local", "Conversation", {**key, "title": "What is the capital?"})
+                written = asyncio.run(chat.write_title("local", "C1", "What is the capital?", "What is the capital?", "Lisbon.", "openai", "gpt-test"))
+                self.assertEqual((written, (store.get_item("local", "Conversation", key) or {}).get("title")),
+                                 ("Capital of Portugal" if what == "nothing" else None, title))
 
     def test_the_title_model(self):
         from hosts.mac import chat

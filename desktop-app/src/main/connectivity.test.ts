@@ -1,4 +1,4 @@
-import { CONFIRM_MS, Connectivity, ConnectivityDeps, ConnectivityState, OFFLINE_PROBE_MS, ONLINE_PROBE_MS, WATCH_MS } from './connectivity';
+import { CONFIRM_MS, Connectivity, ConnectivityDeps, ConnectivityState, OFFLINE_PROBE_MS, ONLINE_PROBE_MS, SUSPECT_MS, WATCH_MS } from './connectivity';
 
 const FEED = 'https://api.example.com/api/v1/desktop/releases';
 
@@ -65,6 +65,27 @@ describe('Connectivity', () => {
     expect(h.probe.state).toEqual({ internet: true, cloud: true });
     expect(waited).toBeLessThanOrEqual(5000);
     expect(h.heard).toEqual([{ internet: false, cloud: false }, { internet: true, cloud: true }]);
+    h.probe.stop();
+  });
+
+  it('a call elsewhere that got no answer has the feed asked: a network that is up and reaches nothing shows at once', async () => {
+    const h = harness();
+    h.probe.start();
+    await advance(SUSPECT_MS - 1);
+    h.net.feed = false;
+    h.net.dns = false;
+    h.probe.suspect();
+    await advance(0);
+    expect(h.head).toHaveBeenCalledTimes(1);
+    await advance(1);
+    for (let i = 0; i < 5; i++) h.probe.suspect();
+    await advance(CONFIRM_MS);
+    await advance(0);
+    expect(h.probe.state).toEqual({ internet: false, cloud: false });
+    expect(h.head).toHaveBeenCalledTimes(3);
+    h.probe.suspect();
+    await advance(0);
+    expect(h.head).toHaveBeenCalledTimes(3);
     h.probe.stop();
   });
 

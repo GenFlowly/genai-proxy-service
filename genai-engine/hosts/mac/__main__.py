@@ -19,10 +19,14 @@ EXIT_SCHEMA_TOO_NEW = 66
 EXIT_STARTUP = 70
 EXIT_LOCKED = 75
 TEN_YEARS_SEC = 10 * 365 * 24 * 3600
+# What each line of the log starts with on stderr: such a line has no exception's text. Electron keeps no other line,
+# as a library that prints writes past the guard (desktop-app/src/engine/contract.ts has the same mark).
+LOG_MARK = "\x1f"
 
 
 def _fail(code: int, text: str):
-    sys.stderr.write(f"engine: {text}\n")
+    """Ends the process with one of our own sentences, never an exception's of somebody else."""
+    sys.stderr.write(f"\n{LOG_MARK}engine: {text}\n")
     sys.stderr.flush()
     raise SystemExit(code)
 
@@ -55,6 +59,21 @@ def _listen(path: str) -> socket.socket:
     return sock
 
 
+def _log_to_stderr() -> None:
+    """Electron keeps stderr in engine.log, and people send us that: no line has an exception's text."""
+    import engine  # noqa: F401
+    from content_logging import LOG_USER_CONTENT, guard_error_texts
+
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+    guard_error_texts(keep_exception=True)
+    if LOG_USER_CONTENT:
+        return
+    # On the class: DBOS, LiteLLM and uvicorn bring stream handlers of their own.
+    write_line = logging.StreamHandler.format
+    logging.StreamHandler.format = lambda self, record: LOG_MARK + write_line(self, record).replace("\n", f"\n{LOG_MARK}")
+
+
 def main() -> None:
     os.umask(0o077)
     from hosts.mac import config, engine_version
@@ -79,8 +98,7 @@ def main() -> None:
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     os.environ.setdefault("RUN_RESUME_TIMEOUT_SEC", str(TEN_YEARS_SEC))
     os.environ.setdefault("APP_ENV", "mac")
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+    _log_to_stderr()
     try:
         lock_fd = _lock(launch.data_dir)
     except OSError as e:
