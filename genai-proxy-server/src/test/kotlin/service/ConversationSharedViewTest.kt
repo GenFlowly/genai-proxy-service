@@ -71,7 +71,7 @@ class ConversationSharedViewTest {
 
     @BeforeTest
     fun setUp() {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "Lab results"
         conversationRepo.opens(conv, listOf(
             user("u1", 1, owner, "INS-OWNER", null), reply("a1", 2, owner, "u1"),

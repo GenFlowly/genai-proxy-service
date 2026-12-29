@@ -92,8 +92,8 @@ class BlockService(
                 viaEntityId = via?.entityId,
             )
         )
-        removeShares(from = blockerCustomerId, to = blockedCustomerId)
-        removeShares(from = blockedCustomerId, to = blockerCustomerId)
+        removeShares(from = blockerCustomerId, to = blockedCustomerId, askedBy = blockerCustomerId)
+        removeShares(from = blockedCustomerId, to = blockerCustomerId, askedBy = blockerCustomerId)
         logger.info("Customer {} blocked {}", blockerCustomerId, blockedCustomerId)
     }
 
@@ -136,9 +136,9 @@ class BlockService(
     suspend fun relatedCustomerIds(customerId: String): Set<String> = blockRepository.relatedCustomerIds(customerId)
 
     /** Removes what [to] received from [from], whether [from] owns the item or shared someone else's. */
-    private suspend fun removeShares(from: String, to: String) {
+    private suspend fun removeShares(from: String, to: String, askedBy: String) {
         val conversations = shareRepository.conversationSharesWith(to)
-            .filter { it.sharedBy == from || conversationRepository.getConversationById(it.entityId)?.customerId == from }
+            .filter { it.sharedBy == from || conversationRepository.getConversationById(it.entityId, askedBy)?.customerId == from }
             .map { it.entityId }
         purgeRepository.deleteConversationSharesWith(to, conversations)
 

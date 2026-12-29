@@ -5,6 +5,7 @@ in boto3.dynamodb.conditions; `s3_errors()` is the tuple of exceptions an S3
 read raises. Nothing here imports boto3, botocore or pymilvus until it is used.
 """
 import importlib
+import threading
 
 
 class _LazyModule:
@@ -18,7 +19,23 @@ class _LazyModule:
         return f"<lazy module {self._name}>"
 
 
-boto3 = _LazyModule("boto3")
+class _Boto3(_LazyModule):
+    """boto3's default session can fail to make two clients at once, and threads make their first ones together."""
+
+    def __init__(self):
+        super().__init__("boto3")
+        self._making = threading.Lock()
+
+    def client(self, *args, **kwargs):
+        with self._making:
+            return importlib.import_module(self._name).client(*args, **kwargs)
+
+    def resource(self, *args, **kwargs):
+        with self._making:
+            return importlib.import_module(self._name).resource(*args, **kwargs)
+
+
+boto3 = _Boto3()
 
 
 def Key(name: str):

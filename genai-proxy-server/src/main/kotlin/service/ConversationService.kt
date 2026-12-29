@@ -141,7 +141,7 @@ class ConversationService(
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
     ): PendingRunIds {
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId, callerCustomerId)
         if (conversation == null || roleOn(conversationId, conversation, callerCustomerId) == null) {
             throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         }
@@ -163,7 +163,7 @@ class ConversationService(
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
     ): PendingRunIds {
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val owner = conversation.customerId
         val canAnswer = owner == callerCustomerId ||
@@ -193,9 +193,9 @@ class ConversationService(
      * it's read only for a caller outside the Mac app. A missing row refuses
      * nothing; the caller's own access check answers for it.
      */
-    suspend fun requireContentReadable(conversationId: String, withholdBuildContent: Boolean) {
+    suspend fun requireContentReadable(conversationId: String, callerCustomerId: String, withholdBuildContent: Boolean) {
         if (!withholdBuildContent) return
-        conversationRepository.getConversationById(conversationId)?.requireContentReadable(withholdBuildContent = true)
+        conversationRepository.getConversationById(conversationId, callerCustomerId)?.requireContentReadable(withholdBuildContent = true)
     }
 
     /**
@@ -206,13 +206,13 @@ class ConversationService(
      * signed-out caller has no identity to check, so public links keep working.
      */
     suspend fun getConversationRole(conversationId: String, callerCustomerId: String): ShareRole? {
-        val conversation = conversationRepository.getConversationById(conversationId) ?: return null
+        val conversation = conversationRepository.getConversationById(conversationId, callerCustomerId) ?: return null
         return roleOn(conversationId, conversation, callerCustomerId)
     }
 
     /** [conversationId]'s row for a read of its content; a deleted conversation has nothing to read, whatever is left of its row. */
-    private suspend fun undeletedConversation(conversationId: String): Conversation? =
-        conversationRepository.getConversationById(conversationId)?.takeUnless { it.deleted }
+    private suspend fun undeletedConversation(conversationId: String, callerCustomerId: String): Conversation? =
+        conversationRepository.getConversationById(conversationId, callerCustomerId)?.takeUnless { it.deleted }
 
     /** [getConversationRole] for [conversationId]'s row, already read as [conversation]. */
     private suspend fun roleOn(conversationId: String, conversation: Conversation, callerCustomerId: String): ShareRole? =
@@ -253,7 +253,7 @@ class ConversationService(
         callerCustomerId: String,
         withholdBuildContent: Boolean = false
     ): Message? {
-        val conversation = undeletedConversation(conversationId) ?: return null
+        val conversation = undeletedConversation(conversationId, callerCustomerId) ?: return null
         roleOn(conversationId, conversation, callerCustomerId) ?: return null
         conversation.requireContentReadable(withholdBuildContent)
         return conversationRepository.getMessage(conversationId, messageId)?.takeIf { it.customerId == callerCustomerId }
@@ -269,7 +269,7 @@ class ConversationService(
         getConversationRole(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
 
-        val owner = undeletedConversation(conversationId)
+        val owner = undeletedConversation(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
 
         return conversationRepository.getConversationTitle(conversationId, owner.customerId)
@@ -284,7 +284,7 @@ class ConversationService(
 
     /** [customerId] as a reader of [conversationId]; ConversationAccessDeniedException when they are none, whether or not it exists. */
     private suspend fun readerOf(conversationId: String, customerId: String): Reader {
-        val conversation = undeletedConversation(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId, customerId)?.takeUnless { it.deleted }
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
         val access = accessOn(conversationId, conversation, customerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
@@ -694,7 +694,7 @@ class ConversationService(
         // Enforce that the caller can write to this conversation. New conversations
         // just created above have no shares yet, so this check only applies when
         // continuing an existing one.
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId, customerId)
         val role = conversation?.let { roleOn(conversationId, it, customerId) }
         if (conversation == null || role == null || !role.canEdit) {
             throw writeForbidden(customerId, conversationId)
@@ -753,11 +753,10 @@ class ConversationService(
 
     /**
      * The account whose row of the conversation says what is new in it: the one it belongs to, whatever row [customerId] has by its id.
-     * [customerId] themselves while it can't be found by its id, as just after it was made. Asked on their share, so that readers without
-     * an account can't keep anyone's message from being saved.
+     * [customerId] themselves while it can't be found by its id, as just after it was made.
      */
     private suspend fun ownerOf(conversationId: String, customerId: String): String =
-        conversationRepository.reads.leased(customerId) { conversationRepository.getConversationById(conversationId)?.customerId ?: customerId }
+        conversationRepository.getConversationById(conversationId, customerId)?.customerId ?: customerId
 
     /** [newestMessages] of a conversation whose [owner] is known. */
     private suspend fun newestOf(conversationId: String, owner: String): List<MessageHead> =
@@ -785,9 +784,10 @@ class ConversationService(
      * which takes it only from the account that has its row.
      */
     suspend fun mayEngineRunTurn(conversationId: String, customerId: String, toStoredPrompt: Boolean): Boolean {
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId, customerId)
         if (conversation == null || roleOn(conversationId, conversation, customerId)?.canEdit != true) {
-            if (conversationRepository.isAnotherAccounts(customerId, conversationId)) throw writeForbidden(customerId, conversationId)
+            val anothers = conversationRepository.isAnotherAccounts(customerId, conversationId)
+            if (anothers) throw writeForbidden(customerId, conversationId)
             return true
         }
         if (conversation.deleted) throw ConversationRefusedException.deleted()
@@ -881,7 +881,7 @@ class ConversationService(
     ): MessageUsageResponse? {
         val message = conversationRepository.getMessage(conversationId, messageId) ?: return null
         if (message.customerId != callerCustomerId) return null
-        if (withholdBuildContent) conversationRepository.getConversationById(conversationId)?.requireContentReadable(true)
+        if (withholdBuildContent) conversationRepository.getConversationById(conversationId, callerCustomerId)?.requireContentReadable(true)
         return MessageUsageResponse(
             inputTokens = message.inputTokens,
             outputTokens = message.outputTokens,

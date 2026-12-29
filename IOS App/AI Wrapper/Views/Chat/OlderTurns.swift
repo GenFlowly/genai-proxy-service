@@ -113,6 +113,15 @@ final class ReadingPlace {
     private var isDrawn = false
     /// The page is on its way to a turn. Moving the offset would end that scroll, so nothing is held.
     private var jump: Jump?
+    /// Runs its argument once a layout that changes the content's size would have done so.
+    private let afterLayout: (@escaping @MainActor () -> Void) -> Void
+
+    init(afterLayout: @escaping (@escaping @MainActor () -> Void) -> Void = { check in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { check() }
+    }) {
+        self.afterLayout = afterLayout
+    }
+
     private struct Jump {
         let id = UUID()
         let again: () -> Void
@@ -143,7 +152,7 @@ final class ReadingPlace {
             holdPlace()
         } else {
             // A layout that keeps the content's size has nothing else to wait for.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            afterLayout { [weak self] in
                 if self?.due != 0 { self?.drawn() }
             }
         }

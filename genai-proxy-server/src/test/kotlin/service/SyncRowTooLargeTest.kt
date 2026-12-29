@@ -142,7 +142,7 @@ class SyncRowTooLargeTest {
     private val feed = SyncChangeRepository(ddb, sequence)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val projects = ProjectRepository(ddb, logger, sequence)
-    private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
+    private val audit = CodingAuditRepository(ddb, logger, { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId })
     private val lists = ItemLists(ddb)
     private val profiles = mockk<CustomerProfileRepository>(relaxed = true).also { coEvery { it.getAIConfigPreferences(any()) } returns null }
     private val followers = PartFollowerRepository(ddb)

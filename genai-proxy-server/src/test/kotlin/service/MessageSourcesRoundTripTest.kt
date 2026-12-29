@@ -84,7 +84,7 @@ class MessageSourcesRoundTripTest {
             role = "user", customerId = "cust-1", sequence = 1, systemPrompt = "", aiConfig = emptyList(),
             previousMessageId = null,
         )
-        coEvery { conversationRepo.getConversationById("conv-1") } returns
+        coEvery { conversationRepo.getConversationById("conv-1", any()) } returns
             Conversation(conversationId = "conv-1", customerId = "cust-1", client = "REACT_APP")
         conversationRepo.opens("conv-1", listOf(user, assistant()))
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null

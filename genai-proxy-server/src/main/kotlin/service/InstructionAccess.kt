@@ -4,6 +4,8 @@ import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.models.Instruction
 import com.genflowly.repository.InstructionRepository
 import com.genflowly.repository.ItemHead
+import com.genflowly.utils.PARALLEL_READS
+import com.genflowly.utils.mapConcurrently
 
 /** Whether a customer may read an instruction somebody else made ([InstructionService.canRead]). */
 fun interface InstructionAccess {
@@ -26,9 +28,15 @@ class ReadableInstructions(private val instructions: InstructionRepository, priv
     }
 
     /** What [id]'s [version], or its newest, is called, when [customerId] may read it. */
-    suspend fun name(customerId: String, id: String, version: Int?): String? {
+    suspend fun name(customerId: String, id: String, version: Int?): String? = named(customerId, id, version)?.name
+
+    /** What the newest version of each of [ids] is called, "" without a name, by id: those that [customerId] may read, [PARALLEL_READS] read at a time. */
+    suspend fun names(customerId: String, ids: Collection<String>): Map<String, String> =
+        ids.distinct().mapConcurrently(PARALLEL_READS) { id -> named(customerId, id, version = null)?.let { id to it.name.orEmpty() } }.filterNotNull().toMap()
+
+    private suspend fun named(customerId: String, id: String, version: Int?): InstructionRepository.Named? {
         val named = instructions.nameOf(id, version)
-        return named?.name.takeIf { mayRead(customerId, id, named?.creator) }
+        return named.takeIf { mayRead(customerId, id, named?.creator) }
     }
 
     private suspend fun mayRead(customerId: String, id: String, creator: String?): Boolean =

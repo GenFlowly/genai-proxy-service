@@ -54,7 +54,7 @@ class ConversationDeleteTest {
 
     @Test
     fun `the owner's delete is permanent and carries the fork parent`() = runTest {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns
             ConversationAttributes(parentConversationId = "conv-0")
 
@@ -118,7 +118,7 @@ class LateMessageTest {
     @Test
     fun `a message the owner's deletion overtook is removed again and refused`() = runTest {
         touch(owner, TouchResult.NO_ROW)
-        coEvery { conversationRepo.getConversationById(conv) } returns null
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns null
 
         assertTrue(assertFailsWith<ConversationRefusedException> { conversations.addMessageInConversation(message(owner)) }.isDeleted)
 
@@ -164,7 +164,7 @@ class LateMessageTest {
     @Test
     fun `nothing after the write makes a stored message look lost`() = runTest {
         touch(recipient, TouchResult.NO_ROW)
-        coEvery { conversationRepo.getConversationById(conv) } throws IllegalStateException("the table is gone")
+        coEvery { conversationRepo.getConversationById(conv, any()) } throws IllegalStateException("the table is gone")
 
         conversations.addMessageInConversation(message(recipient))
         // The store looks for the row that takes it, the author's own or the owner's.
@@ -176,7 +176,7 @@ class LateMessageTest {
         coVerify(exactly = 1) { conversationRepo.createMessage(any(), any(), any()) }
 
         touch(owner, TouchResult.NO_ROW)
-        coEvery { conversationRepo.getConversationById(conv) } returns null
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns null
         coEvery { conversationRepo.deleteMessage(any(), any()) } throws IllegalStateException("the table is gone")
         assertTrue(assertFailsWith<ConversationRefusedException> { conversations.addMessageInConversation(message(owner)) }.isDeleted)
     }
@@ -202,7 +202,7 @@ class LateMessageTest {
     @Test
     fun `a recipient's message touches the owner's row, and is removed only if that row is gone`() = runTest {
         touch(recipient, TouchResult.NO_ROW)
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conv, owner, "REACT_APP")
         touch(owner, TouchResult.TOUCHED)
 
         conversations.addMessageInConversation(message(recipient))
@@ -225,7 +225,7 @@ class UnreadStampTest {
     private val conversations = ConversationService(conversationRepo, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), ContentFilter(emptyList()))
 
     init {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conv, owner, "REACT_APP")
     }
 
     private fun message(author: String, role: String) = Message(

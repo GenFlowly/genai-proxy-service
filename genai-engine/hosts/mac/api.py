@@ -76,7 +76,7 @@ def create_app(token: bytes, *, boot=None, shutdown=None, version: str) -> auth.
         source, target = body.get("from"), body.get("to")
         if not _partition_id(source) or not _partition_id(target) or source == target:
             return JSONResponse({"code": "INVALID_BODY"}, status_code=400)
-        return await _partition_change(lambda store: store.attach_partition(source, target))
+        return await _partition_change(lambda store: store.attach_partition(source, target), before=lambda: _nothing_writes_for(source))
 
     @app.delete("/engine/partitions/{account_id}")
     async def remove_partition(account_id: str):
@@ -165,16 +165,35 @@ def _starting() -> JSONResponse:
                         headers={"Retry-After": str(max(1, RETRY_AFTER_MS // 1000))})
 
 
-async def _nothing_works_for(account_id: str) -> None:
+async def _replies_saved() -> bool:
+    saving = turns.savers()
+    return not saving or not (await asyncio.wait(saving, timeout=SAVED_WAIT_S))[1]
+
+
+async def _nothing_works_for(account_id: str) -> bool:
     """What still writes for an account ends before its rows go: a reply that is being saved is waited for,
     learning from it and the sync are ended."""
     from hosts.mac import memory, sync
 
-    saving = turns.savers()
-    if saving:
-        await asyncio.wait(saving, timeout=SAVED_WAIT_S)
+    await _replies_saved()
     await memory.learner().leave(account_id)
     await sync.leave(account_id)
+    return True
+
+
+async def _nothing_writes_for(partition: str) -> bool:
+    """Whether a partition's rows may move: what still writes for it names it, and wouldn't find them any more.
+    A reply is never left behind, so one that isn't saved in time holds the move up. A title is only waited for,
+    and learning is ended: the chat's next turn learns what it hadn't yet. A run started during the wait
+    holds the move up as any other does."""
+    import durable_runtime
+    from hosts.mac import chat, memory
+
+    if not await _replies_saved():
+        return False
+    await chat.titled(SAVED_WAIT_S)
+    await memory.learner().leave(partition)
+    return await durable_runtime.pending_runs() == 0
 
 
 async def _erased() -> None:
@@ -190,7 +209,8 @@ async def _erased() -> None:
 async def _partition_change(change, before=None, after=None):
     """Attach and remove rewrite or delete every row of a partition, so they wait
     for no run: a pending run's input, checkpoints and reply name its partition.
-    `before` is awaited once nothing is pending, ahead of the change, and `after` once it is made."""
+    `before` is awaited once nothing is pending, ahead of the change, and says whether it can be made;
+    `after` is awaited once it is."""
     import durable_runtime
     import ports
 
@@ -199,8 +219,8 @@ async def _partition_change(change, before=None, after=None):
     async with _partition_lock:
         if await durable_runtime.pending_runs() > 0:
             return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
-        if before is not None:
-            await before()
+        if before is not None and not await before():
+            return JSONResponse({"code": "PARTITION_BUSY"}, status_code=409)
         out = await asyncio.to_thread(change, ports.installed("storage"))
         if after is not None:
             await after()

@@ -58,7 +58,7 @@ class RunResumeRoutesTest {
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { conversations.getPendingRuns(owner, conv) } returns listOf(PendingRun("msg-1", runId, "OPENAI", "gpt-5.4-nano"))
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { blocks.isBlockedEitherWay(any(), any()) } returns false

@@ -37,6 +37,16 @@ Setup is already done once in `app.py` — `configure_observability(service="ret
 
 **Production logs problems only — and never user content.** Two layers, both keyed off `APP_ENV` (`production` in `fly.production.toml`; the dev Fly app and local machines are development). (1) Level: `app.py` sets WARNING+ in production, INFO in development; an explicit `LOG_LEVEL` env var overrides. (2) Content gate: lines carrying user content — prompts, system prompts/instructions, LLM responses, memories, queries — are gated by `content_logging.py`: wrap whole-line dumps in `if LOG_USER_CONTENT:` and single content fields in `redact(value, limit)`. The gate is independent of level, so content stays out of production logs even under a temporary `LOG_LEVEL=INFO`. When adding a log line, ask: could this contain something a user typed or the model generated for them? If yes, gate it — and never log emails or names at any level. Repo-wide policy: `genai-proxy-server/development.md` → "Logging policy".
 
+## Nothing blocks the event loop
+
+One loop writes every reply of a server, so a blocking call inside an `async def` stops them all for as long as it waits.
+
+- Our own tables, KMS and S3: `await asyncio.to_thread(fn, ...)`.
+- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there.
+- The name of a host that a customer or a model chose: `await safe_client.beside_the_loop(check, url)`, 10 s, then refused.
+
+`tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between. Its `KNOWN` list holds the ones left, none on a reply's path: only ever shorten it.
+
 ## Per-message lookup pool (multi-model turns)
 
 A turn with N selected models is N independent graph runs of the same user message, each free to call `web_search`. `graph/lookup_pool.py` makes them fetch once: the proxy sends the user message id as `turn_id` on `/retrieve` and `/runs` (null on regenerate and for internal generations), the executor keys the pool by `(turn_id, tool)`, and a run's **first** call to a `shareable` tool is served from the results its siblings already fetched — or are fetching, the waiter blocks on the in-flight call — instead of running. Later calls from that run execute normally and join the pool ("refine and retry" still works), and an identical query is never fetched twice within a turn by any run. Only results that carry sources are shared; a failed or empty lookup makes the waiter fall back to its own call.

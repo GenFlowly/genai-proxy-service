@@ -69,7 +69,7 @@ class ConversationForkPrivacyTest {
 
     @BeforeTest
     fun setUp() {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conv, owner, "REACT_APP")
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns ConversationAttributes(title = "Diabetes plan")
         conversationRepo.stores(conv, listOf(
             prompt("u1", owner, 1, null), reply("a1", owner, 2, "u1"), prompt("u2", reader, 3, "a1"), reply("a2", reader, 4, "u2"),
