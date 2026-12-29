@@ -127,6 +127,11 @@ class GrantsTest(unittest.TestCase):
             with self.subTest(targets=bool(targets)):
                 self.assertEqual(self.found({OTHER: [("instruction", "shared")]}, targets), {self.MINE, self.SHARED})
 
+    def test_a_granted_item_that_a_vector_store_answers_with_is_no_hit_by_meaning(self):
+        self.build(vectors=LeakyVectors())
+        self.assertEqual(self.matches(QUERY, targets=self.MY_TARGET), {(ME, "mine"): MATCH_BOTH, (OTHER, "shared"): MATCH_KEYWORD})
+        self.assertEqual(self.matches(self.MEANING, targets=self.MY_TARGET), {(ME, "mine"): MATCH_SEMANTIC})
+
     def test_the_other_filters_hold_for_granted_items_too(self):
         grants = {OTHER: [("instruction", "shared")], THIRD: [("part", "piece")]}
         self.assertEqual(self.found(grants, self.MY_TARGET, kinds=["part"]), {(THIRD, "part", "piece")})

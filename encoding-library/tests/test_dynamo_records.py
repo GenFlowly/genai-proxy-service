@@ -36,6 +36,22 @@ class Recording:
         return call
 
 
+class Unfiltered:
+    """A DynamoDB client whose queries leave the filter out."""
+
+    def __init__(self, client):
+        self._client = client
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def query(self, **request):
+        if request.pop("FilterExpression", None):
+            request["ExpressionAttributeNames"].pop("#creator")
+            request["ExpressionAttributeValues"].pop(":partition")
+        return self._client.query(**request)
+
+
 @unittest.skipUnless(fx.dynamo_endpoint(), fx.SKIP_REASON)
 class _Cloud(unittest.TestCase):
     @classmethod
@@ -414,6 +430,18 @@ class IsolationTest(_Cloud):
                                             parent=mine["conversation"][1]))
         self.assertIsNone(self.records.load(self.other, "conversation", mine["conversation"][0],
                                             parent=mine["conversation"][1]))
+
+    def test_a_row_of_another_customer_that_the_table_answers_with_is_dropped(self):
+        """The filter of the request is not all that keeps it out."""
+        theirs = self.one_of_each(self.other)
+        records = self.cloud.records(client=Unfiltered(self.cloud.client))
+        for kind in ("instruction", "part"):
+            key, _ = theirs[kind]
+            with self.subTest(kind=kind):
+                self.assertIsNone(records.load(self.me, kind, key))
+                self.assertFalse(records.exists(self.me, kind, key))
+                self.assertEqual(records.hydrate([self.me], [fx.hit(self.me, kind, key)]), [])
+                self.assertIsNotNone(records.load(self.other, kind, key))
 
     def test_every_request_names_the_customer(self):
         """The control behind the negative tests: no Scan; a customer-keyed table is read by the customer id; a

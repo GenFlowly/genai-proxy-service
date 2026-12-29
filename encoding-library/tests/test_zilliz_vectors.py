@@ -903,6 +903,9 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(index.texts(P1, [theirs, ChunkRef(P1, "memory", "mine", 0)], self.spec), {ChunkRef(P1, "memory", "mine", 0): "t"})
         self.assertEqual(index.texts(P1, [theirs], self.spec), {})
         self.assertEqual((set(asked), clients[P2].calls), ({P1}, []))
+        clients[P1].calls.clear()
+        self.assertEqual(index.texts(P1, [ChunkRef(P2, "memory", "mine", 0)], self.spec), {})
+        self.assertEqual(clients[P1].calls, [])
 
     def test_a_call_without_a_usable_partition_never_reaches_a_cluster(self):
         self._write()
