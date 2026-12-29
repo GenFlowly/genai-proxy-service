@@ -46,13 +46,13 @@ class FakeMilvus:
         return FakeIndexParams()
 
     # --- metadata -----------------------------------------------------------------
-    def list_collections(self):
+    def list_collections(self, timeout=None):
         return sorted(self.collections)
 
     def has_collection(self, name):
         return name in self.collections
 
-    def describe_collection(self, name):
+    def describe_collection(self, name, timeout=None):
         return {"description": self.collections[name]["description"]}
 
     def create_collection(self, collection_name, schema=None, index_params=None):
@@ -86,7 +86,7 @@ class FakeMilvus:
         return {"delete_count": len(gone)}
 
     def query(self, collection_name, filter=None, output_fields=None, limit=None, offset=0, consistency_level=None,
-              reduce_stop_for_best=False):
+              reduce_stop_for_best=False, timeout=None):
         if limit is not None and offset + limit > self.QUERY_WINDOW:
             raise RuntimeError("invalid max query result window")
         unseen = self.last_insert if self.lagging and consistency_level != "Strong" else ()
@@ -96,7 +96,7 @@ class FakeMilvus:
         return [{k: v for k, v in r.items() if output_fields is None or k in (*output_fields, "id")}
                 for r in rows[offset:None if limit is None else offset + limit]]
 
-    def search(self, collection_name, data, filter=None, limit=10, output_fields=None):
+    def search(self, collection_name, data, filter=None, limit=10, output_fields=None, timeout=None):
         """The nearest by dot product."""
         rows = self.query(collection_name, filter, limit=len(self.collections[collection_name]["rows"]))
         hits = [{"id": r["id"], "distance": sum(a * b for a, b in zip(data[0], r["vector"])), "entity": r} for r in rows]

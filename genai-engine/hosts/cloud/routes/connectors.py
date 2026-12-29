@@ -237,7 +237,7 @@ async def discover_mcp(req: McpDiscoverRequest, request: Request) -> McpDiscover
         return McpDiscoverResponse(ok=False, **_coded(e))
 
     try:
-        safe_client.validate_url(req.server_url)
+        await safe_client.beside_the_loop(safe_client.validate_url, req.server_url)
     except safe_client.UnsafeRequestError as e:
         logger.warning("MCP discover refused for customer=%s: %s", req.customer_id, e)
         return McpDiscoverResponse(ok=False, **_coded(e))

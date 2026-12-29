@@ -5,6 +5,7 @@ touches the vendor, so it can't tell whether a key works. This endpoint makes
 one cheap authenticated call to the vendor (their list-models API) purely to
 check the key.
 """
+import asyncio
 import logging
 
 from fastapi import APIRouter, Request
@@ -195,7 +196,7 @@ async def validate_key(req: ValidateKeyRequest, request: Request) -> ValidateKey
     if checker is None:
         async def checker(api_key: str) -> None:
             await _check_via_litellm(req.provider, api_key)
-    api_key = _key_to_check(req)
+    api_key = await asyncio.to_thread(_key_to_check, req)
     if not api_key:
         return ValidateKeyResponse(provider=req.provider, valid=False, error="no key to check")
     try:

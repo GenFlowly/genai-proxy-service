@@ -42,10 +42,10 @@ Setup is already done once in `app.py` — `configure_observability(service="ret
 One loop writes every reply of a server, so a blocking call inside an `async def` stops them all for as long as it waits.
 
 - Our own tables, KMS and S3: `await asyncio.to_thread(fn, ...)`.
-- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there.
+- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools and for `POST /search`, which then answers 504. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there.
 - The name of a host that a customer or a model chose: `await safe_client.beside_the_loop(check, url)`, 10 s, then refused.
 
-`tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between. Its `KNOWN` list holds the ones left, none on a reply's path: only ever shorten it.
+`tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between.
 
 ## Per-message lookup pool (multi-model turns)
 

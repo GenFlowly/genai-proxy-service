@@ -1,18 +1,21 @@
 """
 Nothing a reply waits for stops the event loop, which writes everybody's replies (UA-913).
 
-  * no `async def` of the engine makes a blocking call itself (blocking_calls reads the source), but for the known
-    ones listed here
-  * the memory step, the memory and knowledge tools, a tool host's address and a step's key: while each waits, the
-    loop goes on
-  * a search ends in time: the reply goes on without it, it is counted, and its thread stops before the next step
+  * no `async def` of the engine makes a blocking call itself (blocking_calls reads the source)
+  * the memory step, the memory and knowledge tools, the search bar, a tool host's address and a step's key: while
+    each waits, the loop goes on
+  * a search ends in time: the reply goes on without it, it is counted, and its thread stops before the next step;
+    the search bar's is an error, never an empty answer
 """
 import asyncio
+import contextlib
 import pathlib
 import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+
+from fastapi import HTTPException
 
 from graph import off_loop
 from graph.knowledge_tool import SearchKnowledgeBaseTool
@@ -21,28 +24,10 @@ from graph.nodes import llm_node, memory as memory_mod, retrieval
 from graph_tools.base import ToolContext
 from graph_tools.providers import mcp_tool, safe_client
 from ports.cloud import lazy
+from routes import search as search_route
 from tests.blocking_calls import Program
+from tests.service_auth_support import signed_call
 
-_ROUTES = "hosts/cloud/routes/"
-# Not on a reply's path. Each still stops every reply for as long as it takes: take one off the loop, and off here.
-KNOWN = {
-    _ROUTES + "call_control.py::attach_call::resolve_api_key",
-    _ROUTES + "connectors.py::discover_mcp::safe_client.validate_url",
-    _ROUTES + "model_metadata.py::_fetch_for_vendor::resolve_api_key",
-    _ROUTES + "probe_models.py::_probe_vendor::resolve_api_key",
-    _ROUTES + "realtime_secret.py::create_realtime_client_secret::resolve_api_key",
-    _ROUTES + "search.py::search::_keyword_hits",
-    _ROUTES + "search.py::search::client.describe_collection",
-    _ROUTES + "search.py::search::client.list_collections",
-    _ROUTES + "search.py::search::client.search",
-    _ROUTES + "search.py::search::create_embeddings",
-    _ROUTES + "search.py::search::customer_embedding_model",
-    _ROUTES + "search.py::search::get_milvus_client",
-    _ROUTES + "tools.py::_dry_run_mcp::safe_client.validate_url",
-    _ROUTES + "validate_key.py::validate_key::_key_to_check",
-    _ROUTES + "vector_db_clusters.py::check_cluster::_row",
-    _ROUTES + "vector_db_clusters.py::check_cluster::_same_endpoint_as",
-}
 # record_usage writes in a thread whenever a loop runs.
 WRITES_IN_A_THREAD = {
     "engine/graph/memory_tool.py::run::self._answer",
@@ -55,10 +40,10 @@ class SourceTests(unittest.TestCase):
 
     def test_no_async_function_makes_a_new_blocking_call(self):
         found = Program().on_the_loop()
-        new = {place: end for place, end in found.items() if place not in KNOWN | WRITES_IN_A_THREAD}
+        new = {place: end for place, end in found.items() if place not in WRITES_IN_A_THREAD}
         self.assertEqual(new, {}, "these stop every reply while they wait: asyncio.to_thread for our own tables, "
                                   "graph.off_loop.search for a vector DB or an embedding vendor")
-        self.assertEqual((KNOWN | WRITES_IN_A_THREAD) - set(found), set(), "no longer there: take them off the list")
+        self.assertEqual(WRITES_IN_A_THREAD - set(found), set(), "no longer there: take them off the list")
 
     def _found(self, **sources):
         return set(Program({name: (pathlib.Path(name + ".py"), text) for name, text in sources.items()}).on_the_loop())
@@ -93,14 +78,14 @@ class _Slow:
     """A stand-in that comes back only when the loop has answered it, so one called on the loop never does."""
 
     def __init__(self, result=None):
-        self._result = result
+        self.result = result
         self._entered, self._answered = threading.Event(), threading.Event()
         self.loop_went_on = []
 
     def __call__(self, *args, **kwargs):
         self._entered.set()
         self.loop_went_on.append(self._answered.wait(2))
-        return self._result
+        return self.result
 
     async def answer(self):
         while not self._entered.is_set():
@@ -156,7 +141,40 @@ class _Case(unittest.IsolatedAsyncioTestCase):
         return result
 
 
+@contextlib.contextmanager
+def _collections(**waits):
+    """One collection of conversations behind POST /search, whose steps are `waits`."""
+    row = {"conversation_key": "C1", "note_value": "Closed on Mondays."}
+    client = MagicMock()
+    steps = {"get_milvus_client": client, "create_embeddings": [{"vector": [0.1]}], "customer_embedding_model": None,
+             "list_collections": ["conversation_voyage_4"], "describe_collection": {"description": None},
+             "query": [], "search": [[{"id": "1", "distance": 0.9, "entity": row}]]}
+    calls = {name: waits.get(name) or MagicMock(return_value=result) for name, result in steps.items()}
+    if isinstance(calls["get_milvus_client"], _Slow):
+        calls["get_milvus_client"].result = client
+    for name in ("list_collections", "describe_collection", "query", "search"):
+        setattr(client, name, calls[name])
+    with patch.multiple(search_route, **{name: calls[name] for name in
+                                         ("get_milvus_client", "create_embeddings", "customer_embedding_model")}):
+        yield calls
+
+
+def _ask(customer_id="cust-1"):
+    return signed_call(search_route.search, search_route.SearchRequest(customer_id=customer_id, query="hours"))
+
+
 class TheLoopGoesOnTests(_Case):
+    async def test_the_search_bar(self):
+        for where, result in {"get_milvus_client": None, "list_collections": ["conversation_voyage_4"],
+                              "describe_collection": {"description": None}, "query": [], "customer_embedding_model": None,
+                              "create_embeddings": [{"vector": [0.1]}],
+                              "search": [[{"id": "1", "distance": 0.9, "entity": {"conversation_key": "C1"}}]]}.items():
+            with self.subTest(where):
+                slow = _Slow(result)
+                with _collections(**{where: slow}):
+                    found = await self.goes_on(slow, _ask())
+                self.assertEqual([hit["key"] for hit in found["results"]], ["C1"])
+
     _MEMORY_WAITS = {"load": [_memory()], "embed": [0.1], "search": _HITS}
 
     async def test_the_memory_step(self):
@@ -269,6 +287,27 @@ class InTimeTests(_Case):
         with patch.object(retrieval, "_SEARCH_SECONDS", 0.05), patch.object(retrieval, "get_milvus_client", self.never):
             out = await SearchKnowledgeBaseTool().run({"query": "hours"}, _context())
         self.assertIn("Knowledge base search failed", out.content)
+
+    async def test_a_slow_search_of_the_search_bar_is_an_error(self):
+        for where in ("get_milvus_client", "list_collections", "describe_collection", "query", "create_embeddings", "search"):
+            with self.subTest(where), _collections(**{where: self.never}), \
+                    patch.object(search_route, "_SEARCH_SECONDS", 0.05), self.assertRaises(HTTPException) as refused:
+                await _ask()
+            self.assertEqual(refused.exception.status_code, 504)
+
+    async def test_the_search_bar_makes_no_further_call_out_of_time(self):
+        for where in ("describe_collection", "query"):
+            waited = MagicMock(side_effect=lambda *_, **__: self.release.wait(5))
+            with self.subTest(where), _collections(**{where: waited}) as calls:
+                self.release.clear()
+                with patch.object(search_route, "_SEARCH_SECONDS", 0.2), self.assertRaises(HTTPException):
+                    await _ask()
+                self.release.set()
+                while off_loop._running:
+                    await asyncio.sleep(0.005)
+                waited.assert_called_once()
+                calls["create_embeddings"].assert_not_called()
+                calls["search"].assert_not_called()
 
     async def test_a_host_whose_name_is_not_found_in_time_is_refused(self):
         with patch.object(safe_client.socket, "getaddrinfo", self.never), \

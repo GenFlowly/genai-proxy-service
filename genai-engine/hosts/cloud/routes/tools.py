@@ -239,7 +239,7 @@ async def _dry_run_mcp(req: DryRunRequest) -> DryRunResponse:
     echoed = DryRunPreparedRequest(method="CONNECT", url=url, headers=masked)
 
     try:
-        safe_client.validate_url(url)
+        await safe_client.beside_the_loop(safe_client.validate_url, url)
     except safe_client.UnsafeRequestError as e:
         return DryRunResponse(ok=False, request=echoed, **_coded(e))
 

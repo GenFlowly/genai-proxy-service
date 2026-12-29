@@ -148,7 +148,7 @@ async def _probe_vendor(vendor: ProbeVendorCredentials) -> VendorProbeResult:
         return VendorProbeResult(provider=provider, error=f"unknown provider: {provider}")
     if not candidates:
         return VendorProbeResult(provider=provider, error=f"no embedding models for provider {provider}")
-    api_key = resolve_api_key(provider, vendor.customer_id, vendor.platform_key_id, kind="EMBEDDING")
+    api_key = await asyncio.to_thread(resolve_api_key, provider, vendor.customer_id, vendor.platform_key_id, kind="EMBEDDING")
     if not api_key:
         return VendorProbeResult(provider=provider, error="no key for this vendor")
 

@@ -78,13 +78,13 @@ class _FakeMilvus:
         self.hits = hits
         self.searches = []
 
-    def list_collections(self):
+    def list_collections(self, timeout=None):
         return list(self.COLLECTIONS)
 
-    def describe_collection(self, name):
+    def describe_collection(self, name, timeout=None):
         return {"description": None}
 
-    def search(self, collection_name, data, filter, limit, output_fields):
+    def search(self, collection_name, data, filter, limit, output_fields, timeout=None):
         self.searches.append((collection_name, filter, tuple(output_fields)))
         return [self.hits.get(collection_name, [])]
 
