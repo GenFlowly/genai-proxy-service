@@ -31,6 +31,13 @@ def _today_iso() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def _code(error: Exception) -> str:
+    """AWS's code of a failure, or its class: never its message, which may quote the customer's row."""
+    response = getattr(error, "response", None)
+    code = (response.get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    return str(code or type(error).__name__)
+
+
 def record_embedding_usage(
     customer_id: str,
     vendor: str,
@@ -105,11 +112,8 @@ def _write_embedding_rollup(
             ExpressionAttributeNames=names,
             ExpressionAttributeValues=values,
         )
-    except Exception:
-        logger.warning(
-            "Failed to record embedding usage for customer=%s vendor=%s model=%s",
-            customer_id, vendor, model, exc_info=True,
-        )
+    except Exception as e:
+        logger.warning("Failed to record embedding usage vendor=%s model=%s code=%s", vendor, model, _code(e))
 
 
 def _add_cap_usage(customer_id: str, day: str, calls: int, cost: Optional[Decimal]) -> None:
@@ -132,8 +136,8 @@ def _add_cap_usage(customer_id: str, day: str, calls: int, cost: Optional[Decima
                 ExpressionAttributeNames=names,
                 ExpressionAttributeValues=values,
             )
-        except Exception:
-            logger.warning("Failed to add FREE cap usage to %s for customer=%s", sort_key, customer_id, exc_info=True)
+        except Exception as e:
+            logger.warning("Failed to add FREE cap usage to %s code=%s", sort_key, _code(e))
 
 
 def _add_key_usage(
@@ -334,11 +338,8 @@ def _write_vector_db_ops(customer_id: str, day: str, op_type: str, n: int) -> No
                 ":n": n,
             },
         )
-    except Exception:
-        logger.warning(
-            "Failed to record vector_db usage for customer=%s op_type=%s",
-            customer_id, op_type, exc_info=True,
-        )
+    except Exception as e:
+        logger.warning("Failed to record vector_db usage op_type=%s code=%s", op_type, _code(e))
 
 
 _IN_LAMBDA = bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
@@ -427,8 +428,5 @@ def record_web_search_usage(customer_id: str, search_depth: str, credits: int) -
                 ":one": 1,
             },
         )
-    except Exception:
-        logger.warning(
-            "Failed to record web_search usage for customer=%s search_depth=%s",
-            customer_id, search_depth, exc_info=True,
-        )
+    except Exception as e:
+        logger.warning("Failed to record web_search usage search_depth=%s code=%s", search_depth, _code(e))
