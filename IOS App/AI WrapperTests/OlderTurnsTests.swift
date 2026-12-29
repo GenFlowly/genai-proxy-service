@@ -135,10 +135,25 @@ final class PagedChat {
     func names(_ chat: String, _ turns: ClosedRange<Int>) -> [String] { turns.map { "\(chat)-p\($0)" } }
 }
 
-/// Runs what is due on the main actor until `done`, for work the test doesn't await.
+/// Runs what is due on the main actor until `done`, for work the test doesn't await. The other tests can hold the main actor
+/// for most of a minute on a busy runner; a wait that is never over is the test's failure.
 @MainActor
-func settle(_ done: () -> Bool) async {
-    for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+func settle(sourceLocation: SourceLocation = #_sourceLocation, _ done: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(120)
+    while !done() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("what the test waits for never came", sourceLocation: sourceLocation)
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+/// Gives what must not happen two seconds to happen.
+@MainActor
+func staysAway(sourceLocation: SourceLocation = #_sourceLocation, _ happened: () -> Bool) async {
+    for _ in 0..<400 where !happened() { try? await Task.sleep(for: .milliseconds(5)) }
+    #expect(!happened(), "it must not happen", sourceLocation: sourceLocation)
 }
 
 private let refused = APIError(status: 400, message: "cursor")
