@@ -120,7 +120,7 @@ class ConversationLimitsTest {
         )
         val sync = BuildSyncService(
             conversations, projects, mockk(), management, fixture.graphRepo, fixture.graphService, fixture.specService, sequence,
-            CodingAuditRepository(ddb, logger, { null }), clock = { now },
+            CodingAuditRepository(ddb, logger, { _, _ -> null }), clock = { now },
         )
     }
 

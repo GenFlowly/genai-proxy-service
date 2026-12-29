@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 import routes.notes as notes_module
 from encoding_library.utils.vector_db import VectorDBNotConfigured
+from ports.cloud.vectors import row_id
 from routes.notes import EncodeConversationRequest, encode_conversation
 from tests.service_auth_support import signed_call
 
@@ -69,7 +70,7 @@ class EncodeConversationRouteTests(unittest.TestCase):
         self.assertIn('customer_id == "cust-1"', client.deleted[1])
         name, data = client.inserted
         self.assertEqual(name, "conversation_voyage_4_large")
-        self.assertEqual([r["id"] for r in data], ["msg-2_0", "msg-2_1"])
+        self.assertEqual([r["id"] for r in data], [row_id("cust-1", "msg-2", n) for n in (0, 1)])
         self.assertEqual(data[1]["note_value"], "chunk two")
         self.assertEqual({r["conversation_key"] for r in data}, {"conv-1"})
         self.assertEqual({r["created_at"] for r in data}, {"2026-11-05T00:00:00Z"})

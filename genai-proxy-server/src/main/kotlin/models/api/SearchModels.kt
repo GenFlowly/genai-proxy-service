@@ -4,8 +4,7 @@ import kotlinx.serialization.Serializable
 
 /**
  * One matched item. type says what kind of thing matched ("conversation",
- * "memory", "email", ...); key is its domain id (conversationId, memoryId,
- * messageId respectively). match is "semantic" for a vector-DB hit (with its
+ * "memory", "instructions", "parts"); key is its id. match is "semantic" for a vector-DB hit (with its
  * similarity score) or "keyword" for a record not yet in the vector DB that
  * contains every query word (no score).
  */

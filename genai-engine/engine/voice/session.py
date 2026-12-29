@@ -112,7 +112,8 @@ async def handle_voice_session(websocket: WebSocket, signed_customer: str | None
         return await fail("A voice session never carries a key", code=BODY_KEY_NOT_ACCEPTED)
     if init.get("platform_key_id") and not platform_keys:
         return await fail("A platform key needs the admin scope", code="SERVICE_SCOPE_REQUIRED")
-    api_key = resolve_api_key(provider, init.get("customer_id"), init.get("platform_key_id"))
+    api_key = await asyncio.to_thread(
+        resolve_api_key, provider, init.get("customer_id"), init.get("platform_key_id"))
     if not api_key:
         return await fail(f"No {provider} key for this customer")
 

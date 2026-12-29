@@ -196,6 +196,8 @@ def _construct_dbos() -> None:
         system_database_url=database_url(),
         use_listen_notify=False,
         run_migrations=True,
+        # A failed statement's error has its parameters otherwise: the text of a reply.
+        db_engine_kwargs={"hide_parameters": True},
         application_version=application_version(),
         scheduler_polling_interval_sec=_SCHEDULER_POLL_SEC,
     ))
@@ -269,16 +271,15 @@ async def startup() -> None:
         raise RuntimeError("DBOS is not constructed: no launch settings")
     import aiosqlite
     from dbos import DBOS
-    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
     from graph import durable_serializer
-    from hosts.mac import coding, db, events
+    from hosts.mac import checkpoints, coding, db, events
 
     path = launch.current().db_path
     await asyncio.to_thread(db.migrate, path)
     _saver_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000)
     await _saver_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")
-    _checkpointer = AsyncSqliteSaver(_saver_conn, serde=durable_serializer.checkpoint_serde())
+    _checkpointer = checkpoints.saver(_saver_conn, serde=durable_serializer.checkpoint_serde())
     await _checkpointer.setup()
     _events_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     await _events_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")

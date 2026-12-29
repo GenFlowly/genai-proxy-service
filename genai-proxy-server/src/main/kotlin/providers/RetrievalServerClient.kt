@@ -1201,10 +1201,10 @@ class RetrievalServerClient(
 
     /**
      * Unified semantic search over the customer's vector collections via
-     * /search — conversations, memories, emails and future data types.
+     * /search — of the [types] named: conversation, memory, instructions, parts.
      * Returns chunk hits already grouped to one entry per source item (best
-     * snippet + score). Pass [types] to restrict the searched data types;
-     * null searches everything. [allowedKeys] maps a data type to the exact
+     * snippet + score). A hit isn't checked: whoever asks for a type says who
+     * may see its items. [allowedKeys] maps a data type to the exact
      * group-key values the caller may see (e.g. "instructions" to accessible
      * instruction ids): that type is then matched by key instead of by the
      * customer's partition, so items indexed under OTHER customers (shared
@@ -1219,7 +1219,7 @@ class RetrievalServerClient(
         customerId: String,
         query: String,
         topN: Int,
-        types: List<String>? = null,
+        types: List<String>,
         allowedKeys: Map<String, List<String>>? = null
     ): List<SearchVectorHit> {
         val response = httpClient.post("$retrievalServerUrl/search") {
@@ -1511,7 +1511,7 @@ private data class SearchPayload(
     val customer_id: String,
     val query: String,
     val top_n: Int,
-    val types: List<String>? = null,
+    val types: List<String>,
     val allowed_keys: Map<String, List<String>>? = null
 )
 
@@ -1519,7 +1519,7 @@ private data class SearchPayload(
 private data class SearchWireHit(
     val type: String,
     val key: String,
-    val score: Double,
+    val score: Double? = null,
     val snippet: String = "",
     val title: String = "",
     val created_at: String = "",
@@ -1615,13 +1615,13 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
 /**
  * An item-level search hit (one per conversation/memory/...), decoupled from the wire format. The engine's
  * search is hybrid (UA-637): [match] is "semantic" for an item its vectors found (then [score] is the cosine)
- * and "keyword" for one only its words found.
+ * and "keyword" for one only its words found, which has no [score].
  */
 data class SearchVectorHit(
     val type: String,
     val key: String,
     val title: String,
-    val score: Double,
+    val score: Double?,
     val snippet: String,
     val matchedChunks: Int,
     val createdAt: String,

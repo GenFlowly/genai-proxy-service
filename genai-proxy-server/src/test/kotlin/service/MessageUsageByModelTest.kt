@@ -116,13 +116,13 @@ class MessageUsageByModelTest {
         assertEquals(expectedShares, usage.usageByModel)
         assertEquals(0.0011, usage.costUsd)
         assertEquals(1_900, usage.inputTokens)
-        coVerify(exactly = 0) { conversationRepo.getConversationById(any()) }
+        coVerify(exactly = 0) { conversationRepo.getConversationById(any(), any()) }
     }
 
     @Test
     fun `the usage endpoint answers the reply's author, and no one else`() = runTest {
         coEvery { conversationRepo.getMessage(conv, "m-2") } returns reply()
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = author, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = author, client = "REACT_APP")
         coEvery { shareRepo.getConversationShare(conv, "cust-viewer") } returns ShareRole.VIEW
         coEvery { shareRepo.getConversationShare(conv, "cust-stranger") } returns null
         coEvery { shareRepo.getConversationShare(conv, "PUBLIC") } returns null
@@ -140,7 +140,7 @@ class MessageUsageByModelTest {
 
     @Test
     fun `the conversation carries each reply's split, the reply's totals as they were`() = runTest {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = author, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = author, client = "REACT_APP")
         conversationRepo.opens(conv, listOf(prompt(), reply()))
 
         val response = service.getConversationHistory(conv, author).promptAndResponseList.single().responses!!.single()

@@ -37,6 +37,16 @@ Setup is already done once in `app.py` — `configure_observability(service="ret
 
 **Production logs problems only — and never user content.** Two layers, both keyed off `APP_ENV` (`production` in `fly.production.toml`; the dev Fly app and local machines are development). (1) Level: `app.py` sets WARNING+ in production, INFO in development; an explicit `LOG_LEVEL` env var overrides. (2) Content gate: lines carrying user content — prompts, system prompts/instructions, LLM responses, memories, queries — are gated by `content_logging.py`: wrap whole-line dumps in `if LOG_USER_CONTENT:` and single content fields in `redact(value, limit)`. The gate is independent of level, so content stays out of production logs even under a temporary `LOG_LEVEL=INFO`. When adding a log line, ask: could this contain something a user typed or the model generated for them? If yes, gate it — and never log emails or names at any level. Repo-wide policy: `genai-proxy-server/development.md` → "Logging policy".
 
+## Nothing blocks the event loop
+
+One loop writes every reply of a server, so a blocking call inside an `async def` stops them all for as long as it waits.
+
+- Our own tables, KMS and S3: `await asyncio.to_thread(fn, ...)`.
+- A customer's vector DB or an embedding vendor: `await off_loop.search(customer_id, seconds, fn, ...)` (`engine/graph/off_loop.py`). It has a pool of its own (16 threads, at most 4 per customer) and a time limit: 8 s for the memory step's recall, 20 s for the `search_memories` and `search_knowledge_base` tools. Out of time counts as a failed search (`memory_recall_failure_total`, `vector_retrieval_total{status="error"}`), and the reply goes on without it. A thread can't be stopped, so wrap the Milvus client in `off_loop.limited(client)` (each call then has the time that is left; without that Milvus waits without end) and call `off_loop.check()` before a vendor's call: a search whose reply is gone ends there.
+- The name of a host that a customer or a model chose: `await safe_client.beside_the_loop(check, url)`, 10 s, then refused.
+
+`tests/test_off_loop.py` reads the source (`tests/blocking_calls.py`) and fails on a new blocking call in an `async def`, however many functions lie between. Its `KNOWN` list holds the ones left, none on a reply's path: only ever shorten it.
+
 ## Per-message lookup pool (multi-model turns)
 
 A turn with N selected models is N independent graph runs of the same user message, each free to call `web_search`. `graph/lookup_pool.py` makes them fetch once: the proxy sends the user message id as `turn_id` on `/retrieve` and `/runs` (null on regenerate and for internal generations), the executor keys the pool by `(turn_id, tool)`, and a run's **first** call to a `shareable` tool is served from the results its siblings already fetched — or are fetching, the waiter blocks on the in-flight call — instead of running. Later calls from that run execute normally and join the pool ("refine and retry" still works), and an identical query is never fetched twice within a turn by any run. Only results that carry sources are shared; a failed or empty lookup makes the waiter fall back to its own call.
@@ -72,6 +82,8 @@ Every turn streams an activity log next to its content: `{"activity": <event>}` 
 Every outbound call to a third-party API MUST go through `encoding_library.utils.retry` (`@retry`, `retry_call`, or a `RetryingProxy`-wrapped client). Each retry emits `retry_attempt_total{operation}`; giving up emits `retry_exhausted_total{operation}`.
 
 - **Milvus/Zilliz**: `get_milvus_client()` already returns a retry-wrapped client — use it, never construct `MilvusClient` directly.
+- **The vector store in tests** is `tests/fake_zilliz.py`. `tests/test_vector_store_contract.py` runs the same tests on it and on a real Milvus 2.6 in a container (`tests/real_milvus.py`; skipped without Docker, `RAG_TEST_MILVUS_URI` names a running server instead). A deploy tests with the stand-in only, so run them before a push that changes what the engine asks of Milvus: `RAG_TEST_MILVUS_REQUIRED=true .venv/bin/python -m unittest tests.test_vector_store_contract` (about two minutes; it fails, not skips, when there is no Milvus). Something new the engine relies on goes into those tests first, then into the stand-in.
+- **A row's id** in the shared collections comes from `row_id` (`ports/cloud/vectors.py`, the library's `utils/vector_db.py`) and nowhere else.
 - **Embeddings**: `create_embeddings()` retries internally, never on a refused key or exhausted credits (`EmbeddingKeyRejected`).
 - **HTTP calls**: pass `retry_if=is_transient_http_error` so only connection errors, 429 and 5xx retry — a 401/404 must fail fast. Call `raise_for_status()` *inside* the retried function, or 429/5xx responses won't trigger a retry.
 - **LLM chat calls are the exception**: they retry inside the vendor SDKs (`max_retries` in `graph/llm_factory.py`), not through this util — re-issuing a generation from our layer can double-bill when the original request actually succeeded server-side. Same for key validation (SDK-level; auth errors must not retry).
@@ -229,7 +241,8 @@ multi-hop retrieval a feed-forward pipeline cannot express. It is
 (`_EXPLICIT_ONLY_TOOLS` in `graph/tools_runtime.py`) so an existing pipeline
 graph with an unscoped TOOL_EXECUTOR node never starts retrieving twice; a
 TOOL_EXECUTOR config must name it in `"tools"`. `generate_pdf` is explicit-only
-too, and in production it exists only while `PDF_TOOL_ENABLED=true`: it renders
+too, and in production it exists only while `PDF_TOOL_ENABLED=true`
+(`fly.production.toml` sets it): it renders
 model-written markdown, with raw HTML escaped and every resource the document
 asks for refused except inline `data:` images.
 

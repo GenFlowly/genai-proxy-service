@@ -282,13 +282,13 @@ def encode_memory(req: EncodeMemoryRequest, request: Request):
             ),
         )
         record = {
-            "id": f"{req.memory_key}_0",
+            "id": cloud_vectors.row_id(req.customer_id, req.memory_key, 0),
             "customer_id": req.customer_id[:CUSTOMER_ID_MAX_LENGTH],
             "vector": vector,
-            "note_value": req.memory_value[:65535],
-            "title": (req.title or "")[:500],
+            "note_value": cloud_vectors.fit(req.memory_value, cloud_vectors.MAX_TEXT_BYTES),
+            "title": cloud_vectors.fit(req.title, cloud_vectors.MAX_TITLE_BYTES),
             "memory_key": req.memory_key[:256],
-            "client": (req.client or "memory")[:100],
+            "client": cloud_vectors.fit(req.client or "memory", cloud_vectors.MAX_CLIENT_BYTES),
             "created_at": req.created_at or datetime.now(timezone.utc).isoformat(),
         }
         # No flush, same as /encode-conversation: the cluster allows ~1 flush
@@ -348,8 +348,8 @@ def encode_conversation(req: EncodeConversationRequest, request: Request):
     """
     Embed one user/assistant exchange into the shared 'conversation_{model}'
     collection, producing the same rows as the encoding-server pipeline
-    (ConversationProcessor): chunk ids '{message_key}_{i}', chunk text in
-    note_value.
+    (ConversationProcessor): the ids of ports.cloud.vectors.row_id, chunk text
+    in note_value.
 
     The proxy's retry path for exchanges whose pipeline embed never landed:
     the pipeline needs the end user's bearer token, which a later retry
@@ -406,14 +406,14 @@ def encode_conversation(req: EncodeConversationRequest, request: Request):
         created_at = req.created_at or datetime.now(timezone.utc).isoformat()
         records = [
             {
-                "id": f"{req.message_key}_{i}",
+                "id": cloud_vectors.row_id(req.customer_id, req.message_key, i),
                 "customer_id": req.customer_id[:CUSTOMER_ID_MAX_LENGTH],
                 "vector": chunk["vector"],
-                "note_value": chunk["text"][:65535],
-                "title": (req.title or "")[:500],
+                "note_value": cloud_vectors.fit(chunk["text"], cloud_vectors.MAX_TEXT_BYTES),
+                "title": cloud_vectors.fit(req.title, cloud_vectors.MAX_TITLE_BYTES),
                 "conversation_key": req.conversation_key[:256],
                 "message_key": req.message_key[:256],
-                "client": (req.client or "web")[:100],
+                "client": cloud_vectors.fit(req.client or "web", cloud_vectors.MAX_CLIENT_BYTES),
                 "created_at": created_at,
             }
             for i, chunk in enumerate(embeddings)

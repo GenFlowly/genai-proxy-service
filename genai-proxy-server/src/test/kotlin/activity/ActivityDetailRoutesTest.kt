@@ -56,7 +56,7 @@ class ActivityDetailRoutesTest {
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { shares.getConversationShare(conv, editor) } returns ShareRole.EDIT
         coEvery { conversations.getMessage(conv, "a1") } returns reply("a1", owner)

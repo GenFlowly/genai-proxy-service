@@ -36,11 +36,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from content_logging import describe_error
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict, key_name
 from graph_tools.providers.safe_client import (
     UnsafeRequestError,
+    beside_the_loop,
     pinned_transport,
     redact,
     redact_all,
@@ -178,7 +180,7 @@ class McpTool(GraphTool):
         # Same destination rules as the HTTP tier: https, and never an address
         # on our own network.
         try:
-            validate_url(self.url)
+            await beside_the_loop(validate_url, self.url)
         except UnsafeRequestError as e:
             logger.warning("McpTool %s: refused — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
@@ -194,11 +196,8 @@ class McpTool(GraphTool):
             logger.warning("McpTool %s: refused at connect — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
         except Exception as e:
-            # An upstream error can quote the credential back at us.
-            logger.error(
-                "McpTool %s: failed — %s",
-                self.name, redact(e, secrets),
-            )
+            # An upstream error can quote the credential, and what was sent, back at us.
+            logger.error("McpTool %s: failed — %s", self.name, describe_error(e))
             return McpCallOutcome(code="MCP_TIMEOUT" if _is_timeout(e) else "MCP_UNREACHABLE")
 
         text = redact(_flatten_content(getattr(result, "content", None)), secrets)
@@ -249,7 +248,7 @@ async def mcp_session(url: str, headers: dict | None, read_timeout: float):
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
 
-    http_client = mcp_http_client(url, headers)
+    http_client = await beside_the_loop(mcp_http_client, url, headers)
     async with http_client:
         transport = streamable_http_client(url, http_client=http_client)
         async with Client(transport, read_timeout_seconds=read_timeout) as client:

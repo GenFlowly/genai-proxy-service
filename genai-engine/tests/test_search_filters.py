@@ -72,7 +72,7 @@ class RowFilterTests(unittest.TestCase):
 
 
 class _FakeMilvus:
-    COLLECTIONS = ["parts_voyage_4_large", "instructions_voyage_4_large", "notes_voyage_4_large"]
+    COLLECTIONS = ["parts_voyage_4_large", "instructions_voyage_4_large", "notes_voyage_4_large", "email_voyage_4_large"]
 
     def __init__(self, hits):
         self.hits = hits
@@ -83,6 +83,9 @@ class _FakeMilvus:
 
     def describe_collection(self, name):
         return {"description": None}
+
+    def query(self, collection_name, filter, output_fields, limit):
+        return []
 
     def search(self, collection_name, data, filter, limit, output_fields):
         self.searches.append((collection_name, filter, tuple(output_fields)))
@@ -121,14 +124,15 @@ class PartsSearchTests(unittest.TestCase):
         self.assertEqual(result, {"results": []})
         self.assertEqual(client.searches, [])
 
-    def test_the_notes_left_in_a_vector_db_are_never_searched(self):
+    def test_the_notes_and_emails_left_in_a_vector_db_are_never_searched(self):
         note = {"id": "N-1_0", "distance": 0.9, "entity": {"note_key": "N-1", "note_value": "Cite", "title": "Old note"}}
+        email = {"id": "CU-1:<m1>", "distance": 0.9, "entity": {"note_value": "Cite", "subject": "Old email"}}
         # The instructions' collection is searched for its instructions, and again for its parts.
-        others = [name for name in _FakeMilvus.COLLECTIONS if name != "notes_voyage_4_large"
+        others = [name for name in _FakeMilvus.COLLECTIONS if not name.startswith(("notes_", "email_"))
                   for _ in range(2 if name.startswith("instructions_") else 1)]
-        for types, searched in ((None, others), (["notes", "instructions"], ["instructions_voyage_4_large"]), (["notes"], [])):
+        for types, searched in ((None, others), (["notes", "instructions"], ["instructions_voyage_4_large"]), (["notes", "email"], [])):
             with self.subTest(types=types):
-                client = _FakeMilvus({"notes_voyage_4_large": [note]})
+                client = _FakeMilvus({"notes_voyage_4_large": [note], "email_voyage_4_large": [email]})
                 self.assertEqual(self._search(client, types=types), {"results": []})
                 self.assertEqual([name for name, _, _ in client.searches], searched)
 

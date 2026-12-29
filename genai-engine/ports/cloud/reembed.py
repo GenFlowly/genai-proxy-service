@@ -7,14 +7,26 @@ customer's chunks are read, each item's text put back together from them (the
 old chunker overlapped its chunks; the overlap is a literal repeat, so the
 longest suffix-prefix match stitches the text exactly), cut by the one chunker
 (graph.chunker) and embedded on the account's model (graph.embedder), then
-written to the model's collection with its metadata; the account's rows in
-the old collection go once the type is through. The collections are shared
-by every customer on the cluster, so only the account's rows ever go.
+written to the model's collection with its metadata, and its rows in the old
+collection go. The collections are shared by every customer on the cluster, so
+only the account's rows ever go.
 
-What the account has in the model's own collections is left alone, whoever wrote
-it and however it was chunked: its vectors already compare with the model's, and
-embedding it again would be paid for on every run. So a run is done for the
-account whose rows it moved, and says nothing of another account's.
+A row goes from the old collection only when the run has read it and its text is
+on the new model. The pipeline can still write there during the run, so an item's
+rows are read right before it is embedded, again before it is written, and a third
+time before they go: a row that isn't the one that moved stays. What stayed or
+came meanwhile moves in a second pass, or in the next run: a row that a run wrote
+says what it was made from (MOVED_FROM), and an item of which that old collection
+holds something else is written over, for that came later. Of an item that is in
+two old collections, the first to move stays.
+When rows are left after that, the run ends failed (ROWS_LEFT) and the next one
+goes on. A row that names no item can't be moved: it stays, and the run ends
+failed (ROW_WITHOUT_ITEM).
+
+What the pipeline or a Mac wrote to the model's own collections is left alone,
+however it was chunked, and the item's old rows go: its vectors already compare
+with the model's, and embedding it again would be paid for on every run. So a run
+is done for the account whose rows it moved, and says nothing of another account's.
 
 An instructions collection holds parts too (ports.cloud.vectors): each of the
 two moves by itself, and only its own rows go. The rows of a `parts_…`
@@ -31,7 +43,7 @@ preference can't be read the rest moves and the run ends failed (CHAT_PREFERENCE
 never done: the chats are still on the old model.
 
 Resumable: an item already on the new model is skipped, so a run cut short
-picks up where it was. That is asked again before each text is paid for and
+picks up where it was. That is asked before each text is paid for and again
 before it is written: what a Mac or the pipeline stored meanwhile is newer, and
 an item deleted meanwhile stays deleted. Whether the new collection can be made
 and takes the vectors is asked before the first of them is paid for. A kind that
@@ -40,12 +52,17 @@ a time; a second ask while one runs is answered with its status. The cloud never
 embeds without the account's own key: without one the run refuses
 (EMBEDDING_KEY_MISSING).
 """
+import hashlib
+import json
 import logging
 import os
 import threading
 import time
+import traceback
 from typing import Callable, Optional
 
+from content_logging import describe_error
+from encoding_library.observability import count
 from ports.cloud import vectors as cloud_vectors
 from ports.cloud.vectors import customer_filter, escape_filter_value, item_field, keyed_filter, shared_collection_name
 
@@ -59,6 +76,9 @@ CHATS = "conversation"
 MOVED_TYPES = frozenset(cloud_vectors.GROUP_FIELDS) - {"notes"}
 PREFERENCES_TABLE = os.environ.get("CUSTOMER_PREFERENCES_TABLE", "CustomerPreferences")
 PREFERENCE_READS = 3
+# How often a type's rows are gone through, and an item embedded, when they change meanwhile.
+PASSES = 2
+ITEM_TRIES = 2
 PREFERENCE_RETRY_SECONDS = 1.0
 _OUTPUT_FIELDS = ["id", "note_value", "title", "client", "created_at", "version", "category"]
 _runs: dict[str, dict] = {}
@@ -69,8 +89,21 @@ class NoEmbeddingKey(Exception):
     code = "EMBEDDING_KEY_MISSING"
 
 
-class PreferenceUnreadable(Exception):
+class NotDone(Exception):
+    """The run ends failed, with the class's code."""
+    code = "NOT_DONE"
+
+
+class PreferenceUnreadable(NotDone):
     code = "CHAT_PREFERENCE_UNREADABLE"
+
+
+class RowsLeft(NotDone):
+    code = "ROWS_LEFT"
+
+
+class RowWithoutItem(NotDone):
+    code = "ROW_WITHOUT_ITEM"
 
 
 def stitch(chunks: list[str]) -> str:
@@ -90,13 +123,10 @@ def stitch(chunks: list[str]) -> str:
     return text
 
 
-def _chunk_number(chunk_id: str) -> int:
-    for sep in ("#", "_"):
-        if sep in chunk_id:
-            tail = chunk_id.rsplit(sep, 1)[1]
-            if tail.isdigit():
-                return int(tail)
-    return 0
+def _source(name: str, chunks: list[dict]) -> str:
+    """The old collection and what an item's rows there say: another hash when its text, or what goes with it, is another."""
+    said = [{key: value for key, value in chunk.items() if key != "id"} for chunk in chunks]
+    return f"{name}:{hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()}"
 
 
 def account_embedder(account_id: str, model: str):
@@ -163,10 +193,12 @@ def _finish(account_id: str, job: "Reembed") -> None:
         outcome = {"state": "done", "items": job.items, "collections": job.collections}
     except NoEmbeddingKey:
         outcome = {"state": "refused", "error": NoEmbeddingKey.code}
-    except PreferenceUnreadable:
-        outcome = {"state": "failed", "error": PreferenceUnreadable.code, "items": job.items, "collections": job.collections}
+    except NotDone as e:
+        count("reembed_not_done_total", result=e.code)
+        outcome = {"state": "failed", "error": e.code, "items": job.items, "collections": job.collections}
     except Exception as e:
-        logger.exception("The re-embed for %s failed", account_id)
+        # The error's text can quote what was embedded.
+        logger.error("The re-embed for %s failed: %s\n%s", account_id, describe_error(e), "".join(traceback.format_tb(e.__traceback__)).rstrip())
         outcome = {"state": "failed", "error": type(e).__name__, "items": job.items, "collections": job.collections}
     with _lock:
         _runs[account_id].update(outcome, finishedAt=_now())
@@ -204,7 +236,7 @@ class Reembed:
                 try:
                     through = self._move(client, collection, data_type, embedder) and through
                 except Exception as e:
-                    logger.warning("The %s of %s in %s didn't move: %s", data_type, self.account_id, collection["name"], type(e).__name__)
+                    logger.warning("The %s of %s in %s didn't move: %s", data_type, self.account_id, collection["name"], describe_error(e))
                     failure, through = failure or e, False
             if through:
                 self.collections += 1
@@ -220,80 +252,132 @@ class Reembed:
 
     def _move(self, client, collection: dict, type_token: str, embedder) -> bool:
         """The account's rows of one data type, out of another model's collection; whether all of them are through."""
-        from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
-        from graph import chunker
-
         if not self._may_move(collection):
             return False
         # Where the type's rows are on the new model: a part's can be in a `parts_…` collection too.
         homes = [shared_collection_name(home, cloud_vectors.model_parts(self.model)[1])
                  for home in sorted({cloud_vectors.collection_type_of(type_token), type_token})]
-        done = {item for home in homes if client.has_collection(home)
-                for item in self._items(client, home, type_token, fields=["id"])}
-        left = {item: chunks for item, chunks in self._items(client, collection["name"], type_token).items() if item not in done}
-        dim = EMBEDDING_MODEL_DIMENSIONS.get(cloud_vectors.model_parts(self.model))
-        if left and dim:
-            self.vectors.ensure_collection(client, type_token, self.model, dim, embedder.model_revision, chunker.PARAMS)
-        for item, chunks in left.items():
-            if not self._may_move(collection):
+        moved: set[str] = set()
+        for _ in range(PASSES):
+            left, _nameless = self._items(client, collection["name"], type_token)
+            if not left:
+                break
+            if not self._pass(client, collection, type_token, homes, left, moved, embedder):
                 return False
-            if not self._still_to_move(client, collection["name"], homes, type_token, item):
-                continue
-            text = stitch([c["note_value"] for c in sorted(chunks, key=lambda c: _chunk_number(c["id"]))])
+        left, nameless = self._items(client, collection["name"], type_token)
+        if left:
+            raise RowsLeft(f"{len(left)} items")
+        if nameless:
+            raise RowWithoutItem(f"{nameless} rows")
+        return True
+
+    def _pass(self, client, collection: dict, type_token: str, homes: list[str], items: dict[str, list[str]],
+              moved: set[str], embedder) -> bool:
+        """Moves the items (their rows' ids in the old collection) that aren't on the new model, and deletes
+        the rows of all that are; False when the account no longer lets its chats move. `moved` gets each item it writes."""
+        from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
+        from graph import chunker
+
+        name = collection["name"]
+        # The items somebody else wrote there.
+        theirs = {item for home in homes if client.has_collection(home)
+                  for item in self._items(client, home, type_token, unless=cloud_vectors.MOVED_FROM)[0]}
+        dim = EMBEDDING_MODEL_DIMENSIONS.get(cloud_vectors.model_parts(self.model))
+        if dim and items.keys() - theirs:
+            self.vectors.ensure_collection(client, type_token, self.model, dim, embedder.model_revision, chunker.PARAMS)
+        # The rows that are through, by id: as they were read, or None for any of that id.
+        through: dict[str, Optional[dict]] = {}
+        for item, ids in items.items():
+            if item in theirs:
+                through.update(dict.fromkeys(ids))
+            else:
+                if not self._may_move(collection):
+                    return False
+                through.update(self._move_item(client, name, type_token, homes, item, moved, embedder))
+            if len(through) >= cloud_vectors.DELETE_KEYS_PER_CALL:
+                self._delete_through(client, name, type_token, through)
+                through = {}
+        self._delete_through(client, name, type_token, through)
+        return True
+
+    def _move_item(self, client, name: str, type_token: str, homes: list[str], item: str, moved: set[str],
+                   embedder) -> dict[str, dict]:
+        """The item's rows that are through, by id: none when it was deleted meanwhile, or kept changing."""
+        from graph import chunker
+
+        rows = self._rows_of(client, name, type_token, [item])
+        for _ in range(ITEM_TRIES):
+            chunks = sorted(rows.values(), key=lambda c: cloud_vectors.chunk_number(c["id"], item))
+            source = _source(name, chunks)
+            if not rows or self._on_the_model(client, homes, type_token, item, source):
+                return rows
             first = chunks[0]
             meta = {"title": first.get("title"), "client": first.get("client"), "createdAt": first.get("created_at"),
                     "version": first.get("version"), "category": first.get("category"),
                     "parent": first.get("conversation_key")}
-            pieces = chunker.chunk_item(item, text)
+            pieces = chunker.chunk_item(item, stitch([c["note_value"] for c in chunks]))
             vectors = embedder.embed([p["text"] for p in pieces]) if pieces else []
-            rows = [{"id": p["id"], "item_id": item, "chunk": p["chunk"], "data_type": type_token, "text": p["text"],
-                     "metadata": meta, "vector": v} for p, v in zip(pieces, vectors)]
-            if rows:
-                if not self._still_to_move(client, collection["name"], homes, type_token, item):
-                    continue
-                self.vectors.upsert(self.model, rows, model_revision=embedder.model_revision, chunk_params=chunker.PARAMS,
-                                    account_id=self.account_id)
-            self.items += 1
-        client.delete(collection_name=collection["name"],
-                      filter=customer_filter(self.account_id, cloud_vectors.rows_of(collection["type"], type_token)))
-        return True
+            read, rows = rows, self._rows_of(client, name, type_token, [item])
+            if rows != read:
+                continue
+            if self._on_the_model(client, homes, type_token, item, source):
+                return rows
+            if pieces:
+                self.vectors.upsert(self.model, [{"id": p["id"], "item_id": item, "chunk": p["chunk"], "data_type": type_token,
+                                                  "text": p["text"], "metadata": meta, "vector": v} for p, v in zip(pieces, vectors)],
+                                    model_revision=embedder.model_revision, chunk_params=chunker.PARAMS, account_id=self.account_id,
+                                    moved_from=source)
+            if item not in moved:
+                self.items += 1
+            moved.add(item)
+            return rows
+        return {}
 
-    def _still_to_move(self, client, name: str, homes: list[str], type_token: str, item: str) -> bool:
-        """Whether the item is still in the old collection and not yet on the new model."""
-        def held(collection: str) -> bool:
-            return client.has_collection(collection) and bool(client.query(
-                collection_name=collection, filter=keyed_filter(self.account_id, item_field(type_token), [item]),
-                output_fields=["id"], limit=1, consistency_level="Strong"))
+    def _on_the_model(self, client, homes: list[str], type_token: str, item: str, source: str) -> bool:
+        """Whether the new model has the item, but not when all it has was moved from another text in the same old collection."""
+        found = {row.get(cloud_vectors.MOVED_FROM) for home in homes if client.has_collection(home)
+                 for row in client.query(collection_name=home, filter=keyed_filter(self.account_id, item_field(type_token), [item]),
+                                         output_fields=["id", cloud_vectors.MOVED_FROM], consistency_level="Strong")}
+        collection = source.rpartition(":")[0]
+        return any(mark is None or mark == source or mark.rpartition(":")[0] != collection for mark in found)
 
-        return held(name) and not any(held(home) for home in homes)
+    def _delete_through(self, client, name: str, type_token: str, through: dict[str, Optional[dict]]) -> None:
+        """Deletes these rows, except one that isn't what moved any more: an id is used again for an item's next text."""
+        same = [row_id for row_id, row in through.items() if row is None]
+        read = [row_id for row_id, row in through.items() if row is not None]
+        for start in range(0, len(read), cloud_vectors.DELETE_KEYS_PER_CALL):
+            now = self._rows_of(client, name, type_token, read[start:start + cloud_vectors.DELETE_KEYS_PER_CALL], "id")
+            same += [row_id for row_id, row in now.items() if row == through[row_id]]
+        self.vectors._delete_keys(client, name, self.account_id, "id", same)
 
-    def _items(self, client, name: str, type_token: str, fields: Optional[list[str]] = None) -> dict[str, list[dict]]:
-        """The account's rows of one data type in a collection, grouped by item, read in batches."""
-        out: dict[str, list[dict]] = {}
+    def _rows_of(self, client, name: str, type_token: str, keys: list[str], field: Optional[str] = None) -> dict[str, dict]:
+        """The account's rows of one data type with these keys, by id."""
+        key_field = item_field(type_token)
+        wanted = {*_OUTPUT_FIELDS, key_field, *(["conversation_key"] if key_field == "message_key" else [])}
+        rows = client.query(collection_name=name, filter=keyed_filter(self.account_id, field or key_field, keys),
+                            output_fields=sorted(wanted), consistency_level="Strong")
+        return {row["id"]: {k: row.get(k) for k in wanted} for row in rows}
+
+    def _items(self, client, name: str, type_token: str, unless: Optional[str] = None) -> tuple[dict[str, list[str]], int]:
+        """The ids of the account's rows of one data type in a collection, but for those with the field `unless`, by item, and how
+        many rows name none."""
+        items: dict[str, list[str]] = {}
+        nameless = 0
         field = item_field(type_token)
-        wanted = (fields or _OUTPUT_FIELDS) + [field] + (["conversation_key"] if field == "message_key" else [])
         kind = cloud_vectors.rows_of(cloud_vectors.collection_data_type(name), type_token)
-        for row in self._rows(client, name, kind, sorted(set(wanted))):
-            key = row.get(field)
-            if key:
-                out.setdefault(str(key), []).append(row)
-        return out
+        for row in self._rows(client, name, kind, ["id", field, *([unless] if unless else [])]):
+            if unless and row.get(unless):
+                continue
+            if row.get(field):
+                items.setdefault(str(row[field]), []).append(row["id"])
+            else:
+                nameless += 1
+        return items, nameless
 
     def _rows(self, client, name: str, kind: Optional[str], fields: list[str]):
-        from encoding_library.utils.vector_db import is_platform_client
-
-        # The tenant guard of a platform cluster has no iterator: it refuses what it can't scope.
-        iterator = None if is_platform_client(client) else getattr(client, "query_iterator", None)
-        if iterator is not None:
-            it = iterator(collection_name=name, filter=customer_filter(self.account_id, kind), output_fields=fields, batch_size=READ_BATCH)
-            while True:
-                batch = it.next()
-                if not batch:
-                    it.close()
-                    return
-                yield from batch
-        # From id to id, as that iterator reads: Milvus takes no offset beyond 16,384 rows. The flag keeps
-        # a batch from passing over a smaller id, so one can be short before the last.
+        # From id to id: Milvus takes no offset beyond 16,384 rows, the tenant guard of a platform cluster has no
+        # iterator, and pymilvus's never asks for a strong read, without which the newest rows could be missed.
+        # The flag keeps a batch from passing over a smaller id, so one can be short before the last.
         after = ""
         while True:
             conditions = [c for c in (kind, f'id > "{escape_filter_value(after)}"') if c]

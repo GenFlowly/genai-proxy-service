@@ -17,6 +17,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.assertThrows
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -24,7 +25,8 @@ import kotlin.test.assertEquals
  * Unified search (UA-637): the engine's hybrid hits in their fused order, each
  * enriched and checked for visibility; a keyword-only hit keeps its match and
  * loses its score; the search runs without an embedding key and never without
- * a vector DB. Notes are never searched nor returned.
+ * a vector DB. A kind without a rule is never searched nor returned
+ * ([com.genflowly.contract.SearchAccessContractTest] has what each rule shows).
  */
 class UnifiedSearchServiceTest {
 
@@ -36,7 +38,8 @@ class UnifiedSearchServiceTest {
         retrieval, conversations, memories,
         CustomerEntitlementService(
             mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
-        )
+        ),
+        instructions = mockk(), parts = mockk(),
     )
 
     private fun hit(type: String, key: String, score: Double, match: String = "semantic") = SearchVectorHit(
@@ -45,7 +48,7 @@ class UnifiedSearchServiceTest {
     )
 
     private fun ownConversation(id: String, title: String, space: Space = Space.CHAT, archived: Boolean = false) {
-        coEvery { conversations.getConversationById(id) } returns
+        coEvery { conversations.getConversationById(id, any()) } returns
             Conversation(conversationId = id, customerId = "CU1", client = "web", space = space)
         coEvery { conversations.isConversationArchived(id, "CU1") } returns archived
         coEvery { conversations.getConversationTitle(id, "CU1") } returns title
@@ -67,22 +70,33 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `an older app that asks for notes gets the other types it names, and no note`() = runTest {
-        ownConversation("C1", "Taxes 2026")
-        val asked = mutableListOf<List<String>?>()
-        coEvery { retrieval.search(any(), any(), any(), captureNullable(asked)) } returns
-            listOf(hit("notes", "N1", 0.9), hit("conversation", "C1", 0.8))
+    fun `every kind the engine can return has a rule, but for notes, which no app has, and emails, which no table has`() {
+        val named = Regex("KNOWN_TYPE_TOKENS = \\(([^)]*)\\)")
+        for (list in listOf("../genai-engine/ports/cloud/vectors.py", "../encoding-library/src/encoding_library/utils/vector_db.py")) {
+            val kinds = named.find(File(list).readText())!!.groupValues[1].split(',').map { it.trim().trim('"') }.filter { it.isNotEmpty() }
 
-        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).map { it.key })
-        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).map { it.key })
-        assertEquals<List<List<String>?>>(listOf(listOf("conversation"), null), asked)
+            assertEquals(kinds.toSet() - "notes" - "email", service.kinds, "A kind in $list needs its rule in UnifiedSearchService")
+        }
     }
 
     @Test
-    fun `notes alone are an empty answer, with or without a vector DB`() = runTest {
+    fun `an app that asks for a kind without a rule gets the others it names, and nothing of that kind`() = runTest {
+        ownConversation("C1", "Taxes 2026")
+        val asked = mutableListOf<List<String>>()
+        coEvery { retrieval.search(any(), any(), any(), capture(asked)) } returns
+            listOf(hit("notes", "N1", 0.9), hit("email", "E1", 0.9), hit("calendar", "D1", 0.9), hit("conversation", "C1", 0.8))
+
+        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).map { it.key })
+        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).map { it.key })
+        assertEquals(listOf("conversation"), asked[0])
+        assertEquals(service.kinds, asked[1].toSet())
+    }
+
+    @Test
+    fun `a kind without a rule is an empty answer, with or without a vector DB`() = runTest {
         for (hasVectorDb in listOf(true, false)) {
             entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = hasVectorDb)
-            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes")))
+            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes", "email", "calendar")))
         }
         coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
     }
@@ -92,7 +106,7 @@ class UnifiedSearchServiceTest {
         ownConversation("C-chat", "Chat")
         ownConversation("C-build", "Build", Space.BUILD)
         ownConversation("C-archived", "Gone", archived = true)
-        coEvery { conversations.getConversationById("C-theirs") } returns
+        coEvery { conversations.getConversationById("C-theirs", any()) } returns
             Conversation(conversationId = "C-theirs", customerId = "CU2", client = "web", space = Space.CHAT)
         coEvery { retrieval.search(any(), any(), any(), any()) } returns listOf(
             hit("conversation", "C-chat", 0.9), hit("conversation", "C-build", 0.8),
@@ -125,8 +139,8 @@ class UnifiedSearchServiceTest {
         coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
 
         entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        coEvery { retrieval.search("CU1", "x", 10, null) } returns emptyList()
+        coEvery { retrieval.search("CU1", "x", 10, service.kinds.toList()) } returns emptyList()
         assertEquals(emptyList(), service.search("CU1", "x", 10))
-        coVerify(exactly = 1) { retrieval.search("CU1", "x", 10, null) }
+        coVerify(exactly = 1) { retrieval.search("CU1", "x", 10, service.kinds.toList()) }
     }
 }

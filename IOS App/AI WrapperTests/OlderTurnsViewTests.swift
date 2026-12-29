@@ -514,7 +514,8 @@ struct ReadingPlaceTests {
         let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
         scroll.contentSize = CGSize(width: 400, height: 9000)
         scroll.contentOffset.y = 500
-        let place = ReadingPlace()
+        var checks: [@MainActor () -> Void] = []
+        let place = ReadingPlace(afterLayout: { check in checks.append(check) })
         place.scrollView = scroll
         place.isHeld = true
         place.moved("a", to: 400)
@@ -531,7 +532,9 @@ struct ReadingPlaceTests {
         #expect(scroll.contentOffset.y == 6600, "drawn first, told after")
         try await Task.sleep(for: .milliseconds(20))
         place.moved("a", to: 6600)
-        try await Task.sleep(for: .milliseconds(400))
+        #expect(scroll.contentOffset.y == 6600, "it may still change the size")
+        let check = try #require(checks.last)
+        check()
         #expect(scroll.contentOffset.y == 6700, "a layout that leaves the size alone")
     }
 
