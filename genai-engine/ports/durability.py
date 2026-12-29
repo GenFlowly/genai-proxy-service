@@ -32,7 +32,7 @@ MODULES = {
         "RUN_RETENTION_SEC",
     ),
     "run_events": (
-        "publish", "read_since", "elapsed_ms", "awaiting_input", "latest_seq", "delete_run",
+        "publish", "append", "read_since", "elapsed_ms", "awaiting_input", "latest_seq", "delete_run",
     ),
     "run_cleanup": (
         "delete_checkpoints", "checkpoints_dropped_at_end", "sweep",

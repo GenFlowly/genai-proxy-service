@@ -54,6 +54,7 @@ COPY genai-engine/engine/price_map.py .
 COPY genai-engine/engine/runs.py .
 COPY genai-engine/engine/streaming.py .
 COPY genai-engine/engine/turn_setup.py .
+COPY genai-engine/engine/event_writer.py .
 COPY genai-engine/engine/turn_semantics/ ./turn_semantics/
 COPY genai-engine/engine/activity/ ./activity/
 COPY genai-engine/engine/graph/ ./graph/

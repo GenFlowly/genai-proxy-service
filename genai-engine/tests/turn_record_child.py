@@ -61,6 +61,7 @@ from dbos import DBOS  # noqa: E402
 from dbos._dbos import _get_dbos_instance  # noqa: E402
 from routes import runs as runs_route  # noqa: E402
 from routes import turns as route  # noqa: E402
+from tests.event_fakes import append_through  # noqa: E402
 from tests.service_auth_support import Signer, guarded_app, httpx  # noqa: E402
 from turn_semantics import turn as turns  # noqa: E402
 
@@ -182,6 +183,7 @@ if POSTGRES:
     publish = run_events.publish
 else:
     run_events.publish, run_events.read_since, run_events.latest_seq = publish, read_since, latest_seq
+    run_events.append = append_through(publish)
     run_events.elapsed_ms = run_events.awaiting_input = nothing
     durable_runtime.answers = there
 runs.note_reply = note_reply

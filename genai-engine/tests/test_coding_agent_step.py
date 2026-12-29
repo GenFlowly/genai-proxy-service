@@ -16,6 +16,7 @@ from activity import recorder as activity_recorder
 from graph import dynamic_graph, node_types
 from graph.agent_names import AGENT_NAME_KEY, agent_name_of
 from graph.nodes import coding_agent
+from tests.event_fakes import published_through
 
 NODE = "NODCODER001"
 CONFIG = {"agent": "claude-code", "workspace": "website", "input_template": "Fix this: {original_query}",
@@ -228,7 +229,7 @@ class WaitTest(unittest.IsolatedAsyncioTestCase):
         self.stop = AsyncMock()
         with patch.object(runs, "_resolve_durable_graph", resolve), \
                 patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
-                patch.object(run_events, "publish", fake_publish), \
+                published_through(fake_publish), \
                 patch.object(run_events, "latest_seq", AsyncMock(return_value=0)), \
                 patch.object(runs.allocator, "release_soon"), \
                 patch.object(DBOS, "recv_async", self.recv), \
@@ -273,7 +274,7 @@ class PublishTest(unittest.IsolatedAsyncioTestCase):
             return 1
 
         job = {"runId": "run_1", "nodeId": NODE, "settings": {"activityStepId": f"{NODE}:1"}}
-        with patch.object(run_events, "publish", fake_publish), \
+        with published_through(fake_publish), \
                 patch.object(run_events, "elapsed_ms", AsyncMock(return_value=4321)):
             await durable_runtime._publish_coding_events(job, [{"seq": 1, "type": "message", "text": "Hi"}])
         run_id, event = published[0]
@@ -285,7 +286,7 @@ class PublishTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_job_without_its_step_publishes_nothing(self):
         import durable_runtime
         publish = AsyncMock()
-        with patch.object(run_events, "publish", publish):
+        with published_through(publish):
             await durable_runtime._publish_coding_events({"runId": "run_1", "nodeId": NODE, "settings": {}}, [{"seq": 1}])
         publish.assert_not_awaited()
 

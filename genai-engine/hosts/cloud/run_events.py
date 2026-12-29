@@ -10,16 +10,19 @@ Polling — not LISTEN/NOTIFY — because the Supabase session pooler has no wor
 NOTIFY (P0 spike). The table shares the checkpointer's connection pool, handed in
 by durable_runtime.startup().
 """
+import asyncio
+import functools
+import json
 import logging
 
 from psycopg.errors import UniqueViolation
-from psycopg.types.json import Json
 
 logger = logging.getLogger(__name__)
 
 TABLE = "run_events"
 _PUBLISH_ATTEMPTS = 3
 _pool = None
+_calls: set[asyncio.Task] = set()
 
 _CREATE_SQL = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
@@ -43,13 +46,38 @@ async def setup(pool) -> None:
     logger.info("run_events table ready")
 
 
+def _to_end(call):
+    """A cancelled caller leaves at once, and its statement goes on to its end: a connection that is left in the middle
+    of one is closed, and the pool has few."""
+    @functools.wraps(call)
+    async def shielded(*args, **kwargs):
+        task = asyncio.create_task(call(*args, **kwargs))
+        _calls.add(task)
+        task.add_done_callback(_over)
+        return await asyncio.shield(task)
+
+    return shielded
+
+
+def _over(task: asyncio.Task) -> None:
+    _calls.discard(task)
+    if not task.cancelled():
+        task.exception()  # the caller has it, or left
+
+
 async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
     """Append one event to the run's ordered channel; returns its assigned seq.
-    The agent_run workflow writes a run's events, awaiting each publish in
-    order, so MAX(seq)+1 is computed inline. While a Coding agent step waits,
-    the workflow is quiet and the runner's events come in one batch at a time;
-    should two writers still take the same seq, the later one tries again.
     `terminal=True` marks the last event so the SSE tailer can close cleanly."""
+    return await append(run_id, [json.dumps(event)], terminal)
+
+
+@_to_end
+async def append(run_id: str, events: list[str], terminal: bool = False) -> int:
+    """Append events, each as JSON, in one statement: a reader sees all of them or none, in their order. Returns the
+    last one's seq; `terminal` is about that one. The agent_run workflow writes a run's events one statement after the
+    other (event_writer), so MAX(seq)+1 is computed inline. While a Coding agent step waits, the workflow is quiet and
+    the runner's events come in one batch at a time; should two writers still take the same seq, the later one tries
+    again with all of its events."""
     attempts = 0
     while True:
         try:
@@ -57,23 +85,21 @@ async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
                 cur = await conn.execute(
                     f"""
                     INSERT INTO {TABLE} (run_id, seq, event, terminal)
-                    VALUES (
-                        %s,
-                        (SELECT COALESCE(MAX(seq), 0) + 1 FROM {TABLE} WHERE run_id = %s),
-                        %s, %s
-                    )
+                    SELECT %(run_id)s, newest.seq + new.n, new.event, %(terminal)s AND new.n = %(count)s
+                    FROM (SELECT COALESCE(MAX(seq), 0) AS seq FROM {TABLE} WHERE run_id = %(run_id)s) AS newest,
+                         jsonb_array_elements(%(events)s::jsonb) WITH ORDINALITY AS new(event, n)
                     RETURNING seq
                     """,
-                    (run_id, run_id, Json(event), terminal),
+                    {"run_id": run_id, "terminal": terminal, "count": len(events), "events": f"[{','.join(events)}]"},
                 )
-                row = await cur.fetchone()
-                return row["seq"]
+                return max(row["seq"] for row in await cur.fetchall())
         except UniqueViolation:
             attempts += 1
             if attempts >= _PUBLISH_ATTEMPTS:
                 raise
 
 
+@_to_end
 async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[dict]:
     """Rows with seq > from_seq, oldest first. Each row: {seq, event, terminal, at}, `at` in seconds since 1970.
     The SSE endpoint calls this in a loop, advancing from_seq, so `limit` just
@@ -91,6 +117,7 @@ async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[d
         return await cur.fetchall()
 
 
+@_to_end
 async def elapsed_ms(run_id: str) -> int | None:
     """How long the run's turn has been going, in the activity log's own time
     (`at`: ms since the turn started, pauses excluded): the newest activity
@@ -124,6 +151,7 @@ async def elapsed_ms(run_id: str) -> int | None:
         return int(row["at"]) + (0 if paused else max(0, int(row["age_ms"])))
 
 
+@_to_end
 async def awaiting_input(run_id: str) -> bool:
     """True while the run is parked on the person: its newest event asks for
     input (a resumed run publishes again before anything else)."""
@@ -136,6 +164,7 @@ async def awaiting_input(run_id: str) -> bool:
         return bool(row and row["waiting"])
 
 
+@_to_end
 async def latest_seq(run_id: str) -> int:
     """Highest seq published for a run (0 if none) — for status/rediscovery."""
     async with _pool.connection() as conn:
@@ -147,6 +176,7 @@ async def latest_seq(run_id: str) -> int:
         return row["s"]
 
 
+@_to_end
 async def delete_run(run_id: str) -> None:
     """Drop a run's events (cancel)."""
     async with _pool.connection() as conn:

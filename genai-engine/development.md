@@ -490,6 +490,19 @@ replay that reaches a different step than the old release recorded ends in `DBOS
 than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
 polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
 
+**A reply doesn't wait for the runs' database.** Each statement takes as long as the database is far, some 90 ms from
+another region, and a model writes many pieces of text in that time. So a run's workflow hands its events to
+`event_writer.py`: one task per run that writes, in order and in one statement (`run_events.append`), all that came since
+the statement before. Pieces of text that follow each other become one `content` event of the same shape; the others stay
+as they are. The run's last event, a question to the person and a step's end return only when everything is written. A run
+holds at most about 1 MB (`MAX_HELD_CHARS`), then it waits; what a write raises ends it; one that is stopped writes nothing
+more. How pieces fall together differs between two attempts of a run, so nothing that DBOS records may depend on it.
+`run_event_write_duration_seconds` is what a statement takes, `run_event_write_pieces` how many events it took along.
+What is left is the readers' part: they ask every 0.25 s (`turn.POLL_SEC`) or 0.4 s (`/runs/{id}/stream`), and an ask that
+finds nothing reads the run's status too, several statements. That delays a text, and doesn't slow a reply.
+A reader that goes in the middle of a statement leaves it to end by itself: a connection cut off in one is closed, and the
+pool has `CHECKPOINTER_POOL_MAX` (3).
+
 **A run that brings its engine down is given up.** It takes the replies of everybody on that machine along, so a run
 is recovered only until `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) engines broke down while it worked. Then its
 row ends `ERROR`, its stream and its reply end as interrupted, and its helpers and coding jobs are stopped
