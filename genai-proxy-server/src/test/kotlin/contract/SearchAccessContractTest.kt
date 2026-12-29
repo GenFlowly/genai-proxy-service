@@ -162,15 +162,21 @@ class SearchAccessContractTest {
     }
 
     @Test
-    fun `the unified index's hit by one word is shown while that word is still here, and only to who may open it`(): Unit = runBlocking {
-        store("1", "CU-owner", "House", text = "Water the plants on Mondays.")
-        suspend fun shown(who: String, query: String, mode: String?) =
-            textShown(who, "1", "Water the plants on Mondays.", query = query, match = SearchResultItem.MATCH_KEYWORD, mode = mode)
+    fun `a sentence taken out is not confirmed by the unified index's old chunk of it, and what is left is found`(): Unit = runBlocking {
+        val before = "The key is under the blue pot. Water the plants on Mondays."
+        store("1", "CU-owner", "House", text = before)
+        store("1", "CU-owner", "House", version = 2, text = "Water the plants on Mondays.")
+        suspend fun shown(who: String, query: String, indexed: String = before, match: String = SearchResultItem.MATCH_KEYWORD, mode: String? = "hybrid") =
+            textShown(who, "1", indexed, query = query, match = match, mode = mode)
 
-        assertEquals(List(2) { "Water the plants on Mondays." }, shown("CU-owner", "plants holiday", "hybrid"))
-        assertEquals(emptyList(), shown("CU-owner", "plants holiday", null))
-        assertEquals(emptyList(), shown("CU-owner", "blue pot", "keyword_only"))
-        assertEquals(emptyList(), shown("CU-else", "plants holiday", "hybrid"))
+        assertEquals(emptyList(), shown("CU-owner", "the blue pot"))
+        assertEquals(emptyList(), shown("CU-owner", "the blue pot", "The key is under the blue pot.", SearchResultItem.MATCH_SEMANTIC))
+        assertEquals(emptyList(), shown("CU-owner", "the blue pot", mode = "keyword_only"))
+        for (query in listOf("water the pla", "plants, Mondays!")) {
+            assertEquals(List(2) { "Water the plants on Mondays." }, shown("CU-owner", query), query)
+            assertEquals(emptyList(), shown("CU-else", query), query)
+        }
+        assertEquals(emptyList(), shown("CU-owner", "plants, Mondays!", mode = null))
     }
 
     @Test

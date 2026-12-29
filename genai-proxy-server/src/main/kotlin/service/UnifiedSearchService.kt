@@ -46,8 +46,8 @@ class UnifiedSearchService(
         suspend fun shown(asked: Asked, hits: List<SearchVectorHit>): Map<String, Shown>
     }
 
-    /** [anyWord]: the engine finds an item by one of the query's words, not only by all of them. */
-    private class Asked(val customerId: String, val query: String, val space: Space, val anyWord: Boolean)
+    /** [unified]: the query's words as the unified index reads them, when it answered. */
+    private class Asked(val customerId: String, val query: String, val space: Space, val unified: IndexWords?)
 
     private val rules: Map<String, Rule> = mapOf(
         "conversation" to Rule { asked, hits -> hits.shownEach { visibleConversation(asked.customerId, it.key, asked.space) } },
@@ -70,7 +70,7 @@ class UnifiedSearchService(
     )
 
     private fun CurrentText.shownFor(asked: Asked, hit: SearchVectorHit, title: String): Shown? =
-        passage(asked.query, hit.snippet, byWords = hit.isKeyword, anyWord = asked.anyWord)?.let { Shown(title, it) }
+        passage(asked.query, hit.snippet, byWords = hit.isKeyword, unified = asked.unified)?.let { Shown(title, it) }
 
     private val SearchVectorHit.isKeyword get() = match == SearchResultItem.MATCH_KEYWORD
 
@@ -96,7 +96,7 @@ class UnifiedSearchService(
         val searched = types?.filter { it in kinds } ?: kinds.toList()
         if (searched.isEmpty()) return SearchResponse(emptyList())
         val (hits, mode) = retrievalServerClient.search(customerId, query, limit + SPARE_HITS, searched)
-        val asked = Asked(customerId, query, space, anyWord = mode != null)
+        val asked = Asked(customerId, query, space, mode?.let { IndexWords(query) })
         val results = reads.leased(customerId) {
             val shownHits = mutableListOf<SearchResultItem>()
             // The spare hits are looked up only when others before them can't be shown.

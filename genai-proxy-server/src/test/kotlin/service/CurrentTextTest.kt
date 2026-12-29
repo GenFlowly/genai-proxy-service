@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -48,13 +49,17 @@ class CurrentTextTest {
     }
 
     @Test
-    fun `a hit of the unified index needs one of the words now, whatever is written around it`() {
-        fun shown(query: String, text: CurrentText = now) = text.passage(query, "x", byWords = true, anyWord = true) != null
-        for (query in listOf("lisbon fridge", "(LISBON)?", "fridge, travel!", "Lisbon-fridge")) assertTrue(shown(query), query)
-        for (query in listOf("fridge", "", "a", "?!")) assertTrue(!shown(query), query)
-        val japanese = CurrentText("n", "リスボンへの列車を予約する")
-        assertTrue(shown("列車予約", japanese) && shown("車", japanese) && !shown("飛行機", japanese))
-        assertTrue(shown("cafe\u0301", CurrentText("n", "The café opens late")))
+    fun `the words of a search mean the same here as in the unified index`() {
+        val cases = Json.parseToJsonElement(File("../encoding-library/tests/fixtures/search_words.json").readText()).jsonObject.getValue("cases").jsonArray
+        assertTrue(cases.size > 30)
+        for (case in cases.map { it.jsonObject }) {
+            fun text(field: String) = case[field]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val query = text("query")
+            val tags = case["tags"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
+            val current = CurrentText(text("name"), text("text"), text("category"), tags)
+            assertEquals(case.getValue("terms").jsonArray.map { it.jsonPrimitive.content }, IndexWords(query).terms, query)
+            assertEquals(case.getValue("found").jsonPrimitive.boolean, current.passage(query, "x", byWords = true, IndexWords(query)) != null, "'$query' in '${text("text")}'")
+        }
     }
 
     @Test
