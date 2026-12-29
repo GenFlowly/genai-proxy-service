@@ -50,6 +50,8 @@ KINDS = (CONVERSATION, MEMORY, INSTRUCTION, PART)
 UNDESCRIBED_MODEL = "voyage/voyage-4-large"
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_SUPABASE = (".supabase.com", ".supabase.co")
+_TRANSACTION_POOLER_PORT = "6543"
 # A partition no row belongs to.
 _NOBODY = "-"
 
@@ -244,6 +246,26 @@ def _quiet_logs() -> None:
         logging.getLogger(name).setLevel(logging.CRITICAL)
 
 
+class PoolerRequired(RuntimeError):
+    code = "DATABASE_TRANSACTION_POOLER_REQUIRED"
+
+    def __init__(self):
+        super().__init__(f"{self.code}: RAG_POSTGRES_DSN must name port {_TRANSACTION_POOLER_PORT} of Supabase's pooler")
+
+
+def _require_transaction_pooler(dsn: str) -> None:
+    """On Supabase, only the transaction pooler: in session mode a connection
+    holds one of the project's few server connections for as long as it is
+    open, and the durable runs need nearly all of them (development.md)."""
+    parts = cloud_module("psycopg.conninfo", "the unified search").conninfo_to_dict(dsn)
+    hosts = str(parts.get("host") or "").split(",")
+    ports = str(parts.get("port") or "5432").split(",")
+    ports = ports * len(hosts) if len(ports) == 1 else ports
+    for host, port in zip(hosts, ports):
+        if host.strip().lower().rstrip(".").endswith(_SUPABASE) and port.strip() != _TRANSACTION_POOLER_PORT:
+            raise PoolerRequired()
+
+
 def _dsn() -> Optional[str]:
     from ports.cloud.postgres_tls import tls_checked_url
 
@@ -254,6 +276,8 @@ def _dsn() -> Optional[str]:
         local = urlsplit(dsn).hostname in _LOCAL_HOSTS
     except ValueError:
         local = False
+    if not local:
+        _require_transaction_pooler(dsn)
     return tls_checked_url(dsn, required=not local, root_cert_pem=os.environ.get("RAG_POSTGRES_SSL_ROOT_CERT"),
                            name="RAG_POSTGRES_DSN", cert_name="RAG_POSTGRES_SSL_ROOT_CERT")
 

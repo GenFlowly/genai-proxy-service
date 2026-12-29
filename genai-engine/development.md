@@ -36,16 +36,36 @@ It is off until a deployment names what it is for. Without the first two variabl
 | `RAG_SEARCH_USES` | none | What it answers: any of `search` (`POST /search`), `tool` (`search_knowledge_base`, `search_memories`), `recall` (the MEMORY node). |
 | `RAG_COMPARE_USES` | none | What is answered as before and compared with it: the same names. |
 | `RAG_TEXT_INDEX`, `RAG_VECTORS`, `RAG_RECORDS` | none | `postgres`, `zilliz`, `dynamo`. |
-| `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. |
+| `RAG_POSTGRES_DSN` | none | The address of the text index. A secret. Its role may only read: `rag_reader`, in encoding-library's README. A server elsewhere needs `sslmode=verify-full`. On Supabase it must be the transaction pooler, port 6543: another port is refused at the start with `DATABASE_TRANSACTION_POOLER_REQUIRED` (see [the connection budget](#rag-connections)). |
 | `RAG_POSTGRES_SSL_ROOT_CERT` | none | The PEM of the CA that signed the server's certificate, unless the DSN has an `sslrootcert`. |
-| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | Per process. The session pooler of Supabase takes 15 in all, durable runs included. |
+| `RAG_POSTGRES_MAX_CONNECTIONS` | 4 | How many connections the searches of a process may open. The comparison has `RAG_COMPARE_PARALLEL` more of its own. |
 | `RAG_FLOORS` | none | The least similarity by use: `search:0.5,recall:0.6`. |
 | `RAG_COMPARE_SECONDS` | 5 | How long a comparison may take. |
 | `RAG_COMPARE_PARALLEL` | 2 | How many run at a time, on as many connections of their own. One more is left out. |
 
-A use that is named while the rest cannot be used is answered as before. The server logs `rag_not_ready` with a code
-when it starts, and counts `rag_not_ready_total`. Once it is set up, a store that fails is an error of the search,
-never an empty answer. A customer without an embedding key or a cluster is answered by words: `mode` is `keyword_only`.
+A use that is named is answered as before until the index is ready: built from these settings, and its text table has
+answered. What is in the way is logged as `rag_not_ready` with a code when the server starts, and counted in
+`rag_not_ready_total`: `text_table_missing` until the table is made (`ensure_schema()`), `ConfigError` or a
+`DATABASE_...` code for a setting. A setting is read again at the next start only. A database that is away, or without
+the table, is asked again every minute, and `rag_ready` says when the uses were switched over. From then on a store that
+fails is an error of the search, never an empty answer.
+
+A customer without an embedding key or a cluster is answered by words: `mode` is `keyword_only`. So is one whose key,
+model or cluster setting cannot be read (`rag_target_unreadable_total`); when the words find nothing either, that is an
+error. Items that others shared are found by their words only: no customer's cluster is ever asked another's question.
+
+<a id="rag-connections"></a>
+**Connections.** The durable runs use 7 connections per machine (`DBOS_POOL_SIZE` 4, `CHECKPOINTER_POOL_MAX` 3) of the
+session pooler, 14 with two machines, and it has 15. One is left, so the text index goes over the transaction pooler,
+where a connection takes a place in the database only while a statement runs:
+
+| | per machine | two machines | over |
+|---|---|---|---|
+| durable runs, checkpoints | 4 + 3 = 7 | 14 | session pooler (5432), 15 places |
+| searches, comparisons | 4 + 2 = 6 | 12 | transaction pooler (6543), 200 clients, 15 places of its own for the role `rag_reader` |
+
+Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
+is prepared, and every setting is made inside the transaction it is for.
 
 **Compare before you switch.** A comparison runs beside the answer, embeds nothing, and counts:
 

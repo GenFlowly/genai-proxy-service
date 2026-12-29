@@ -30,6 +30,8 @@ READY = {"RAG_TEXT_INDEX": "postgres", "RAG_VECTORS": "zilliz", "RAG_RECORDS": "
          "RAG_POSTGRES_DSN": "postgresql://reader@127.0.0.1:1/rag"}
 REMOTE = f"postgresql://reader:{PASSWORD}@db.example.com:5432/rag"
 
+SUPABASE = f"postgresql://rag_reader.ref:{PASSWORD}@aws-0-us-east-1.pooler.supabase.com{{}}/postgres?sslmode=verify-full&sslrootcert=/ca"
+
 
 class _Counts:
     def __init__(self, test):
@@ -78,7 +80,8 @@ class SwitchTest(_Environment):
                 ({**READY, "RAG_VECTORS": "sqlite", "RAG_SQLITE_PATH": "x"}, "ConfigError"),
                 ({**READY, "RAG_POSTGRES_DSN": REMOTE}, "DATABASE_TLS_UNVERIFIED"),
                 ({**READY, "RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=require"}, "DATABASE_TLS_UNVERIFIED"),
-                ({**READY, "RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=verify-full"}, "DATABASE_TLS_UNVERIFIED")):
+                ({**READY, "RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=verify-full"}, "DATABASE_TLS_UNVERIFIED"),
+                ({**READY, "RAG_POSTGRES_DSN": SUPABASE.format(":5432")}, "DATABASE_TRANSACTION_POOLER_REQUIRED")):
             with self.subTest(environment=sorted(environment)):
                 unified_search.reset()
                 self.counts.seen.clear()
@@ -160,6 +163,21 @@ class SwitchTest(_Environment):
             self.assertTrue(unified_search.answers(SEARCH))
             with self.assertRaises(unified_search.SearchFailed):
                 unified_search.search(ME, "plan", use=SEARCH, kinds=["memory"], top_n=5)
+
+    def test_on_supabase_only_the_transaction_pooler_is_taken(self):
+        """The session pooler's few connections are the durable runs' (development.md)."""
+        direct = f"postgresql://reader:{PASSWORD}@db.ref.supabase.co:{{}}/postgres?sslmode=verify-full&sslrootcert=/ca"
+        for refused in (SUPABASE.format(":5432"), SUPABASE.format(""), direct.format(5432), direct.format(5432).upper().replace(
+                "POSTGRESQL:", "postgresql:").replace("SSLMODE", "sslmode").replace("SSLROOTCERT", "sslrootcert")):
+            os.environ["RAG_POSTGRES_DSN"] = refused
+            with self.subTest(refused.partition("@")[2]), self.assertRaises(unified_search.PoolerRequired) as raised:
+                unified_search._dsn()
+            self.assertNotIn(PASSWORD, str(raised.exception))
+        elsewhere = f"{REMOTE}?sslmode=verify-full&sslrootcert=/ca"
+        for taken in (SUPABASE.format(":6543"), direct.format(6543), elsewhere, READY["RAG_POSTGRES_DSN"]):
+            os.environ["RAG_POSTGRES_DSN"] = taken
+            with self.subTest(taken.partition("@")[2]):
+                self.assertIn(taken.partition("@")[2].partition("?")[0], unified_search._dsn())
 
     def test_the_certificate_of_the_database_is_checked_against_the_ca_that_is_given(self):
         os.environ.update({"RAG_POSTGRES_DSN": f"{REMOTE}?sslmode=verify-full", "RAG_POSTGRES_SSL_ROOT_CERT": "a CA's PEM"})
