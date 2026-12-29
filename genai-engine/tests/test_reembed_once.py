@@ -110,6 +110,16 @@ class AnotherModelTest(_Counted):
         self.assertEqual(self.reembed()["state"], "done")
         self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
 
+    def test_no_batch_of_a_reading_may_pass_over_a_smaller_id(self):
+        """Milvus may do so over several segments, unless asked not to; the next batch starts after it, and
+        the text passed over would be deleted with the old collection."""
+        with patch.object(self.milvus, "query", wraps=self.milvus.query) as query:
+            self.assertEqual(self.reembed()["state"], "done")
+        batches = [c.kwargs for c in query.call_args_list if "id > " in c.kwargs["filter"]]
+        self.assertTrue(batches)
+        for batch in batches:
+            self.assertEqual((batch.get("consistency_level"), batch.get("reduce_stop_for_best")), ("Strong", True))
+
     def test_notes_stay_where_they_are_until_the_account_is_deleted(self):
         """No app has notes; in a full database a collection for them would hold up everything else."""
         self.collection(f"notes_{OLD}", *[pipeline_row("notes", f"NOTE-{who}", who, f"{who} note") for who in (ME, THEM)],
