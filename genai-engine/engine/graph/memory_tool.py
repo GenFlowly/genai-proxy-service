@@ -27,10 +27,12 @@ config's "tools" list. Lives in graph/ rather than graph_tools/tools/ because
 it reaches the server's retrieval stack through graph.nodes.memory, and
 graph_tools stays extractable (stdlib + httpx only).
 """
+import asyncio
 import logging
 
 from content_logging import redact
 from encoding_library.observability import count
+from graph import off_loop
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,7 @@ _TOP_K_CAP = 20
 # so the model judges relevance itself; the floor is just a noise gate it may
 # lower for exhaustive "did they ever mention…" checks.
 _DEFAULT_MIN_SCORE = 0.4
+_SEARCH_SECONDS = 20.0
 
 
 def _render_results(query: str, rows: list[tuple[dict, float]]) -> str:
@@ -70,6 +73,59 @@ def _render_results(query: str, rows: list[tuple[dict, float]]) -> str:
         "the user never mentioned it."
     )
     return "\n".join(lines)
+
+
+def _ranked(
+    customer_id: str, query: str, top_k: int, min_score: float, by_key: dict[str, dict]
+) -> list[tuple[str, float]] | None:
+    """The memories of `by_key` that match, best first, as (memoryId, score); None when none is indexed yet."""
+    # Imported here, like in run().
+    from graph.nodes.memory import _RECALL_SEARCH_PARAMS, _embed_query, _memory_collections, _milvus_client
+    import ports
+
+    if (local := ports.installed("search")) is not None:
+        return local.memories(customer_id, query, top_k=top_k, min_score=min_score, among=set(by_key))
+    from ports.cloud.lazy import cloud_module
+
+    customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
+    client = off_loop.limited(_milvus_client(customer_id))
+    grouped = _memory_collections(client, customer_id, (None, None))
+    if not grouped:
+        return None
+    best_score: dict[str, float] = {}
+    for (model_type, model_name), collection_names in grouped.items():
+        vector = _embed_query(customer_id, query, model_type, model_name)
+        if vector is None:
+            count("embedding_failure_total", source="memory_tool", model=model_name or "")
+            logger.error(
+                "search_memories: query embedding failed for model %s/%s",
+                model_type, model_name,
+            )
+            continue
+        for collection_name in collection_names:
+            search_res = client.search(
+                collection_name=collection_name,
+                data=[vector],
+                # Shared collection: scope to this customer's rows.
+                filter=customer_filter(customer_id),
+                # Over-fetch: stale vectors (deleted memories) and other
+                # projects' memories drop out in the DynamoDB join
+                # below, so the cap must survive it.
+                limit=max(top_k * 4, 16),
+                search_params=_RECALL_SEARCH_PARAMS,
+                output_fields=["memory_key"],
+            )
+            for hits in search_res:
+                for hit in hits:
+                    score = hit.get("distance", 0.0)
+                    if score < min_score:
+                        continue
+                    key = (hit.get("entity") or {}).get("memory_key")
+                    if not key or key not in by_key:
+                        continue
+                    if score > best_score.get(key, -1.0):
+                        best_score[key] = score
+    return sorted(best_score.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
 
 
 class SearchMemoriesTool(GraphTool):
@@ -150,16 +206,7 @@ class SearchMemoriesTool(GraphTool):
         # Imported here, not at module top: the shared recall core pulls in
         # boto3/pymilvus/the embedding stack, which registry construction (and
         # the graph_tools-only unit tests) must not pay for.
-        from graph.nodes.memory import (
-            _RECALL_SEARCH_PARAMS,
-            _embed_query,
-            _get_cached_memories,
-            _memory_collections,
-            _milvus_client,
-            kind_here,
-            record_usage,
-        )
-        import ports
+        from graph.nodes.memory import _LOAD_SECONDS, _get_cached_memories, kind_here, record_usage
 
         failure = ToolResult(
             content=(
@@ -169,7 +216,8 @@ class SearchMemoriesTool(GraphTool):
             )
         )
         try:
-            memories = _get_cached_memories(context.customer_id)
+            memories = await asyncio.wait_for(
+                asyncio.to_thread(_get_cached_memories, context.customer_id), _LOAD_SECONDS)
         except Exception as e:
             count("memory_recall_failure_total", source="tool")
             logger.error("search_memories: memory load FAILED — %s", e, exc_info=True)
@@ -191,77 +239,22 @@ class SearchMemoriesTool(GraphTool):
                 )
             )
 
-        if (local := ports.installed("search")) is not None:
-            try:
-                found = local.memories(context.customer_id, query, top_k=top_k, min_score=min_score,
-                                       among=set(by_key))
-            except Exception as e:
-                count("memory_recall_failure_total", source="tool")
-                logger.error("search_memories: FAILED — %s", e, exc_info=True)
-                return failure
-            if found is None:
-                return ToolResult(
-                    content=(
-                        f"This user has {len(by_key)} stored memori(es), but none "
-                        "are indexed for semantic search yet, so the query could "
-                        "not be checked against them."
-                    )
-                )
-            return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage)
-        from ports.cloud.lazy import cloud_module
-
-        customer_filter = cloud_module("encoding_library.utils.vector_db", "memory search").customer_filter
         try:
-            client = _milvus_client(context.customer_id)
-            grouped = _memory_collections(client, context.customer_id, (None, None))
-            if not grouped:
-                return ToolResult(
-                    content=(
-                        f"This user has {len(by_key)} stored memori(es), but none "
-                        "are indexed for semantic search yet, so the query could "
-                        "not be checked against them."
-                    )
-                )
-            best_score: dict[str, float] = {}
-            for (model_type, model_name), collection_names in grouped.items():
-                vector = _embed_query(context.customer_id, query, model_type, model_name)
-                if vector is None:
-                    count("embedding_failure_total", source="memory_tool", model=model_name or "")
-                    logger.error(
-                        "search_memories: query embedding failed for model %s/%s",
-                        model_type, model_name,
-                    )
-                    continue
-                for collection_name in collection_names:
-                    search_res = client.search(
-                        collection_name=collection_name,
-                        data=[vector],
-                        # Shared collection: scope to this customer's rows.
-                        filter=customer_filter(context.customer_id),
-                        # Over-fetch: stale vectors (deleted memories) and other
-                        # projects' memories drop out in the DynamoDB join
-                        # below, so the cap must survive it.
-                        limit=max(top_k * 4, 16),
-                        search_params=_RECALL_SEARCH_PARAMS,
-                        output_fields=["memory_key"],
-                    )
-                    for hits in search_res:
-                        for hit in hits:
-                            score = hit.get("distance", 0.0)
-                            if score < min_score:
-                                continue
-                            key = (hit.get("entity") or {}).get("memory_key")
-                            if not key or key not in by_key:
-                                continue
-                            if score > best_score.get(key, -1.0):
-                                best_score[key] = score
+            found = await off_loop.search(
+                context.customer_id, _SEARCH_SECONDS, _ranked, context.customer_id, query, top_k, min_score, by_key)
         except Exception as e:
             count("memory_recall_failure_total", source="tool")
             logger.error("search_memories: FAILED — %s", e, exc_info=True)
             return failure
-
-        ranked = sorted(best_score.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
-        return self._answer(query, ranked, by_key, memory_context, context.customer_id, min_score, record_usage)
+        if found is None:
+            return ToolResult(
+                content=(
+                    f"This user has {len(by_key)} stored memori(es), but none "
+                    "are indexed for semantic search yet, so the query could "
+                    "not be checked against them."
+                )
+            )
+        return self._answer(query, found, by_key, memory_context, context.customer_id, min_score, record_usage)
 
     @staticmethod
     def _answer(query, ranked, by_key, memory_context, customer_id, min_score, record_usage) -> ToolResult:

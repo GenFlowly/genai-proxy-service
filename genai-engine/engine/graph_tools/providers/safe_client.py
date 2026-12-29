@@ -43,6 +43,7 @@ module says no to each of them:
 SAFE_CLIENT_DENIED_HOST_SUFFIXES (comma-separated) adds suffixes to the
 refused names; it cannot remove any.
 """
+import asyncio
 import base64
 import html
 import ipaddress
@@ -51,7 +52,9 @@ import logging
 import os
 import re
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Callable
 from urllib.parse import quote, quote_plus, urlsplit
 
 from graph_tools.messages import CodedMessage
@@ -286,6 +289,21 @@ def validate_url(url: str) -> tuple[str, int]:
     return destination.host, destination.port
 
 
+# Whoever names a host chooses how slowly its DNS answers, so the lookups have threads of their own.
+_LOOKUPS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="resolve-address")
+_LOOKUP_SECONDS = 10.0
+
+
+async def beside_the_loop(check: Callable, url: str, *args):
+    """`check(url, *args)`, one of the checks above or a call that makes one, without stopping the event loop while
+    the name is looked up. A name that isn't found in time is refused."""
+    found = asyncio.get_running_loop().run_in_executor(_LOOKUPS, check, url, *args)
+    try:
+        return await asyncio.wait_for(found, _LOOKUP_SECONDS)
+    except asyncio.TimeoutError:
+        raise UnsafeRequestError("UNSAFE_REQUEST_HOST_UNRESOLVED", host=urlsplit(url).hostname or "") from None
+
+
 class _PinnedBackend:
     """An httpcore network backend that opens TCP only to `destination`'s
     approved addresses, and only for its host. Everything else about the
@@ -481,7 +499,7 @@ async def request(
     if upper not in ALLOWED_METHODS:
         raise UnsafeRequestError("UNSAFE_REQUEST_METHOD_NOT_ALLOWED", method=method)
 
-    destination = validated_destination(url)
+    destination = await beside_the_loop(validated_destination, url)
     safe_headers = sanitize_headers(headers or {})
 
     kwargs = {}

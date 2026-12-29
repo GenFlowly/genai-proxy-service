@@ -5,9 +5,10 @@ import json
 import logging
 import sys
 import unittest
+import uuid
 from unittest import mock
 
-from encoding_library.observability import JsonFormatter, describe_error
+from encoding_library.observability import ErrorWithoutText, JsonFormatter, describe_error
 from encoding_library.utils import model_registry, retry as retrying, voyage_batch
 
 SECRET = "zebra"
@@ -33,6 +34,12 @@ class DescribeErrorTest(unittest.TestCase):
             with self.subTest(told=told):
                 self.assertEqual(describe_error(Refused(**told)), described)
 
+    def test_a_code_that_looks_like_a_key_or_an_id_is_not_told(self):
+        key = "".join(("sk", "-", "proj", "-", "a1B2" * 5))
+        for code in (key, key.replace("-", "_"), "a1B2" * 8, "QwErTyUiOpAsDfGh", uuid.uuid4().hex, str(uuid.uuid4()), "CU-20418", "conv_7f3a", "20260101120000", 20260101120000):
+            with self.subTest(code=code):
+                self.assertEqual(describe_error(Refused(code=code)), "Refused")
+
 
 class FormatterTest(unittest.TestCase):
     def entry(self, msg, *args, **more) -> dict:
@@ -57,6 +64,17 @@ class FormatterTest(unittest.TestCase):
         self.assertTrue(told.startswith("Traceback (most recent call last):"))
         self.assertIn("test_a_traceback_keeps_its_frames", told)
         self.assertTrue(told.endswith("\nValueError"), told)
+
+
+class StandInTest(unittest.TestCase):
+    def test_a_stand_in_is_told_as_the_exception_it_stands_for(self):
+        for error, told in ((ValueError("zebra"), "ValueError"), (Refused(code=1100), "Refused (code 1100)")):
+            stand_in = ErrorWithoutText(describe_error(error))
+            with self.subTest(told=told):
+                self.assertEqual(describe_error(stand_in), told)
+                record = logging.LogRecord("x", logging.ERROR, "f", 1, "failed: %s", (stand_in,), (ErrorWithoutText, stand_in, None))
+                line = json.loads(JsonFormatter("test").format(record))
+                self.assertEqual((line["message"], line["exc_info"]), (f"failed: {told}", f"Traceback (most recent call last):\n{told}"))
 
 
 class LibraryLinesTest(unittest.TestCase):

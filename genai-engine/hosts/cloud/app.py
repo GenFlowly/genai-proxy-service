@@ -224,5 +224,6 @@ if __name__ == "__main__":
     sock = socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
     # Same level for uvicorn's own loggers — silences per-request access lines
     # (incl. /health polling) in production.
-    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL)
+    # log_config=None: its lines go through this app's handler, as JSON, not through plain-text ones of its own.
+    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL, log_config=None)
 

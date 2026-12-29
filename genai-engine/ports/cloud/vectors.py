@@ -66,6 +66,8 @@ DEFAULT_CLIENT = "MAC_APP"
 DELETE_KEYS_PER_CALL = 200
 # When a row was written, in microseconds: a dynamic field that only the engine's rows have.
 WRITTEN_AT = "written_at"
+# What a re-embed made a row from (ports.cloud.reembed): a dynamic field that no other writer's rows have.
+MOVED_FROM = "moved_from"
 
 
 class CollectionStale(Exception):
@@ -318,11 +320,12 @@ class ZillizVectors:
                 raise
         return name
 
-    def upsert(self, model, rows, *, model_revision=None, chunk_params=None, account_id: Optional[str] = None):
+    def upsert(self, model, rows, *, model_revision=None, chunk_params=None, account_id: Optional[str] = None,
+               moved_from: Optional[str] = None):
         """Rows grouped by their data_type into the model's collections. A row
         replaces the one of its own id, and the call what it shows to be of
         an earlier text (_outdated); a part's first chunk also replaces its
-        rows in the `parts_…` collections."""
+        rows in the `parts_…` collections. `moved_from` is a re-embed's mark."""
         if not rows:
             return 0
         if not account_id:
@@ -342,6 +345,8 @@ class ZillizVectors:
             coming: dict[str, dict[int, dict]] = {}
             for r, record in zip(typed, records):
                 record[WRITTEN_AT] = now
+                if moved_from:
+                    record[MOVED_FROM] = moved_from
                 coming.setdefault(record[item_field(type_token)], {})[r["chunk"]] = record
             ends = {record[item_field(type_token)]: r["chunks"] for r, record in zip(typed, records) if r.get("chunks")}
             # The rows' own ids too: an insert never replaces, Milvus would hold two rows of one id.

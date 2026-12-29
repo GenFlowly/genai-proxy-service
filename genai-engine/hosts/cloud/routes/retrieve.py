@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from uuid import uuid4
@@ -73,7 +74,8 @@ async def retrieve(req: RetrieveRequest, request: Request):
         )
 
     if req.agentic:
-        graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = _resolve_graph(req.customer_id, req.graph_id)
+        graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = await asyncio.to_thread(
+            _resolve_graph, req.customer_id, req.graph_id)
     else:
         graph, node_type_map, node_name_map, node_configs, streaming_nodes, max_iterations = _direct_graph()
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
@@ -150,7 +152,7 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.llm_credentials, source="agent_graph", vendor=req.llm_provider)
-    graph_data = get_graph_and_nodes_by_id(req.graph_id)
+    graph_data = await asyncio.to_thread(get_graph_and_nodes_by_id, req.graph_id)
     if graph_data is None:
         raise HTTPException(status_code=404, detail=f"graph {req.graph_id} not found")
 
@@ -174,8 +176,8 @@ async def execute_agent_graph(req: ExecuteAgentGraphRequest, request: Request):
 
     graph_record, nodes = graph_data
     graph, max_iterations = get_or_build_graph(f"graph#{req.graph_id}", graph_record, nodes)
-    node_configs, response_prompt = _prepare_agent_node_configs(
-        nodes, req.variables, req.customer_id, graph_record.get("customerId"))
+    node_configs, response_prompt = await asyncio.to_thread(
+        _prepare_agent_node_configs, nodes, req.variables, req.customer_id, graph_record.get("customerId"))
     state = _build_agent_graph_state(req, node_configs, response_prompt)
 
     logger.info(

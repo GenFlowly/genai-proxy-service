@@ -264,13 +264,17 @@ _LLM_STEP_OPTIONS = {
 }
 
 
+def _step_credentials(platform_key_id: str | None, provider: str, customer_id: str) -> dict:
+    return platform_key_credentials(platform_key_id, provider) or resolve_credentials(customer_id, provider)
+
+
 async def _llm_invoke_step(
     provider, customer_id, effective_model, max_tokens, llm_betas,
     tools_bound, tool_specs, tool_choice, response_schema, messages,
     allow_thinking=False, thinking_level=None, temperature=None, platform_key_id=None,
 ):
     # The platform key the turn runs on, when it is this step's vendor's; else the customer's key.
-    credentials = platform_key_credentials(platform_key_id, provider) or resolve_credentials(customer_id, provider)
+    credentials = await asyncio.to_thread(_step_credentials, platform_key_id, provider, customer_id)
     # A key the pool picked for a PAYGO customer runs its locked model.
     model = getattr(credentials, "model", None) or effective_model
     llm, structured_llm = _build_llm_and_structured(
@@ -1008,7 +1012,7 @@ async def _summarize_for_compaction(
             )
             response = out["response"]
         else:
-            creds = credentials_for(state)
+            creds = await asyncio.to_thread(credentials_for, state)
             model = getattr(creds, "model", None) or model
             llm = get_llm(provider, creds, model, _COMPACTION_MAX_TOKENS)
             try:
@@ -1405,7 +1409,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
         use_durable = _dbos_active()
         call_creds = None
         if not use_durable:
-            call_creds = credentials_for(step_state)
+            call_creds = await asyncio.to_thread(credentials_for, step_state)
             effective_model = getattr(call_creds, "model", None) or effective_model
         ran_on: dict = {}
         max_tokens = step_max_tokens(config, state, provider, effective_model)
@@ -1451,7 +1455,7 @@ def make_llm_node(agent_type: str, node_id: str | None = None, max_rounds: int |
             # Resolved from the names enabled for THIS request, not from a
             # process-global view of what exists. The customer id lets the
             # customer's own declarative tools resolve alongside the built-ins.
-            builtin_specs = specs_for(builtin_names, state.get("customer_id"))
+            builtin_specs = await asyncio.to_thread(specs_for, builtin_names, state.get("customer_id"))
             # A caller-defined tool shadowing a built-in name would make its
             # calls ambiguous (executed in-graph vs. by the caller) — built-in wins.
             reserved = {s["name"] for s in builtin_specs}

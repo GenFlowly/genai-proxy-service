@@ -8,7 +8,9 @@ service-backed tests off unseen.
 With `-n <processes> --dist loadgroup` the tests run at the same time, each
 alone but those of a class with a setUpClass: what it makes is made once.
 Each process has a Milvus database of its own, because a customer's vectors are
-deleted from every collection of a database.
+deleted from every collection of a database. The tests behind the connection
+pooler (`BehindAPooler` in the class's name) take turns: it hands one test's
+connection to another.
 
 MAY_SKIP lists the reasons that say something else than "a service or a
 package is missing". A skip for any other reason fails, whoever adds it.
@@ -58,6 +60,9 @@ def pytest_collection_modifyitems(config, items):
     if not config.pluginmanager.hasplugin("xdist"):
         return
     for item in items:
+        if "BehindAPooler" in item.nodeid:
+            item.add_marker(pytest.mark.xdist_group("pooler"))
+            continue
         made = getattr(getattr(item, "cls", None), "setUpClass", None)
         if made is not None and made.__func__ is not unittest.TestCase.setUpClass.__func__:
             item.add_marker(pytest.mark.xdist_group(item.cls.__qualname__))

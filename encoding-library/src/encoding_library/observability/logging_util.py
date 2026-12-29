@@ -47,14 +47,23 @@ def request_id_from_lambda_event(event) -> str | None:
     return None
 
 
-_CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+# A number, or a name as errors are given one: invalid_api_key, ENOENT, ThrottlingException. A key or an id isn't one.
+_CODE = re.compile(r"-?\d{1,6}|[a-z]{2,24}(?:_[a-z]{1,24}){0,5}|[A-Z]{2,24}(?:_[A-Z]{1,24}){0,5}|(?:[A-Z]{1,5}[a-z]{2,20}){1,6}")
+
+
+class ErrorWithoutText(Exception):
+    """Stands in a log record for an exception: `ErrorWithoutText(describe_error(exc))`.
+    A host that must keep an exception's text from every handler, not only from
+    this formatter, puts it in the exception's place."""
 
 
 def describe_error(exc: BaseException) -> str:
     """What a log line may say of an exception: its class and the code or HTTP
     status it carries, never its text. A database quotes the filter it was
     given in there and a vendor the text it was sent, and both are a person's
-    own words."""
+    own words. A stand-in says what the exception it stands for did."""
+    if isinstance(exc, ErrorWithoutText):
+        return str(exc)
     response = getattr(exc, "response", None)
     # botocore's response is a dict, an HTTP client's an object.
     aws = response.get("Error") if isinstance(response, dict) else None
