@@ -170,6 +170,42 @@ class BothLegsTest(HybridCase):
         self.assertIsNone(result.items[1].score)
         self.assertAlmostEqual(result.items[2].score, 0.8)
 
+    def test_two_as_near_answer_in_one_order_whatever_the_store_rounds(self):
+        for off in (-2e-4, -1e-7, 0.0, 1e-7, 2e-4):
+            with self.subTest(off=off):
+                self.add(P1, "a", "hypertension at dawn", cosines=[0.7])
+                self.add(P1, "b", "hypertension at noon", cosines=[0.7 + off])
+                self.assertEqual(self.keys(self.search()), ["a", "b"])
+
+    def test_the_floor_and_the_score_take_the_cosine_as_it_is(self):
+        floor = search_policy(self.rag.config, floor=0.7)
+        self.add(P1, "under", "hypertension at dawn", cosines=[0.6998])
+        self.add(P1, "over", "hypertension at noon", cosines=[0.7002])
+        (item,) = self.search(policy=floor).items
+        self.assertEqual(item.key, "over")
+        self.assertAlmostEqual(item.score, 0.7002, places=6)
+
+    def test_a_hit_that_is_nearer_comes_first_whatever_its_name(self):
+        self.add(P1, "a", "hypertension at dawn", cosines=[0.7])
+        self.add(P1, "b", "hypertension at noon", cosines=[0.702])
+        self.assertEqual(self.keys(self.search()), ["b", "a"])
+
+    def test_a_tie_at_the_last_candidate_does_not_hang_on_the_rounding(self):
+        rag = self.make_rag(RagConfig(candidates=2))
+        for off in (-1e-7, 1e-7):
+            with self.subTest(off=off):
+                self.add(P1, "first", "hypertension", cosines=[0.9])
+                self.add(P1, "a", "hypertension at dawn", cosines=[0.7])
+                self.add(P1, "b", "hypertension at noon", cosines=[0.7 + off])
+                self.assertEqual(self.keys(self.search(rag=rag)), ["first", "a"])
+
+    def test_an_item_whose_chunks_are_as_near_shows_the_first_of_them(self):
+        for off in (-1e-7, 1e-7):
+            with self.subTest(off=off):
+                self.add(P1, "one", chunks=["hypertension at dawn", "hypertension at noon"], cosines=[0.7, 0.7 + off])
+                (hit,) = self.search().hits
+                self.assertEqual(hit.ref.n, 0)
+
     def test_a_hit_carries_the_stored_chunks_text_scope_parent_date_and_meta(self):
         self.add(P1, "kept", "blood pressure log", cosines=[0.9], scope="space-1", parent="conversation-1",
                  created_at="2026-12-01T10:00:00Z", meta={"author": "user"})

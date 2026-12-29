@@ -33,6 +33,7 @@ import re
 from typing import Any, Iterator, Optional, Sequence
 
 from encoding_library.core import metrics
+from encoding_library.core.index.vectors import nearness
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
 
@@ -296,7 +297,7 @@ class S3Vectors:
                     hits.append(VectorHit(ChunkRef(parsed[0], kind, parsed[1], parsed[2]), 1.0 - float(item["distance"]),
                                           metadata.get("scope"), metadata.get("parent"),
                                           json.loads(metadata[META_KEY]) if metadata.get(META_KEY) else {}))
-            hits.sort(key=lambda h: (-h.cosine, h.ref.key, h.ref.n))
+            hits.sort(key=nearness)
             return hits[:top_k]
 
     def texts(self, partition: str, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:

@@ -18,6 +18,7 @@ from typing import Iterator, Optional, Sequence
 from encoding_library.core.embed.protocol import (
     INPUT_DOCUMENT, INPUT_QUERY, BatchInput, BatchJob, BatchLimits, BatchResult, BatchState, EmbedResult, Limits,
 )
+from encoding_library.core.index.vectors import nearness
 from encoding_library.core.pipeline.stores import STATE_FAILED, STATE_PENDING, STATE_SUBMITTED, Hold, JobRow, PendingItem
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.search import terms as search_terms
@@ -151,7 +152,7 @@ class MemoryVectors:
                     cosine = sum(a * b for a, b in zip(query, _unit(row.vector)))
                     hits.append(VectorHit(ChunkRef(partition, kind, key, row.n), cosine, row.scope, row.parent,
                                           dict(row.meta)))
-        hits.sort(key=lambda h: (-h.cosine, h.ref.key, h.ref.n))
+        hits.sort(key=nearness)
         return hits[:top_k]
 
     def texts(self, partition, refs, spec: ModelSpec) -> dict[ChunkRef, str]:

@@ -1,8 +1,20 @@
 """The semantic leg's store: chunk vectors, one collection per kind and model."""
+import math
 from typing import Mapping, Optional, Protocol, Sequence
 
 from encoding_library.core.registry import ModelSpec
 from encoding_library.core.types import ChunkRef, CollectionInfo, VectorHit, VectorRow
+
+# Cosines on the same thousandth are a tie: a store that keeps a vector in 16 bits may be as much as 1e-3 off.
+COSINE_STEPS = 1000
+
+
+def nearness(hit: VectorHit) -> tuple:
+    """Sorts the nearest first, and a tie by the chunk's own name. Past its
+    thousandths a cosine is the rounding of the store that answered. For the
+    order only: a floor is held against `hit.cosine`, and that is what a result says."""
+    steps = round(hit.cosine * COSINE_STEPS) if math.isfinite(hit.cosine) else -math.inf
+    return -steps, hit.ref.key, hit.ref.n, hit.ref.kind
 
 
 class VectorIndex(Protocol):
@@ -20,7 +32,7 @@ class VectorIndex(Protocol):
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
                parents: Optional[Sequence[str]] = None, top_k: int = 50,
                keys: Optional[Sequence[str]] = None) -> list[VectorHit]:
-        """The partition's nearest chunks by cosine, best first. One search
+        """The partition's nearest chunks by cosine, in the order of `nearness`. One search
         asks one partition, whose vectors may be in a cluster of its own: the
         searcher's (core.search.hybrid). `keys`: only the items with
         these keys; there may be thousands. An empty filter list matches

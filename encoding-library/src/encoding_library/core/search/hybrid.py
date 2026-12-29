@@ -84,6 +84,7 @@ from typing import Callable, Collection, Hashable, Mapping, Optional, Sequence
 from encoding_library.core import metrics
 from encoding_library.core.config import POLICY_RECALL
 from encoding_library.core.embed.protocol import EmbeddingError
+from encoding_library.core.index.vectors import nearness
 from encoding_library.core.registry import LOCAL_VENDOR, ModelSpec, UnknownModel, split_model_id
 from encoding_library.core.search import terms as search_terms
 from encoding_library.core.search.fusion import reciprocal_rank_fusion
@@ -389,12 +390,12 @@ def _group_asks(rag, group: _Group, query: str, reach: _Reach, policy: Policy,
 
 
 def _merged(*found: Sequence[VectorHit]) -> list[VectorHit]:
-    """The hits of several searches, each chunk once, by cosine."""
+    """The hits of several searches, each chunk once, nearest first."""
     merged: dict[ChunkRef, VectorHit] = {}
     for hits in found:
         for hit in hits:
             merged.setdefault(hit.ref, hit)
-    return sorted(merged.values(), key=lambda hit: -hit.cosine)
+    return sorted(merged.values(), key=nearness)
 
 
 def _hit_of_older(hit: VectorHit, **ranks) -> Hit:
@@ -466,7 +467,7 @@ class _Sieve:
         full = len(nearest) == self._size
 
         def matters(hit: VectorHit) -> bool:
-            return not full or hit.cosine > nearest[-1].cosine
+            return not full or nearness(hit) < nearness(nearest[-1])
 
         self._unknown = [hit for hit in self._unknown if matters(hit)]
         if self._unknown:

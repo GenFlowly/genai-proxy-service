@@ -136,6 +136,10 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 
 - *Fuse by rank* is reciprocal rank fusion: an item scores `1 / (60 + its rank)` in each list, and the
   two scores are added. An item that both lists hold rises.
+- Two hits by meaning whose cosines round to the same thousandth are a tie, and their keys decide which comes
+  first. So one search gives one order, whatever a store rounds in the last digits. Two hits on either side of a
+  rounding step can still change places. And a store cuts its own list to `top_k` before the library sees it, so
+  at that edge the store decides which hit is in. The floor and the score of a result use the cosine as it is.
 - An item saved before the text index existed has vectors only. It is found by its meaning when the record store
   still shows it. Its text comes from the vector store.
 - The part by meaning never fails a search. If the key, the vendor or the vector store does not

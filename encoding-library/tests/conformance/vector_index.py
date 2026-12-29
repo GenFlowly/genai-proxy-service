@@ -444,6 +444,21 @@ class VectorIndexConformance(OverAnAdapter):
         found = self.index.search(self.P1, self.a, vec(1), keys=keys, top_k=2)
         self.assertEqual([h.ref.key for h in found], [keys[3700], keys[1234]])
 
+    def test_a_tie_is_broken_by_the_key_also_where_the_list_is_cut(self):
+        def at(cosine):
+            return vec(cosine, math.sqrt(1 - cosine * cosine))
+
+        for off in (-2e-4, -1e-7, 0.0, 1e-7, 2e-4):
+            with self.subTest(off=off):
+                self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("k-b", 0, at(0.7 + off))])
+                self.index.upsert(self.P1, self.OTHER_KIND, self.a, [VectorRow("k-a", 0, at(0.7))])
+                kinds = [self.KIND, self.OTHER_KIND]
+                found = self.index.search(self.P1, self.a, vec(1), kinds=kinds)
+                self.assertEqual([h.ref.key for h in found], ["k-a", "k-b"])
+                self.assertAlmostEqual(found[1].cosine, 0.7 + off, delta=1e-4)
+                found = self.index.search(self.P1, self.a, vec(1), kinds=kinds, top_k=1)
+                self.assertEqual([h.ref.key for h in found], ["k-a"])
+
     def test_filters_combine(self):
         self.index.upsert(self.P1, self.PARENT_KIND, self.a, [
             VectorRow("both", 0, vec(1), scope="s", parent="p"), VectorRow("scope-only", 0, vec(1), scope="s", parent="q"),
