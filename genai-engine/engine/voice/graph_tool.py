@@ -4,6 +4,7 @@ The voice model (OpenAI Realtime / Gemini Live) handles the audio conversation;
 whenever it needs grounded knowledge it calls `search_knowledge_base`, which runs
 the customer's configured retrieval graph and returns the generated answer text.
 """
+import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,8 @@ def make_graph_tool_executor(init: dict):
 
         try:
             if req.agentic:
-                graph, node_type_map, _, node_configs, _, max_iterations = _resolve_graph(req.customer_id, req.graph_id)
+                graph, node_type_map, _, node_configs, _, max_iterations = await asyncio.to_thread(
+                    _resolve_graph, req.customer_id, req.graph_id)
             else:
                 graph, node_type_map, _, node_configs, _, max_iterations = _direct_graph()
 
