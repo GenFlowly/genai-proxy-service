@@ -238,6 +238,8 @@ def reset() -> None:
 
 def _quiet_logs() -> None:
     # What these log names a customer, or the filter of a refused call with its item keys. Failures are counted by code.
+    # The driver sets the levels of its loggers when it is imported, so it is imported first.
+    cloud_module("pymilvus.milvus_client", "the unified search")
     for name in ("pymilvus", "pymilvus.milvus_client"):
         logging.getLogger(name).setLevel(logging.CRITICAL)
 

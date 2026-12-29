@@ -177,6 +177,25 @@ class SwitchTest(_Environment):
         self.assertEqual((compares.config.postgres_max_connections, compares.config.postgres_wait_seconds,
                           compares.config.vector_timeout_seconds), (3, 2.0, 2.0))
 
+    def test_the_cluster_s_driver_logs_nothing_once_the_index_is_built(self):
+        """Its log lines quote the filter of a refused call: whose items, and their keys. In a process of its own, since
+        the driver sets its log levels when it is imported."""
+        code = ("import logging, sys; from unittest.mock import patch; from ports.cloud import rag;"
+                "assert 'pymilvus' not in sys.modules;"
+                "patch.object(rag, '_open_text').start(); rag._build(compare=False);"
+                "from pymilvus.exceptions import MilvusException; from pymilvus.decorators import error_handler;"
+                "refused = lambda **kw: (_ for _ in ()).throw(MilvusException(message='customer_id == \"CU1\"'));"
+                "names = [n for n in logging.root.manager.loggerDict if n.startswith('pymilvus.') and 'bulk_writer' not in n];"
+                "assert 'pymilvus.decorators' in names and 'pymilvus.milvus_client.milvus_client' in names, names;"
+                "print([n for n in names if logging.getLogger(n).isEnabledFor(logging.ERROR)])\n"
+                "try: error_handler(func_name='search')(refused)()\n"
+                "except MilvusException: pass")
+        env = {**{name: value for name, value in os.environ.items() if not name.startswith("RAG_")}, **READY}
+        env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "engine"), env.get("PYTHONPATH", "")])
+        done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "[]"), done.stderr)
+        self.assertNotIn(ME, done.stderr)
+
     def test_nothing_is_ever_embedded_for_storing(self):
         os.environ.update(READY)
         with patch.object(unified_search, "_open_text"):
