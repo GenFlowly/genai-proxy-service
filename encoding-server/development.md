@@ -104,7 +104,8 @@ proxy ── event (ids only) ──> index-events queue ──> indexer ──>
   makes of it is [below](#deleting-a-customer).
 - **Consent.** "Index my chats" (`CustomerPreferences.indexChats`) decides whether a chat's text goes to a vendor.
   Only a stored yes does. The words are written either way.
-- **Model and key** follow the proxy's rule (`AccountEmbeddingModelService`), with `EMBEDDING_DEFAULT_MODELS` as there.
+- **Model and key** follow the library's rule (`core/account_model.py`), which is the search's and the proxy's too, with
+  `EMBEDDING_DEFAULT_MODELS` as there.
   Without a key or a vector database of their own a customer's items have words only. Platform keys are not used here.
   Items whose model `EmbeddingModelRegistry` does not have yet have their words too, and wait for it.
 - **Usage** is written at the model's list price, and for a batch job at the vendor's share of it (`BATCH_PRICE` in
