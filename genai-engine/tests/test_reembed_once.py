@@ -241,10 +241,10 @@ class AnotherModelTest(_Counted):
                         {**pipeline_row("parts", "P1", ME, "a part"), "instruction_key": ""}, model=("openai", "text-embedding-3-small"))
         items = reembed.Reembed._items
 
-        def too_large(run, client, name, type_token, fields=None):
+        def too_large(run, client, name, type_token):
             if (name, type_token) == (f"instructions_{OLD}", "instructions"):
                 raise RuntimeError("too large")
-            return items(run, client, name, type_token, fields)
+            return items(run, client, name, type_token)
 
         with patch.object(reembed.Reembed, "_items", too_large):
             status = self.reembed()

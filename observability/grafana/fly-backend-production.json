@@ -924,7 +924,7 @@
       "gridPos": {
         "x": 0,
         "y": 30,
-        "w": 8,
+        "w": 6,
         "h": 7
       },
       "fieldConfig": {
@@ -1016,9 +1016,9 @@
         "uid": "${DS_PROM}"
       },
       "gridPos": {
-        "x": 8,
+        "x": 6,
         "y": 30,
-        "w": 8,
+        "w": 6,
         "h": 7
       },
       "fieldConfig": {
@@ -1110,7 +1110,7 @@
         "uid": "${DS_PROM}"
       },
       "gridPos": {
-        "x": 16,
+        "x": 12,
         "y": 30,
         "w": 4,
         "h": 7
@@ -1163,7 +1163,7 @@
         "uid": "${DS_PROM}"
       },
       "gridPos": {
-        "x": 20,
+        "x": 16,
         "y": 30,
         "w": 4,
         "h": 7
@@ -1204,6 +1204,59 @@
             "uid": "${DS_PROM}"
           },
           "expr": "sum(increase(embedding_failure_total{app=~\".*-production\"}[24h])) or vector(0)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Word search failures 24h",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROM}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 30,
+        "w": 4,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "area"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROM}"
+          },
+          "expr": "sum(increase(keyword_search_failure_total{app=~\".*-production\"}[24h])) or vector(0)",
           "refId": "A"
         }
       ]

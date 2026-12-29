@@ -42,6 +42,7 @@ from encoding_library.utils import secrets_cache
 from graph import allocator, vector_db_endpoints
 from graph.attachment_cache import CACHE as ATTACHMENT_CACHE
 
+import content_logging
 import service_auth
 from routes import validation
 from routes.connectors import router as connectors_router
@@ -113,6 +114,7 @@ LOG_LEVEL = getattr(
     logging.INFO,
 )
 setup_logging("retrieval-server", level=LOG_LEVEL)
+content_logging.guard_error_texts()
 logger = logging.getLogger(__name__)
 PRICE_MAP = price_map.assert_local()
 

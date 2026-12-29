@@ -25,6 +25,7 @@ import time
 
 import websockets
 
+from content_logging import redact
 from graph.messages import CodedMessage
 
 logger = logging.getLogger(__name__)
@@ -206,7 +207,7 @@ async def _reader(control: CallControl) -> None:
             elif etype == "error":
                 message = (event.get("error") or {}).get("message", "unknown error")
                 control.last_error = message
-                logger.warning("Control channel %s error event: %s", control.call_id, message)
+                logger.warning("Control channel %s error event: %s", control.call_id, redact(message))
     except websockets.ConnectionClosed as e:
         logger.info("Control channel %s closed: %s", control.call_id, e)
     except asyncio.CancelledError:
