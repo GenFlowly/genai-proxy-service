@@ -7,7 +7,9 @@ import com.genflowly.observability.Metrics
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.DeveloperApiKeyRepository
+import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.GraphRepository
+import com.genflowly.repository.KeySave
 import com.genflowly.repository.LIVE_ROW
 import com.genflowly.repository.LIVE_ROW_NAMES
 import com.genflowly.service.DeveloperApiKeyCheck
@@ -345,6 +347,26 @@ class DatabaseTimeLimitsTest {
         database.answers = { cancelled("ConditionalCheckFailed", "TransactionConflict") }
         assertFailsWith<TransactionCanceledException> { dynamo.transactWriteItems(transaction) }
         assertEquals(1, database.sent.size)
+    }
+
+    @Test
+    fun `a checked key that meets another write is stored by a later try, and one that can't be leaves its waiting place`() = runBlocking<Unit> {
+        val keys = CustomerCredentialsRepository(dynamo, KotlinLogging.logger("DatabaseTimeLimitsTest"))
+        database.answers = { call ->
+            if (call.operation == "TransactWriteItems" && database.sent(call.operation).size <= 2) cancelled("None", "TransactionConflict") else 200 to "{}"
+        }
+        assertIs<KeySave.Saved>(keys.promoteStagedApiKey("CU1", "OPENAI", "ciphertext"))
+        assertEquals(3, database.sent("TransactWriteItems").size)
+        assertEquals(1, database.tokens().toSet().size, "${database.tokens()}")
+        assertEquals(0, database.sent("DeleteItem").size)
+
+        val withoutReasons = 400 to """{"__type":"com.amazonaws.dynamodb.v20120810#TransactionCanceledException","Message":"cancelled"}"""
+        for (answer in listOf(cancelled("None", "TransactionConflict"), withoutReasons, cancelled("ValidationError", "None"))) {
+            database.sent.clear()
+            database.answers = { call -> if (call.operation == "TransactWriteItems") answer else 200 to "{}" }
+            assertFailsWith<TransactionCanceledException>("$answer") { keys.promoteStagedApiKey("CU1", "OPENAI", "ciphertext") }
+            assertEquals(1, database.sent("DeleteItem").size, "$answer")
+        }
     }
 
     /** The client's repeats inside the sequence's own would be nine tries for each of its forty, all in the account's turn. */

@@ -131,10 +131,10 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
             } catch (e: ConditionalCheckFailedException) {
                 row = e.item().orEmpty()
             } catch (e: TransactionCanceledException) {
-                val (waiting, stored) = e.cancellationReasons()
-                if (waiting.code() == CONDITION_FAILED) return@withContext null
-                if (stored.code() != CONDITION_FAILED) throw e
-                row = stored.item().orEmpty()
+                // Of the two writes of [together], in its order; an answer can come without them.
+                val reasons = e.cancellationReasons()
+                if (reasons.getOrNull(0)?.code() == CONDITION_FAILED) return@withContext null
+                row = reasons.getOrNull(1)?.takeIf { it.code() == CONDITION_FAILED }?.item() ?: throw e
             }
         }
         // Every try was overtaken by a write of somebody else's.
