@@ -367,9 +367,6 @@ shipped four times with `saveAIConfigPreferences` alone).
 - **Instructions** — `src/stores/instructionsStore.ts`, same pattern, persisted
   at `${customerId}_instructions`. Written through by `createInstruction`
   (upsert) and `deleteInstruction` (remove all versions).
-- **Saved notes** — the `notesCache` module next to SavedNotesWidget. Written
-  through by `saveNote` / `deleteNote`; an absent cache is never fabricated
-  from a single mutation (it would paint as the complete list).
 
 ## Rules
 

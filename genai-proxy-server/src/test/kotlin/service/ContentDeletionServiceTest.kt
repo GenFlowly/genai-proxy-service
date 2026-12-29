@@ -29,7 +29,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Deleting one conversation or note. Pinned here: the request makes it
+ * Deleting one conversation, and the deletions of notes that are still open. Pinned here: the request makes it
  * unreachable before it returns; files go before the messages that name
  * them, and both before the vectors; a file another fork still uses is kept
  * and checked again by the final sweep; the final sweep repeats every stage.
@@ -117,7 +117,7 @@ class ContentDeletionServiceTest {
     @Test
     fun `ids that could widen a file prefix are refused`() = runTest {
         assertFailsWith<IllegalArgumentException> { service.requestConversationDeletion("CU/1", "C1", null) }
-        assertFailsWith<IllegalArgumentException> { service.requestNoteDeletion("CU1", "") }
+        assertFailsWith<IllegalArgumentException> { service.requestConversationDeletion("CU1", "", null) }
         coVerify(exactly = 0) { jobs.createOrRestart(any(), any()) }
     }
 
@@ -309,19 +309,16 @@ class ContentDeletionServiceTest {
     }
 
     @Test
-    fun `a note's row goes before the request returns, then its document and vectors`() = runTest {
-        coEvery { jobs.createOrRestart(any(), any()) } returns true
-        coEvery { jobs.get(PurgeJobType.NOTE, "CU1", "N1") } returns note(stage = 0)
-
-        service.requestNoteDeletion("CU1", "N1")
+    fun `a note's deletion that is still open is finished - its row, then its document and vectors`() = runTest {
+        assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), service.run(note(stage = 0)))
 
         coVerifyOrder {
             purge.deleteNoteRow("CU1", "N1")
             purge.deletePendingVectorRow("CU1", "N1")
             jobs.recordStage(noteJob(), STAGE_HIDDEN, any())
+            documents.purgeNote("CU1", "N1")
+            retrieval.deleteNoteVectors("CU1", "N1")
         }
-        coVerify(timeout = 5_000) { documents.purgeNote("CU1", "N1") }
-        coVerify(timeout = 5_000) { retrieval.deleteNoteVectors("CU1", "N1") }
     }
 
     @Test

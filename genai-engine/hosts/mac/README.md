@@ -94,7 +94,7 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
-| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build), memories, and the agent-data notes (`notes`), grouped by item, best first |
+| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build) and memories, grouped by item, best first. The agent-data notes answer only `/engine/search/query`; an older app's `types=notes` finds nothing |
 | `GET /api/v1/instructions/search?q=` | `{"instructions": [...]}`: the latest version of each, best first, at most 25; a blank `q` lists them all |
 | `GET /api/v1/parts/search?q=&scope=&limit=` | `{"parts": [...]}` of `scope` mine (default) or all; shared and library are the cloud's and answer empty |
 | `GET /engine/search/status` | the indexer: `{"phase", "pausedBy", "chunks": {"indexed", "total", "byKind"}, "model", "progress", "lastIndexedAt", "lastError"}` |

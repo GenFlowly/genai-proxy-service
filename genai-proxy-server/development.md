@@ -87,7 +87,7 @@ If you only need to check if a user is authenticated without forcing an error re
 Besides Auth0 JWTs, customers can authenticate with developer API keys (`gfy_...`), created in the web app under Settings → Developer and sent the same way (`Authorization: Bearer gfy_...`). The `"apiKey"` bearer provider in `Application.kt` resolves them via `DeveloperApiKeyService` (SHA-256 hash lookup in the `CustomerDeveloperApiKeys` table; the key itself is never stored, in any form). A key works until its `expiresAt`, `DEVELOPER_API_KEY_TTL_DAYS` (default 90) after it was made; past it every route answers 401 `KEY_DEVELOPER_EXPIRED`. A key made before expiry existed gets an `expiresAt` the first time it is used (one WARN per key and process). Older rows still hold an `encryptedKey` attribute nothing reads.
 
 - **Developer keys work on an allowlist**, `DEVELOPER_API_ROUTES` in `utils/DeveloperApiSurface.kt` (the data plane: generation and runs, conversations, projects, instructions, parts, agents and versions, helpers, search, attachments, models, voice). Such a route declares `authenticate("auth0", "apiKey") { ... }` and is added to the list; every other route is `authenticate("auth0")`. The "apiKey" provider refuses a key on a route the list doesn't name whatever the route declares, and `DeveloperApiSurfaceTest` walks the route table and fails on any difference. Credential, tool and connector routes, account settings and preferences, sharing, the Mac app's routes, coding records and memories (their versions too) are never on it, and a key's chat turn never targets a Mac's runner (`turnRunnerId`). `requireAuthenticatedCustomerId` / `getAuthenticatedCustomerId` handle both principal types transparently.
-- **Web-app-only routes** (onboarding, profile, user search, notes, and the key-management endpoints themselves) stay `authenticate("auth0")` and should say "Web-app only" in their OpenAPI description.
+- **Web-app-only routes** (onboarding, profile, user search, and the key-management endpoints themselves) stay `authenticate("auth0")` and should say "Web-app only" in their OpenAPI description.
 - **The Mac app's routes** (`/desktop/runners/**`, `/devices/**`, `/sync/**`) are declared through `desktopRunnerRoutes`, which takes an Auth0 JWT only: they hand out the account's vendor keys (sealed to a device), its Build data and coding jobs that run on the user's Mac. `DesktopAuthRouteTableTest` walks the route table and fails if a developer key is accepted there. A device registers a P-256 SPKI key once (`isP256PublicKey`); a live device's key is never replaced (409 `DEVICE_KEY_CHANGED`), a revoked device refuses its old key and comes back with a new one as a new registration, and new registrations are capped per account (`DEVICE_MAX_ACTIVE`, default 10, 409 `DEVICE_LIMIT_REACHED`; `DEVICE_REGISTRATIONS_PER_HOUR` per clock hour, default 5, 429 `DEVICE_REGISTRATIONS_RATE_LIMITED`). The caps are counted in the account's `LIMITS#devices` row, changed in the same DynamoDB transaction as the device row (a new registration, a start over, a revoke), so parallel registrations can't pass them; an account whose row doesn't exist yet starts from the Macs it holds. Keys are stored and compared as their DER (`canonicalP256PublicKey`, `sameDeviceKey`), never as the base64 text they arrived in.
 - **Key delivery is bound to the device key** (`DeviceAccess`): `POST /devices/{deviceId}/challenge` stores a one-use challenge (120 s) on the device row; the Mac signs `gfy-device-proof:v1\n<customerId>\n<deviceId>\n<challenge>` (UTF-8) with its device key (ECDSA P-256 SHA-256, DER, base64) and sends `X-Device-Challenge` and `X-Device-Signature` with `GET /devices/{deviceId}/keys`. A proof is always checked when sent (403 `DEVICE_PROOF_INVALID`, the challenge is used up on success); `DEVICE_KEY_PROOF_REQUIRED=true` refuses a delivery without one (403 `DEVICE_PROOF_REQUIRED`), and the runner id in the user agent stops counting. Turn it on once the Mac app sends the proof. `AUTH0_DESKTOP_CLIENT_IDS` (the Mac app's own Auth0 applications; their tokens act on the web-app account) keeps registration, challenges and key delivery to those tokens (403 `DEVICE_CLIENT_NOT_ALLOWED`); listing and revoking Macs stay open to the web app. Empty, the default, accepts any signed-in app: today the Mac signs in with the web app's client id.
 - The key-management endpoints (`/api/v1/developer/api-keys`) are marked `hidden = true` — keep them out of the public spec.
@@ -300,7 +300,7 @@ Document every status code the handler can actually respond with (including the 
 
 **5. Register the route in `Routing.kt`** (same as always). Nothing extra is needed for the docs — the plugin discovers routes from the routing tree.
 
-**6. Verify.** Start the server, open `/swagger`, and check the new endpoint: correct tag, request/response schemas render, and the lock icon shows for authenticated routes. Existing tag names are defined in `Application.kt` (`Generation`, `Conversations`, `Instructions`, `Customer`, `Tool Credentials`, `Agents`, `Notes`); if you introduce a new tag, add it there with a description so it renders properly in Swagger UI.
+**6. Verify.** Start the server, open `/swagger`, and check the new endpoint: correct tag, request/response schemas render, and the lock icon shows for authenticated routes. Existing tag names are defined in `Application.kt` (`Generation`, `Conversations`, `Instructions`, `Customer`, `Tool Credentials`, `Agents`); if you introduce a new tag, add it there with a description so it renders properly in Swagger UI.
 
 ### Special cases
 
@@ -319,7 +319,7 @@ See `activity/generation/GenerateTextStreamActivity.kt` for a complete example, 
 
 ## Default actions (request-agent registry)
 
-An **action** is an internal generation flow the server runs on the user's behalf — not a chat turn the user typed. Current actions: instruction-persona creation, conversation-title generation, note-title generation, and memory extraction ("Learn about User"). Each action resolves the agent (prompt + model + optional graph) that serves it at call time instead of hardcoding prompts.
+An **action** is an internal generation flow the server runs on the user's behalf — not a chat turn the user typed. Current actions: instruction-persona creation, conversation-title generation, and memory extraction ("Learn about User"). Each action resolves the agent (prompt + model + optional graph) that serves it at call time instead of hardcoding prompts.
 
 ### Where things live
 
@@ -341,11 +341,11 @@ An **action** is an internal generation flow the server runs on the user's behal
 
 ## Deleting user data
 
-Deleting a conversation or a note is permanent and reaches everywhere it is stored; so does deleting an account. There is no archive and no restore. The code:
+Deleting a conversation is permanent and reaches everywhere it is stored; so does deleting an account. There is no archive and no restore. The code:
 
-- `service/ContentDeletionService.kt` deletes one conversation or note.
+- `service/ContentDeletionService.kt` deletes one conversation. No app has notes any more, but it still finishes a note's deletion that is open in `PurgeJobs`, and deleting an account still covers the notes that are left (`CustomerNotes`, their vectors and batch documents).
 - `service/AccountDeletionService.kt` deletes an account.
-- Each deletion is a job in the `PurgeJobs` table, with one row per account, conversation or note. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation, note or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is.
+- Each deletion is a job in the `PurgeJobs` table, with one row per account or conversation. `PurgeJobWorker` resumes a job a restart or failure interrupted, with backoff, and runs its final sweep 15 minutes later. Deleting the same conversation or test run again starts a finished job again (`PurgeJobRepository.createOrRestart`); one still to finish goes on as it is.
 
 Rules for new code:
 
@@ -644,7 +644,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `http_response_total` | operation (handler), status (actual HTTP statusCode, e.g. `202`\|`400`) | API-facing encoding lambdas — real HTTP outcome; `@track` alone reports ok for handled 4xx |
 | `ingest_item_total` | data_type, status (`ok`\|`validation_error`\|`error`) | ingest handler, per item — catches partial failures inside 202 responses |
 | `memory_load_failure_total` | — | retrieval-server memory node (swallowed by design, counted) |
-| `memory_extraction_total` / `_duration_seconds` | source (`conversation`\|`note`), status | Kotlin proxy (`MemoryExtractionService`) |
+| `memory_extraction_total` / `_duration_seconds` | source (`conversation`), status | Kotlin proxy (`MemoryExtractionService`) |
 | `memory_extraction_skipped_total` | source, status (`disabled`\|`empty`\|`debounced`\|`too_short`) | Kotlin proxy — extraction not attempted, by reason |
 | `memory_extraction_unparseable_total` | source | Kotlin proxy — agent output blank or not valid JSON |
 | `memory_extraction_existing_trimmed_total` | source | Kotlin proxy — a run showed its agent only the existing memories most related to the content (the rest didn't fit `MAX_EXISTING_MEMORY_CHARS`) |

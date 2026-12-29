@@ -17,7 +17,6 @@ import com.genflowly.models.encoding.EncodingCreateCollectionsRequest
 import com.genflowly.models.encoding.EncodingSaveConversationRequest
 import com.genflowly.models.encoding.EncodingSaveInstructionRequest
 import com.genflowly.models.encoding.EncodingSaveMemoryRequest
-import com.genflowly.models.encoding.EncodingSaveNoteRequest
 import com.genflowly.models.encoding.EncodingSavePartRequest
 import java.time.Duration
 import java.time.Instant
@@ -75,39 +74,6 @@ class EncodingServerClient(
             throw e
         } catch (e: Exception) {
             logger.error(e) { "Failed to ensure collection creation for customer $customerId" }
-        }
-    }
-
-    /**
-     * Pushes a note into the realtime embedding pipeline (/encode-notes).
-     * Transport failures are logged, not thrown — encoding is best-effort.
-     */
-    suspend fun encodeNote(request: EncodingSaveNoteRequest, bearerToken: String) {
-        val baseUrl = configuredUrl
-        if (baseUrl == null) {
-            Metrics.count("internal_client_total", 1.0, "operation" to "/encode-notes", "status" to "not_configured")
-            logger.warn { "ENCODING_SERVER_URL is not set. Skipping note encoding for note ${request.data.noteKey}." }
-            return
-        }
-        if (!forwardable(bearerToken, "/encode-notes")) return
-        val url = "$baseUrl/encode-notes"
-        try {
-            logger.info { "Sending note to encoding server: $url" }
-            val response = httpClient.post(url) {
-                contentType(ContentType.Application.Json)
-                header(HttpHeaders.Authorization, "Bearer $bearerToken")
-                setBody(request)
-            }
-            if (response.status.isSuccess()) {
-                logger.info { "Successfully sent note to encoding server" }
-            } else {
-                val errorBody = response.bodyAsText()
-                logger.error { "Failed to send note to encoding server: ${response.status} $errorBody" }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.error(e) { "Error sending note to encoding server" }
         }
     }
 

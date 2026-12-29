@@ -518,7 +518,7 @@ object ResponseHeaders {
 const val SYSTEM_SCOPE = "SYSTEM"
 
 // Platform-standard embedding model, sent explicitly on every encoding-server
-// call. Collection creation and note encoding must agree on this: the model
+// call. Collection creation and encoding must agree on this: the model
 // fixes the vector dimension baked into the Milvus collection schema, and
 // retrieval resolves the query encoder from the collection's stored metadata.
 object EmbeddingConstants {

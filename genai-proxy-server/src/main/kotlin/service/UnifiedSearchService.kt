@@ -6,12 +6,11 @@ import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
-import com.genflowly.repository.NotesRepository
 import org.slf4j.LoggerFactory
 
 /**
  * Unified search across everything the customer has saved — conversations,
- * notes, memories, emails and future data types. The engine's search is
+ * memories, emails and future data types. The engine's search is
  * hybrid (UA-637, I-9 rule 31): words and vectors over the one chunker's
  * chunks, fused by reciprocal rank, so an item comes once, as a semantic hit
  * with its score or as a keyword-only hit without one; without an embedding
@@ -19,16 +18,18 @@ import org.slf4j.LoggerFactory
  * couldn't run is never reported as an empty one.
  *
  * Every hit gets the per-type visibility rules (owner-only + archived
- * conversations and those of the other space hidden, soft-deleted notes and
- * forgotten memories dropped) and current titles from DynamoDB — the index
- * stores only chunk text and keys. Data types without an enrichment rule
- * pass through as-is, so newly indexed types become searchable without
- * proxy changes.
+ * conversations and those of the other space hidden, forgotten memories
+ * dropped) and current titles from DynamoDB — the index stores only chunk
+ * text and keys. Data types without an enrichment rule pass through as-is, so
+ * newly indexed types become searchable without proxy changes.
+ *
+ * Notes are the exception: no app has them, but vectors made from old ones can
+ * still be in the customer's vector DB. They are never searched nor returned,
+ * whatever the engine answers, and asking for them alone finds nothing.
  */
 class UnifiedSearchService(
     private val retrievalServerClient: RetrievalServerClient,
     private val conversationRepository: ConversationRepository,
-    private val notesRepository: NotesRepository,
     private val memoryRepository: MemoryRepository,
     private val customerEntitlementService: CustomerEntitlementService
 ) {
@@ -46,11 +47,13 @@ class UnifiedSearchService(
         types: List<String>? = null,
         space: Space = Space.CHAT
     ): List<SearchResultItem> {
+        val searched = types?.filter { it != NOTES_TYPE }
+        if (types != null && searched.isNullOrEmpty()) return emptyList()
         customerEntitlementService.requireSearchable(customerId)
-        return retrievalServerClient.search(customerId, query, limit, types).mapNotNull { hit ->
+        return retrievalServerClient.search(customerId, query, limit, searched).mapNotNull { hit ->
             when (hit.type) {
                 "conversation" -> enrichConversation(customerId, hit, space)
-                "notes" -> enrichNote(customerId, hit)
+                NOTES_TYPE -> null
                 "memory" -> enrichMemory(customerId, hit)
                 else -> toResult(hit, title = hit.title)
             }
@@ -60,13 +63,6 @@ class UnifiedSearchService(
     private suspend fun enrichConversation(customerId: String, hit: SearchVectorHit, space: Space): SearchResultItem? {
         val visible = visibleConversation(customerId, hit.key, space) ?: return null
         return toResult(hit, title = visible.title)
-    }
-
-    private suspend fun enrichNote(customerId: String, hit: SearchVectorHit): SearchResultItem? {
-        // Vector deletion on note delete is best-effort; the DDB row (which
-        // also reflects soft-deletion) is authoritative.
-        val note = notesRepository.getNote(customerId, hit.key) ?: return null
-        return toResult(hit, title = note["title"]?.s() ?: hit.title)
     }
 
     // A memory's title is its current text (the vector may hold an older
@@ -109,5 +105,10 @@ class UnifiedSearchService(
         // vectors until they are purged (scratch/purge_archived_items.py).
         if (conversationRepository.isConversationArchived(conversationId, customerId)) return null
         return VisibleConversation(conversationRepository.getConversationTitle(conversationId, customerId))
+    }
+
+    private companion object {
+        /** The engine's name for the vectors made from notes. */
+        const val NOTES_TYPE = "notes"
     }
 }

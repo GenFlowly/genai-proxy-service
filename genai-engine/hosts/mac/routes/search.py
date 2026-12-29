@@ -22,7 +22,7 @@ PART_DEFAULT_LIMIT = 50
 PART_MAX_LIMIT = 200
 CHUNK_CANDIDATES = 100
 INSTRUCTION_TOP_N = 25
-SEARCH_TYPES = ("conversation", "notes", "memory")
+SEARCH_TYPES = ("conversation", "memory")
 PART_SCOPES = ("mine", "shared", "library", "all")
 _SERVER_ONLY_PART_SCOPES = ("shared", "library")
 
@@ -140,7 +140,7 @@ async def search_parts(request: Request):
     return {"parts": found}
 
 
-# --- /search: conversations, notes and memories --------------------------------
+# --- /search: conversations and memories -----------------------------------------
 
 def _conversation_visible(store, account_id: str, conversation_id: str, space: str) -> Optional[dict]:
     row = store.get_item(account_id, "Conversation", {"conversationId": conversation_id})
@@ -157,22 +157,17 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
         kinds.append("message")
     if "memory" in types:
         kinds.append("memory")
-    if "notes" in types:
-        kinds.append("note")
     if not kinds:
         return []
-    accounts = [account_id] + ([search.AGENT_DATA] if "note" in kinds else [])
-    hits, mode = search.index().hybrid(query, accounts, kinds=kinds, limit=CHUNK_CANDIDATES,
+    hits, mode = search.index().hybrid(query, [account_id], kinds=kinds, limit=CHUNK_CANDIDATES,
                                        candidates=CHUNK_CANDIDATES)
     store = _store()
     groups: dict[tuple[str, str], dict] = {}
     for hit in hits:
         if hit.kind == "message":
             key = ("conversation", hit.parent)
-        elif hit.kind == "memory":
-            key = ("memory", hit.doc_id.split(":", 1)[1])
         else:
-            key = ("notes", hit.doc_id.split(":", 1)[1])
+            key = ("memory", hit.doc_id.split(":", 1)[1])
         if key in groups:
             groups[key]["matchedChunks"] += 1
             continue
@@ -189,15 +184,12 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
             if row is None:
                 continue
             result.update(title=(row.get("title") or "").strip() or None, snippet=search.snippet(hit.text, query))
-        elif kind == "memory":
+        else:
             memory = store.get_item(account_id, "CustomerMemory", {"memoryId": key})
             if memory is None or not memory.get("text"):
                 continue
             result.update(title=memory["text"], snippet=memory.get("category") or str(memory.get("kind") or "episodic").lower(),
                           createdAt=memory.get("createdAt") or hit.created_at)
-        else:
-            meta = search.index().doc_meta(search.AGENT_DATA, hit.doc_id) or {}
-            result.update(title=meta.get("title") or None, snippet=search.snippet(hit.text, query))
         results.append(result)
         if len(results) >= limit:
             break

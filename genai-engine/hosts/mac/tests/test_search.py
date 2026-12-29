@@ -311,17 +311,19 @@ class RoutesTest(_Index):
         build = routes.unified("local", "train", ["conversation"], "build", 10)
         self.assertEqual([r["key"] for r in build], ["C2"])
 
-    def test_unified_search_covers_memories_and_notes(self):
+    def test_unified_search_covers_memories_and_never_a_folders_notes(self):
         self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "Prefers window seats",
                                                          "kind": "CORE", "category": "travel"})
         self.index.put("agent-data", search.Doc("note:global/memory/seats.md", "note", "window seats on trains",
                                                 note=True, meta={"title": "Seats"}))
         self.settle()
-        results = routes.unified("local", "window seats", ["memory", "notes"], "chat", 10)
-        by_type = {r["type"]: r for r in results}
-        self.assertEqual(by_type["memory"]["title"], "Prefers window seats")
-        self.assertEqual(by_type["memory"]["snippet"], "travel")
-        self.assertEqual(by_type["notes"]["key"], "global/memory/seats.md")
+        for types in (["memory"], ["memory", "notes"], list(routes.SEARCH_TYPES)):
+            results = routes.unified("local", "window seats", types, "chat", 10)
+            self.assertEqual([(r["type"], r["title"], r["snippet"]) for r in results],
+                             [("memory", "Prefers window seats", "travel")])
+        self.assertEqual(routes.unified("local", "window seats", ["notes"], "chat", 10), [])
+        hits, _ = self.index.hybrid("window seats", ["agent-data"], kinds=["note"])
+        self.assertEqual([h.doc_id for h in hits], ["note:global/memory/seats.md"])
 
     def test_instruction_search_answers_list_rows_best_first_and_blank_lists_all(self):
         for iid, name, text in (("I1", "Pirate", "speak like a pirate"), ("I2", "Haiku", "answer in haiku form")):

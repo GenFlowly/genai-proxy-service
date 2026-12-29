@@ -87,7 +87,7 @@ class DeveloperApiSurfaceTest {
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
                 mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-                mockk(relaxed = true), mockk(relaxed = true), guard, mockk(relaxed = true),
+                mockk(relaxed = true), guard, mockk(relaxed = true),
                 customerAccounts = mockk(relaxed = true), paygoCaps = mockk(relaxed = true), customerUsage = mockk(relaxed = true),
                 desktopReleases = mockk(relaxed = true), buildSync = mockk(relaxed = true),
                 devices = mockk(relaxed = true), deviceKeys = mockk(relaxed = true),

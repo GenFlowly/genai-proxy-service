@@ -2963,10 +2963,6 @@
 "serverMessages.CONTENT_BLOCKED" = "This can't be shared because it contains language that breaks our content rules.";
 "serverMessages.MESSAGE_CONTENT_BLOCKED" = "This can't be posted because it contains language that breaks our content rules.";
 "serverMessages.BLOCKED" = "You can't share with this user.";
-"serverMessages.NOTE_FETCH_FAILED" = "Failed to fetch notes";
-"serverMessages.NOTE_SAVE_FAILED" = "Failed to save note";
-"serverMessages.NOTE_NOT_FOUND" = "Note not found";
-"serverMessages.NOTE_DELETE_FAILED" = "Failed to delete note";
 "serverMessages.PAYGO_CUSTOMER_NOT_FOUND" = "No customer has the id {{customerId}}";
 "serverMessages.PAYGO_CUSTOMER_ID_INVALID" = "customerId must be a customer id of at most {{max}} characters";
 "serverMessages.PAYGO_ACCOUNT_CLASS_INVALID" = "accountClass must be BYOK or PAYGO";

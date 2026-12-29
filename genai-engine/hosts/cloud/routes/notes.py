@@ -158,7 +158,8 @@ def delete_note_vectors(req: DeleteNoteVectorsRequest, request: Request):
     Hard-delete every vector chunk of a note from the vector DB: the shared
     'notes_{model}' collections (scoped to the customer's rows) plus any
     not-yet-migrated legacy '{customer_id}_notes*' collections, on the
-    customer's own cluster and on their platform cluster.
+    customer's own cluster and on their platform cluster. No app has notes any
+    more; the proxy calls this only to finish a note's deletion that is still open.
     """
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     if not req.customer_id or not req.note_key:
