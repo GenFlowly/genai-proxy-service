@@ -39,19 +39,25 @@ async def _fetchone(sql: str, params: tuple):
 
 
 async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
+    return await append(run_id, [json.dumps(event)], terminal)
+
+
+async def append(run_id: str, events: list[str], terminal: bool = False) -> int:
     attempts = 0
     while True:
         try:
-            row = await _fetchone(
-                "INSERT INTO run_events (run_id, seq, event, terminal, account_id) VALUES "
-                "(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = ?), ?, ?,"
-                " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local')) RETURNING seq",
-                (run_id, run_id, json.dumps(event), int(terminal), run_id),
+            rows = await _fetchall(
+                "INSERT INTO run_events (run_id, seq, event, terminal, account_id)"
+                " SELECT ?, newest.seq + new.key + 1, new.value, ? AND new.key = ?,"
+                " COALESCE((SELECT account_id FROM runs WHERE run_id = ?), 'local')"
+                " FROM (SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = ?) AS newest, json_each(?) AS new"
+                " RETURNING seq",
+                (run_id, int(terminal), len(events) - 1, run_id, run_id, json.dumps(events)),
             )
             from hosts.mac import awake
 
-            awake.note_event(run_id, event, terminal)
-            return row[0]
+            awake.note_event(run_id, json.loads(events[-1]), terminal)
+            return max(row[0] for row in rows)
         except sqlite3.IntegrityError:
             attempts += 1
             if attempts >= _PUBLISH_ATTEMPTS:

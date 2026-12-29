@@ -50,7 +50,7 @@ import {
     SIGN_OUT_KEYS,
     SignOutChannel,
 } from '../utils/signOut'
-import { leavePage, setPageAccount } from '../utils/accountFetch'
+import { leavePage, sameStay, setPageAccount } from '../utils/accountFetch'
 import { forgetGrants } from '../services/sharingService'
 import { tokenSubject } from '../utils/parseJwt'
 
@@ -98,6 +98,13 @@ function forgetStoredAccount(): void {
     forgetDeviceStorage()
     forgetTabStorage()
 }
+
+const personOf = (user: Partial<User>): User => ({
+    sub: user.sub || '',
+    email: user.email || '',
+    name: user.name || '',
+    picture: user.picture,
+})
 
 /** What a token request answers once the tab is signing out: the shape every caller already treats as a session that ended. */
 function signedOutError(): Error & { error: string } {
@@ -404,6 +411,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         return token
     }, [hostUserId, originalGetAccessTokenSilently, logout, leaveTakenOver])
 
+    // Identity-stable set: consumers key fetch effects on this array (AIVendorWidget re-requests /models when it
+    // changes), so an unchanged list must keep its previous identity or every onboard sync double-fires those requests.
+    const showVendorKeys = useCallback((fresh: AIVendorAPIKeyStatus[]) => {
+        setAiVendorAPIKeyStatusList(prev => JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh)
+    }, [])
+
     // Onboard/Sync user when authenticated
     useEffect(() => {
         let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -417,28 +430,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
                 try {
                     const token = await getAccessTokenSilently()
 
-                    const userInfo: User = {
-                        sub: auth0User.sub || '',
-                        email: auth0User.email || '',
-                        name: auth0User.name || '',
-                        picture: auth0User.picture,
-                    }
-
-                    const onboardData = await onboardCustomer(userInfo, token)
+                    const onboardData = await onboardCustomer(personOf(auth0User), token)
                     if (signingOutRef.current || superseded) return
                     if (onboardData) {
                         if (onboardData.customerId) {
                             setCustomerId(onboardData.customerId)
                         }
                         if (onboardData.aiVendorAPIKeyStatusList) {
-                            // Identity-stable set: consumers key fetch effects on this
-                            // array (AIVendorWidget re-requests /models when it changes),
-                            // so an unchanged list must keep its previous identity or
-                            // every onboard sync double-fires those requests.
-                            const freshStatuses = onboardData.aiVendorAPIKeyStatusList
-                            setAiVendorAPIKeyStatusList(prev =>
-                                JSON.stringify(prev) === JSON.stringify(freshStatuses) ? prev : freshStatuses
-                            )
+                            showVendorKeys(onboardData.aiVendorAPIKeyStatusList)
                         }
                         if (onboardData.customerInstructions) {
                             seedInstructions(onboardData.customerId ?? null, onboardData.customerInstructions)
@@ -500,7 +499,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
             superseded = true
             if (retryTimer) clearTimeout(retryTimer)
         }
-    }, [isAuthenticated, auth0User, getAccessTokenSilently, logout, onboardAttempt])
+    }, [isAuthenticated, auth0User, getAccessTokenSilently, logout, onboardAttempt, showVendorKeys])
 
     // A failed background onboard is repeated without waiting out the retry timer as soon as the
     // user comes back to the tab, or the Mac app's engine is ready to answer it
@@ -552,6 +551,20 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
     const resyncAccount = useCallback(() => {
         setOnboardAttempt(attempt => attempt + 1)
     }, [])
+
+    // Without the sync's isOnboarding, which takes the setup wizard and its half-typed fields off the page
+    const reloadKeys = useCallback(async (): Promise<void> => {
+        if (!auth0User) return
+        const stays = sameStay()
+        try {
+            const account = await onboardCustomer(personOf(auth0User), await getAccessTokenSilently())
+            if (!stays() || signingOutRef.current) return
+            if (account?.aiVendorAPIKeyStatusList) showVendorKeys(account.aiVendorAPIKeyStatusList)
+            if (account?.vectorDBConfigStatusList) setVectorDBConfigStatusList(account.vectorDBConfigStatusList)
+        } catch (error) {
+            console.error('Failed to reload the keys', error)
+        }
+    }, [auth0User, getAccessTokenSilently, showVendorKeys])
 
     const refreshInstructions = useCallback(async () => {
         try {
@@ -681,6 +694,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }): React
         customerInstructions,
         refreshInstructions,
         resyncAccount,
+        reloadKeys,
         updateInstruction,
         customerName,
         customerPicture,

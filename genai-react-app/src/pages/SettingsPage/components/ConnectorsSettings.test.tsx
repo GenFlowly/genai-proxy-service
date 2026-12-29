@@ -7,6 +7,7 @@ import { SettingsShellContext } from '../SettingsShellContext'
 import { installMacBridge, removeMacBridge } from '../settingsTestUtils'
 import { useAuth } from '../../../context/AuthContext'
 import { useToast } from '../../../context/ToastContext'
+import { ServerMessageError } from '../../../utils/serverMessage'
 import { getToolCredentialStatuses, listCustomerTools, storeToolCredentials } from '../../../services/customerToolsService'
 import {
     addLocalMcpServer,
@@ -294,7 +295,17 @@ describe('ConnectorsSettings', () => {
         for (const kind of ['MCP server', 'API', 'Runs on your Mac']) {
             expect(screen.queryByText(kind)).not.toBeInTheDocument()
         }
-        expect(mockCredentialStatuses).not.toHaveBeenCalled()
+        // Once with the page, for the versions of the keys
+        expect(mockCredentialStatuses).toHaveBeenCalledTimes(1)
+    })
+
+    test('the cards show where each connector works also when the list of keys cannot be read', async () => {
+        mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
+        mockCredentialStatuses.mockRejectedValue(new Error('down'))
+        render(<ConnectorsSettings />)
+        expect(await screen.findByTestId('change-key-notion')).toBeInTheDocument()
+        await waitFor(() => expect(mockCredentialStatuses).toHaveBeenCalledTimes(1))
+        expect(mockShowToast).not.toHaveBeenCalled()
     })
 
     test('a connector that needs no key has Remove but no Change key', async () => {
@@ -725,7 +736,7 @@ describe('ConnectorsSettings', () => {
 
             await waitFor(() => expect(screen.getByTestId('discover-error')).toHaveTextContent('Refused.'))
             expect(screen.getByTestId('discover-error')).not.toHaveTextContent('without a key')
-            expect(mockCredentialStatuses).not.toHaveBeenCalled()
+            expect(mockCredentialStatuses).toHaveBeenCalledTimes(1)
         })
     })
 
@@ -921,6 +932,36 @@ describe('ConnectorsSettings', () => {
 
             await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith('The key could not be saved.'))
             expect(screen.getByRole('dialog')).toBeInTheDocument()
+            expect(mockList).toHaveBeenCalledTimes(1)
+        })
+
+        test('a key that was changed elsewhere stays, and the lists are loaded again', async () => {
+            mockList.mockResolvedValue({ connectors: [NOTION_CONNECTOR] })
+            mockStoreCredentials.mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }))
+            render(<ConnectorsSettings />)
+
+            await userEvent.click(await screen.findByTestId('change-key-notion'))
+            expect(mockCredentialStatuses).toHaveBeenCalledTimes(1)
+            await userEvent.type(screen.getByTestId('connector-key-dialog-input'), NEW_KEY)
+            await userEvent.click(screen.getByTestId('connector-key-dialog-save'))
+
+            await waitFor(() => expect(mockCredentialStatuses).toHaveBeenCalledTimes(2))
+            expect(mockShowToast).toHaveBeenLastCalledWith('The key for Notion was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.')
+            expect(screen.getByTestId('connector-key-dialog-input')).toHaveValue(NEW_KEY)
+        })
+
+        test('so does the one typed for a new connector, named by where it goes', async () => {
+            mockStoreCredentials.mockRejectedValue(new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' }))
+            render(<ConnectorsSettings />)
+            await waitFor(() => expect(screen.getByTestId('add-connector')).toBeInTheDocument())
+            await openServerFlow()
+            await userEvent.type(screen.getByPlaceholderText('https://mcp.example.com/mcp'), SERVER_URL)
+            await userEvent.type(screen.getByTestId('connector-key'), SECRET)
+            await userEvent.click(screen.getByTestId('discover-mcp'))
+
+            expect(await screen.findByText('The key for mcp.notion.com was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.')).toBeInTheDocument()
+            expect(mockDiscover).not.toHaveBeenCalled()
+            expect(screen.getByTestId('connector-key')).toHaveValue(SECRET)
         })
     })
 

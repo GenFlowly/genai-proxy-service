@@ -55,6 +55,7 @@ export interface AuthContextType {
         isConfigValid: boolean;
         status: VectorDBConfigStatusValue;
         updateSuccessful: boolean;
+        savedAt?: string | null;
     }[];
     updateVendorApiKeyStatus: (status: AIVendorAPIKeyStatus) => void;
     updateVectorDBConfigStatus: (status: StoreCustomerVectorDBConfigResponse['configStatus']) => void;
@@ -66,6 +67,8 @@ export interface AuthContextType {
     refreshInstructions: () => Promise<void>;
     /** Re-runs the /onboard sync, e.g. after a change that invalidates the cached key statuses. */
     resyncAccount: () => void;
+    /** Asks again which AI provider keys and which vector database are stored. Never fails: the lists then stay as they are. */
+    reloadKeys: () => Promise<void>;
     updateInstruction: (instruction: InstructionResponse) => void;
     customerName?: string;
     customerPicture?: string;

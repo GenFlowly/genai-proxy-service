@@ -43,6 +43,7 @@ import {
     storeToolCredentials,
     urlOriginIsLiteral,
 } from '../../../services/customerToolsService'
+import { isKeyChangedMeanwhile, keyChangeErrorText } from '../../../services/keyChanges'
 import styles from './ToolsSettings.module.scss'
 import { McpToolPanel } from './McpToolPanel'
 import { keyAddress, shownAddress } from '../../../utils/keyAddress'
@@ -641,7 +642,8 @@ export function ToolsSettings(): React.ReactElement {
             await loadTools()
         } catch (error: any) {
             console.error(error)
-            showToast(error.message || t('settingsPage.toolsSettings.credentialErrorToast'))
+            showToast(keyChangeErrorText(error, draft.name.trim() || credentialRef, t('settingsPage.toolsSettings.credentialErrorToast')))
+            if (isKeyChangedMeanwhile(error)) await loadTools()
         } finally {
             setSavingCredential(false)
         }

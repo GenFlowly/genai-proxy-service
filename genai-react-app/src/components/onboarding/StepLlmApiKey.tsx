@@ -6,6 +6,7 @@ import { useVendorDisplayNames } from '../../hooks/useVendorDisplayNames'
 import { AIVendor, storedVendorId } from '../../constants/vendors'
 import { APIKeyStatus } from '../../models/storeCustomerVendorAPIKeys.models'
 import { storeCustomerVendorApiKey } from '../../services/storeCustomerVendorApiKeysService'
+import { keyChangeErrorText } from '../../services/keyChanges'
 import { useProviderCatalog } from '../../hooks/queries/useProviderCatalog'
 import { OnboardingStepShell } from './OnboardingStepShell'
 import { OnboardingStepProps } from './OnboardingStep.types'
@@ -23,6 +24,7 @@ export function StepLlmApiKey({ onBack, onNext, isLastStep, finishing }: Onboard
         getAccessTokenSilently,
         aiVendorAPIKeyStatusList,
         updateVendorApiKeyStatus,
+        reloadKeys,
     } = useAuth()
     const vendorDisplayName = useVendorDisplayNames()
 
@@ -74,7 +76,8 @@ export function StepLlmApiKey({ onBack, onNext, isLastStep, finishing }: Onboard
                 setMessageKind('error')
             }
         } catch (err) {
-            setMessage(err instanceof Error ? err.message : t('onboarding.genericSaveError'))
+            void reloadKeys()
+            setMessage(keyChangeErrorText(err, vendorDisplayName(vendor), t('onboarding.genericSaveError')))
             setMessageKind('error')
         } finally {
             setBusy(false)
@@ -93,8 +96,8 @@ export function StepLlmApiKey({ onBack, onNext, isLastStep, finishing }: Onboard
             continueLabel={isLastStep ? t('onboarding.finish') : t('onboarding.saveAndContinue')}
             continueDisabled={!!keyInput.trim() && !vendor}
             busy={busy || finishing}
-            message={alreadyConfigured ? t('onboarding.alreadyConfigured') : message}
-            messageKind={alreadyConfigured ? 'success' : messageKind}
+            message={message ?? (alreadyConfigured ? t('onboarding.alreadyConfigured') : null)}
+            messageKind={message === null && alreadyConfigured ? 'success' : messageKind}
         >
             <InputSelectWithHint
                 hint={t('onboarding.llm.vendorHint')}

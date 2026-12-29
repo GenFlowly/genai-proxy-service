@@ -26,13 +26,27 @@ RESTARTS = 10
 # The workflows a new engine takes over from an earlier one.
 ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run", "withdrawn_run")
 
+
+
+class EventsNotStored(Exception):
+    """run_events could not write a run's events. It names the database's error by class and SQLSTATE: the error itself
+    quotes the row, so it is neither the cause nor the context of this one."""
+
+    def __init__(self, kind: str, sqlstate: str | None = None):
+        super().__init__(kind, sqlstate)
+        self.kind, self.sqlstate = kind, sqlstate
+
+    def __str__(self) -> str:
+        return f"the run's events were not stored ({self.kind}, SQLSTATE {self.sqlstate})"
+
+
 MODULES = {
     "durable_runtime": (
         "config_present", "dbos_constructed", "is_ready", "get_checkpointer", "startup", "shutdown",
         "RUN_RETENTION_SEC",
     ),
     "run_events": (
-        "publish", "read_since", "elapsed_ms", "awaiting_input", "latest_seq", "delete_run",
+        "publish", "append", "read_since", "elapsed_ms", "awaiting_input", "latest_seq", "delete_run",
     ),
     "run_cleanup": (
         "delete_checkpoints", "checkpoints_dropped_at_end", "sweep",

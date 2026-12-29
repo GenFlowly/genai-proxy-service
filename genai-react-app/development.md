@@ -415,6 +415,12 @@ did nothing of it. The rule is in one place, `src/utils/repeatRule.ts`:
   gives or takes away something names it in `changes: startChange('<thing>')`
   (`src/utils/changeOrder.ts`), also the call that undoes it. A call that gave way
   ends in a `ChangeReplacedError`: say nothing of it, the newer change does.
+- A change of a key (AI and embedding providers, the vector database, the search key,
+  connectors) goes through `changeKey` (`src/services/keyChanges.ts`), and a list of keys
+  through `listKeys`. The changes of one key go out one after another, and each names the
+  version of the key that the page showed, so the server leaves alone one that was saved
+  elsewhere since. The page then shows `keyChangeErrorText`, keeps what was typed and loads
+  its list again.
 - Several changes made one after another go through `changeEach`. With `onFailure`
   it goes on after one that fails, and the page names what didn't work: `saveSharing`
   takes access away first, and says who can still open the item. A save by the owner

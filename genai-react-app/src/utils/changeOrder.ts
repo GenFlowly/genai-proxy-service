@@ -11,12 +11,16 @@ export interface Change {
     isNewest(): boolean
     /** Its things that a newer change has begun with since. */
     replaced(): string[]
+    /** Resolves once a newer change of any of its things has begun. */
+    whenReplaced: Promise<void>
+    /** Whether a wait for its next try ends with that, as the newer one waits for it. Else it gives way at its turn. */
+    givesWayAtOnce?: boolean
     /** Whether the account it began for has been on the page ever since. Nothing of it is sent for one that left. */
     stays(): boolean
 }
 
 /** Of the account on the page: another one's change of the same thing is a change of something else. */
-let newest = new Map<string, Change>()
+let newest = new Map<string, Change & { giveWay: () => void }>()
 let isTheirs = sameStay()
 
 /** Begins a change of [things]. Every change that sets, gives or takes away the same thing names it the same way. */
@@ -26,12 +30,18 @@ export function startChange(...things: string[]): Change {
         isTheirs = sameStay()
     }
     const mine = newest
-    const change: Change = {
+    let giveWay = () => {}
+    const whenReplaced = new Promise<void>(resolve => { giveWay = resolve })
+    const change = {
         isNewest: () => change.replaced().length === 0,
-        replaced: () => things.filter(thing => mine.get(thing) !== change),
+        replaced: (): string[] => things.filter(thing => mine.get(thing) !== change),
         stays: isTheirs,
+        whenReplaced,
+        giveWay,
     }
+    const older = things.map(thing => mine.get(thing))
     things.forEach(thing => mine.set(thing, change))
+    older.forEach(replaced => replaced?.giveWay())
     return change
 }
 
@@ -39,7 +49,8 @@ export function startChange(...things: string[]): Change {
 export class ChangeReplacedError extends Error {
     readonly code = 'CHANGE_REPLACED'
 
-    constructor() {
+    /** [mayBeMade]: a try of it had ended without a word of what was done. */
+    constructor(readonly mayBeMade = false) {
         super(i18n.t('common.changeReplaced'))
         this.name = 'ChangeReplacedError'
     }

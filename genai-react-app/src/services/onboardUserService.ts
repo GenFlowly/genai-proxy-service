@@ -4,6 +4,7 @@ import { HttpMethod } from '../constants/http'
 import { OnboardCustomerResponse } from '../models/onboardUser.models'
 import { fetchWithRetry } from "../utils/apiUtils";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
+import { learnAccountKeys, listKeys } from "./keyChanges";
 
 const CLIENT_IDENTIFIER = 'REACT_APP'
 
@@ -11,6 +12,10 @@ export async function onboardCustomer(
     user: User,
     token: string
 ): Promise<OnboardCustomerResponse> {
+    return listKeys(() => askOnboard(user, token), learnAccountKeys)
+}
+
+async function askOnboard(user: User, token: string): Promise<OnboardCustomerResponse> {
     const response = await fetchWithRetry(endpoints.onboardCustomer, {
         method: HttpMethod.POST,
         safeToRepeat: 'sign-in',

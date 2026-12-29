@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { InputTextWithHint } from '@genflowly/component-library'
 import { useAuth } from '../../context/AuthContext'
 import { APIKeyStatus } from '../../models/storeCustomerVendorAPIKeys.models'
 import { EmbeddingVendor, getEmbeddingKeys, storeEmbeddingKey } from '../../services/embeddingKeysService'
+import { keyChangeErrorText } from '../../services/keyChanges'
 import { OnboardingStepShell } from './OnboardingStepShell'
 import { OnboardingStepProps } from './OnboardingStep.types'
 import shellStyles from './OnboardingStepShell.module.scss'
@@ -20,23 +21,17 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
     const [message, setMessage] = useState<string | null>(null)
     const [messageKind, setMessageKind] = useState<'success' | 'error' | null>(null)
 
-    useEffect(() => {
+    const loadStatus = useCallback(async () => {
         if (!isAuthenticated) return
-        let cancelled = false
-        void (async () => {
-            try {
-                const token = await getAccessTokenSilently()
-                const response = await getEmbeddingKeys(token)
-                const status = response.statuses.find(s => s.vendor === EmbeddingVendor.VOYAGE)
-                if (!cancelled) {
-                    setAlreadyConfigured(status?.status === APIKeyStatus.VALID || !!status?.isAPIKeyValid)
-                }
-            } catch (err) {
-                console.error('StepVoyageApiKey: failed to fetch embedding key status', err)
-            }
-        })()
-        return () => { cancelled = true }
+        try {
+            const response = await getEmbeddingKeys(await getAccessTokenSilently())
+            const status = response.statuses.find(s => s.vendor === EmbeddingVendor.VOYAGE)
+            setAlreadyConfigured(status?.status === APIKeyStatus.VALID || !!status?.isAPIKeyValid)
+        } catch (err) {
+            console.error('StepVoyageApiKey: failed to fetch embedding key status', err)
+        }
     }, [isAuthenticated, getAccessTokenSilently])
+    useEffect(() => { void loadStatus() }, [loadStatus])
 
     const handleContinue = async () => {
         const key = keyInput.trim()
@@ -47,6 +42,7 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
         }
         setBusy(true)
         setMessage(null)
+        let name = t('settingsPage.embeddingKeysSettings.voyageLabel')
         try {
             const token = await getAccessTokenSilently()
             if (key) {
@@ -58,6 +54,7 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
                 }
             }
             if (hfToken) {
+                name = t('settingsPage.embeddingKeysSettings.huggingFaceLabel')
                 const response = await storeEmbeddingKey(token, EmbeddingVendor.HUGGINGFACE, hfToken)
                 if (!response.keyStatus.updateSuccessful) {
                     setMessage(keyStatusText(response.keyStatus))
@@ -67,7 +64,8 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
             }
             onNext()
         } catch (err) {
-            setMessage(err instanceof Error ? err.message : t('onboarding.genericSaveError'))
+            void loadStatus()
+            setMessage(keyChangeErrorText(err, name, t('onboarding.genericSaveError')))
             setMessageKind('error')
         } finally {
             setBusy(false)
@@ -85,8 +83,8 @@ export function StepVoyageApiKey({ onBack, onNext, isLastStep, finishing }: Onbo
             onContinue={() => void handleContinue()}
             continueLabel={isLastStep ? t('onboarding.finish') : t('onboarding.saveAndContinue')}
             busy={busy || finishing}
-            message={alreadyConfigured ? t('onboarding.alreadyConfigured') : message}
-            messageKind={alreadyConfigured ? 'success' : messageKind}
+            message={message ?? (alreadyConfigured ? t('onboarding.alreadyConfigured') : null)}
+            messageKind={message === null && alreadyConfigured ? 'success' : messageKind}
         >
             <InputTextWithHint
                 hint={t('settingsPage.embeddingKeysSettings.voyageLabel')}

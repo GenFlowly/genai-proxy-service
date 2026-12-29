@@ -328,6 +328,8 @@
     "common": {
         "accountLeft": "This account isn't open here any more.",
         "changeReplaced": "A newer change took the place of this one.",
+        "keyChangedElsewhere": "The key for {{name}} was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.",
+    "keyNotRemoved": "The key for {{name}} was changed on another device in the meantime, so it wasn't removed. To remove it anyway, try again.",
         "breadcrumbs": {
             "ariaLabel": "Breadcrumbs"
         },
@@ -3765,6 +3767,7 @@
         "KEY_NAME_INVALID": "The key's name has an invisible character in it that can't be used. Type the name again.",
         "KEY_TYPE_ON_WEBSITE": "The Mac app couldn't save this connector's key in the cloud. Type the key again on the website, in Settings → Connectors.",
         "KEY_CHANGED_MEANWHILE": "Another key for {{name}} was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again.",
+        "KEY_CHANGED_NOT_REMOVED": "Another key for {{name}} was saved in the cloud in the meantime, so nothing was removed. To remove that key, try again.",
         "KEY_VECTOR_DB_ENDPOINT_REFUSED": "The vector database endpoint must be an https address on a public host name, on port 443 or 19530.",
         "KEY_DEVELOPER_NAME_LENGTH_INVALID": "Key name must be between 1 and 100 characters",
         "KEY_DEVELOPER_NOT_FOUND": "API key not found",

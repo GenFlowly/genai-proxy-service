@@ -3,6 +3,7 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { WebSearchToolSettings } from './WebSearchToolSettings'
 import { useAuth } from '../../../context/AuthContext'
+import { ServerMessageError } from '../../../utils/serverMessage'
 import { useToast } from '../../../context/ToastContext'
 import { deleteToolCredentials, getToolCredentialStatuses, storeToolCredentials } from '../../../services/customerToolsService'
 import { renderSettingsPage } from '../settingsTestUtils'
@@ -162,5 +163,25 @@ describe('WebSearchToolSettings', () => {
         await screen.findByTestId('web-search-credential-status-pill')
 
         expect(screen.getByRole('link', { name: 'Cost and Usage' })).toHaveAttribute('href', '/settings/usage/web-search')
+    })
+
+    test('a key that was changed elsewhere stays, and the page shows what is stored now', async () => {
+        const refused = new ServerMessageError('Another key for RAW_ID', 409, 'KEY_CHANGED_MEANWHILE', { name: 'RAW_ID' })
+        mockStore.mockRejectedValue(refused)
+        mockDelete.mockRejectedValue(refused)
+        renderSettingsPage(<WebSearchToolSettings />)
+        await screen.findByTestId('web-search-credential-status-pill')
+        mockStatuses.mockResolvedValue(stored(true))
+
+        await userEvent.type(screen.getByTestId('web-search-credential-key-input'), 'tvly-new')
+        await userEvent.click(screen.getByTestId('web-search-credential-save'))
+        await waitFor(() => expect(screen.getByTestId('web-search-credential-status-pill')).toHaveTextContent('Key set'))
+        expect(showToast).toHaveBeenLastCalledWith('The key for Web Search (Tavily) was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.')
+        expect(screen.getByTestId('web-search-credential-key-input')).toHaveValue('tvly-new')
+
+        await userEvent.click(screen.getByTestId('web-search-credential-remove'))
+        await userEvent.click(screen.getByTestId('web-search-credential-remove-confirm'))
+        await waitFor(() => expect(mockStatuses).toHaveBeenCalledTimes(3))
+        expect(showToast).toHaveBeenLastCalledWith('The key for Web Search (Tavily) was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.')
     })
 })
