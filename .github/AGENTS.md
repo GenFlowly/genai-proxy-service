@@ -38,10 +38,15 @@ tracked in UA-694, UA-697, UA-716, UA-717 and UA-722.
   - An action that downloads a tool gets its exact `version:`; an image is named by digest.
   - What doesn't meet this yet is in the check's `PENDING`, line by line, with what ends it. Nothing
     is added there: an entry goes with the change that ends it, and the tests fail on one left behind.
+  - An exemption has to be on `development` before the change that needs it, because the base's version
+    of the check runs too.
   - The check reads text and doesn't run it. It misses, so a review has to see: an address held in a
     variable, `docker run <image>` or `docker pull` without a digest, `uses: docker://`, `corepack`,
     a tool that downloads another when it runs, `continue-on-error: true` on the step that tests a
     checksum, and a command put together from pieces.
+- A Fly app's image is built before the job's first deploy (`.github/scripts/build_fly_image.sh`) and
+  released by its reference. Only the build is tried again, never a release: a second try could hide
+  a health check that failed.
 - A job that sets up Python names `python-version-file: .python-version`
   (`tools/ci/check-python-version.py`; its own `PENDING` lists what still runs 3.11).
 - Cloud access through OIDC (`aws-actions/configure-aws-credentials` with a role), not stored
