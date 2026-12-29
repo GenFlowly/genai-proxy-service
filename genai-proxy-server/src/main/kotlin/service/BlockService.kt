@@ -135,6 +135,8 @@ class BlockService(
 
     suspend fun isBlockedEitherWay(a: String, b: String): Boolean = blockRepository.isBlockedEitherWay(a, b)
 
+    suspend fun blockedAmong(customerId: String, others: Collection<String>): Set<String> = blockRepository.blockedAmong(customerId, others)
+
     suspend fun relatedCustomerIds(customerId: String): Set<String> = blockRepository.relatedCustomerIds(customerId)
 
     /** Removes what [to] received from [from], whether [from] owns the item or shared someone else's. */

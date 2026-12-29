@@ -1,0 +1,3595 @@
+{
+  "uid": "index-write-path-development",
+  "title": "Unified RAG write path (Development)",
+  "tags": [
+    "genflowly",
+    "observability",
+    "development"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Events",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Events by result",
+          "description": "Events the indexer took from its queue. A failed one is tried again. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 1,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_events_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_events_total\") FROM \"GenFlowly\" GROUP BY \"operation\", \"result\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Failed events by code",
+          "description": "Every try that failed. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 1,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_events_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_events_total\") FROM \"GenFlowly\" WHERE \"result\" = 'failed' GROUP BY \"operation\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Events that failed for good",
+          "description": "They are in the dead letter queue. The source says whether the cause is ours or the customer's. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 9,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_events_dead_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_events_dead_total\") FROM \"GenFlowly\" GROUP BY \"operation\", \"code\", \"source\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Messages waiting",
+          "description": "In the queue, and in the dead letter queue. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 9,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/SQS",
+              "metricName": "ApproximateNumberOfMessagesVisible",
+              "statistic": "Maximum",
+              "dimensions": {
+                "QueueName": [
+                  "encoding-service-development-index-events",
+                  "encoding-service-development-index-events-dlq"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "${PROP('Dim.QueueName')}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Age of the oldest message",
+          "description": "Second passes of a deletion wait 15 minutes, and the pages of a reindex up to an hour. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 17,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/SQS",
+              "metricName": "ApproximateAgeOfOldestMessage",
+              "statistic": "Maximum",
+              "dimensions": {
+                "QueueName": [
+                  "encoding-service-development-index-events"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "${PROP('Dim.QueueName')}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Duration of a delivery (avg / max)",
+          "description": "One run of the indexer. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 17,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_events_duration_seconds",
+              "statistic": "Average",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT AVG(\"index_events_duration_seconds\") FROM \"GenFlowly\"",
+              "label": "avg",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_events_duration_seconds",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"index_events_duration_seconds\") FROM \"GenFlowly\"",
+              "label": "max",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Lambdas",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Runs of the workers by result",
+          "description": "Done: got through all there was. Stopped: at its deadline, the next run goes on. not_configured: there is no Postgres yet. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 26,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_worker_runs_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_worker_runs_total\") FROM \"GenFlowly\" GROUP BY \"operation\", \"result\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Failed runs by code",
+          "description": "Runs that ended before their work. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 26,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_worker_runs_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_worker_runs_total\") FROM \"GenFlowly\" WHERE \"result\" = 'failed' GROUP BY \"operation\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Errors and throttles",
+          "description": "As Lambda counts them, a run that is killed at its time limit too. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Errors",
+              "statistic": "Sum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda",
+                  "encoding-service-development-index-sweep-lambda",
+                  "encoding-service-development-index-poll-lambda",
+                  "encoding-service-development-index-embed-lambda",
+                  "encoding-service-development-index-status-lambda",
+                  "encoding-service-development-index-schema-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "errors ${PROP('Dim.FunctionName')}",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Throttles",
+              "statistic": "Sum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda",
+                  "encoding-service-development-index-sweep-lambda",
+                  "encoding-service-development-index-poll-lambda",
+                  "encoding-service-development-index-embed-lambda",
+                  "encoding-service-development-index-status-lambda",
+                  "encoding-service-development-index-schema-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "throttles ${PROP('Dim.FunctionName')}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Duration (max)",
+          "description": "The longest run. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "ms"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 0,
+              "metricEditorMode": 0,
+              "namespace": "AWS/Lambda",
+              "metricName": "Duration",
+              "statistic": "Maximum",
+              "dimensions": {
+                "FunctionName": [
+                  "encoding-service-development-index-events-lambda",
+                  "encoding-service-development-index-sweep-lambda",
+                  "encoding-service-development-index-poll-lambda",
+                  "encoding-service-development-index-embed-lambda",
+                  "encoding-service-development-index-status-lambda",
+                  "encoding-service-development-index-schema-lambda"
+                ]
+              },
+              "matchExact": true,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "label": "${PROP('Dim.FunctionName')}",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Items that wait",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Items waiting",
+          "description": "Items without their vectors, by how they get them and how far they are, as the last worker saw them. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 43,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_pending_items",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"rag_pending_items\") FROM \"GenFlowly\" GROUP BY \"mode\", \"state\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Items given up",
+          "description": "Tried too often. A new save or a reindex tries them again. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 43,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_items_parked_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_items_parked_total\") FROM \"GenFlowly\" GROUP BY \"kind\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Items sent back to wait",
+          "description": "A vendor's answer did not have them. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 51,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_items_released_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_items_released_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Customers on hold for long",
+          "description": "What the customer has to repair, such as a key that is refused. Counted when a wait has become long, and now and then while it goes on. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 51,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_long_holds_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_long_holds_total\") FROM \"GenFlowly\" GROUP BY \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Settings or keys that cannot be read",
+          "description": "By each run, for each customer it was about to serve. Their items wait. Source `customer`: what is stored for one customer can never be read. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 59,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_settings_unreadable_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_settings_unreadable_total\") FROM \"GenFlowly\" GROUP BY \"source\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Items that may not be embedded",
+          "description": "The customer's settings or our own say no. Their words are written all the same. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 59,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_embed_not_allowed_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_embed_not_allowed_total\") FROM \"GenFlowly\" GROUP BY \"kind\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Embeddings",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 67,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Requests to vendors",
+          "description": "Without batch jobs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 68,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_embed_requests_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_embed_requests_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"model\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Time of a request (avg / max)",
+          "description": "Without batch jobs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 68,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_embed_latency_seconds",
+              "statistic": "Average",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT AVG(\"rag_embed_latency_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
+              "label": "avg ${LABEL}",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_embed_latency_seconds",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"rag_embed_latency_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
+              "label": "max ${LABEL}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Tokens",
+          "description": "With those of batch jobs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 76,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_embed_tokens_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_embed_tokens_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"model\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Embeddings without a price",
+          "description": "Their usage is recorded without a cost: the model has no price in the table. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 76,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_usage_unpriced_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_usage_unpriced_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"model\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Batch jobs",
+          "description": "How they began and ended. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 84,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_batch_jobs_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_batch_jobs_total\") FROM \"GenFlowly\" GROUP BY \"vendor\", \"state\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Age of a batch job when its results came (avg / max)",
+          "description": "From sending it. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 84,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_batch_job_age_seconds",
+              "statistic": "Average",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT AVG(\"rag_batch_job_age_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
+              "label": "avg ${LABEL}",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_batch_job_age_seconds",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"rag_batch_job_age_seconds\") FROM \"GenFlowly\" GROUP BY \"vendor\"",
+              "label": "max ${LABEL}",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
+      "title": "Index",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 92,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Chunks written",
+          "description": "Words go to Postgres, vectors to the customer's vector database or ours. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 93,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_chunks_written_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_chunks_written_total\") FROM \"GenFlowly\" GROUP BY \"store\", \"kind\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Chunks deleted",
+          "description": "With those of a customer's deletion. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 93,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_chunks_deleted_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_chunks_deleted_total\") FROM \"GenFlowly\" GROUP BY \"store\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "From the save to the words (avg / max)",
+          "description": "How long an item cannot be found by its words. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 101,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_text_index_lag_seconds",
+              "statistic": "Average",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT AVG(\"rag_text_index_lag_seconds\") FROM \"GenFlowly\" GROUP BY \"kind\"",
+              "label": "avg ${LABEL}",
+              "alias": ""
+            },
+            {
+              "refId": "B",
+              "id": "q1",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_text_index_lag_seconds",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"rag_text_index_lag_seconds\") FROM \"GenFlowly\" GROUP BY \"kind\"",
+              "label": "max ${LABEL}",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "From the words to the vectors (max)",
+          "description": "How long an item cannot be found by its meaning. By batch job that is hours. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 101,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "showPoints": "auto"
+              },
+              "unit": "s"
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_vector_index_lag_seconds",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"rag_vector_index_lag_seconds\") FROM \"GenFlowly\" GROUP BY \"mode\", \"kind\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Errors by adapter and operation",
+          "description": "What a store, a vendor or the pipeline refused. Most are tried again. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 109,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_adapter_errors_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_adapter_errors_total\") FROM \"GenFlowly\" GROUP BY \"adapter\", \"operation\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Errors by code",
+          "description": "The same errors. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 109,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_adapter_errors_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_adapter_errors_total\") FROM \"GenFlowly\" GROUP BY \"adapter\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Collections that do not fit",
+          "description": "A collection in the vector database was made with other settings than the index needs. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 117,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "rag_collection_param_mismatch_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"rag_collection_param_mismatch_total\") FROM \"GenFlowly\" GROUP BY \"kind\", \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Batch jobs left after a deletion",
+          "description": "No stored key can delete them at the vendor. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 117,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_vendor_jobs_left_total",
+              "statistic": "Sum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT SUM(\"index_vendor_jobs_left_total\") FROM \"GenFlowly\" GROUP BY \"code\"",
+              "label": "",
+              "alias": ""
+            }
+          ]
+        },
+        {
+          "type": "timeseries",
+          "title": "Deletions that nobody sends again",
+          "description": "Open deletions of customers that the proxy has not sent for two days, as each sweep counts them. 5-minute buckets.",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "afxh14dyp3ldsd"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 125,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "pointSize": 5,
+                "showPoints": "always"
+              }
+            },
+            "overrides": [
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(ok|success|succeeded|2\\d{2}|2xx)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/\\b(retry|retries|throttle|throttles|fallback|skipped|debounced|disabled|empty|noop|stale|unpriced|zero-token|too_short|not_configured)\\b/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "yellow"
+                    }
+                  }
+                ]
+              },
+              {
+                "__schemeRef": "status-color-scheme",
+                "matcher": {
+                  "id": "byRegexp",
+                  "options": "/(\\b(error|errors|fail|failed|failure|failures|4\\d{2}|5\\d{2}|4xx|5xx|exhausted|dlq|writeback|timeout)\\b|timed out|validation_error|connect_failed|missing_key)/i"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "red"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "id": "q0",
+              "datasource": {
+                "type": "cloudwatch",
+                "uid": "afxh14dyp3ldsd"
+              },
+              "queryMode": "Metrics",
+              "metricQueryType": 1,
+              "metricEditorMode": 1,
+              "namespace": "GenFlowly",
+              "metricName": "index_deletions_unattended_total",
+              "statistic": "Maximum",
+              "dimensions": {},
+              "matchExact": false,
+              "region": "default",
+              "period": "300",
+              "expression": "",
+              "sqlExpression": "SELECT MAX(\"index_deletions_unattended_total\") FROM \"GenFlowly\"",
+              "label": "open",
+              "alias": ""
+            }
+          ]
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  }
+}

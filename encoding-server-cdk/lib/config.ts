@@ -24,3 +24,12 @@ export function retentionDaysFromEnv(name: string, fallback: logs.RetentionDays)
     }
     return value as logs.RetentionDays;
 }
+
+/** An IAM user's or role's ARN from the environment, undefined when unset. */
+export function iamPrincipalFromEnv(name: string): string | undefined {
+    const arn = process.env[name]?.trim() || undefined;
+    if (arn && !/^arn:aws:iam::\d{12}:(user|role)\/[\w+=,.@/-]+$/.test(arn)) {
+        throw new Error(`${name} must be an IAM user or role ARN, got: ${arn}`);
+    }
+    return arn;
+}

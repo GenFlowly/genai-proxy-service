@@ -148,6 +148,22 @@ class ShareRepository(
         if (item.isNullOrEmpty()) null else ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
     }
 
+    /** [getEntityShare] of each of [entityIds] for each of [customerIds], in one batched read: the roles by entity, then by customer. */
+    suspend fun entityShares(entityIds: Collection<String>, customerIds: Collection<String>): Map<String, Map<String, ShareRole>> = withContext(Dispatchers.IO) {
+        val keys = entityIds.distinct().flatMap { entityId ->
+            customerIds.distinct().map { customerId ->
+                mapOf(
+                    DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
+                    INSTRUCTION_ID_KEY to AttributeValue.builder().s(entityId).build(),
+                )
+            }
+        }
+        dynamoDbClient.batchGetWithRetry(DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE, keys, consistentRead = true)
+            .groupBy({ it.getValue(INSTRUCTION_ID_KEY).s() }) { item ->
+                item.getValue(DynamoDBConstants.SHARED_WITH_CUSTOMER_ID_KEY).s() to ShareRole.fromDb(item[DynamoDBConstants.ENTITY_ROLE_KEY]?.s())
+            }.mapValues { (_, roles) -> roles.toMap() }
+    }
+
     /** Raw (sharedWithCustomerId, role) pairs for an entity, role defaulting to VIEW. */
     suspend fun getSharesForEntity(entityId: String): List<Pair<String, ShareRole>> = withContext(Dispatchers.IO) {
         val request = QueryRequest.builder()
