@@ -120,7 +120,8 @@ class KeySavedAtContractTest {
         for (vendor in listOf("OPENAI", "VOYAGE")) {
             keys.saveCustomerApiKey(ME, vendor, "enc-1")
             val saved = delivered()
-            val after = Instant.now()
+            // A Mac that asked a minute later than this has the key for certain.
+            val after = Instant.now().plus(DeviceKeyDeliveryService.SAVE_VISIBLE_WITHIN)
             keys.updateCustomerVendorConfig(ME, vendor, "a-model", 2, "high")
             keys.updateCustomerVendorConfig(ME, vendor, "another-model", 1)
             val row = keys.getCustomerVendorItems(ME).single { it["aiVendor"]?.s() == vendor }
@@ -152,7 +153,7 @@ class KeySavedAtContractTest {
         }
 
         assertEquals(before, delivered())
-        assertEquals(emptyMap(), delivered(since = Instant.parse(LATER)))
+        assertEquals(emptyMap(), delivered(since = Instant.parse(LATER).plus(DeviceKeyDeliveryService.SAVE_VISIBLE_WITHIN)))
     }
 
     @Test
