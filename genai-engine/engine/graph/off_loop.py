@@ -14,6 +14,7 @@ import contextvars
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from typing import Any, Callable, Optional
 
 THREADS = 16
@@ -117,6 +118,15 @@ def limited_tries(client: Any) -> Any:
     return _Limited(client, in_time)
 
 
+def _library_limit(search: _Search):
+    """The limit for what the library requests by itself; an older one has none."""
+    try:
+        from encoding_library.core.net.time_limit import time_limit
+    except ImportError:
+        return nullcontext()
+    return time_limit(search.seconds_left)
+
+
 def _ended(task: asyncio.Task) -> None:
     _running.discard(task)
     if not task.cancelled():
@@ -137,9 +147,14 @@ async def search(customer_id: str, seconds: float, fn: Callable, *args, **kwargs
     def work():
         check()
         try:
-            return fn(*args, **kwargs)
+            with _library_limit(this):
+                return fn(*args, **kwargs)
         except _TimeIsOver as over:
             raise SearchOutOfTime("the search has no time left") from over
+        except Exception as error:
+            if this.seconds_left() <= 0:
+                raise SearchOutOfTime("the search has no time left") from error
+            raise
 
     async def in_a_slot():
         async with slot:
