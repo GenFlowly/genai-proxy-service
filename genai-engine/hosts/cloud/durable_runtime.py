@@ -30,10 +30,9 @@ plan's egress; _quiet_idle_polling() brings that to about one.
 import asyncio
 import logging
 import os
-import stat
-import tempfile
 import time
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+from ports.cloud.postgres_tls import DatabaseTlsError, tls_checked_url
 
 from ports.durability import RESUME_TIMEOUT_SEC
 
@@ -44,12 +43,7 @@ logger = logging.getLogger(__name__)
 # DATABASE_SSL_ROOT_CERT (the CA's PEM text, e.g. Supabase's). Without that,
 # durable runs stay off (the proxy then streams statelessly) rather than send
 # runs' content over a connection anyone on the path could read (F-21).
-TLS_REFUSED_CODE = "DATABASE_TLS_UNVERIFIED"
-_VERIFIED_SSLMODES = frozenset({"verify-full"})
-
-
-class DatabaseTlsError(RuntimeError):
-    code = TLS_REFUSED_CODE
+# ports.cloud.postgres_tls makes the check.
 
 
 def _verifies_database() -> bool:
@@ -57,44 +51,6 @@ def _verifies_database() -> bool:
     every machine, development's and production's) or with APP_ENV=production; not on a laptop."""
     production = (os.getenv("APP_ENV") or "development").strip().lower() == "production"
     return production or bool((os.getenv("FLY_APP_NAME") or "").strip())
-
-
-def _write_root_cert(pem: str) -> str:
-    """The CA's PEM in a file only this process can read, for libpq's sslrootcert."""
-    folder = tempfile.mkdtemp(prefix="pg-ca-")
-    path = os.path.join(folder, "root.crt")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
-    with os.fdopen(fd, "w") as f:
-        f.write(pem)
-    return path
-
-
-def tls_checked_url(url: str | None, *, required: bool, root_cert_pem: str | None = None,
-                    pgsslmode: str | None = None, write_cert=_write_root_cert) -> str | None:
-    """`url` as durable runs may connect with it. Unless `required` it is
-    returned as it is. When required it must be a postgres URL with
-    sslmode=verify-full (in the URL, or PGSSLMODE) and a CA to verify against:
-    its own sslrootcert, or `root_cert_pem`, which is written to a private file
-    and added as sslrootcert. Raises DatabaseTlsError otherwise, a sqlite URL
-    (the tests' local durable runs) included."""
-    if not url or not required:
-        return url
-    parts = urlsplit(url)
-    if parts.scheme not in ("postgres", "postgresql", "postgresql+psycopg"):
-        raise DatabaseTlsError(f"{TLS_REFUSED_CODE}: DATABASE_URL is not a postgres URL")
-    query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    sslmode = (query.get("sslmode") or pgsslmode or "").strip().lower()
-    if sslmode not in _VERIFIED_SSLMODES:
-        raise DatabaseTlsError(
-            f"{TLS_REFUSED_CODE}: DATABASE_URL must set sslmode=verify-full (has {sslmode or 'none'})")
-    if not query.get("sslrootcert"):
-        if not (root_cert_pem or "").strip():
-            raise DatabaseTlsError(
-                f"{TLS_REFUSED_CODE}: sslmode=verify-full needs the server's CA: set sslrootcert in "
-                "DATABASE_URL or DATABASE_SSL_ROOT_CERT")
-        query["sslrootcert"] = write_cert(root_cert_pem)
-    query["sslmode"] = sslmode
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, quote_via=quote), parts.fragment))
 
 
 def _database_url() -> str | None:

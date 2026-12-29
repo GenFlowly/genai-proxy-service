@@ -18,7 +18,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 
 import graph.nodes.llm_node as llm_node_module
-from graph.entitlements import can_search_vectors, can_search_web, entitled_tools
+from graph.entitlements import can_search, can_search_vectors, can_search_web, entitled_tools
 from graph.subagent import run_subagent
 from models import Entitlements, RawData, RetrieveRequest
 from routes.retrieve import _build_state
@@ -42,6 +42,23 @@ class EntitledToolsTests(unittest.TestCase):
         self.assertEqual(
             entitled_tools(_TOOLS, _entitlements(embedding=False)), ["web_search", "write_todos"]
         )
+
+    def test_words_are_enough_where_the_unified_index_answers_the_use(self):
+        lacking = [_entitlements(vector_db=False), _entitlements(embedding=False)]
+        with patch("ports.cloud.rag.answers", lambda use: use == "tool"):
+            for entitlements in lacking:
+                self.assertTrue(can_search(entitlements, "tool"))
+                self.assertFalse(can_search(entitlements, "recall"))
+                self.assertEqual(entitled_tools(_TOOLS, entitlements), _TOOLS)
+
+    def test_a_host_with_a_search_of_its_own_never_asks_the_unified_index(self):
+        """The Mac's local search needs its vectors; the cloud's index is not there."""
+        with patch("ports.installed", lambda name: object() if name == "search" else None), \
+                patch("ports.cloud.rag.answers", side_effect=AssertionError("the cloud's index was asked")):
+            self.assertFalse(can_search(_entitlements(embedding=False), "tool"))
+            self.assertFalse(can_search(_entitlements(vector_db=False), "tool"))
+            self.assertTrue(can_search(_entitlements(), "tool"))
+            self.assertEqual(entitled_tools(_TOOLS, _entitlements(embedding=False)), ["web_search", "write_todos"])
 
     def test_web_search_needs_a_web_search_key(self):
         self.assertFalse(can_search_web(_entitlements(web_search=False)))

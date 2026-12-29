@@ -26,8 +26,8 @@ from encoding_library.utils import retry, vector_db
 SPEC = ModelSpec(id="voyage/voyage-4-large", vendor="voyage", name="voyage-4-large", dims=2, max_tokens=100)
 ROWS = [VectorRow(f"n{n}", 0, [1.0, 0.0], text="a text", made_from="mark") for n in range(3)]
 READS = {
-    "search": lambda index: index.search(["P"], SPEC, [1.0, 0.0], kinds=["memory"]),
-    "texts": lambda index: index.texts([ChunkRef("P", "memory", "n1", 0)], SPEC),
+    "search": lambda index: index.search("P", SPEC, [1.0, 0.0], kinds=["memory"]),
+    "texts": lambda index: index.texts("P", [ChunkRef("P", "memory", "n1", 0)], SPEC),
     "versions": lambda index: index.versions("P", SPEC, "memory", ["n1"]),
     "holds": lambda index: index.holds("P", SPEC, "memory", "n1", "mark", 1),
     "keys": lambda index: index.keys("P", "memory"),

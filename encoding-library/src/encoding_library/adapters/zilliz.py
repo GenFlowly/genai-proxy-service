@@ -661,7 +661,7 @@ class ZillizVectors:
                     removed += self._delete(client, name, expression)
             return removed
 
-    def search(self, partitions: Sequence[str], spec: ModelSpec, vector: Sequence[float], *,
+    def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
                parents: Optional[Sequence[str]] = None, top_k: int = 50,
                keys: Optional[Sequence[str]] = None) -> list[VectorHit]:
@@ -669,41 +669,43 @@ class ZillizVectors:
             query = [float(x) for x in vector]
             if len(query) != spec.dims:
                 raise ValueError(f"{spec.id} vectors have {spec.dims} dimensions")
-            partitions = [_partition(p) for p in dict.fromkeys(partitions)]
+            _partition(partition)
             if not any(query) or top_k <= 0 or any(f is not None and not f for f in (kinds, scopes, parents, keys)):
                 return []
             wanted = self._kinds if kinds is None else {k: self._kinds[k] for k in dict.fromkeys(kinds) if k in self._kinds}
             hits: list[VectorHit] = []
             unchecked: list[VectorHit] = []
-            for partition in partitions:
-                client = self._client(partition)
-                existing = set(client.list_collections())
-                for kind, shape, place in [(k, s, p) for k, s in wanted.items() for p in _places(s)]:
-                    name = _named(place.token, spec.name)
-                    if name not in existing:
-                        continue
-                    asked = [(shape.key_field, keys), (shape.scope_field, scopes), (shape.parent_field, parents)]
-                    conditions = [(field_name, values) for field_name, values in asked if field_name and values is not None]
-                    recorded = all(field_name for field_name, values in asked if values is not None)
-                    limit = min(top_k if recorded else top_k * UNRECORDED_OVERFETCH, MAX_TOP_K)
-                    for expression in self._filters(partition, *conditions, rows=place.rows):
-                        found = client.search(collection_name=name, data=[query], filter=expression, limit=limit,
-                                              output_fields=self._output_fields(shape),
-                                              search_params=dict(self._search_params), **self._read_options)
-                        (hits if recorded else unchecked).extend(
-                            self._hit(partition, kind, shape, hit) for hit in (found[0] if found else ()))
+            client = self._client(partition)
+            existing = set(client.list_collections())
+            for kind, shape, place in [(k, s, p) for k, s in wanted.items() for p in _places(s)]:
+                name = _named(place.token, spec.name)
+                if name not in existing:
+                    continue
+                asked = [(shape.key_field, keys), (shape.scope_field, scopes), (shape.parent_field, parents)]
+                conditions = [(field_name, values) for field_name, values in asked if field_name and values is not None]
+                recorded = all(field_name for field_name, values in asked if values is not None)
+                limit = min(top_k if recorded else top_k * UNRECORDED_OVERFETCH, MAX_TOP_K)
+                for expression in self._filters(partition, *conditions, rows=place.rows):
+                    found = client.search(collection_name=name, data=[query], filter=expression, limit=limit,
+                                          output_fields=self._output_fields(shape),
+                                          search_params=dict(self._search_params), **self._read_options)
+                    (hits if recorded else unchecked).extend(
+                        self._hit(partition, kind, shape, hit) for hit in (found[0] if found else ()))
             return _once(_once(hits)[:top_k] + _once(unchecked))
 
-    def texts(self, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
+    def texts(self, partition: str, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
         with metrics.adapter_call(ADAPTER, "texts"):
-            wanted: dict[tuple[str, str], set[ChunkRef]] = {}
+            _partition(partition)
+            wanted: dict[str, set[ChunkRef]] = {}
             for ref in refs:
-                if ref.kind in self._kinds:
-                    wanted.setdefault((_partition(ref.partition), ref.kind), set()).add(ref)
+                if ref.partition == partition and ref.kind in self._kinds:
+                    wanted.setdefault(ref.kind, set()).add(ref)
+            if not wanted:
+                return {}
+            client = self._client(partition)
             found: dict[ChunkRef, str] = {}
-            for (partition, kind), chunks in wanted.items():
+            for kind, chunks in wanted.items():
                 shape = self._kinds[kind]
-                client = self._client(partition)
                 ids = [stored for ref in chunks for stored in stored_ids(partition, shape, ref.key, ref.n)]
                 for name, theirs in self._existing(client, shape, spec):
                     for expression in self._filters(partition, (ID_FIELD, ids), rows=theirs):

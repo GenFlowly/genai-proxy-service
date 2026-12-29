@@ -196,12 +196,13 @@ class EarlierModelsTest(unittest.TestCase):
         self.assertEqual([key for key, _ in self.found(self.search())], ["new"])
         self.assertEqual(self.vendor.asked, [(NOW.id, "my-key")])
 
-    def test_a_granted_item_is_found_in_the_model_its_owner_embeds_with_and_nothing_beside_it(self):
-        self.add("shared", partition=OTHER, before=0.9)
-        self.add("private", partition=OTHER, before=0.99)
-        result = self.search(grants={OTHER: [("memory", "shared")]})
-        self.assertEqual(self.found(result), [("shared", MATCH_SEMANTIC)])
-        self.assertEqual(self.vendor.asked, [(NOW.id, "my-key"), (BEFORE.id, "my-earlier-key")])
+    def test_a_granted_item_is_found_by_its_words_whatever_model_its_owner_embeds_with(self):
+        self.add("shared", partition=OTHER, before=0.9, now=0.9)
+        self.add("worded", QUERY, partition=OTHER, before=0.9, now=0.9)
+        self.add("private", QUERY, partition=OTHER, before=0.99, now=0.99)
+        result = self.search(grants={OTHER: [("memory", "shared"), ("memory", "worded")]})
+        self.assertEqual(self.found(result), [("worded", MATCH_KEYWORD)])
+        self.assertEqual(self.vendor.asked, [(NOW.id, "my-key")])
 
     # --- vectors the host has ------------------------------------------------------
     def test_no_vendor_is_asked_for_a_query_the_host_has_embedded(self):

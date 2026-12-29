@@ -267,7 +267,7 @@ class PipelineCase(unittest.TestCase):
         return sorted({hit.chunk.ref.key for hit in hits})
 
     def semantic(self, query, partition="A", spec=SMALL):
-        hits = self.rag.vectors.search([partition], spec, hash_vector(query, spec.dims))
+        hits = self.rag.vectors.search(partition, spec, hash_vector(query, spec.dims))
         return sorted({hit.ref.key for hit in hits if hit.cosine > 0})
 
     def vector_count(self, partition="A", spec=SMALL):

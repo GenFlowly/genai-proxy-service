@@ -388,9 +388,9 @@ enum InstructionService {
 
     /// Semantic (vector) search over the customer's instructions.
     /// Signed-in only: the API refuses signed-out searches.
-    static func searchInstructions(token: String, query: String) async throws -> [InstructionResponse] {
+    static func searchInstructions(token: String, query: String) async throws -> GetCustomerInstructionListResponse {
         guard !token.isEmpty else { throw APIError(status: 401, message: "Sign in to search instructions") }
-        return try await APIClient.requestJSON(Endpoints.searchInstructions(query), token: token, as: GetCustomerInstructionListResponse.self).instructions
+        return try await APIClient.requestJSON(Endpoints.searchInstructions(query), token: token, as: GetCustomerInstructionListResponse.self)
     }
 
     /// Recently used instructions (for the chat instruction picker).
@@ -485,8 +485,8 @@ enum PartService {
     }
 
     /// The parts in one list that match `query`.
-    static func search(token: String, query: String, scope: PartScope, limit: Int? = searchLimit) async throws -> [PartResponse] {
-        try await APIClient.requestJSON(Endpoints.searchParts(query, scope: scope.rawValue, limit: limit), token: token, as: PartListResponse.self).parts
+    static func search(token: String, query: String, scope: PartScope, limit: Int? = searchLimit) async throws -> PartListResponse {
+        try await APIClient.requestJSON(Endpoints.searchParts(query, scope: scope.rawValue, limit: limit), token: token, as: PartListResponse.self)
     }
 
     /// A part's latest version.
@@ -932,8 +932,10 @@ struct SearchResultItem: Codable, Identifiable, Equatable {
     var id: String { key }
 }
 
-private struct SearchResponse: Codable {
-    let results: [SearchResultItem]
+struct SearchResponse: Codable, Equatable {
+    var results: [SearchResultItem]
+    /// The code of a message about how a search ran (SEARCH_KEYWORD_ONLY).
+    var notice: String?
 }
 
 /// The setting a search needs but the customer hasn't added (src/services/searchError.ts).
@@ -958,10 +960,10 @@ enum SearchSetupReason: String {
 }
 
 enum SearchService {
-    static func search(token: String, query: String, types: [String]) async throws -> [SearchResultItem] {
+    static func search(token: String, query: String, types: [String]) async throws -> SearchResponse {
         #if DEBUG
-        if let fixture = DebugFixtures.searchResults { return fixture }
+        if let fixture = DebugFixtures.searchResults { return SearchResponse(results: fixture) }
         #endif
-        return try await APIClient.requestJSON(Endpoints.search(query, types: types), token: token, as: SearchResponse.self).results
+        return try await APIClient.requestJSON(Endpoints.search(query, types: types), token: token, as: SearchResponse.self)
     }
 }

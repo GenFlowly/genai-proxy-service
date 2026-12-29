@@ -1,11 +1,15 @@
 package com.genflowly.service
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.function.Executable
 import java.io.File
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -48,6 +52,36 @@ class CurrentTextTest {
         assertNull(now.passage("lisbon fridge", "Ask for the dates first.", byWords = true))
         assertNull(now.passage("", "x", byWords = true))
         assertNull(now.passage("a", "x", byWords = true))
+    }
+
+    @Test
+    fun `the words of a search mean the same here as in the unified index`() {
+        val cases = Json.parseToJsonElement(File("../encoding-library/tests/fixtures/search_words.json").readText()).jsonObject.getValue("cases").jsonArray
+        assertTrue(cases.size > 30)
+        for (case in cases.map { it.jsonObject }) {
+            fun text(field: String) = case[field]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val query = text("query")
+            val tags = case["tags"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
+            val current = CurrentText(text("name"), text("text"), text("category"), tags)
+            assertEquals(case.getValue("terms").jsonArray.map { it.jsonPrimitive.content }, IndexWords(query).terms, query)
+            assertEquals(case.getValue("found").jsonPrimitive.boolean, current.passage(query, "x", byWords = true, IndexWords(query)) != null, "'$query' in '${text("text")}'")
+        }
+    }
+
+    @Test
+    fun `a text without a space, with marks without end or of a megabyte is read in time and never overflows the stack`() {
+        val house = "the blue pot "
+        val texts = mapOf(
+            "latin" to "a".repeat(100_000), "base64" to "aB3x".repeat(25_000), "Chinese" to "列車予約".repeat(25_000), "Thai" to "สวัสดีครับ".repeat(10_000),
+            "marks" to "a" + "\u0301\u0316".repeat(50_000), "identifier" to "a_".repeat(50_000), "sentences" to ".! ".repeat(35_000),
+            "prose" to "Water the plants on Mondays and call load_user_map in src/app. ".repeat(16_000),
+        )
+        for ((name, long) in texts) assertTimeoutPreemptively(Duration.ofSeconds(5), Executable {
+            assertTrue(CurrentText("n", house + long).passage("the blue pot", "x", byWords = true, IndexWords("the blue pot")) != null, name)
+            assertNull(CurrentText("n", house + long).passage("fridge", "x", byWords = true, IndexWords("fridge")), name)
+            assertTrue(IndexWords(long).terms.size <= 8, name)
+            CurrentText("n", house + long).passage("fridge", long, byWords = false, IndexWords(long))
+        }, name)
     }
 
     @Test

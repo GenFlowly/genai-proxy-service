@@ -60,9 +60,14 @@ class RecordingVectors(MemoryVectors):
         super().__init__()
         self.searches: list[dict] = []
 
-    def search(self, partitions, spec, vector, **kw):
-        self.searches.append({"partitions": list(partitions), "model": spec.id, "vector": list(vector), **kw})
-        return super().search(partitions, spec, vector, **kw)
+    def search(self, partition, spec, vector, **kw):
+        self.searches.append({"partition": partition, "model": spec.id, "vector": list(vector), **kw})
+        return super().search(partition, spec, vector, **kw)
+
+
+def earlier_b(partition: str, spec: ModelSpec) -> Optional[EmbedTarget]:
+    """The searcher's key for SPEC_B, a model they had before SPEC."""
+    return EmbedTarget(spec.id, "key-two")
 
 
 class Untouchable:
@@ -127,10 +132,10 @@ class HybridCase(unittest.TestCase):
                targets="default", top_n: int = 20, **filters):
         rag = rag or self.rag
         if targets == "default":
-            targets = {partition: TARGET for partition in partitions}
+            targets = {partitions[0]: TARGET} if partitions else {}
         return hybrid(rag, list(partitions), query, top_n=top_n, policy=policy or search_policy(rag.config),
                       targets=targets, kinds=filters.get("kinds"), scopes=filters.get("scopes"),
-                      parents=filters.get("parents"))
+                      parents=filters.get("parents"), earlier=filters.get("earlier"))
 
     @staticmethod
     def keys(result) -> list[str]:
@@ -185,7 +190,7 @@ class BothLegsTest(HybridCase):
                                  "scopes": None, "parents": None, "limit": 7, "match_all": True,
                                  "identifier_words": ["blood", "pressure", "cuff_size"]})
         (asked,) = self.vectors.searches
-        self.assertEqual((asked["partitions"], asked["model"], asked["top_k"], asked["kinds"]), ([P1], SPEC.id, 7, ["memory"]))
+        self.assertEqual((asked["partition"], asked["model"], asked["top_k"], asked["kinds"]), (P1, SPEC.id, 7, ["memory"]))
         self.assertEqual(asked["vector"], hash_vector("blood pressure cuff_size", DIMS))
         self.assertEqual(self.vendor.calls, [(1, INPUT_QUERY)])
 
@@ -445,8 +450,8 @@ class KeywordOnlyTest(HybridCase):
 
     def test_a_vector_store_that_fails(self):
         class Down(RecordingVectors):
-            def search(self, partitions, spec, vector, **kw):
-                raise ConnectionError(f"zilliz timed out for {partitions}")
+            def search(self, partition, spec, vector, **kw):
+                raise ConnectionError(f"zilliz timed out for {partition}")
 
         with self.assertLogs(hybrid_module.logger, level="WARNING") as logs:
             self.assert_words_only(self.search(rag=self.make_rag(vectors=Down())))
@@ -466,39 +471,41 @@ class KeywordOnlyTest(HybridCase):
 
 class PartFailedTest(HybridCase):
     """A host tells "nothing found" from "could not look" by `part_failed` alone."""
-    BOTH = {P1: TARGET, P2: EmbedTarget(SPEC_B.id, "key-two")}
+    def setUp(self):
+        super().setUp()
+        self.add(P1, "far", "the lease ends in march", spec=SPEC_B, cosines=[0.1])
 
     def failing(self, error=None, **overrides) -> Rag:
         return self.make_rag(vendors={"hash": self.vendor, "other": FailingVendor(error or EmbeddingError("unavailable"))},
                              **overrides)
 
     def outcome(self, **kw):
-        result = self.search(**kw)
+        result = self.search(earlier=earlier_b, **kw)
         return self.keys(result), result.mode, result.part_failed
 
     def test_one_group_of_two_fails_and_nothing_is_found(self):
-        self.add(P2, "two", "a reading at night", spec=SPEC_B, cosines=[0.9])
+        self.add(P1, "two", "a reading at night", spec=SPEC_B, cosines=[0.9])
         with self.assertLogs(hybrid_module.logger, level="WARNING"):
-            self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.failing(), targets=self.BOTH), ([], MODE_HYBRID, True))
+            self.assertEqual(self.outcome(rag=self.failing()), ([], MODE_HYBRID, True))
 
     def test_one_group_of_two_fails_and_the_other_finds(self):
         self.add(P1, "one", "hypertension at dawn", cosines=[0.9])
-        self.add(P2, "two", "a reading at night", spec=SPEC_B, cosines=[0.9])
+        self.add(P1, "two", "a reading at night", spec=SPEC_B, cosines=[0.9])
         with self.assertLogs(hybrid_module.logger, level="WARNING"):
-            self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.failing(), targets=self.BOTH),
-                             (["one"], MODE_HYBRID, True))
+            self.assertEqual(self.outcome(rag=self.failing()), (["one"], MODE_HYBRID, True))
 
     def test_the_vector_store_fails_for_the_first_group_or_the_second(self):
         for model in (SPEC.id, SPEC_B.id):
             class Down(RecordingVectors):
-                def search(self, partitions, spec, vector, **kw):
+                def search(self, partition, spec, vector, **kw):
                     if spec.id == model:
                         raise ConnectionError("down")
-                    return super().search(partitions, spec, vector, **kw)
+                    return super().search(partition, spec, vector, **kw)
 
+            down = Down()
+            down._rows = self.vectors._rows
             with self.subTest(model=model), self.assertLogs(hybrid_module.logger, level="WARNING"):
-                self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.make_rag(vectors=Down()), targets=self.BOTH),
-                                 ([], MODE_HYBRID, True))
+                self.assertEqual(self.outcome(rag=self.make_rag(vectors=down)), ([], MODE_HYBRID, True))
 
     def test_every_group_fails(self):
         rag = self.failing()
@@ -510,7 +517,7 @@ class PartFailedTest(HybridCase):
                                  (found, MODE_KEYWORD_ONLY, True))
 
     def test_nothing_that_failed(self):
-        self.assertEqual(self.outcome(partitions=(P1, P2), targets=self.BOTH), ([], MODE_HYBRID, False))
+        self.assertEqual(self.outcome(), ([], MODE_HYBRID, False))
         self.assertEqual(self.outcome(query=" "), ([], MODE_KEYWORD_ONLY, False))
 
     def test_a_missing_key_and_an_item_not_embedded_yet_are_no_failure(self):
@@ -519,9 +526,8 @@ class PartFailedTest(HybridCase):
         self.assertEqual(self.outcome(targets={}), ([], MODE_KEYWORD_ONLY, False))
         self.assertEqual(self.outcome(rag=self.make_rag(vectors=None)), ([], MODE_KEYWORD_ONLY, False))
         with self.assertLogs(hybrid_module.logger, level="WARNING"):
-            self.assertEqual(self.outcome(partitions=(P1, P2), rag=self.failing(EmbeddingError("key_missing")),
-                                          targets=self.BOTH), ([], MODE_HYBRID, False))
-        self.vendor.online = False
+            self.assertEqual(self.outcome(rag=self.failing(EmbeddingError("key_missing"))), ([], MODE_HYBRID, False))
+        self.vendor.online = self.rag.vendors["other"].online = False
         self.assertEqual(self.outcome(), ([], MODE_KEYWORD_ONLY, False))
 
 
@@ -617,16 +623,13 @@ class LongQueryTest(HybridCase):
 
 
 class ModelsTest(HybridCase):
-    def test_two_partitions_on_two_models_are_each_searched_in_their_own(self):
+    def test_two_models_are_each_searched_with_a_vector_of_their_own(self):
         self.add(P1, "one", "hypertension at dawn", spec=SPEC, cosines=[0.9])
-        self.add(P2, "two", "a reading at night", spec=SPEC_B, cosines=[0.8])
-        self.add(P1, "one-in-the-wrong-model", "stale vectors", spec=SPEC_B, cosines=[0.99])
-        self.add(P2, "two-in-the-wrong-model", "stale vectors", spec=SPEC, cosines=[0.99])
+        self.add(P1, "two", "a reading at night", spec=SPEC_B, cosines=[0.8])
         other = self.rag.vendors["other"]
-        result = self.search(partitions=(P1, P2), targets={P1: TARGET, P2: EmbedTarget(SPEC_B.id, "key-two")})
-        self.assertEqual(result.mode, MODE_HYBRID)
-        self.assertEqual(self.keys(result), ["one", "two"])
-        self.assertEqual([(s["partitions"], s["model"]) for s in self.vectors.searches], [([P1], SPEC.id), ([P2], SPEC_B.id)])
+        result = self.search(earlier=earlier_b)
+        self.assertEqual((result.mode, self.keys(result)), (MODE_HYBRID, ["one", "two"]))
+        self.assertEqual([(s["partition"], s["model"]) for s in self.vectors.searches], [(P1, SPEC.id), (P1, SPEC_B.id)])
         self.assertEqual((self.vendor.calls, other.calls), ([(1, INPUT_QUERY)], [(1, INPUT_QUERY)]))
         self.assertEqual([round(h.cosine, 6) for h in result.hits], [0.9, 0.8])
 
@@ -634,52 +637,30 @@ class ModelsTest(HybridCase):
         for key, cosine in (("a-first", 0.7), ("a-second", 0.65)):
             self.add(P1, key, "hypertension at dawn", spec=SPEC, cosines=[cosine])
         for key, cosine in (("b-first", 0.95), ("b-second", 0.94), ("b-third", 0.93)):
-            self.add(P2, key, "a reading at night", spec=SPEC_B, cosines=[cosine])
-        result = self.search(partitions=(P1, P2), targets={P1: TARGET, P2: EmbedTarget(SPEC_B.id, "key-two")})
+            self.add(P1, key, "a reading at night", spec=SPEC_B, cosines=[cosine])
+        result = self.search(earlier=earlier_b)
         self.assertEqual([(h.ref.key, h.vector_rank) for h in result.hits],
                          [("a-first", 1), ("b-first", 2), ("a-second", 3), ("b-second", 4), ("b-third", 5)])
 
-    def test_one_model_under_two_keys_is_merged_by_cosine(self):
-        self.add(P1, "lower", "hypertension at dawn", cosines=[0.7])
-        self.add(P2, "higher", "a reading at night", cosines=[0.95])
-        result = self.search(partitions=(P1, P2), targets={P1: TARGET, P2: EmbedTarget(SPEC.id, "key-two")})
-        self.assertEqual(self.keys(result), ["higher", "lower"])
-
-    def test_partitions_on_one_model_and_key_share_one_embedding_and_one_search(self):
-        self.add(P1, "one", "hypertension at dawn", cosines=[0.9])
-        self.add(P2, "two", "a reading at night", cosines=[0.8])
-        result = self.search(partitions=(P1, P2, P1), targets={P1: TARGET, P2: EmbedTarget(SPEC.id, "key-one")})
-        self.assertEqual(self.keys(result), ["one", "two"])
-        self.assertEqual(self.vendor.calls, [(1, INPUT_QUERY)])
-        self.assertEqual([s["partitions"] for s in self.vectors.searches], [[P1, P2]])
-        self.assertEqual(self.text.searches[0]["partitions"], [P1, P2])
-
-    def test_the_same_model_under_two_keys_is_two_groups(self):
-        self.add(P1, "one", "hypertension at dawn", cosines=[0.9])
-        self.add(P2, "two", "a reading at night", cosines=[0.8])
-        self.search(partitions=(P1, P2), targets={P1: TARGET, P2: EmbedTarget(SPEC.id, "key-two")})
-        self.assertEqual(len(self.vendor.calls), 2)
-        self.assertEqual([s["partitions"] for s in self.vectors.searches], [[P1], [P2]])
-
-    def test_one_group_failing_leaves_its_partition_to_the_words(self):
+    def test_one_model_failing_leaves_its_items_to_the_words(self):
         self.add(P1, "one", "hypertension at dawn", spec=SPEC, cosines=[0.9])
-        self.add(P2, "two-meaning", "a reading at night", spec=SPEC_B, cosines=[0.9])
-        self.add(P2, "two-words", "blood pressure log", spec=SPEC_B, cosines=[0.9])
+        self.add(P1, "two-meaning", "a reading at night", spec=SPEC_B, cosines=[0.9])
+        self.add(P1, "two-words", "blood pressure log", spec=SPEC_B, cosines=[0.9])
         rag = self.make_rag(vendors={"hash": self.vendor, "other": FailingVendor(EmbeddingError("unavailable"))})
         with self.assertLogs(hybrid_module.logger, level="WARNING"):
-            result = self.search(partitions=(P1, P2), rag=rag, targets={P1: TARGET, P2: EmbedTarget(SPEC_B.id, "k")})
+            result = self.search(rag=rag, earlier=earlier_b)
         self.assertEqual(result.mode, MODE_HYBRID)
-        self.assertEqual(sorted(self.keys(result)), ["one", "two-words"])
         self.assertEqual({h.ref.key: h.match for h in result.hits}, {"one": MATCH_SEMANTIC, "two-words": MATCH_KEYWORD})
 
-    def test_a_partition_with_a_key_beside_one_without(self):
+    def test_only_the_searchers_partition_is_searched_by_meaning(self):
         self.add(P1, "one", "hypertension at dawn", cosines=[0.9])
         self.add(P2, "two-meaning", "a reading at night", cosines=[0.9])
         self.add(P2, "two-words", "blood pressure log", cosines=[0.9])
-        result = self.search(partitions=(P1, P2), targets={P1: TARGET})
-        self.assertEqual(result.mode, MODE_HYBRID)
-        self.assertEqual(sorted(self.keys(result)), ["one", "two-words"])
-        self.assertEqual([s["partitions"] for s in self.vectors.searches], [[P1]])
+        result = self.search(partitions=(P1, P2, P1), earlier=earlier_b)
+        self.assertEqual({h.ref.key: h.match for h in result.hits}, {"one": MATCH_SEMANTIC, "two-words": MATCH_KEYWORD})
+        self.assertEqual([s["partition"] for s in self.vectors.searches], [P1])
+        self.assertEqual(self.text.searches[0]["partitions"], [P1, P2])
+        self.assertEqual(self.vendor.calls, [(1, INPUT_QUERY)])
 
 
 class GranularityTest(HybridCase):
@@ -838,7 +819,7 @@ class IsolationTest(HybridCase):
                     self.assertEqual(self.keys(result), ["mine"])
                     self.assertEqual({h.ref.partition for h in result.hits}, {P1})
         self.assertTrue(all(s["partitions"] == [P1] for s in self.text.searches))
-        self.assertTrue(all(s["partitions"] == [P1] for s in self.vectors.searches))
+        self.assertTrue(all(s["partition"] == P1 for s in self.vectors.searches))
 
     def test_a_target_of_a_partition_that_is_not_searched_is_refused(self):
         with self.assertRaises(ValueError) as raised:
@@ -854,8 +835,8 @@ class IsolationTest(HybridCase):
                 return MemoryText.search(self, [P1, P2, P3], terms, **kw)
 
         class LeakyVectors(RecordingVectors):
-            def search(self, partitions, spec, vector, **kw):
-                return MemoryVectors.search(self, [P1, P2, P3], spec, vector, **kw)
+            def search(self, partition, spec, vector, **kw):
+                return [hit for p in (P1, P2, P3) for hit in MemoryVectors.search(self, p, spec, vector, **kw)]
 
         leaky_text, leaky_vectors = LeakyText(), LeakyVectors()
         leaky_text._items, leaky_vectors._rows = self.text._items, self.vectors._rows
@@ -917,12 +898,12 @@ class UsageTest(HybridCase):
         self.usage = []
         self.rag.on_usage = lambda *args: self.usage.append(args)
         self.add(P1, "one", "blood pressure log", cosines=[0.9])
-        self.add(P2, "two", "blood pressure chart", cosines=[0.8])
-        self.add(P3, "three", "blood pressure cuff", spec=SPEC_B, cosines=[0.8])
 
-    def test_usage_is_reported_once_per_group_for_its_first_partition(self):
-        self.search(partitions=(P1, P2, P3), targets={P1: TARGET, P2: TARGET, P3: EmbedTarget(SPEC_B.id, "key-two")})
-        self.assertEqual(self.usage, [(P1, SPEC, 2, 1, "query"), (P3, SPEC_B, 2, 1, "query")])
+    def test_usage_is_reported_once_per_vector_for_whoever_searches(self):
+        self.add(P1, "two", "blood pressure cuff", spec=SPEC_B, cosines=[0.8])
+        self.add(P2, "three", "blood pressure chart", cosines=[0.8])
+        self.search(partitions=(P1, P2), earlier=earlier_b)
+        self.assertEqual(self.usage, [(P1, SPEC, 2, 1, "query"), (P1, SPEC_B, 2, 1, "query")])
 
     def test_no_usage_without_an_embedding(self):
         self.search(targets={})
@@ -936,7 +917,7 @@ class UsageTest(HybridCase):
 
     def test_usage_is_reported_even_when_the_vector_store_then_fails(self):
         class Down(RecordingVectors):
-            def search(self, partitions, spec, vector, **kw):
+            def search(self, partition, spec, vector, **kw):
                 raise TimeoutError()
 
         self.rag.vectors = Down()

@@ -68,6 +68,7 @@ encoding_library/
 ├── core/                 the algorithms and the ports; imports only the standard library
 │   ├── rag.py            Rag, the one object a host builds
 │   ├── config.py         the RAG_* variables; nothing else reads the environment
+│   ├── account_model.py  which model an account embeds with: one rule for writing and for searching
 │   ├── registry.py       what is known about a model: size, chunk sizes, floor, prefixes
 │   ├── types.py          Doc, Chunk, Hit, Item, EmbedTarget
 │   ├── metrics.py        the metric names and the labels they may carry
@@ -158,7 +159,8 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 | Lambdas own every cloud write | One writer means one queue, one set of retries, and one place to check. (The engine still writes some vectors until project 2.) |
 | One chunker for every model, the Mac's included: the recursive splitter, 1,000 tokens with 200 of overlap | A text has the same chunks on every host. The cloud's stored vectors were made from these chunks, so they stay valid. A model whose limit is under 1,000 tokens gets smaller chunks. |
 | The text index is Postgres in the cloud and SQLite on the Mac | The cloud already has a Postgres (Supabase) covered by a BAA, the contract HIPAA asks for. SQLite needs no server. The library cuts the words itself, so both stores find and rank the same. |
-| Old items are not copied into the text index (owner, 2026-12-26) | The vectors the customer already has find them. An item enters the text index when it is saved again. |
+| Old items are not copied into the text index (owner, 2026-12-26) | The vectors the customer already has find them. An item enters the text index when it is saved again. Until then only its owner finds it: for whoever it is shared with, words are all there is. |
+| A shared item is found by its words only (2026-12-29) | Its vectors are in its owner's cluster. Asking there would send one customer's question to another's server, and let a slow or missing cluster of theirs fail the search. |
 | In Zilliz a part's vectors lie among the instructions', and the row says which of the two it is (UA-881) | A customer's free cluster holds five collections, and none was left for parts. The earlier `parts_{model}` collections are still read and emptied. |
 | No stemming: `run` does not find `running` | Stemming follows one language's rules and damages names and codes. Search by meaning covers other forms of a word. |
 | Hybrid search everywhere: words and meaning | Words find names, codes and rare terms. Meaning finds the same idea in other words. |
@@ -466,7 +468,7 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
   item without a parent is a result of its own.
 - **`mode`** is `hybrid`, `keyword_only`, or `semantic_only` (the query holds no usable word).
 - **`part_failed`** is true when a vendor or the vector store failed for any part of the search: one model of
-  several, one partition that shared an item, a second look for more. `mode` can be `hybrid` all the same. It is
+  several, a second look for more. `mode` can be `hybrid` all the same. It is
   one flag without a reason; the log and `rag_adapter_errors_total{adapter="search"}` have the code. Every host
   follows this rule:
 
@@ -514,14 +516,17 @@ assert {item.key for item in result.items} == {"memory-1", "shared"}  # and neve
 ```
 
 - The host decides what is shared. The library returns the named items and nothing else of that partition.
-- `targets` holds the searcher's own partitions only: the question is embedded with the searcher's key and on
-  their bill, never with the owner's. Another partition's target raises `ValueError`. When only granted items are
-  searched (`partitions` is empty), it may hold the one target of whoever searches.
+- **A shared item is found by its words, never by its meaning.** Only the searcher's own vectors are searched. The owner's
+  may be in a cluster of the owner's, and the question, as text or as a vector, never goes to another customer's cluster.
+  A slow cluster of one owner, or none at all, therefore changes nothing for anybody else. `VectorIndex.search` takes
+  one partition, so an adapter cannot be asked for more.
+- What that costs: a shared item that says the same in other words is not found, and one that is not in the text index
+  yet is not found at all. An old item enters it when its owner saves it again ([Decisions](#3-decisions)).
+- `targets` holds the searcher's one target: the question is embedded with the searcher's key and on
+  their bill, never with the owner's. Another partition's target raises `ValueError`. The searcher is the first of
+  `partitions`; any other partition there is searched by words too.
 - To search only some of the searcher's own items, leave `partitions` empty, name them in `grants` too, and say who
   searches: `rag.search([], "dentist", grants={"customer-1": [...], ...}, targets=mine, searcher="customer-1")`.
-- A shared item is found by meaning when its owner uses the same model as the searcher, and with `earlier` in any
-  model the searcher has a key for. Else it is found by its words only, as in a search without a target.
-- The owner's vector store is asked with the question's vector, never with its words.
 
 ### Delete
 
@@ -918,6 +923,8 @@ The library does none of this for you:
 - **Keys.** Decrypt the customer's vendor key and pass it in the `EmbedTarget`. On the Mac pass none: a local model
   needs none, and for a vendor the gateway adds it. The gateway's `Transport` says so with `injects_key = True`. Without
   that, a vendor that gets no key is not asked, and the item waits.
+- **The model.** `core.account_model.account_models(settings)` gives the models an account may embed with; the first it
+  has a key for is its model. Whoever writes its vectors and whoever searches them take it from there.
 - **Each customer's own clients.** `ZillizVectors` asks the host for a client per partition. The host
   checks the address first: https only, never a private address
   (`encoding-server/services/vector_db_endpoints.py`). For a cluster that customers share, it returns the
@@ -1058,7 +1065,8 @@ or images. Only the earlier API has code for email.
 - In the knowledge tool and in recall, words such as `the` and `is` do not count as matching words. The list
   is English only.
 - There, a query with one telling word finds nothing by that word alone, only by meaning. Where nothing can be
-  searched by meaning, as for a customer without an embedding key, one such word is enough.
+  searched by meaning, as for a customer without an embedding key or for an item that somebody shared, one such word is
+  enough.
 - In a search bar, all words must be in the same chunk. A query uses 8 words at most, the longest ones.
 - **The text index scores 1,000 chunks at most per search.** The chunks that hold the most and the rarest
   words of the query go first, then the newest. For a very common word in a large partition, an older chunk
@@ -1165,7 +1173,8 @@ On the Mac the engine's `GatewayTransport` takes this place. The engine has neit
 goes to the app over a local socket, and the app adds the key of the account that it names and calls the vendor.
 
 **Every read is scoped.** Every search and every read of an item names its partitions. The hybrid search checks
-each hit again, so a store that answers too much leaks nothing. Shared items come only from `grants`. Only the
+each hit again, so a store that answers too much leaks nothing. Shared items come only from `grants`, and
+are looked for in the text index only: no search opens another customer's vector store. Only the
 sweeps read the queue across partitions, and its rows hold ids, versions and times, never text.
 
 **Never logged, never in a metric label:** text, queries, keys, the Postgres address, customer ids and item
@@ -1241,10 +1250,12 @@ here, in the same commit.
 | `get_milvus_clients_for_delete` | The platform's cluster comes first. The customer's own cluster behind it is opened by the first call made on it, so what is wrong with it is raised then. A row whose connection is not whole raises `VectorDBUnusable`, which is no `VectorDBNotConfigured`: nothing is deleted yet, so try again. |
 | `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
-| `get_embedding_model`, `get_embedding_model_for_customer` | They take `timeout_seconds`: the time a request to the vendor has, with its tries in `create_embeddings`. Without it nothing changes. |
+| `create_embeddings` | Within `core.net.time_limit` a request to a hosted model has what is left of the limit, with all its tries. Outside one nothing changes. |
+| `get_embedding_model`, `get_embedding_model_for_customer` | A Voyage client no longer loads the model's tokenizer when it is built. One is loaded for all clients of a model, by the first texts that may not fit one request, and never within a time limit. Where there is none, a text counts as its bytes: more requests, never one too large. |
 | `rag.search` | `SearchResult.part_failed` is new. Nothing found with it set is an error and not "nothing found" (§4). |
 | `rag.search` | It takes `earlier`, which has the vectors of an account's earlier models searched too, and `embedded`, a query's vectors the host has already. Without them nothing changes (§4). |
 | `SearchPolicy`, `RAG_FLOORS` | `granularity="parent"` gives one result under each parent. `RAG_FLOORS` sets the floor of each policy. |
+| `VectorIndex.search`, `VectorIndex.texts` | They take one `partition`, the searcher's, and no list of them. Shared items are found by words only (§4). |
 | `VectorIndex.models` | It is new, and every adapter of a host's own needs it for `earlier`. |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |

@@ -158,6 +158,7 @@ struct InstructionPickerModal: View {
     @State private var isLoading = false
     @State private var hasError = false
     @State private var setupError: SearchSetupReason?
+    @State private var notice: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var tilesHeight: CGFloat = 0
 
@@ -176,6 +177,8 @@ struct InstructionPickerModal: View {
                 .webText(13.6, 600)
                 .kerning(0.544)
                 .foregroundStyle(AppTheme.textMuted)
+
+            if isSearching { SearchNotice(code: notice, onLeave: onClose) }
 
             if isSearching && !auth.isAuthenticated {
                 stateText(L("conversation.instructionPicker.signInToSearch"))
@@ -245,6 +248,7 @@ struct InstructionPickerModal: View {
 
     private func scheduleSearch(_ value: String) {
         searchTask?.cancel()
+        notice = nil
         let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else {
             hasError = false
@@ -261,7 +265,9 @@ struct InstructionPickerModal: View {
             defer { isLoading = false }
             do {
                 let found = try await InstructionService.searchInstructions(token: token, query: term)
-                if !Task.isCancelled { results = found }
+                guard !Task.isCancelled else { return }
+                results = found.instructions
+                notice = found.notice
             } catch {
                 guard !Task.isCancelled else { return }
                 if let reason = SearchSetupReason(error) { setupError = reason } else { hasError = true }

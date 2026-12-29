@@ -262,7 +262,7 @@ class SqliteVectors:
                 self._forget(name, partition)
             return removed
 
-    def search(self, partitions: Sequence[str], spec: ModelSpec, vector: Sequence[float], *,
+    def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
                parents: Optional[Sequence[str]] = None, top_k: int = 50,
                keys: Optional[Sequence[str]] = None) -> list[VectorHit]:
@@ -279,35 +279,31 @@ class SqliteVectors:
             query = query / norm
             wanted_kinds, wanted_keys, wanted_scopes, wanted_parents = wanted
             filtered = any(f is not None for f in wanted)
-            found: list[tuple[float, str, tuple]] = []
-            for partition in dict.fromkeys(partitions):
-                loaded = self._matrix(spec.id, partition)
-                if loaded is None or not loaded["rows"]:
-                    continue
-                rows = loaded["rows"]
-                scores = loaded["matrix"] @ query
-                if filtered:
-                    candidates = np.fromiter(
-                        (i for i, r in enumerate(rows)
-                         if (wanted_kinds is None or r[0] in wanted_kinds)
-                         and (wanted_keys is None or r[1] in wanted_keys)
-                         and (wanted_scopes is None or r[3] in wanted_scopes)
-                         and (wanted_parents is None or r[4] in wanted_parents)), dtype=np.int64)
-                else:
-                    candidates = np.arange(len(rows))
-                if len(candidates) > top_k:
-                    # Everything as near as the top_k-th, so the sort sees few rows and still every tie.
-                    near = scores[candidates]
-                    candidates = candidates[near >= np.partition(near, len(near) - top_k)[len(near) - top_k]]
-                # Rows are loaded in (key, n) order and the sort is stable: equal cosines answer in that order.
-                order = candidates[np.argsort(-scores[candidates], kind="stable")][:top_k]
-                found += [(float(scores[i]), partition, rows[i]) for i in order]
-            found.sort(key=lambda f: (-f[0], f[2][1], f[2][2]))
-            return [VectorHit(ChunkRef(partition, row[0], row[1], row[2]), cosine, row[3], row[4],
+            loaded = self._matrix(spec.id, partition)
+            if loaded is None or not loaded["rows"]:
+                return []
+            rows = loaded["rows"]
+            scores = loaded["matrix"] @ query
+            if filtered:
+                candidates = np.fromiter(
+                    (i for i, r in enumerate(rows)
+                     if (wanted_kinds is None or r[0] in wanted_kinds)
+                     and (wanted_keys is None or r[1] in wanted_keys)
+                     and (wanted_scopes is None or r[3] in wanted_scopes)
+                     and (wanted_parents is None or r[4] in wanted_parents)), dtype=np.int64)
+            else:
+                candidates = np.arange(len(rows))
+            if len(candidates) > top_k:
+                # Everything as near as the top_k-th, so the sort sees few rows and still every tie.
+                near = scores[candidates]
+                candidates = candidates[near >= np.partition(near, len(near) - top_k)[len(near) - top_k]]
+            # Rows are loaded in (key, n) order and the sort is stable: equal cosines answer in that order.
+            order = candidates[np.argsort(-scores[candidates], kind="stable")][:top_k]
+            return [VectorHit(ChunkRef(partition, row[0], row[1], row[2]), float(scores[i]), row[3], row[4],
                               json.loads(row[5]) if row[5] else {})
-                    for cosine, partition, row in found[:top_k]]
+                    for i in order for row in (rows[i],)]
 
-    def texts(self, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
+    def texts(self, partition: str, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
         """None: the text index beside this store holds every chunk's text."""
         with metrics.adapter_call(ADAPTER, "texts"):
             return {}

@@ -164,7 +164,7 @@ class SearchRoutesTest {
     @Test
     fun `a search that ran returns its results`() = testApplication {
         setUpRoutes()
-        coEvery { unifiedSearchService.search(any(), any(), any(), any()) } returns emptyList()
+        coEvery { unifiedSearchService.search(any(), any(), any(), any()) } returns SearchResponse(emptyList())
         coEvery { instructionService.searchInstructions(any(), any()) } returns
             GetCustomerInstructionListResponse(instructions = emptyList())
 
@@ -177,11 +177,28 @@ class SearchRoutesTest {
     private fun hit(type: String) = SearchResultItem(type = type, key = "$type-1", title = "private $type text", snippet = "s", matchedChunks = 1)
 
     @Test
+    fun `a search by words alone is a 200 with its items and what to add`() = testApplication {
+        setUpRoutes()
+        coEvery { unifiedSearchService.search(any(), any(), any(), any(), any()) } returns
+            SearchResponse(listOf(hit("conversation")), "keyword_only", "SEARCH_KEYWORD_ONLY")
+        coEvery { instructionService.searchInstructions(any(), any()) } returns
+            GetCustomerInstructionListResponse(emptyList(), "keyword_only", "SEARCH_KEYWORD_ONLY")
+
+        val search = get(paths[0])
+        assertEquals(HttpStatusCode.OK, search.status)
+        val found = Json.decodeFromString<SearchResponse>(search.bodyAsText())
+        assertEquals(listOf("conversation-1"), found.results.map { it.key })
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
+        val instructions = Json.decodeFromString<GetCustomerInstructionListResponse>(get(paths[1]).bodyAsText())
+        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", instructions.mode to instructions.notice)
+    }
+
+    @Test
     fun `a developer key searches conversations only, never notes, memories or emails`() = testApplication {
         setUpRoutes()
         val asked = mutableListOf<List<String>?>()
         coEvery { unifiedSearchService.search(any(), any(), any(), captureNullable(asked), any()) } returns
-            listOf(hit("conversation"), hit("memory"), hit("notes"), hit("email"))
+            SearchResponse(listOf(hit("conversation"), hit("memory"), hit("notes"), hit("email")))
 
         val all = Json.decodeFromString<SearchResponse>(get("${Routes.SEARCH}?q=tests").bodyAsText()).results
         val narrowed = Json.decodeFromString<SearchResponse>(get("${Routes.SEARCH}?q=tests&types=conversation,memory").bodyAsText()).results
@@ -206,7 +223,7 @@ class SearchRoutesTest {
             coEvery { it.hasAiDataConsent(any(), any()) } returns true
         }
         routing { registerSearchRoutes(profiles, unifiedSearchService) }
-        coEvery { unifiedSearchService.search(any(), any(), any(), null, any()) } returns listOf(hit("conversation"), hit("memory"))
+        coEvery { unifiedSearchService.search(any(), any(), any(), null, any()) } returns SearchResponse(listOf(hit("conversation"), hit("memory")))
 
         val results = Json.decodeFromString<SearchResponse>(client.get("${Routes.SEARCH}?q=tests") { bearerAuth("jwt") }.bodyAsText()).results
 

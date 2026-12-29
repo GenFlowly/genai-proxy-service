@@ -16,11 +16,13 @@ class VectorIndex(Protocol):
         """Deletes a partition's rows: all, one kind's, or those of `keys`
         (which needs `kind`), in every model's collection or one."""
 
-    def search(self, partitions: Sequence[str], spec: ModelSpec, vector: Sequence[float], *,
+    def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
                parents: Optional[Sequence[str]] = None, top_k: int = 50,
                keys: Optional[Sequence[str]] = None) -> list[VectorHit]:
-        """Nearest chunks by cosine, best first. `keys`: only the items with
+        """The partition's nearest chunks by cosine, best first. One search
+        asks one partition, whose vectors may be in a cluster of its own: the
+        searcher's (core.search.hybrid). `keys`: only the items with
         these keys; there may be thousands. An empty filter list matches
         nothing; None does not filter.
 
@@ -29,12 +31,12 @@ class VectorIndex(Protocol):
         every candidate of a wider search, more than `top_k`. So a caller that
         filters on scopes or parents checks each hit against its own record of
         the chunk, as core.search.hybrid does through the text index. The
-        partitions, `kinds` and `keys` always hold."""
+        partition, `kinds` and `keys` always hold."""
 
-    def texts(self, refs: Sequence[ChunkRef], spec: ModelSpec) -> Mapping[ChunkRef, str]:
-        """The texts of a few chunks, where the store was given them with their
-        vectors (VectorRow.text) and keeps them. A chunk it has no text of is
-        left out, so a store that keeps none answers {}. No search answers
+    def texts(self, partition: str, refs: Sequence[ChunkRef], spec: ModelSpec) -> Mapping[ChunkRef, str]:
+        """The texts of a few of the partition's chunks, where the store was given them with their
+        vectors (VectorRow.text) and keeps them. A chunk it has no text of, or
+        of another partition, is left out, so a store that keeps none answers {}. No search answers
         texts itself: a wide one reads thousands of hits to show ten."""
 
     def count(self, partition: str, spec: ModelSpec, kind: Optional[str] = None) -> int: ...

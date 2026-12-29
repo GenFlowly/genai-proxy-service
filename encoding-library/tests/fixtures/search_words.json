@@ -1,0 +1,780 @@
+{
+  "about": "Which words a search bar's question is made of, and whether they find an instruction: the unified index's rule (core/search/terms.py under the `search` policy). Read by the library's and the proxy's tests, for the proxy shows a hit only when it is still found in the item's current text (IndexWords).",
+  "cases": [
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "the blue pot",
+      "terms": [
+        "the",
+        "blue",
+        "pot"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "blue pot",
+      "terms": [
+        "blue",
+        "pot"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "plants holiday",
+      "terms": [
+        "plants",
+        "holiday"
+      ],
+      "found": false
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "the blue car",
+      "terms": [
+        "the",
+        "blue",
+        "car"
+      ],
+      "found": false
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "water the pla",
+      "terms": [
+        "water",
+        "the",
+        "pla"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "wat the plants",
+      "terms": [
+        "wat",
+        "the",
+        "plants"
+      ],
+      "found": false
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "Plants, MONDAYS!",
+      "terms": [
+        "plants",
+        "mondays"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "(pot)",
+      "terms": [
+        "pot"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "the",
+      "terms": [
+        "the"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "a",
+      "terms": [],
+      "found": false
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "?!",
+      "terms": [],
+      "found": false
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "pot.",
+      "terms": [
+        "pot"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "\"blue pot\"",
+      "terms": [
+        "blue",
+        "pot"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "blue-pot",
+      "terms": [
+        "blue",
+        "pot"
+      ],
+      "found": true
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "potted",
+      "terms": [
+        "potted"
+      ],
+      "found": false
+    },
+    {
+      "name": "House",
+      "text": "The key is under the blue pot. Water the plants on Mondays.",
+      "query": "ey under",
+      "terms": [
+        "ey",
+        "under"
+      ],
+      "found": false
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "planner lisbon",
+      "terms": [
+        "planner",
+        "lisbon"
+      ],
+      "found": true
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "travel dates",
+      "terms": [
+        "travel",
+        "dates"
+      ],
+      "found": true
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "slow lisbon",
+      "terms": [
+        "slow",
+        "lisbon"
+      ],
+      "found": true
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "trip lisbon",
+      "terms": [
+        "trip",
+        "lisbon"
+      ],
+      "found": true
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "lisbon trip",
+      "terms": [
+        "lisbon",
+        "trip"
+      ],
+      "found": true
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "trips flights car",
+      "terms": [
+        "trips",
+        "flights",
+        "car"
+      ],
+      "found": false
+    },
+    {
+      "name": "Trip planner",
+      "category": "Travel",
+      "tags": [
+        "trips",
+        "slow trains"
+      ],
+      "text": "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.",
+      "query": "lisbon trip planner",
+      "terms": [
+        "lisbon",
+        "trip",
+        "planner"
+      ],
+      "found": true
+    },
+    {
+      "name": "Long",
+      "text": "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+      "query": "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+      "terms": [
+        "alpha",
+        "bravo",
+        "charlie",
+        "delta",
+        "foxtrot",
+        "hotel",
+        "india",
+        "juliet"
+      ],
+      "found": true
+    },
+    {
+      "name": "Long",
+      "text": "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+      "query": "ab cd alpha bravo charlie delta foxtrot hotel juliet golfing",
+      "terms": [
+        "alpha",
+        "bravo",
+        "charlie",
+        "delta",
+        "foxtrot",
+        "hotel",
+        "juliet",
+        "golfing"
+      ],
+      "found": false
+    },
+    {
+      "name": "Long",
+      "text": "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+      "query": "alpha bravo charlie delta foxtrot hotel juliet india xy",
+      "terms": [
+        "alpha",
+        "bravo",
+        "charlie",
+        "delta",
+        "foxtrot",
+        "hotel",
+        "juliet",
+        "india"
+      ],
+      "found": true
+    },
+    {
+      "name": "Long",
+      "text": "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+      "query": "alpha bravo charlie delta foxtrot hotel juliet zebra xy",
+      "terms": [
+        "alpha",
+        "bravo",
+        "charlie",
+        "delta",
+        "foxtrot",
+        "hotel",
+        "juliet",
+        "zebra"
+      ],
+      "found": false
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "user_map",
+      "terms": [
+        "user_map"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "my userId",
+      "terms": [
+        "my",
+        "userid"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "load_user",
+      "terms": [
+        "load_user"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "app/main",
+      "terms": [
+        "app",
+        "main"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "userid",
+      "terms": [
+        "userid"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "serI",
+      "terms": [
+        "seri"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "v2",
+      "terms": [
+        "v2"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "v2be",
+      "terms": [
+        "v2be"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "main.py the",
+      "terms": [
+        "main",
+        "py",
+        "the"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "the user_map",
+      "terms": [
+        "the",
+        "user_map"
+      ],
+      "found": false
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "us user_map ma",
+      "terms": [
+        "us",
+        "user_map",
+        "ma"
+      ],
+      "found": true
+    },
+    {
+      "name": "Loader",
+      "text": "Call load_user_map before src/app/main.py; keep userId and v2beta apart. No the.",
+      "query": "2bet",
+      "terms": [
+        "2bet"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "列車",
+      "terms": [
+        "列車"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "列車を予約",
+      "terms": [
+        "列車",
+        "車を",
+        "を予",
+        "予約"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "車",
+      "terms": [
+        "車"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "列",
+      "terms": [
+        "列"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "予約 列車",
+      "terms": [
+        "予約",
+        "列車"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "列車予約",
+      "terms": [
+        "列車",
+        "車予",
+        "予約"
+      ],
+      "found": false
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "飛行機 列車",
+      "terms": [
+        "飛行",
+        "行機",
+        "列車"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "船",
+      "terms": [
+        "船"
+      ],
+      "found": false
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "リスボン",
+      "terms": [
+        "リス",
+        "スボ",
+        "ボン"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "Lisbon",
+      "terms": [
+        "lisbon"
+      ],
+      "found": false
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "旅行 予約",
+      "terms": [
+        "旅行",
+        "予約"
+      ],
+      "found": true
+    },
+    {
+      "name": "旅行",
+      "text": "リスボンへの列車を予約する。飛行機は使わない。",
+      "query": "を 列車",
+      "terms": [
+        "を",
+        "列車"
+      ],
+      "found": false
+    },
+    {
+      "name": "n",
+      "text": "Das Café in Zürich öffnet spät",
+      "query": "café",
+      "terms": [
+        "café"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "Das Café in Zürich öffnet spät",
+      "query": "cafe",
+      "terms": [
+        "cafe"
+      ],
+      "found": false
+    },
+    {
+      "name": "n",
+      "text": "Das Café in Zürich öffnet spät",
+      "query": "CAFÉ zürich",
+      "terms": [
+        "café",
+        "zürich"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "Das Café in Zürich öffnet spät",
+      "query": "Zür",
+      "terms": [
+        "zür"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "Das Café in Zürich öffnet spät",
+      "query": "ÖFFNET",
+      "terms": [
+        "öffnet"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "ขึ้นรถไฟที่นี่",
+      "query": "รถไฟ",
+      "terms": [
+        "รถ",
+        "ถไ",
+        "ไฟ"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "ขึ้นรถไฟที่นี่",
+      "query": "ที่นี่",
+      "terms": [
+        "ที่นี่"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "ขึ้นรถไฟที่นี่",
+      "query": "เรือ",
+      "terms": [
+        "เรื",
+        "รือ"
+      ],
+      "found": false
+    },
+    {
+      "name": "n",
+      "text": "الكِتَابُ على الطاولة",
+      "query": "الكتاب",
+      "terms": [
+        "الكتاب"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "الكِتَابُ على الطاولة",
+      "query": "الكِتاب الطاولة",
+      "terms": [
+        "الكتاب",
+        "الطاولة"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "الكِتَابُ على الطاولة",
+      "query": "كتاب",
+      "terms": [
+        "كتاب"
+      ],
+      "found": false
+    },
+    {
+      "name": "n",
+      "text": "서울에서 부산까지 기차",
+      "query": "서울",
+      "terms": [
+        "서울"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "서울에서 부산까지 기차",
+      "query": "부산 기차",
+      "terms": [
+        "부산",
+        "기차"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "서울에서 부산까지 기차",
+      "query": "배",
+      "terms": [
+        "배"
+      ],
+      "found": false
+    },
+    {
+      "name": "n",
+      "text": "買う𠮷野家 abc日本語",
+      "query": "𠮷野",
+      "terms": [
+        "𠮷野"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "買う𠮷野家 abc日本語",
+      "query": "abc 日本",
+      "terms": [
+        "abc",
+        "日本"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "買う𠮷野家 abc日本語",
+      "query": "c日",
+      "terms": [
+        "日"
+      ],
+      "found": true
+    },
+    {
+      "name": "n",
+      "text": "買う𠮷野家 abc日本語",
+      "query": "½ cup",
+      "terms": [
+        "cup"
+      ],
+      "found": false
+    },
+    {
+      "name": "",
+      "text": "snake_case and ½ cup ❤️ love",
+      "query": "½ cup",
+      "terms": [
+        "cup"
+      ],
+      "found": true
+    },
+    {
+      "name": "",
+      "text": "snake_case and ½ cup ❤️ love",
+      "query": "❤️ love",
+      "terms": [
+        "love"
+      ],
+      "found": true
+    },
+    {
+      "name": "",
+      "text": "snake_case and ½ cup ❤️ love",
+      "query": "snake case",
+      "terms": [
+        "snake",
+        "case"
+      ],
+      "found": true
+    },
+    {
+      "name": "",
+      "text": "snake_case and ½ cup ❤️ love",
+      "query": "snake_case",
+      "terms": [
+        "snake_case"
+      ],
+      "found": true
+    },
+    {
+      "name": "",
+      "text": "snake_case and ½ cup ❤️ love",
+      "query": "love",
+      "terms": [
+        "love"
+      ],
+      "found": true
+    }
+  ]
+}

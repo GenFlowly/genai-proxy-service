@@ -14,7 +14,7 @@ The mapping:
 * a chunk's key is the JSON array [partition, item key, n]; its filterable
   metadata is partition, key, version and, when the row has them, scope,
   parent and created_at; the row's meta is one non-filterable JSON string;
-* a search is one QueryVectors per kind, filtered on the partitions (and
+* a search is one QueryVectors per kind, filtered on the partition (and
   keys, scopes, parents), or several when the keys are many; a cosine is
   1 - the distance S3 Vectors answers;
 * S3 Vectors has no delete by filter and no count: replacing an item's
@@ -253,7 +253,7 @@ class S3Vectors:
                 removed += self._remove(client, name, gone)
             return removed
 
-    def search(self, partitions: Sequence[str], spec: ModelSpec, vector: Sequence[float], *,
+    def search(self, partition: str, spec: ModelSpec, vector: Sequence[float], *,
                kinds: Optional[Sequence[str]] = None, scopes: Optional[Sequence[str]] = None,
                parents: Optional[Sequence[str]] = None, top_k: int = 50,
                keys: Optional[Sequence[str]] = None) -> list[VectorHit]:
@@ -262,11 +262,10 @@ class S3Vectors:
             query = [float(x) for x in vector]
             if len(query) != spec.dims:
                 raise ValueError(f"{spec.id} vectors have {spec.dims} dimensions")
-            partitions = list(dict.fromkeys(partitions))
-            if (not partitions or not any(query) or top_k <= 0
+            if (not partition or not any(query) or top_k <= 0
                     or any(f is not None and not f for f in (kinds, scopes, parents, keys))):
                 return []
-            conditions = [{"partition": {"$in": partitions}}]
+            conditions = [{"partition": {"$in": [partition]}}]
             if scopes is not None:
                 conditions.append({"scope": {"$in": list(dict.fromkeys(scopes))}})
             if parents is not None:
@@ -291,7 +290,7 @@ class S3Vectors:
                                              returnMetadata=True, returnDistance=True)
                 for item in found.get("vectors") or ():
                     parsed = parse_vector_key(item["key"])
-                    if parsed is None or parsed[0] not in partitions:
+                    if parsed is None or parsed[0] != partition:
                         continue
                     metadata = item.get("metadata") or {}
                     hits.append(VectorHit(ChunkRef(parsed[0], kind, parsed[1], parsed[2]), 1.0 - float(item["distance"]),
@@ -300,7 +299,7 @@ class S3Vectors:
             hits.sort(key=lambda h: (-h.cosine, h.ref.key, h.ref.n))
             return hits[:top_k]
 
-    def texts(self, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
+    def texts(self, partition: str, refs: Sequence[ChunkRef], spec: ModelSpec) -> dict[ChunkRef, str]:
         """None: an index's metadata is not given the text."""
         with metrics.adapter_call(ADAPTER, "texts"):
             self._require()

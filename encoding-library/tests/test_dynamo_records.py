@@ -36,6 +36,22 @@ class Recording:
         return call
 
 
+class Unfiltered:
+    """A DynamoDB client whose queries leave the filter out."""
+
+    def __init__(self, client):
+        self._client = client
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def query(self, **request):
+        if request.pop("FilterExpression", None):
+            request["ExpressionAttributeNames"].pop("#creator")
+            request["ExpressionAttributeValues"].pop(":partition")
+        return self._client.query(**request)
+
+
 @unittest.skipUnless(fx.dynamo_endpoint(), fx.SKIP_REASON)
 class _Cloud(unittest.TestCase):
     @classmethod
@@ -337,6 +353,25 @@ class HydrateTest(_Cloud):
                          [("part", part, "Tone", {"partId": part, "version": 3}),
                           ("instruction", instruction, "Pirate", {"instructionId": instruction, "version": 2})])
 
+    def test_results_read_the_items_found_and_none_of_the_others_their_creator_has(self):
+        """A granted item's creator may have thousands: a search costs what it found."""
+        found = {}
+        for kind, row, prefix in (("instruction", fx.instruction_row, "INS"), ("part", fx.part_row, "PRT")):
+            keys = [_id(prefix) for _ in range(30)]
+            for n, key in enumerate(keys):
+                for version in (1, 2):
+                    self.cloud.put(kind, row(self.other, key, version, f"{key} v{version}", "Be warm and brief."))
+            found[kind] = keys[:12]
+        client = Recording(self.cloud.client)
+        records = self.cloud.records(client=client)
+        hits = [fx.hit(self.other, kind, key) for kind, keys in found.items() for key in keys for _ in (0, 1)]
+        items = records.hydrate([self.me, self.other], hits)
+        self.assertEqual([(i.key, i.title) for i in items], [(h.ref.key, f"{h.ref.key} v2") for h in hits])
+        self.assertEqual({name for name, _ in client.calls}, {"query"})
+        asked = [plain_item(request["ExpressionAttributeValues"])[":id"] for _, request in client.calls]
+        self.assertEqual(sorted(asked), sorted(found["instruction"] + found["part"]))
+        self.assertEqual({(request["Limit"], request.get("IndexName")) for _, request in client.calls}, {(1, None)})
+
     def test_a_keyword_only_hit_has_no_score(self):
         """UnifiedSearchService.toResult: score is null for a keyword match."""
         memory = f"MEM#{uuid.uuid4()}"
@@ -394,6 +429,18 @@ class IsolationTest(_Cloud):
                                             parent=mine["conversation"][1]))
         self.assertIsNone(self.records.load(self.other, "conversation", mine["conversation"][0],
                                             parent=mine["conversation"][1]))
+
+    def test_a_row_of_another_customer_that_the_table_answers_with_is_dropped(self):
+        """The filter of the request is not all that keeps it out."""
+        theirs = self.one_of_each(self.other)
+        records = self.cloud.records(client=Unfiltered(self.cloud.client))
+        for kind in ("instruction", "part"):
+            key, _ = theirs[kind]
+            with self.subTest(kind=kind):
+                self.assertIsNone(records.load(self.me, kind, key))
+                self.assertFalse(records.exists(self.me, kind, key))
+                self.assertEqual(records.hydrate([self.me], [fx.hit(self.me, kind, key)]), [])
+                self.assertIsNotNone(records.load(self.other, kind, key))
 
     def test_every_request_names_the_customer(self):
         """The control behind the negative tests: no Scan; a customer-keyed table is read by the customer id; a

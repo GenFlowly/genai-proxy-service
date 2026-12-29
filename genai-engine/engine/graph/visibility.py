@@ -108,7 +108,7 @@ def unique_texts(results: list[dict]) -> list[dict]:
     best: dict[str, dict] = {}
     for result in results:
         key = _text_hash(result)
-        if key is not None and (key not in best or result.get("distance", 0.0) > best[key].get("distance", 0.0)):
+        if key is not None and (key not in best or (result.get("distance") or 0.0) > (best[key].get("distance") or 0.0)):
             best[key] = result
     kept = [result for result in results if (key := _text_hash(result)) is None or best[key] is result]
     if len(kept) < len(results):

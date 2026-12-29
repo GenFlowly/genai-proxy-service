@@ -21,6 +21,7 @@ import com.genflowly.models.api.GetCustomerConversationsResponse
 import com.genflowly.models.api.GetPinnedConversationsResponse
 import com.genflowly.models.api.GetProjectsResponse
 import com.genflowly.models.api.Project
+import com.genflowly.models.api.SearchResponse
 import com.genflowly.service.ConversationManagementService
 import com.genflowly.service.ConversationService
 import com.genflowly.service.ExchangeSideEffects
@@ -96,7 +97,7 @@ class SpaceRoutesTest {
         coEvery { management.getProjectConversations(customerId, "PRJ1", any(), any(), any()) } returns
             GetCustomerConversationsResponse(emptyList(), null)
         coEvery { projects.getProjects(customerId, any(), any(), any()) } returns GetProjectsResponse(emptyList())
-        coEvery { search.search(customerId, any(), any(), any(), any()) } returns emptyList()
+        coEvery { search.search(customerId, any(), any(), any(), any()) } returns SearchResponse(emptyList())
     }
 
     private suspend fun ApplicationTestBuilder.get(path: String) = client.get(path) { bearerAuth("gfy_test") }

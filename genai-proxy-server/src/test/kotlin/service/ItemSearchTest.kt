@@ -11,6 +11,8 @@ import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem.Companion.MATCH_KEYWORD
 import com.genflowly.models.api.SearchResultItem.Companion.MATCH_SEMANTIC
+import com.genflowly.providers.SearchAnswer
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.CustomerBlock
 import io.mockk.coEvery
@@ -42,6 +44,8 @@ class ItemSearchTest {
 
     /** What the index holds, best first; it gives as many as it is asked for, as the engine does. */
     private var index = emptyList<SearchVectorHit>()
+    private var mode: String? = null
+    private var partFailed = false
 
     /** What happens while the engine searches. */
     private var meanwhile: suspend () -> Unit = {}
@@ -51,7 +55,7 @@ class ItemSearchTest {
         ItemLists.recreateTables()
         coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } coAnswers {
             meanwhile()
-            index.filter { it.type in arg<List<String>>(3) }.take(arg(2))
+            SearchAnswer(index.filter { it.type in arg<List<String>>(3) }.take(arg(2)), mode, partFailed)
         }
     }
 
@@ -72,8 +76,8 @@ class ItemSearchTest {
     private suspend fun found(who: String, query: String, limit: Int = 10): Map<String, List<String>> = mapOf(
         "instructions" to lists.instructions.searchInstructions(who, query).instructions.map { it.id },
         "parts" to lists.parts.searchParts(who, PartScope.ALL, query, limit).parts.map { it.id },
-        "bar, instructions" to bar.search(who, query, limit, listOf("instructions"), Space.CHAT).map { it.key },
-        "bar, parts" to bar.search(who, query, limit, listOf("parts"), Space.CHAT).map { it.key },
+        "bar, instructions" to bar.search(who, query, limit, listOf("instructions"), Space.CHAT).results.map { it.key },
+        "bar, parts" to bar.search(who, query, limit, listOf("parts"), Space.CHAT).results.map { it.key },
     ).mapValues { (_, ids) -> ids.map { it.drop("INS-".length) } }
 
     private fun everywhere(vararg ids: String) =
@@ -106,12 +110,13 @@ class ItemSearchTest {
         val before = "House\nKeys\nhidden\n\nThe key is under the blue pot. Water the plants on Mondays."
         store("1", "House", "Water the plants on Mondays.", category = "Garden", tags = listOf("weekly"))
         share("1")
-        for (match in listOf(MATCH_SEMANTIC, MATCH_KEYWORD)) for (who in listOf(owner, reader)) {
+        for (by in listOf(null, "hybrid")) for (match in listOf(MATCH_SEMANTIC, MATCH_KEYWORD)) for (who in listOf(owner, reader)) {
+            mode = by
             index = hits("1", before, match)
             for (query in listOf("blue pot", "Blue", "where is the blue pot?", "\"pot\", plants", "keys", "hidden", "pot water")) {
-                assertEquals(everywhere(), found(who, query, limit = 1), "$who, $match, $query")
+                assertEquals(everywhere(), found(who, query, limit = 1), "$who, $by, $match, $query")
             }
-            assertEquals(everywhere("1"), found(who, "water plants", limit = 1), "$who, $match")
+            assertEquals(everywhere("1"), found(who, "water plants", limit = 1), "$who, $by, $match")
         }
         index = hits("1", before, MATCH_SEMANTIC)
         for (who in listOf(owner, reader)) assertEquals(everywhere("1"), found(who, "gardening", limit = 1), who)
@@ -209,6 +214,52 @@ class ItemSearchTest {
     }
 
     @Test
+    fun `an answer of the unified index is checked by the words it searches by`(): Unit = runBlocking {
+        store("1", "House", "Water the plants on Mondays.")
+        share("1")
+        index = hits("1", "Water the plants on Mondays.", MATCH_KEYWORD)
+
+        for (who in listOf(owner, reader)) {
+            mode = "hybrid"
+            for (query in listOf("water the pla", "plants, Mondays!")) assertEquals(everywhere("1"), found(who, query), "$who, $query")
+            assertEquals(everywhere(), found(who, "ants"), "$who, inside a word")
+            mode = null
+            assertEquals(everywhere(), found(who, "plants, Mondays!"), "$who, the collections' search")
+            assertEquals(everywhere("1"), found(who, "ants"), "$who, inside a word, the collections' search")
+        }
+    }
+
+    @Test
+    fun `every search says how it searched`(): Unit = runBlocking {
+        store("1", "House", "Water the plants.")
+        index = hits("1", "Water the plants.", MATCH_KEYWORD)
+        for (said in listOf("keyword_only", "hybrid", null)) {
+            mode = said
+            val modes = listOf(
+                lists.instructions.searchInstructions(owner, "plants").mode, lists.parts.searchParts(owner, PartScope.ALL, "plants", 10).mode,
+                bar.search(owner, "plants", 10, null, Space.CHAT).mode,
+            )
+            assertEquals(List(3) { said }, modes)
+        }
+    }
+
+    @Test
+    fun `with nothing to show, a search that partly failed is an error and no empty answer`(): Unit = runBlocking {
+        store("1", "House", "Water the plants.")
+        share("1")
+        partFailed = true
+        for (who in listOf(owner, reader)) for (held in listOf(emptyList(), hits("1", "The key is under the blue pot.", MATCH_SEMANTIC))) {
+            index = held
+            assertFailsWith<SearchUnavailableException> { lists.instructions.searchInstructions(who, "blue pot") }
+            assertFailsWith<SearchUnavailableException> { lists.parts.searchParts(who, PartScope.ALL, "blue pot", 10) }
+            assertFailsWith<SearchUnavailableException> { bar.search(who, "blue pot", 10, null, Space.CHAT) }
+        }
+        assertEquals(0L, lists.reads.inUse)
+        index = hits("1", "Water the plants.", MATCH_KEYWORD)
+        assertEquals(everywhere("1"), found(reader, "plants"))
+    }
+
+    @Test
     fun `an item given twice by the index is one result`(): Unit = runBlocking {
         store("1", "House", "Water the plants.")
         index = hits("1", "Water the plants.", MATCH_SEMANTIC) + hits("1", "Water the plants.", MATCH_KEYWORD)
@@ -240,7 +291,7 @@ class ItemSearchTest {
         assertEquals(listOf("IndexHits.kt"), sources.filter { "UncheckedHits::class" in it.readText() }.map { it.name })
         val client = sources.single { it.name == "RetrievalServerClient.kt" }.readText()
         assertEquals(1, Regex("""@UncheckedHits\s+suspend fun search\(""").findAll(client).count())
-        assertEquals(1, Regex("""\): List<SearchVectorHit>""").findAll(client).count())
+        assertEquals(1, Regex("""\): SearchAnswer\b""").findAll(client).count())
     }
 
     private companion object {

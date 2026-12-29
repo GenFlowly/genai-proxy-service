@@ -91,6 +91,7 @@ class SearchErrorTests(unittest.TestCase):
         with patch("routes.search.get_milvus_client", return_value=client), patch("routes.search.customer_embedding_model"), \
                 patch("routes.search.create_embeddings", return_value=[{"vector": [0.1]}]), patch("routes.search.count") as self.counted:
             found = asyncio.run(signed_call(search, SearchRequest(customer_id="CU-1", query="zebra", **asked)))
+        self.part_failed = found["part_failed"]
         return [(hit["key"], hit["match"]) for hit in found["results"]]
 
     _FAILED_BY_MEANING = call("vector_search_failure_total", source="search")
@@ -103,10 +104,26 @@ class SearchErrorTests(unittest.TestCase):
                 {"conversation_voyage_4": refused}, [self._WORDS], [{"id": "2", "distance": 0.9, "entity": {"memory_key": "M1"}}],
                 types=["conversation", "memory"])
         self.assertEqual(sorted(found), [("C1", "keyword"), ("M1", "semantic")])
+        self.assertTrue(self.part_failed)
         self.assertEqual(self.counted.call_args_list, [self._FAILED_BY_MEANING])
         told = "\n".join(logs.output)
         self.assertIn("Vector search over 'conversation_voyage_4' failed: RuntimeError", told)
         self.assertNotIn("zebra", told)
+
+    def test_a_search_no_part_of_which_failed_says_so(self):
+        self.assertEqual(self._search_by_meaning_failing({}, [self._WORDS], types=["conversation"]), [("C1", "keyword")])
+        self.assertIs(self.part_failed, False)
+
+    def test_a_failed_search_by_words_is_told_beside_what_the_meaning_found(self):
+        client = MagicMock()
+        client.list_collections.return_value = ["memory_voyage_4"]
+        client.describe_collection.return_value = {"description": None}
+        client.query.side_effect = RuntimeError("down")
+        client.search.return_value = [[{"id": "2", "distance": 0.9, "entity": {"memory_key": "M1"}}]]
+        with patch("routes.search.get_milvus_client", return_value=client), patch("routes.search.customer_embedding_model"), \
+                patch("routes.search.create_embeddings", return_value=[{"vector": [0.1]}]), self.assertLogs("routes.search", "ERROR"):
+            found = asyncio.run(signed_call(search, SearchRequest(customer_id="CU-1", query="zebra", types=["memory"])))
+        self.assertEqual(([hit["key"] for hit in found["results"]], found["part_failed"]), (["M1"], True))
 
     def test_a_failed_search_by_meaning_is_an_error_when_nothing_is_found(self):
         with self.assertLogs("routes.search", "ERROR"), self.assertRaises(HTTPException) as failed:

@@ -485,9 +485,7 @@ class PartService(
      * vectors over the same chunks, fused, so a customer without an embedding
      * key still searches by words. Content always comes from the Parts rows,
      * and only a part whose current text answers [query] is a result ([IndexHits]).
-     * A customer without a vector DB gets
-     * [com.genflowly.providers.SearchNotConfiguredException] before anything
-     * is searched; other index failures propagate.
+     * An index that couldn't be searched is an error, never an empty answer.
      */
     suspend fun searchParts(customerId: String, scope: PartScope, query: String, limit: Int): PartSearchResponse = reads.leased(customerId) {
         val size = limit.coerceIn(1, MAX_PAGE)
@@ -495,14 +493,13 @@ class PartService(
         val q = query.trim()
         if (q.isEmpty()) return@leased PartSearchResponse(responsesOf(pageOf(customerId, inScope.take(size), reads.limits.readHeapBytes).rows))
 
-        entitlements?.requireSearchable(customerId)
         if (inScope.isEmpty()) return@leased PartSearchResponse(emptyList())
         val searched = inScope.map { it.head.id }
         val vectors = retrieval ?: error("No retrieval server to search parts with")
         val found = vectors.found(
             customerId, q, limit = size,
             types = listOf(VECTOR_TYPE),
-            allowedKeys = mapOf(VECTOR_TYPE to searched),
+            allowedFrom = mapOf(VECTOR_TYPE to inScope.groupBy({ it.head.creator }, { it.head.id })),
         )
         val searchedIds = searched.toSet()
         val roles = HashMap<String, ShareRole>()
@@ -520,7 +517,7 @@ class PartService(
                 answering.takeWhile { rows.addIfRoom(it, roles.getValue(it.id), gathering) }.collect()
             }
         }
-        PartSearchResponse(responsesOf(rows))
+        PartSearchResponse(responsesOf(rows), found.mode, entitlements?.searchNotice(customerId, found.mode)?.name)
     }
 
     /**

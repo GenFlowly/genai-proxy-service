@@ -85,6 +85,8 @@ export interface InstructionUsageConversation {
 
 export interface GetCustomerInstructionListResponse {
     instructions: InstructionResponse[];
+    /** The code of a message about how a search ran (SEARCH_KEYWORD_ONLY). */
+    notice?: string | null;
 }
 
 /** A new instruction's draft: its name and blocks, before its first commit. */

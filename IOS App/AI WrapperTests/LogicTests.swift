@@ -2772,6 +2772,34 @@ struct SearchSetupReasonTests {
     }
 }
 
+/// A search by keyword is an answer, not a failure: the app shows what it found and what a key adds.
+struct SearchNoticeTests {
+    private func decoded<T: Decodable>(_ type: T.Type, _ body: String) throws -> T {
+        try JSONDecoder().decode(type, from: Data(body.utf8))
+    }
+
+    @Test func everySearchReadsTheNoticeOfItsAnswer() throws {
+        let found = try decoded(SearchResponse.self, #"{"results":[{"type":"memory","key":"M1","snippet":"s"}],"mode":"keyword_only","notice":"SEARCH_KEYWORD_ONLY"}"#)
+        #expect(found.results.map(\.key) == ["M1"])
+        #expect(found.notice == "SEARCH_KEYWORD_ONLY")
+        #expect(try decoded(GetCustomerInstructionListResponse.self, #"{"instructions":[],"notice":"SEARCH_KEYWORD_ONLY"}"#).notice == "SEARCH_KEYWORD_ONLY")
+        #expect(try decoded(PartListResponse.self, #"{"parts":[],"notice":"SEARCH_KEYWORD_ONLY"}"#).notice == "SEARCH_KEYWORD_ONLY")
+        #expect(try decoded(SearchResponse.self, #"{"results":[]}"#).notice == nil, "a server from before the notice")
+    }
+
+    @Test func aSearchByKeywordSaysWhatAKeyAddsAndOpensItsSettings() {
+        #expect(SearchNotice.text("SEARCH_KEYWORD_ONLY") == "Results by keyword. Add an embedding key for meaning-based search.")
+        #expect(SearchNotice.section("SEARCH_KEYWORD_ONLY") == .embeddingKeys)
+    }
+
+    @Test func nothingIsSaidWithoutACodeThisAppKnows() {
+        for code in [nil, "A_CODE_OF_A_LATER_SERVER"] {
+            #expect(SearchNotice.text(code) == nil)
+            #expect(SearchNotice.section(code) == nil)
+        }
+    }
+}
+
 /// Instruction search is signed-in only, on the client as on the API.
 struct InstructionSearchSignInTests {
     @Test func signedOutSearchNeverCallsTheAPI() async {

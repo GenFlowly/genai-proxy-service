@@ -7,6 +7,7 @@ import { searchInstructions, getRecentInstructions } from '../../../services/ins
 import { SearchError, isSearchNotConfigured, searchSetupMessageKey, searchSetupPath } from '../../../services/searchError'
 import { InstructionResponse } from '../../../models/instruction.models'
 import { loadRecentInstructionsCache, saveRecentInstructionsCache } from './recentInstructionsCache'
+import SearchNotice from '../SearchNotice/SearchNotice'
 import styles from './InstructionPickerModal.module.scss'
 
 const SEARCH_DEBOUNCE_MS = 300
@@ -35,6 +36,7 @@ export default function InstructionPickerModal({
     const [isLoading, setIsLoading] = useState(false)
     const [hasError, setHasError] = useState(false)
     const [setupError, setSetupError] = useState<SearchError | null>(null)
+    const [notice, setNotice] = useState<string | null>(null)
 
     const isSearching = query.trim().length > 0
 
@@ -47,6 +49,7 @@ export default function InstructionPickerModal({
         setResults([])
         setHasError(false)
         setSetupError(null)
+        setNotice(null)
         if (isSignedOut) return
         const cached = loadRecentInstructionsCache(customerId)
         if (cached) setRecent(cached)
@@ -84,10 +87,13 @@ export default function InstructionPickerModal({
                 setIsLoading(true)
                 setHasError(false)
                 setSetupError(null)
+                setNotice(null)
                 try {
                     const token = await getAccessTokenSilently()
                     const response = await searchInstructions(token, query.trim())
-                    if (!cancelled) setResults(response.instructions)
+                    if (cancelled) return
+                    setResults(response.instructions)
+                    setNotice(response.notice ?? null)
                 } catch (error) {
                     console.error('Failed to search instructions', error)
                     if (cancelled) return
@@ -129,6 +135,8 @@ export default function InstructionPickerModal({
                 />
 
                 <h4 className={styles.listTitle}>{listTitle}</h4>
+
+                {isSearching && <SearchNotice notice={notice} onLeave={onClose} />}
 
                 {isSearching && !isAuthenticated ? (
                     <p className={styles.stateText} data-testid="instruction-picker-sign-in">

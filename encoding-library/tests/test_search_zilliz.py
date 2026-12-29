@@ -28,7 +28,7 @@ from encoding_library.core import (  # noqa: E402
 )
 from encoding_library.core import metrics  # noqa: E402
 from encoding_library.core.search.hybrid import WIDER_TIMES  # noqa: E402
-from encoding_library.core.types import MATCH_BOTH, MATCH_SEMANTIC, MODE_HYBRID, Chunk  # noqa: E402
+from encoding_library.core.types import MATCH_BOTH, MATCH_KEYWORD, MATCH_SEMANTIC, MODE_HYBRID, Chunk  # noqa: E402
 
 HAS_PYMILVUS = importlib.util.find_spec("pymilvus") is not None
 MILVUS_URI = os.environ.get("RAG_TEST_MILVUS_URI")
@@ -78,8 +78,8 @@ class _ScopedSearch:
     def builds(self, count):
         return [self.exchange(f"build-{n:03d}", f"blood pressure plan {n}", "build") for n in range(count)]
 
-    def search(self, **options):
-        result = self.rag.search([ME], QUERY, targets={ME: EmbedTarget(self.spec.id)}, **options)
+    def search(self, query=QUERY, **options):
+        result = self.rag.search([ME], query, targets={ME: EmbedTarget(self.spec.id)}, **options)
         self.assertEqual(result.mode, MODE_HYBRID)
         return result
 
@@ -96,7 +96,7 @@ class _ScopedSearch:
     def test_a_chat_behind_sixty_nearer_builds_is_still_found(self):
         self.write(self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(60))
         query = HashVendor().embed([QUERY], spec=self.spec, key=None).vectors[0]
-        nearest = self.vectors.search([ME], self.spec, query, top_k=61)
+        nearest = self.vectors.search(ME, self.spec, query, top_k=61)
         self.assertEqual(nearest[-1].ref.key, "chat")
         result = self.search(scopes=["chat"])
         self.assertEqual([(i.key, i.match) for i in result.items], [("chat", MATCH_SEMANTIC)])
@@ -126,8 +126,8 @@ class _ScopedSearch:
                    self.exchange("shared", CHAT_TEXT, "chat", OTHER), self.exchange("shared-build", CHAT_TEXT, "build", OTHER))
         self.assertEqual({(i.partition, i.key) for i in self.search(scopes=["chat"]).items}, {(ME, "chat")})
         grants = {OTHER: [("conversation", "shared"), ("conversation", "shared-build")]}
-        self.assertEqual({(i.partition, i.key) for i in self.search(scopes=["chat"], grants=grants).items},
-                         {(ME, "chat"), (OTHER, "shared")})
+        self.assertEqual({(i.partition, i.key, i.match) for i in self.search(CHAT_TEXT, scopes=["chat"], grants=grants).items},
+                         {(ME, "chat", MATCH_BOTH), (OTHER, "shared", MATCH_KEYWORD)})
 
     def test_a_search_in_one_conversation_finds_nothing_of_the_kinds_without_a_parent(self):
         self.write(self.exchange("chat", CHAT_TEXT, "chat"), self.exchange("other", CHAT_TEXT, "chat"),
@@ -181,10 +181,10 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
                    self.exchange("under-the-floor", UNRELATED, "chat"), self.exchange("private", CHAT_TEXT, "chat", OTHER))
         real = self.vectors.search
 
-        def leaky(partitions, spec, vector, *, top_k, **filters):
+        def leaky(partition, spec, vector, *, top_k, **filters):
             """Answers the wider search with another customer's chunk too."""
-            found = real(partitions, spec, vector, top_k=top_k, **filters)
-            return found + (real([OTHER], spec, vector, top_k=5) if top_k > 50 else [])
+            found = real(partition, spec, vector, top_k=top_k, **filters)
+            return found + (real(OTHER, spec, vector, top_k=5) if top_k > 50 else [])
 
         self.vectors.search = leaky
         self.assertEqual([(i.partition, i.key, i.match) for i in self.search(scopes=["chat"]).items],
@@ -207,13 +207,15 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
         self.assertEqual(asked, [(50, None, None), (1000, ["conversation"], None)])
 
     def test_the_wider_search_stays_within_what_was_granted(self):
-        theirs = [self.exchange(f"build-{n:03d}", f"blood pressure plan {n}", "build", OTHER) for n in range(300)]
-        self.write(self.exchange("shared", CHAT_TEXT, "chat", OTHER), self.exchange("private", QUERY, "chat", OTHER), *theirs)
-        granted = ["shared", *(doc.key for doc in theirs)]
+        """The searcher's own items, of which only some were asked for."""
+        mine = [self.exchange(f"build-{n:03d}", f"blood pressure plan {n}", "build") for n in range(300)]
+        self.write(self.exchange("chat", CHAT_TEXT, "chat"), self.exchange("not-asked-for", QUERY, "chat"), *mine)
+        named = ["chat", *(doc.key for doc in mine)]
         asked = self.asked()
-        found = self.search(scopes=["chat"], grants={OTHER: [("conversation", key) for key in granted]})
-        self.assertEqual([(i.partition, i.key) for i in found.items], [(OTHER, "shared")])
-        self.assertEqual(asked[1:], [(50, ["conversation"], sorted(granted)), (1000, ["conversation"], sorted(granted))])
+        found = self.rag.search([], QUERY, grants={ME: [("conversation", key) for key in named]}, scopes=["chat"],
+                                targets={ME: EmbedTarget(self.spec.id)}, searcher=ME)
+        self.assertEqual([(i.partition, i.key) for i in found.items], [(ME, "chat")])
+        self.assertEqual(asked, [(50, ["conversation"], sorted(named)), (1000, ["conversation"], sorted(named))])
 
     def test_a_wider_search_that_fails_leaves_what_was_found(self):
         self.write(self.exchange("near", QUERY, "chat"), self.exchange("chat", CHAT_TEXT, "chat"), *self.builds(300))
@@ -222,10 +224,10 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
         self.addCleanup(metrics.set_sink, metrics.NullSink())
         real = self.vectors.search
 
-        def search(partitions, spec, vector, *, top_k, **filters):
+        def search(partition, spec, vector, *, top_k, **filters):
             if top_k > 50:
                 raise RuntimeError("private words")
-            return real(partitions, spec, vector, top_k=top_k, **filters)
+            return real(partition, spec, vector, top_k=top_k, **filters)
 
         self.vectors.search = search
         with self.assertLogs("encoding_library.core.search.hybrid", level="WARNING") as logs:
@@ -233,6 +235,53 @@ class ScopedSearchFakeTest(_ScopedSearch, unittest.TestCase):
         self.assertEqual(([i.key for i in result.items], result.part_failed), (["near"], True))
         self.assertNotIn("private", "".join(logs.output))
         self.assertEqual(sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_search_wider"), 1)
+
+
+class OthersClustersTest(unittest.TestCase):
+    """The clusters of customers who shared an item: whatever state they are in, a search does not notice."""
+
+    def setUp(self):
+        self.spec = ModelSpec(id="hash/small", vendor="hash", name="small", dims=64, max_tokens=512, floor=0.1)
+        self.mine, self.opened = FakeMilvus(), []
+        self.text = MemoryText()
+        self.vendor = HashVendor()
+
+    def cluster_of(self, partition):
+        self.opened.append(partition)
+        if partition == ME:
+            return self.mine
+        raise AssertionError("the cluster of another customer was opened")
+
+    def write(self, partition, key, text):
+        self.text.put(Doc(partition, "part", key, text), [Chunk(0, text)])
+        if partition == ME:
+            ZillizVectors(lambda _: self.mine).upsert(
+                ME, "part", self.spec, [VectorRow(key, 0, HashVendor().embed([text], spec=self.spec, key=None).vectors[0])])
+
+    def search(self, query, grants, **options):
+        rag = Rag(RagConfig(), text=self.text, vectors=ZillizVectors(self.cluster_of), vendors={"hash": self.vendor},
+                  registry=StaticRegistry([self.spec]), may_embed=embed_everything)
+        return rag.search([ME], query, grants=grants, targets={ME: EmbedTarget(self.spec.id)},
+                          earlier=lambda partition, spec: EmbedTarget(spec.id), **options)
+
+    def test_no_cluster_of_a_customer_who_shared_something_is_opened(self):
+        self.write(ME, "mine", QUERY)
+        grants = {}
+        for n in range(200):
+            self.write(f"CU-SHARER-{n}", f"shared-{n}", QUERY)
+            grants[f"CU-SHARER-{n}"] = [("part", f"shared-{n}")]
+        result = self.search(QUERY, grants, top_n=300)
+        self.assertEqual({(i.partition, i.key) for i in result.items if i.partition == ME}, {(ME, "mine")})
+        self.assertEqual({i.match for i in result.items if i.partition != ME}, {MATCH_KEYWORD})
+        self.assertGreater(len(result.items), 1)
+        self.assertEqual((set(self.opened), result.part_failed, len(self.vendor.calls)), ({ME}, False, 1))
+
+    def test_nothing_found_is_nothing_found_whoever_shared_something(self):
+        self.write(ME, "mine", QUERY)
+        self.write(OTHER, "shared", QUERY)
+        result = self.search("marble", {OTHER: [("part", "shared")]})
+        self.assertEqual((result.items, result.mode, result.part_failed), ([], MODE_HYBRID, False))
+        self.assertEqual(set(self.opened), {ME})
 
 
 class ExactStoreTest(unittest.TestCase):

@@ -1215,12 +1215,13 @@ class RetrievalServerClient(
      * /search — of the [types] named: conversation, memory, instructions, parts.
      * Returns chunk hits already grouped to one entry per source item (best
      * snippet + score). A hit isn't checked: whoever asks for a type says who
-     * may see its items. [allowedKeys] maps a data type to the exact
-     * group-key values the caller may see (e.g. "instructions" to accessible
-     * instruction ids): that type is then matched by key instead of by the
-     * customer's partition, so items indexed under OTHER customers (shared
-     * instructions live under their creator) become findable — the id list IS
-     * the access control, so it must come from an authoritative ACL check.
+     * may see its items. [allowedFrom] maps a data type to the exact items the
+     * caller may see, by the customer who made each (e.g. "instructions" to
+     * creator to instruction ids): that type is then matched by key instead of
+     * by the customer's partition, so items indexed under OTHER customers
+     * (shared instructions live under their creator) become findable — it IS
+     * the access control, so both the ids and their creators must come from
+     * the stored rows an authoritative ACL check read.
      * Never reports a failed search as an empty one: throws
      * [SearchNotConfiguredException] when the customer is missing a setting
      * search needs, [SearchUnavailableException] on any other error response,
@@ -1232,8 +1233,8 @@ class RetrievalServerClient(
         query: String,
         topN: Int,
         types: List<String>,
-        allowedKeys: Map<String, List<String>>? = null
-    ): List<SearchVectorHit> {
+        allowedFrom: Map<String, Map<String, List<String>>>? = null
+    ): SearchAnswer {
         val response = httpClient.post("$retrievalServerUrl/search") {
             engineCustomer(customerId)
             contentType(ContentType.Application.Json)
@@ -1244,7 +1245,9 @@ class RetrievalServerClient(
                         query = query,
                         top_n = topN,
                         types = types,
-                        allowed_keys = allowedKeys
+                        // An engine that searches the collections reads the keys alone.
+                        allowed_keys = allowedFrom?.mapValues { (_, byCreator) -> byCreator.values.flatten() },
+                        allowed_from = allowedFrom
                     )
                 )
             )
@@ -1263,7 +1266,7 @@ class RetrievalServerClient(
             throw SearchUnavailableException(response.status.value, "Search failed: ${response.status}")
         }
         val wire = json.decodeFromString<SearchWireResponse>(response.bodyAsText())
-        return wire.results.map {
+        val hits = wire.results.map {
             SearchVectorHit(
                 type = it.type,
                 key = it.key,
@@ -1275,6 +1278,7 @@ class RetrievalServerClient(
                 match = it.match
             )
         }
+        return SearchAnswer(hits, wire.mode, wire.part_failed)
     }
 
     /**
@@ -1524,7 +1528,8 @@ private data class SearchPayload(
     val query: String,
     val top_n: Int,
     val types: List<String>,
-    val allowed_keys: Map<String, List<String>>? = null
+    val allowed_keys: Map<String, List<String>>? = null,
+    val allowed_from: Map<String, Map<String, List<String>>>? = null
 )
 
 @Serializable
@@ -1541,7 +1546,9 @@ private data class SearchWireHit(
 )
 
 @Serializable
-private data class SearchWireResponse(val results: List<SearchWireHit> = emptyList())
+private data class SearchWireResponse(
+    val results: List<SearchWireHit> = emptyList(), val mode: String? = null, val part_failed: Boolean = false
+)
 
 /** The customer setting a search needs but doesn't have; [code] is what API clients see. */
 enum class SearchSetupReason(val code: String) {
@@ -1621,6 +1628,17 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
             )
         }
         else -> null
+    }
+}
+
+/**
+ * The engine's answer, best hit first. [mode] says how it searched; null from its search over the collections.
+ * [partFailed]: a vendor or a cluster failed for some of what was asked, so without a hit to show the search failed.
+ */
+data class SearchAnswer(val hits: List<SearchVectorHit>, val mode: String? = null, val partFailed: Boolean = false) {
+    companion object {
+        /** By words alone: without an embedding key or a vector DB, or while the vendor or the cluster is away. */
+        const val KEYWORD_ONLY = "keyword_only"
     }
 }
 
