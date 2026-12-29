@@ -1,0 +1,41 @@
+{
+  "results": [
+    {
+      "type": "instructions",
+      "key": "INS-both",
+      "score": 0.8,
+      "snippet": "review the sources of each claim",
+      "title": "Reviewer",
+      "created_at": "2026-12-01T00:00:00Z",
+      "client": "",
+      "matched_chunks": 1,
+      "source_collection": "",
+      "match": "semantic"
+    },
+    {
+      "type": "instructions",
+      "key": "INS-words",
+      "score": null,
+      "snippet": "sources to review first",
+      "title": "Sources",
+      "created_at": "2026-12-01T00:00:00Z",
+      "client": "",
+      "matched_chunks": 1,
+      "source_collection": "",
+      "match": "keyword"
+    },
+    {
+      "type": "instructions",
+      "key": "INS-meaning",
+      "score": 0.75,
+      "snippet": "check every citation",
+      "title": "Citations",
+      "created_at": "2026-12-01T00:00:00Z",
+      "client": "",
+      "matched_chunks": 1,
+      "source_collection": "",
+      "match": "semantic"
+    }
+  ],
+  "mode": "hybrid"
+}

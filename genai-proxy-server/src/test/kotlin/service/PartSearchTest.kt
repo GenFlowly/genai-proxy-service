@@ -119,21 +119,24 @@ class PartSearchTest {
     }
 
     @Test
-    fun `the vector search runs over the scope's part ids and keeps its order`() = runTest {
+    fun `the vector search runs over the scope's part ids, by who made each, and keeps its order`() = runTest {
         everyScope()
-        val allowed = slot<Map<String, List<String>>>()
+        val allowed = slot<Map<String, Map<String, List<String>>>>()
         coEvery { retrieval.search(me, "sources", 50, listOf("parts"), capture(allowed)) } returns listOf("PRT-shared", "PRT-mine", "PRT-public").map {
             SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
         }
 
         assertEquals(listOf("PRT-shared", "PRT-mine", "PRT-public"), ids(PartScope.ALL, " sources "))
-        assertEquals(setOf("PRT-public", "PRT-shared", "PRT-mine", "PRT-old"), allowed.captured.getValue("parts").toSet())
+        assertEquals(
+            mapOf(me to setOf("PRT-mine", "PRT-old"), friend to setOf("PRT-shared"), author to setOf("PRT-public")),
+            allowed.captured.getValue("parts").mapValues { (_, ids) -> ids.toSet() }
+        )
     }
 
     @Test
     fun `the allow-list is the scope's alone`() = runTest {
         everyScope()
-        val allowed = mutableListOf<Map<String, List<String>>>()
+        val allowed = mutableListOf<Map<String, Map<String, List<String>>>>()
         coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns emptyList()
 
         ids(PartScope.MINE, "tone")
@@ -142,7 +145,7 @@ class PartSearchTest {
 
         assertEquals(
             listOf(setOf("PRT-mine", "PRT-old"), setOf("PRT-shared"), setOf("PRT-public")),
-            allowed.map { it.getValue("parts").toSet() },
+            allowed.map { it.getValue("parts").values.flatten().toSet() },
         )
     }
 
@@ -161,7 +164,7 @@ class PartSearchTest {
         store.share("PRT-blocked", me, ShareRole.EDIT)
         part("PRT-blocked-new", blocked, "Sources draft", "Link the source.", "2026-12-23T00:00:00Z", synced = false)
         store.share("PRT-blocked-new", me, ShareRole.VIEW)
-        val allowed = mutableListOf<Map<String, List<String>>>()
+        val allowed = mutableListOf<Map<String, Map<String, List<String>>>>()
         coEvery { retrieval.search(any(), any(), any(), any(), capture(allowed)) } returns listOf("PRT-blocked", "PRT-public").map {
             SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
         }
@@ -172,7 +175,7 @@ class PartSearchTest {
             assertTrue("PRT-blocked" !in listed && "PRT-blocked-new" !in listed, "$scope lists $listed")
             assertTrue("PRT-blocked" !in found && "PRT-blocked-new" !in found, "$scope finds $found")
         }
-        allowed.forEach { assertTrue(it.getValue("parts").none { id -> id.startsWith("PRT-blocked") }, "$it") }
+        allowed.forEach { assertTrue(it.getValue("parts").values.flatten().none { id -> id.startsWith("PRT-blocked") }, "$it") }
     }
 
     @Test

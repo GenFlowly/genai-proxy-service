@@ -20,8 +20,10 @@ from encoding_library.utils.vector_db import (
 from graph import messages, off_loop
 from graph.fusion import fuse_items, like_filter, query_words
 from graph.nodes.retrieval import customer_embedding_model
+from ports.cloud import rag as unified_index
 from ports.cloud import vectors as cloud_vectors
 import service_auth
+from routes import unified_search
 from routes.paygo_refusals import refusal_response
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,11 @@ class SearchRequest(BaseModel):
     # creator). An empty list means the caller can access nothing of that
     # type. Unlisted types keep the customer_id scope.
     allowed_keys: dict[str, list[str]] | None = None
+    # The same keys by the customer who holds each item, e.g.
+    # {"instructions": {"CU1": ["INS-1"], "CU2": ["INS-2"]}}: the unified index
+    # keeps an item in its holder's partition. A proxy that does not send it
+    # yet is answered from the collections.
+    allowed_from: dict[str, dict[str, list[str]]] | None = None
 
 
 def _row_filter(req: SearchRequest, collection_type: str, data_type: str, also: str = "") -> str | None:
@@ -245,6 +252,7 @@ def _found(req: SearchRequest, wanted_types: set[str] | None) -> dict:
     words = query_words(req.query)
     keyless = False
     failed = False
+    embedded: dict[str, list[float]] = {}
     for (model_type, model_name), collections in grouped.items():
         for collection_name, collection_type, data_type in collections:
             if not _keyword_hits(client, req, collection_name, collection_type, data_type, words, by_keyword):
@@ -265,6 +273,7 @@ def _found(req: SearchRequest, wanted_types: set[str] | None) -> dict:
             failed = True
             continue
         query_vector = query_embeddings[0].get("vector")
+        embedded[f"{model_type}/{model_name}"] = query_vector
 
         for collection_name, collection_type, data_type in collections:
             try:
@@ -315,6 +324,8 @@ def _found(req: SearchRequest, wanted_types: set[str] | None) -> dict:
         "Unified search — %d vector and %d keyword item(s), returning %d%s",
         len(by_vector), len(by_keyword), len(results), " (no embedding key: by words)" if keyless else "",
     )
+    unified_search.compare(req, results, embedded, {name: model_name for (_, model_name), collections in grouped.items()
+                                                    for name, _, _ in collections})
     return {"results": results}
 
 
@@ -343,6 +354,9 @@ async def search(req: SearchRequest, request: Request):
         raise HTTPException(status_code=400, detail="customer_id and query are required")
     if not all(map(_is_text, (req.query, *(key for keys in (req.allowed_keys or {}).values() for key in keys)))):
         raise HTTPException(status_code=400, detail="query and allowed_keys have to be valid Unicode")
+
+    if unified_index.answers(unified_index.SEARCH) and (asked := unified_search.asked_of(req)) is not None:
+        return await unified_search.answer(req, asked, _SEARCH_SECONDS)
 
     wanted_types = {t.strip().lower() for t in req.types} if req.types else None
     logger.info(

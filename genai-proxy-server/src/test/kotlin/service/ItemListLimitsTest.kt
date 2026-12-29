@@ -270,7 +270,7 @@ class ItemListLimitsTest {
         assertEquals(listOf("INS-public"), lists.instructions.templates(bob).instructions.map { it.id })
         assertEquals(listOf("INS-public"), lists.instructions.searchInstructions(bob, "words").instructions.map { it.id })
         assertEquals(listOf("INS-public"), lists.instructions.getCustomerInstructions(bob).instructions.map { it.id })
-        coVerify { lists.retrieval.search(bob, "words", any(), any(), mapOf("instructions" to listOf("INS-public"))) }
+        coVerify { lists.retrieval.search(bob, "words", any(), any(), mapOf("instructions" to mapOf(ada to listOf("INS-public")))) }
     }
 
     @Test

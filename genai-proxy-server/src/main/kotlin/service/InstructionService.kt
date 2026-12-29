@@ -799,7 +799,7 @@ class InstructionService(
                 q,
                 topN = SEMANTIC_SEARCH_TOP_N,
                 types = listOf("instructions"),
-                allowedKeys = mapOf("instructions" to heads.keys.toList())
+                allowedFrom = mapOf("instructions" to heads.values.groupBy({ it.creator }, { it.id }))
             )
             .mapNotNull { heads[it.key] }
             .distinctBy { it.id }

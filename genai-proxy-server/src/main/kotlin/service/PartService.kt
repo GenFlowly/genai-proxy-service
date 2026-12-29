@@ -496,7 +496,7 @@ class PartService(
         val found = vectors.search(
             customerId, q, topN = size,
             types = listOf(VECTOR_TYPE),
-            allowedKeys = mapOf(VECTOR_TYPE to inScope.map { it.head.id }),
+            allowedFrom = mapOf(VECTOR_TYPE to inScope.groupBy({ it.head.creator }, { it.head.id })),
         ).mapNotNull { byId[it.key] }.distinctBy { it.head.id }.take(size)
         answer(found)
     }

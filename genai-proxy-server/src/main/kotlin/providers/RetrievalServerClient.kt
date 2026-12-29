@@ -1204,12 +1204,13 @@ class RetrievalServerClient(
      * /search — of the [types] named: conversation, memory, instructions, parts.
      * Returns chunk hits already grouped to one entry per source item (best
      * snippet + score). A hit isn't checked: whoever asks for a type says who
-     * may see its items. [allowedKeys] maps a data type to the exact
-     * group-key values the caller may see (e.g. "instructions" to accessible
-     * instruction ids): that type is then matched by key instead of by the
-     * customer's partition, so items indexed under OTHER customers (shared
-     * instructions live under their creator) become findable — the id list IS
-     * the access control, so it must come from an authoritative ACL check.
+     * may see its items. [allowedFrom] maps a data type to the exact items the
+     * caller may see, by the customer who made each (e.g. "instructions" to
+     * creator to instruction ids): that type is then matched by key instead of
+     * by the customer's partition, so items indexed under OTHER customers
+     * (shared instructions live under their creator) become findable — it IS
+     * the access control, so both the ids and their creators must come from
+     * the stored rows an authoritative ACL check read.
      * Never reports a failed search as an empty one: throws
      * [SearchNotConfiguredException] when the customer is missing a setting
      * search needs, [SearchUnavailableException] on any other error response,
@@ -1220,7 +1221,7 @@ class RetrievalServerClient(
         query: String,
         topN: Int,
         types: List<String>,
-        allowedKeys: Map<String, List<String>>? = null
+        allowedFrom: Map<String, Map<String, List<String>>>? = null
     ): List<SearchVectorHit> {
         val response = httpClient.post("$retrievalServerUrl/search") {
             engineCustomer(customerId)
@@ -1232,7 +1233,9 @@ class RetrievalServerClient(
                         query = query,
                         top_n = topN,
                         types = types,
-                        allowed_keys = allowedKeys
+                        // An engine that searches the collections reads the keys alone.
+                        allowed_keys = allowedFrom?.mapValues { (_, byCreator) -> byCreator.values.flatten() },
+                        allowed_from = allowedFrom
                     )
                 )
             )
@@ -1512,7 +1515,8 @@ private data class SearchPayload(
     val query: String,
     val top_n: Int,
     val types: List<String>,
-    val allowed_keys: Map<String, List<String>>? = null
+    val allowed_keys: Map<String, List<String>>? = null,
+    val allowed_from: Map<String, Map<String, List<String>>>? = null
 )
 
 @Serializable

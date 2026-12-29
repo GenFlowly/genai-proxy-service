@@ -67,7 +67,7 @@ class InstructionsStack(private val ddb: DynamoDbClient = DynamoDbLocal.client) 
     private val encoding = mockk<EncodingServerClient>(relaxed = true)
     private val retrieval = mockk<RetrievalServerClient>(relaxed = true).also { client ->
         coEvery { client.search(any(), any(), any(), any(), any()) } answers {
-            val allowed = arg<Map<String, List<String>>?>(4)?.values?.flatten().orEmpty()
+            val allowed = arg<Map<String, Map<String, List<String>>>?>(4)?.values?.flatMap { it.values.flatten() }.orEmpty()
             allowed.take(minOf(arg<Int>(2), SEMANTIC_HITS)).map { SearchVectorHit("PART", it, "", 0.5, "", 1, "") }
         }
     }
