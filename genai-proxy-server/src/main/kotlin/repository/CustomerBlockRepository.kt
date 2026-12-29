@@ -134,6 +134,18 @@ class CustomerBlockRepository(
             }
         }
 
+    /** Those of [others] with a block between them and [customerId], as [isBlockedEitherWay] says, in one batched read. */
+    suspend fun blockedAmong(customerId: String, others: Collection<String>): Set<String> {
+        val keys = (others.toSet() - customerId).flatMap { listOf(pairKey(customerId, it), pairKey(it, customerId)) }
+        if (keys.isEmpty()) return emptySet()
+        return whenTableExists(emptySet()) {
+            withContext(Dispatchers.IO) {
+                dynamoDbClient.batchGetWithRetry(CUSTOMER_BLOCKS_TABLE, keys, consistentRead = true)
+                    .flatMap { listOf(it.getValue(BLOCKER_CUSTOMER_ID_KEY).s(), it.getValue(BLOCKED_CUSTOMER_ID_KEY).s()) }.toSet() - customerId
+            }
+        }
+    }
+
     // A local stack can run this code against a shared stage before the CDK
     // deploy has created the table; reads must not take down unrelated pages.
     private suspend fun <T> whenTableExists(fallback: T, read: suspend () -> T): T =

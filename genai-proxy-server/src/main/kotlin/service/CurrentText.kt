@@ -17,15 +17,24 @@ internal class CurrentText(name: String, text: String, category: String? = null,
      * `encoding-library/tests/fixtures/indexed_item_texts.json` holds all three to it.
      */
     private val labels = (nameLines + listOf(category.orEmpty(), tags.joinToString(", "), tags.joinToString(" ")).flatMap { it.linesOnOneLine() }).toSet()
+    private val said = labels + body
 
     /**
      * The current text from the place where a search for [query] found it, or null when it is found by nothing it still
      * says. [indexed] is the chunk that was found: by the query's words ([byWords]), or by what it means, which holds as
-     * long as a line or a sentence of it is still here. An item found by its name or a label shows its beginning.
-     * [unified] has the query's words as the unified index reads them, when that is what found the item.
+     * long as a line or a sentence of it is still here and the query has no word that only the chunk says. An item found
+     * by its name or a label shows its beginning. [unified] has the query's words as the unified index reads them, when
+     * that is what found the item.
      */
     fun passage(query: String, indexed: String, byWords: Boolean, unified: IndexWords? = null): String? =
-        ((if (byWords) null else placeOf(indexed)) ?: if (unified == null) placeOfWords(query) else placeOfWords(unified))?.let(::from)
+        ((if (byWords || onlyIndexedSays(query, indexed)) null else placeOf(indexed)) ?: if (unified == null) placeOfWords(query) else placeOfWords(unified))?.let(::from)
+
+    /** Whether a word of [query] is in [indexed] and nowhere in the item now, punctuation aside. */
+    private fun onlyIndexedSays(query: String, indexed: String): Boolean =
+        query.split(NO_WORD).filter { it.length >= MIN_WORD_CHARS }.distinct()
+            .any { word -> indexed.contains(word, ignoreCase = true) && !says(word) }
+
+    private fun says(word: String) = said.any { it.contains(word, ignoreCase = true) }
 
     private fun placeOf(indexed: String): Int? {
         val lines = indexed.lines().map { it.onOneLine() }.dropWhile { it.isEmpty() }
@@ -55,13 +64,12 @@ internal class CurrentText(name: String, text: String, category: String? = null,
     private fun placeOfWords(query: String): Int? {
         val words = query.onOneLine().split(' ').map { it.replace(QUOTE_OR_STAR, "").take(MAX_WORD_CHARS).trimEnd('%') }
             .filter { it.length >= MIN_WORD_CHARS }.distinctBy { it.lowercase() }.sortedByDescending { it.length }.take(MAX_WORDS)
-        val said = labels + body
-        if (words.isEmpty() || !words.all { word -> said.any { it.contains(word, ignoreCase = true) } }) return null
+        if (words.isEmpty() || !words.all(::says)) return null
         return firstOf(words)
     }
 
     private fun placeOfWords(unified: IndexWords): Int? =
-        if (unified.foundIn((labels + body).joinToString("\n"))) firstOf(unified.terms) else null
+        if (unified.foundIn(said.joinToString("\n"))) firstOf(unified.terms) else null
 
     private fun firstOf(words: List<String>): Int {
         val at = words.map { body.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull() ?: return 0
@@ -84,6 +92,7 @@ internal class CurrentText(name: String, text: String, category: String? = null,
         const val MAX_WORD_CHARS = 100
         const val MAX_WORDS = 8
         val SENTENCE_END = Regex("""(?<=[.!?])\s+|(?<=[。！？])""")
+        val NO_WORD = Regex("""[^\p{L}\p{M}\p{N}]+""")
         val QUOTE_OR_STAR = Regex("""["*]""")
         val SPACES = Regex("""[\s\p{Z}\uFEFF]+""")
 

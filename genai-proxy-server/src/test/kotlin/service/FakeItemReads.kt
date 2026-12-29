@@ -26,7 +26,7 @@ fun SharedUsersResolver.answersRoles(shares: (String) -> List<Pair<String, Share
 fun InstructionRepository.answersFrom(rows: () -> Collection<Instruction>) {
     val repo = this
     fun newest(of: (Instruction) -> Boolean) = rows().filter(of).groupBy { it.id }.values.map { all -> all.maxBy { it.version ?: 1 } }
-    coEvery { repo.heads(any()) } answers {
+    coEvery { repo.heads(any(), any()) } answers {
         val byId = newest { true }.associateBy { it.id }
         firstArg<Collection<String>>().mapNotNull { byId[it]?.head() }
     }

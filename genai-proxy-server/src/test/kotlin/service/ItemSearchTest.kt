@@ -14,6 +14,7 @@ import com.genflowly.models.api.SearchResultItem.Companion.MATCH_SEMANTIC
 import com.genflowly.providers.SearchAnswer
 import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
+import com.genflowly.repository.CustomerBlock
 import io.mockk.coEvery
 import io.mockk.mockk
 import java.io.File
@@ -46,10 +47,14 @@ class ItemSearchTest {
     private var mode: String? = null
     private var partFailed = false
 
+    /** What happens while the engine searches. */
+    private var meanwhile: suspend () -> Unit = {}
+
     @BeforeTest
     fun setUp() {
         ItemLists.recreateTables()
-        coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } answers {
+        coEvery { lists.retrieval.search(any(), any(), any(), any(), any()) } coAnswers {
+            meanwhile()
             SearchAnswer(index.filter { it.type in arg<List<String>>(3) }.take(arg(2)), mode, partFailed)
         }
     }
@@ -64,7 +69,7 @@ class ItemSearchTest {
         listOf("INS-$id", "PRT-$id").forEach { lists.shares.shareEntityWithCustomer(it, reader, owner, ShareRole.VIEW) }
 
     private fun hits(id: String, indexed: String, match: String) = listOf("instructions" to "INS-$id", "parts" to "PRT-$id").map { (type, key) ->
-        SearchVectorHit(type, key, "", if (match == MATCH_KEYWORD) null else 0.9, indexed, 1, "2026-12-29T00:00:00Z", match)
+        SearchVectorHit(type, key, "", if (match == MATCH_KEYWORD) null else 0.9, indexed, 1, NOW, match)
     }
 
     /** The items each search answers [who] with: the instructions', the parts' and the search bar's for either kind. */
@@ -97,6 +102,67 @@ class ItemSearchTest {
             assertEquals(everywhere(), found(who, "where is it hidden"), "$who, by meaning")
             index = hits("1", "Water the plants on Mondays.", MATCH_SEMANTIC)
             assertEquals(everywhere("1"), found(who, "gardening"), "$who, by the meaning of what is left")
+        }
+    }
+
+    @Test
+    fun `a chunk that stands in part is found by the words that are left, whichever way the index found it`(): Unit = runBlocking {
+        val before = "House\nKeys\nhidden\n\nThe key is under the blue pot. Water the plants on Mondays."
+        store("1", "House", "Water the plants on Mondays.", category = "Garden", tags = listOf("weekly"))
+        share("1")
+        for (by in listOf(null, "hybrid")) for (match in listOf(MATCH_SEMANTIC, MATCH_KEYWORD)) for (who in listOf(owner, reader)) {
+            mode = by
+            index = hits("1", before, match)
+            for (query in listOf("blue pot", "Blue", "where is the blue pot?", "\"pot\", plants", "keys", "hidden", "pot water")) {
+                assertEquals(everywhere(), found(who, query, limit = 1), "$who, $by, $match, $query")
+            }
+            assertEquals(everywhere("1"), found(who, "water plants", limit = 1), "$who, $by, $match")
+        }
+        index = hits("1", before, MATCH_SEMANTIC)
+        for (who in listOf(owner, reader)) assertEquals(everywhere("1"), found(who, "gardening", limit = 1), who)
+    }
+
+    @Test
+    fun `what may be shown is decided after the index answered`(): Unit = runBlocking {
+        val text = "Water the plants on Mondays."
+        val changes: Map<String, suspend (String) -> Unit> = mapOf(
+            "a share that ended" to { id -> listOf("INS-$id", "PRT-$id").forEach { lists.shares.unshareEntityWithCustomer(it, reader) } },
+            "a block by the owner" to { _ -> lists.blocks.block(CustomerBlock(owner, reader, null, null, NOW)) },
+            "a block by the reader" to { _ -> lists.blocks.block(CustomerBlock(reader, owner, null, null, NOW)) },
+            "a new text" to { id -> store(id, "House", "Nothing to do.", version = 2) },
+        )
+        val searches: List<suspend () -> List<String>> = listOf(
+            { lists.instructions.searchInstructions(reader, "plants").instructions.map { it.id } },
+            { lists.parts.searchParts(reader, PartScope.ALL, "plants", 10).parts.map { it.id } },
+        )
+        index = hits("1", text, MATCH_SEMANTIC)
+        for ((change, make) in changes) for (search in searches) {
+            meanwhile = {}
+            ItemLists.recreateTables()
+            store("1", "House", text)
+            share("1")
+            assertEquals(1, search().size, change)
+            meanwhile = { make("1") }
+            assertEquals(emptyList(), search(), change)
+        }
+    }
+
+    @Test
+    fun `the role shown is the one the reader has when the index has answered`(): Unit = runBlocking {
+        store("1", "House", "Water the plants.")
+        suspend fun mayEdit() =
+            listOf("INS-1", "PRT-1").forEach { lists.shares.shareEntityWithCustomer(it, reader, owner, ShareRole.EDIT) }
+        index = hits("1", "Water the plants.", MATCH_KEYWORD)
+        val searches = listOf<suspend () -> List<ShareRole?>>(
+            { lists.instructions.searchInstructions(reader, "plants").instructions.map { it.role } },
+            { lists.parts.searchParts(reader, PartScope.ALL, "plants", 10).parts.map { it.role } },
+        )
+        for (search in searches) {
+            meanwhile = {}
+            mayEdit()
+            assertEquals(listOf<ShareRole?>(ShareRole.EDIT), search())
+            meanwhile = { share("1") }
+            assertEquals(listOf<ShareRole?>(ShareRole.VIEW), search())
         }
     }
 
@@ -226,5 +292,9 @@ class ItemSearchTest {
         val client = sources.single { it.name == "RetrievalServerClient.kt" }.readText()
         assertEquals(1, Regex("""@UncheckedHits\s+suspend fun search\(""").findAll(client).count())
         assertEquals(1, Regex("""\): SearchAnswer\b""").findAll(client).count())
+    }
+
+    private companion object {
+        const val NOW = "2026-12-29T00:00:00Z"
     }
 }

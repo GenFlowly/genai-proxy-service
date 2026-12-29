@@ -67,7 +67,7 @@ class InstructionRepository(
     suspend fun getLatestInstructionVersion(id: String, consistent: Boolean = false): Int? = versions.head(id, consistent)?.version
 
     /** The newest version of each of [ids] that exists, without its text, in their order. */
-    suspend fun heads(ids: Collection<String>): List<ItemHead> = versions.heads(ids)
+    suspend fun heads(ids: Collection<String>, consistent: Boolean = false): List<ItemHead> = versions.heads(ids, consistent)
 
     /** The newest version of every instruction [creatorId] owns, without its text; [found] as [VersionedRows.headsBy] calls it. */
     suspend fun headsBy(creatorId: String, found: (Int) -> Unit = {}): List<ItemHead> = versions.headsBy(creatorId, found)
