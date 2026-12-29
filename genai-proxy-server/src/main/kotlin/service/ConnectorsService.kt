@@ -404,7 +404,7 @@ class ConnectorsService(
      */
     suspend fun deleteConnector(customerId: String, id: String): DeleteConnectorResponse {
         localServers?.let { servers ->
-            val server = runCatching { servers.get(customerId, id) }.getOrNull()
+            val server = servers.find(customerId, id)
             if (server != null) {
                 servers.remove(customerId, id)
                 return DeleteConnectorResponse(id = id, removed = server.tools.size, rowsDeleted = 1)

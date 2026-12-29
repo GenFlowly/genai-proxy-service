@@ -82,6 +82,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -497,9 +498,9 @@ class DatabaseTimeLimitsTest {
         assertEquals(1, clients)
     }
 
-    /** A read that got no answer must not read as "there is none": an agent would be made again, a title written over. */
+    /** A read that failed must not read as "there is none": an agent would be made again, a deleted chat shared. */
     @Test
-    fun `a read without an answer is never taken for a missing row`() = runBlocking {
+    fun `a failed read is never taken for a missing row`() = runBlocking {
         val db = mockk<DynamoDbClient>()
         val graphs = GraphRepository(db, mockk(relaxed = true))
         val chats = ConversationRepository(db, mockk(relaxed = true), mockk(relaxed = true))
@@ -509,16 +510,19 @@ class DatabaseTimeLimitsTest {
             "default agent" to { graphs.getDefaultCustomerGraph("CU-1") },
             "title" to { chats.getConversationTitle("C-1", "CU-1") },
             "archived" to { chats.isConversationArchived("C-1", "CU-1") },
+            "agent versions" to { graphs.getCustomerGraphVersions("GRP-1") },
+            "step versions" to { graphs.getCustomerGraphNodeVersions("NOD-1") },
+            "pending runs" to { chats.getPendingRuns("CU-1", "C-1") },
         )
         val late = ApiCallTimeoutException.create(700)
         every { db.getItem(any<GetItemRequest>()) } throws late
         every { db.query(any<QueryRequest>()) } throws late
-        reads.forEach { (what, read) -> assertFailsWith<DatabaseBusyException>(what) { read() } }
+        reads.forEach { (what, read) -> assertIs<DatabaseBusyException>(assertFailsWith<ApiCallTimeoutException>(what) { read() }.refusal(), what) }
 
         val failed = DynamoDbException.builder().message("no").build()
         every { db.getItem(any<GetItemRequest>()) } throws failed
         every { db.query(any<QueryRequest>()) } throws failed
-        reads.forEach { (what, read) -> assertTrue(read().let { it == null || it == false }, what) }
+        reads.forEach { (what, read) -> assertFailsWith<DynamoDbException>(what) { read() } }
     }
 
     @Test
