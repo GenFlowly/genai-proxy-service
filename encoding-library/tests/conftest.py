@@ -7,6 +7,8 @@ service-backed tests off unseen.
 
 With `-n <processes> --dist loadgroup` the tests run at the same time, each
 alone but those of a class with a setUpClass: what it makes is made once.
+Each process has a Milvus database of its own, because a customer's vectors are
+deleted from every collection of a database.
 
 MAY_SKIP lists the reasons that say something else than "a service or a
 package is missing". A skip for any other reason fails, whoever adds it.
@@ -15,18 +17,41 @@ import os
 import re
 import sys
 import unittest
+from urllib.parse import urlsplit
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 REQUIRED_ENV = "RAG_REQUIRE_SERVICES"
+MILVUS_ENV = "RAG_TEST_MILVUS_URI"
 MAY_SKIP = tuple(re.compile(reason) for reason in (
     # The Mac app's model files are not in git.
     r"the granite files are not in ",
     # A conformance test that does not apply to the adapter it is run over.
     r"this adapter emits no metrics",
 ))
+
+
+def _own_milvus_database() -> None:
+    worker, uri = os.environ.get("PYTEST_XDIST_WORKER"), os.environ.get(MILVUS_ENV, "")
+    if not worker or not uri or urlsplit(uri).path.strip("/"):
+        return
+    from pymilvus import MilvusClient
+
+    name = f"tests_{worker}"
+    client = MilvusClient(uri=uri, token=os.environ.get("RAG_TEST_MILVUS_TOKEN", ""))
+    try:
+        if name not in client.list_databases():
+            client.create_database(name)
+    finally:
+        client.close()
+    os.environ[MILVUS_ENV] = f"{uri.rstrip('/')}/{name}"
+
+
+def pytest_configure(config):
+    """Before a test module is imported: they read the address then."""
+    _own_milvus_database()
 
 
 def pytest_collection_modifyitems(config, items):
