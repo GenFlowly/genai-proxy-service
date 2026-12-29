@@ -4,15 +4,15 @@ from typing import Any, Dict, List, Tuple
 
 from encoding_library.models.encoding.part_model import PartModel
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
-from encoding_library.utils.vector_db import CUSTOMER_ID_MAX_LENGTH
+from encoding_library.utils.vector_db import CUSTOMER_ID_MAX_LENGTH, fit, row_id
 
 from .data_processor import DataProcessor
 from .instruction_processor import InstructionProcessor
 
 logger = logging.getLogger()
 
-# In front of a part's chunk ids. Milvus deletes a filter's matches by their
-# primary key, so a part and an instruction must never share one.
+# In front of a part's key in its chunks' ids: a part and an instruction must
+# never share an id (vector_db.row_id).
 PART_ID_PREFIX = "part:"
 
 
@@ -60,16 +60,16 @@ class PartProcessor(DataProcessor):
         part = PartModel.from_dict(state.raw_data)
         return [
             {
-                "id": f"{PART_ID_PREFIX}{part.part_id}_{i}",
+                "id": row_id(state.customer_id, f"{PART_ID_PREFIX}{part.part_id}", i),
                 "customer_id": state.customer_id[:CUSTOMER_ID_MAX_LENGTH],
                 "vector": chunk_data['vector'],
-                "note_value": chunk_data['text'][:65535],
-                "title": (part.name or "")[:500],
+                "note_value": fit(chunk_data['text'], 65535),
+                "title": fit(part.name, 512),
                 "instruction_key": "",
                 "part_key": part.part_id[:256],
                 "version": part.version,
                 "category": "",
-                "client": state.client[:100],
+                "client": fit(state.client, 100),
                 "created_at": part.created_at,
             }
             for i, chunk_data in enumerate(embeddings)

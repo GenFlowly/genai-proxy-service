@@ -7,6 +7,8 @@ the customer's configured retrieval graph and returns the generated answer text.
 import asyncio
 import logging
 
+from content_logging import redact
+
 logger = logging.getLogger(__name__)
 
 KNOWLEDGE_TOOL = {
@@ -80,7 +82,7 @@ def make_graph_tool_executor(init: dict):
             result = await graph.ainvoke(state, config={"recursion_limit": max_iterations})
 
             if result.get("error"):
-                logger.warning("Voice graph tool error for customer=%s: %s", req.customer_id, result["error"])
+                logger.warning("Voice graph tool error for customer=%s: %s", req.customer_id, redact(result["error"]))
                 return f"The knowledge base lookup failed: {result['error']}"
 
             response = result.get("generated_response") or ""

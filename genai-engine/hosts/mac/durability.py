@@ -196,6 +196,8 @@ def _construct_dbos() -> None:
         system_database_url=database_url(),
         use_listen_notify=False,
         run_migrations=True,
+        # A failed statement's error has its parameters otherwise: the text of a reply.
+        db_engine_kwargs={"hide_parameters": True},
         application_version=application_version(),
         scheduler_polling_interval_sec=_SCHEDULER_POLL_SEC,
     ))
