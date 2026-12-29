@@ -40,7 +40,9 @@ final class AuthStore: ObservableObject {
     @Published var aiDataConsentAt: String?
 
     /// The session that the app was launched with; nil when nobody was signed in.
-    private let launchSession: Int?
+    private var launchSession: Int?
+    /// At launch the session couldn't be read yet, and nobody has signed in since.
+    private var isSessionUnread = false
     private var onboardRetryTask: Task<Void, Never>?
     private var onboardFailed = false
     /// `/instructions` carries each instruction's usage, draft and part boxes, `/onboard` only the
@@ -100,6 +102,7 @@ final class AuthStore: ObservableObject {
         let isSignedIn = debugAuthed || auth0.hasSession
         launchSession = isSignedIn ? auth0.sessionGeneration : nil
         isAuth0Authenticated = isSignedIn
+        isSessionUnread = !isSignedIn && auth0.isSessionLocked
         APIClient.transport.changes.signedIn(as: customerId)
         if let customerId {
             loadCaches(customerId: customerId)
@@ -107,6 +110,18 @@ final class AuthStore: ObservableObject {
         if isAuth0Authenticated {
             Task { await onboard() }
         }
+    }
+
+    /// Reads the session that couldn't be read at launch, once it can be. Whether somebody turns out to be signed in.
+    func restoreSession() -> Bool {
+        guard isSessionUnread, !auth0.isSessionLocked else { return false }
+        isSessionUnread = false
+        guard !isAuth0Authenticated, auth0.hasSession else { return false }
+        launchSession = session
+        isAuth0Authenticated = true
+        restoreCachedAccount()
+        Task { await onboard() }
+        return true
     }
 
     /// The cache's files were shut at launch, so the account's id and lists couldn't be read; they
@@ -122,6 +137,7 @@ final class AuthStore: ObservableObject {
     // MARK: - Session
 
     func login() async throws {
+        isSessionUnread = false
         _ = try await auth0.login()
         isAuth0Authenticated = true
         await onboard()
@@ -217,7 +233,7 @@ final class AuthStore: ObservableObject {
         do {
             return try await auth0.getAccessTokenSilently()
         } catch Auth0Service.AuthError.loginRequired {
-            if !auth0.hasSession, isAuth0Authenticated || customerId != nil {
+            if !auth0.hasSession, !auth0.isSessionLocked, isAuth0Authenticated || customerId != nil {
                 logout()
                 expiredSession = session
             }

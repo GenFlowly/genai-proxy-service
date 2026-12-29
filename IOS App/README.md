@@ -61,7 +61,7 @@ Notes:
 ## Project layout
 
 - `Config/` — endpoints + Auth0 config (mirrors `src/config/`)
-- `Auth/` — PKCE login, Keychain token storage (mirrors `Auth0Provider`/`AuthContext`)
+- `Auth/` — PKCE login, Keychain token storage (mirrors `Auth0Provider`/`AuthContext`). Started before the device's first unlock after a restart, the app can't read the Keychain yet: `AuthStore.restoreSession` reads the session once it opens
 - `Networking/`, `Services/`, `Models/` — API client (`RepeatRule` says which failed calls are sent again, `ChangeOrder` that none is over a newer change of the same thing, `AccessCalls` that a change of who can open an item waits for the older ones), one service per web service, Codable models (mirrors `src/services` + `src/models`)
 - `State/` — `AuthStore`, `AIStore`, `ConversationStore`, `AppRouter`, `ToastCenter` (mirrors the React contexts + router). A store, or a page that writes into one or changes a key, asks the server through `AuthStore.ask`, which gives no answer back once the person who asked has signed out
 - `Views/` — SwiftUI pages matching the web pages (Chat, History, Memory, Agents, Instructions, Settings) with the web's mobile layout
