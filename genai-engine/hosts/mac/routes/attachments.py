@@ -26,6 +26,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
+from hosts.mac import at_work
 from hosts.mac.blobs import DEFAULT_MEDIA_TYPE, PDF_MEDIA_TYPE, sniff
 from hosts.mac.identity import identity_of
 from hosts.mac.sync import blobs as blob_sync
@@ -139,13 +140,15 @@ async def upload(attachment_id: str, request: Request):
     # As a presigned PUT: only the URL this partition was given, once, with the type bound into it.
     if pending is None or _canonical(request.headers.get("content-type")) != pending[0]:
         return message(403, "ATTACHMENT_INVALID")
-    data = await request.body()
-    if not data:
-        return message(400, "ATTACHMENT_SIZE_TOO_SMALL")
-    if pending[0] == PDF_MEDIA_TYPE and len(data) > MAX_PDF_SIZE_BYTES:
-        return message(400, "ATTACHMENT_UPLOAD_PDF_TOO_LARGE", maxMb=MAX_PDF_SIZE_BYTES // (1024 * 1024))
-    _pending.pop((ident.partition, attachment_id), None)
-    await asyncio.to_thread(_blobs().write, attachment_key(ident.partition, attachment_id), data, pending[0])
+    with at_work.call(ident.partition) as call:
+        data = await request.body()
+        if not data:
+            return message(400, "ATTACHMENT_SIZE_TOO_SMALL")
+        if pending[0] == PDF_MEDIA_TYPE and len(data) > MAX_PDF_SIZE_BYTES:
+            return message(400, "ATTACHMENT_UPLOAD_PDF_TOO_LARGE", maxMb=MAX_PDF_SIZE_BYTES // (1024 * 1024))
+        call.writes()
+        _pending.pop((ident.partition, attachment_id), None)
+        await asyncio.to_thread(_blobs().write, attachment_key(ident.partition, attachment_id), data, pending[0])
     return Response(status_code=200)
 
 

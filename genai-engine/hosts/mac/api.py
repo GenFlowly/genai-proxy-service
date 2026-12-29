@@ -10,7 +10,7 @@ import os
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from hosts.mac import auth, routes, turns
+from hosts.mac import at_work, auth, routes, turns
 
 logger = logging.getLogger(__name__)
 
@@ -201,13 +201,20 @@ async def _replies_saved() -> bool:
 
 @contextlib.asynccontextmanager
 async def _leaving(account_id: str):
-    """What still writes for an account ends before its rows go: the sync, a reply that is being saved
-    (waited for) and learning from it. Nothing begins for it meanwhile."""
+    """What still writes for an account ends before its rows go: the sync, a call that writes, a reply that is being
+    saved (both waited for) and learning from it. Nothing begins for it meanwhile: a call that waits is turned
+    away before the sync ends, which may be what it waits for. A run that a turn started just before holds the removal up."""
+    import durable_runtime
     from hosts.mac import memory, sync
 
+    at_work.turn_away(account_id)
     async with sync.leaving(account_id):
+        if not await at_work.written(account_id, SAVED_WAIT_S):
+            raise HTTPException(status_code=409, detail={"code": "PARTITION_BUSY"})
         await _replies_saved()
         await memory.learner().leave(account_id)
+        if await durable_runtime.pending_runs() > 0:
+            raise HTTPException(status_code=409, detail={"code": "PARTITION_BUSY"})
         yield
 
 
@@ -219,7 +226,7 @@ async def _nothing_writes_for(partition: str) -> bool:
     import durable_runtime
     from hosts.mac import chat, memory
 
-    if not await _replies_saved():
+    if not await at_work.written(partition, SAVED_WAIT_S) or not await _replies_saved():
         return False
     await chat.titled(SAVED_WAIT_S)
     await memory.learner().leave(partition)

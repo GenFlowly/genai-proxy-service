@@ -17,7 +17,8 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from hosts.mac.identity import identity_of
+from hosts.mac import at_work
+from hosts.mac.identity import NOT_SIGNED_IN, identity_of
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,16 @@ def _awake_after(run_id: str) -> None:
 async def start_turn(ident, body: dict, ai_config: dict, beside=None):
     """The engine's turn (turn_semantics.turn) on This Mac's partition, recorded
     in the runs table so cancel, reattach and a restart find it."""
-    import asyncio
+    from turn_semantics.turn import TurnRefused
 
+    try:
+        with at_work.call(ident.partition) as call:
+            return await _start_turn(call, ident, body, ai_config, beside)
+    except at_work.TurnedAway:
+        raise TurnRefused(409, NOT_SIGNED_IN)
+
+
+async def _start_turn(call, ident, body: dict, ai_config: dict, beside):
     from turn_semantics import turn as turns
 
     from hosts.mac import chat
@@ -93,9 +102,11 @@ async def start_turn(ident, body: dict, ai_config: dict, beside=None):
         from hosts.mac import sync
 
         await sync.pull_before_turn(ident.partition, body["conversationId"])
+    call.writes()
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
                                 ai_config, run_id=run_id, beside=beside)
+
     def record(conn):
         conn.execute(
             "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
