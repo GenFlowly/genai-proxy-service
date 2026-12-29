@@ -138,7 +138,7 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
-    fun `an account without a key and a vector DB finds its items by words, and is told what a key adds`() = runTest {
+    fun `an account without a key and a vector DB finds its items by words, and one without a key alone is told what it adds`() = runTest {
         ownConversation("C1", "Taxes 2026")
         entitlements = CustomerEntitlements()
         coEvery { retrieval.search("CU1", "taxes", 10, service.kinds.toList()) } returns
@@ -147,7 +147,10 @@ class UnifiedSearchServiceTest {
         val found = service.search("CU1", "taxes", 10)
 
         assertEquals(listOf("C1"), found.results.map { it.key })
-        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
+        assertEquals("keyword_only" to null, found.mode to found.notice)
+
+        entitlements = CustomerEntitlements(isVectorDbStoringEnabled = true)
+        assertEquals("SEARCH_KEYWORD_ONLY", service.search("CU1", "taxes", 10).notice)
     }
 
     @Test

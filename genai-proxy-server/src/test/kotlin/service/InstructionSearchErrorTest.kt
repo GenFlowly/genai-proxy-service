@@ -66,7 +66,7 @@ class InstructionSearchErrorTest {
     }
 
     @Test
-    fun `an account without a key and a vector DB finds its instructions by words, and is told what a key adds`() = runTest {
+    fun `an account without a key and a vector DB finds its instructions by words, and one without a key alone is told what it adds`() = runTest {
         owned(instruction("INS-1", 1, "Tax advisor", "taxes", synced = false))
         entitlements = CustomerEntitlements()
         vectorHits("INS-1", mode = "keyword_only")
@@ -74,7 +74,10 @@ class InstructionSearchErrorTest {
         val found = service.searchInstructions("CU-1", "taxes")
 
         assertEquals(listOf("INS-1"), found.instructions.map { it.id })
-        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
+        assertEquals("keyword_only" to null, found.mode to found.notice)
+
+        entitlements = CustomerEntitlements(isVectorDbStoringEnabled = true)
+        assertEquals("SEARCH_KEYWORD_ONLY", service.searchInstructions("CU-1", "taxes").notice)
     }
 
     @Test

@@ -189,7 +189,7 @@ class PartSearchTest {
     }
 
     @Test
-    fun `an account without a key and a vector DB finds its parts by words, and is told what a key adds`() = runTest {
+    fun `an account without a key and a vector DB finds its parts by words, and one without a key alone is told what it adds`() = runTest {
         part("PRT-1", me, "Visa rules", "h1b visa", "2026-12-22T00:00:00Z", synced = false)
         entitlements = CustomerEntitlements()
         vectorHits("PRT-1", mode = "keyword_only")
@@ -197,7 +197,10 @@ class PartSearchTest {
         val found = service.searchParts(me, PartScope.MINE, "visa", 50)
 
         assertEquals(listOf("PRT-1"), found.parts.map { it.id })
-        assertEquals("keyword_only" to "SEARCH_KEYWORD_ONLY", found.mode to found.notice)
+        assertEquals("keyword_only" to null, found.mode to found.notice)
+
+        entitlements = CustomerEntitlements(isVectorDbStoringEnabled = true)
+        assertEquals("SEARCH_KEYWORD_ONLY", service.searchParts(me, PartScope.MINE, "visa", 50).notice)
         val listed = service.searchParts(me, PartScope.MINE, "", 50)
         assertEquals(null to null, listed.mode to listed.notice)
     }

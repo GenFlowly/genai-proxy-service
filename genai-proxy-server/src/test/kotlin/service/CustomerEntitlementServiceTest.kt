@@ -124,21 +124,27 @@ class CustomerEntitlementServiceTest {
     fun `with PAYGO off a PAYGO customer gets their stored flags, with no class read`() = runTest {
         val accounts = mockk<CustomerAccountCache> { every { paygoEnabled } returns false }
         val off = CustomerEntitlementService(profiles, credentials, catalog, accounts)
-        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
+        val stored = CustomerEntitlements(isVectorDbStoringEnabled = true)
+        coEvery { profiles.getEntitlements("CU1") } returns stored
 
-        assertEquals(CustomerEntitlements(), off.get("CU1"))
+        assertEquals(stored, off.get("CU1"))
         assertEquals(SearchMessage.SEARCH_KEYWORD_ONLY, off.searchNotice("CU1", "keyword_only"))
         coVerify(exactly = 0) { accounts.accountOf(any()) }
     }
 
     @Test
-    fun `a search by words alone says what a key adds to who has none, and nothing else does`() = runTest {
+    fun `a search by words alone says what a key adds to who lacks only that, and nothing else does`() = runTest {
         coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements(isVectorDbStoringEnabled = true)
         assertEquals(SearchMessage.SEARCH_KEYWORD_ONLY, service.searchNotice("CU1", "keyword_only"))
         for (mode in listOf("hybrid", "semantic_only", null)) assertNull(service.searchNotice("CU1", mode))
 
+        // A key alone would add nothing without a vector DB.
+        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements()
+        assertNull(service.searchNotice("CU1", "keyword_only"))
+
         // With a key, by words alone means the vendor or the cluster is away: no key would help.
-        coEvery { profiles.getEntitlements("CU1") } returns CustomerEntitlements(isEmbeddingCreationEnabled = true)
+        coEvery { profiles.getEntitlements("CU1") } returns
+            CustomerEntitlements(isVectorDbStoringEnabled = true, isEmbeddingCreationEnabled = true)
         assertNull(service.searchNotice("CU1", "keyword_only"))
     }
 }

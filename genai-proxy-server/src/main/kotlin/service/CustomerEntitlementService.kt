@@ -72,11 +72,15 @@ class CustomerEntitlementService(
 
     /**
      * What to tell a customer about how their search ran: [SearchMessage.SEARCH_KEYWORD_ONLY] when it was by words
-     * alone and an embedding key is what they lack. Null otherwise, also when the flags can't be read.
+     * alone and an embedding key is all they lack. Null otherwise: a key adds nothing to an account without a vector
+     * DB, and flags that can't be read say nothing of what is missing.
      */
-    suspend fun searchNotice(customerId: String, mode: String?): SearchMessage? =
-        if (mode != SearchAnswer.KEYWORD_ONLY || getOrNull(customerId)?.isEmbeddingCreationEnabled != false) null
-        else SearchMessage.SEARCH_KEYWORD_ONLY
+    suspend fun searchNotice(customerId: String, mode: String?): SearchMessage? {
+        if (mode != SearchAnswer.KEYWORD_ONLY) return null
+        val entitlements = getOrNull(customerId) ?: return null
+        return SearchMessage.SEARCH_KEYWORD_ONLY
+            .takeIf { entitlements.isVectorDbStoringEnabled && !entitlements.isEmbeddingCreationEnabled }
+    }
 
     /**
      * A stored key for a vendor that embeds (the OPENAI row doubles as the
