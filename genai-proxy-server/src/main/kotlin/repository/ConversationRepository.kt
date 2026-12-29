@@ -1333,16 +1333,23 @@ class ConversationRepository(
     suspend fun getThreadMessage(conversationId: String, messageId: String): Message? =
         (readMessage(conversationId, messageId, THREAD_ATTRIBUTES) ?: readMessage(conversationId, messageId, THREAD_ATTRIBUTES, consistent = true))?.forThread()
 
-    /**
-     * The message [child] follows when the one it names isn't stored ([NewestBefore]), as a thread sends it. For one without a number the
-     * whole conversation's heads are read.
-     */
+    /** The message [child] follows when the one it names isn't stored ([MissingParent]), as a thread sends it. */
     suspend fun getThreadMessageBefore(conversationId: String, child: Message): Message? {
-        val before = NewestBefore(MessageHead.of(child, usageOf = ""))
-        val number = child.sequence ?: 0
-        if (number > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = number).forEach(before::offer)
-        else messageHeads(conversationId, usageOf = "").collect(before::offer)
-        return before.found?.let { getThreadMessage(conversationId, it.messageId) }
+        val head = MessageHead.of(child, usageOf = "")
+        val near = if (head.sequence > 0) sequenceIndex.newest(conversationId, NEWEST_MESSAGES, before = head.sequence) else null
+        return findParent(conversationId, head, head.previousMessageId, near)?.let { getThreadMessage(conversationId, it.messageId) }
+    }
+
+    /**
+     * What [child], or for null a prompt that isn't stored yet, follows when the message [named] isn't stored ([MissingParent]): looked for
+     * among [near], the newest [NEWEST_MESSAGES] messages it can follow, and in the whole conversation when that is longer and they don't
+     * have the prompt that [named] answered. Without [near], as for a child without a number, in the whole conversation.
+     */
+    internal suspend fun findParent(conversationId: String, child: MessageHead?, named: String?, near: List<MessageHead>?): MessageHead? {
+        val missing = MissingParent(child, named)
+        near?.forEach(missing::offer)
+        if (near == null || near.size >= NEWEST_MESSAGES && missing.prompt == null) messageHeads(conversationId, usageOf = "").collect(missing::offer)
+        return missing.found
     }
 
     private suspend fun readMessage(

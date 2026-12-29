@@ -523,11 +523,13 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
             existing_user = None
         previous = (existing_user or {}).get("previousMessageId") or previous
     if existing_user is None and previous not in by_id:
-        # No id, or one that this conversation has no message of, as of a reply that wasn't saved: on from its latest
-        # message, or with the same prompt when another model's request has stored it.
-        latest = parents.before(None)
-        existing_user = by_id.get(prompt_id(named)) if named else None
-        if existing_user is None and latest is not None and _repeats(latest, draft):
+        # No id, or one that this conversation has no message of, as of a reply that wasn't saved: on from that reply's
+        # prompt or the latest message, or with the same prompt when another model's request has stored it. One that
+        # names a message is told from the prompt before it by that name, though its text may be the same.
+        latest = parents.before(None, named)
+        if named:
+            existing_user = by_id.get(prompt_id(named))
+        elif latest is not None and _repeats(latest, draft):
             existing_user = latest
         previous = existing_user.get("previousMessageId") if existing_user is not None else (latest or {}).get("messageId")
     if existing_user is not None and previous and previous not in by_id:

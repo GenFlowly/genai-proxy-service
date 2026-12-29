@@ -9,7 +9,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 
 /**
  * One message of a chat without its content: where it stands, who wrote it, and what it cost its author. [usage] is
- * there only on a reply of the customer the heads were read for.
+ * there only on a reply of the customer the heads were read for. [vendor] is the one that answers, on a prompt the first one asked.
  */
 class MessageHead(
     val messageId: String,
@@ -21,6 +21,7 @@ class MessageHead(
     val instructionId: String?,
     val instructionVersion: String?,
     val usage: ReplyUsage?,
+    val vendor: String? = null,
 ) {
     companion object {
         /** What a head is made of; the message index has exactly these ([com.genflowly.DynamoDBConstants.MESSAGE_SEQUENCE_GSI_KEY]). */
@@ -44,6 +45,7 @@ class MessageHead(
                 instructionId = row["instructionId"]?.s()?.takeIf { it.isNotBlank() },
                 instructionVersion = row["instructionVersion"]?.s()?.takeIf { it.isNotBlank() },
                 usage = if (role == ASSISTANT && author == usageOf) ReplyUsage.of(row) else null,
+                vendor = vendorOf(row),
             )
         }
 
@@ -57,6 +59,7 @@ class MessageHead(
             instructionId = message.instructionId,
             instructionVersion = message.instructionVersion,
             usage = if (message.role == ASSISTANT && message.customerId == usageOf) ReplyUsage.of(message) else null,
+            vendor = message.aiConfig.firstOrNull()?.aiVendor?.name,
         )
 
         const val USER = "user"
@@ -83,7 +86,7 @@ class ReplyUsage(
 
     companion object {
         fun of(row: Map<String, AttributeValue>) = ReplyUsage(
-            vendor = row["aiConfig"]?.l()?.firstOrNull()?.m()?.get("aiVendor")?.s()?.let { AIVendor.of(it).name },
+            vendor = vendorOf(row),
             inputTokens = row["inputTokens"]?.n()?.toIntOrNull(),
             outputTokens = row["outputTokens"]?.n()?.toIntOrNull(),
             totalTokens = row["totalTokens"]?.n()?.toIntOrNull(),
@@ -107,6 +110,9 @@ class ReplyUsage(
         )
     }
 }
+
+private fun vendorOf(row: Map<String, AttributeValue>): String? =
+    row["aiConfig"]?.l()?.firstOrNull()?.m()?.get("aiVendor")?.s()?.let { AIVendor.of(it).name }
 
 /** A reply's per-model shares as its message row stores them: compact JSON, zeros and nulls left out. */
 internal val usageSharesJson = Json { ignoreUnknownKeys = true }

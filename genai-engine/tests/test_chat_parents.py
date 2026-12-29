@@ -5,16 +5,23 @@ import unittest
 
 from items import conversations, messages
 from tests.items_support import MemoryStorage
-from turn_semantics import context
+from turn_semantics import context, ids
 
 CASES = json.loads((pathlib.Path(__file__).parent / "fixtures" / "chat_parents.json").read_text())["cases"]
 ME = "CU-ada"
 
 
-def stored(case: dict) -> list[dict]:
-    return [{"messageId": id_, "conversationId": "c1", "role": "user" if id_.startswith("u") else "assistant", "text": id_, "sequence": number,
-             "createdAt": f"2026-01-01T00:00:{second:02d}Z", "previousMessageId": names or "", "aiConfig": []}
-            for id_, number, second, names in case["messages"]]
+def id_of(name: str, prefix: str = "") -> str:
+    """The id that a case means by `name`; `prefix` tells its messages from another chat's."""
+    vendor, is_lost, prompt = (name or "").partition(" reply to ")
+    return ids.response_message_id(prefix + prompt, vendor) if is_lost else name and prefix + name
+
+
+def stored(case: dict, prefix: str = "") -> list[dict]:
+    return [{"messageId": prefix + id_, "conversationId": "c1", "role": "user" if id_.startswith("u") else "assistant", "text": id_, "sequence": number,
+             "createdAt": f"2026-01-01T00:00:{second:02d}Z", "previousMessageId": id_of(names, prefix) or "",
+             "aiConfig": [{"aiVendor": (vendor or ["OPENAI"])[0], "model": "m"}]}
+            for id_, number, second, names, *vendor in case["messages"]]
 
 
 class ChatParentsTest(unittest.TestCase):

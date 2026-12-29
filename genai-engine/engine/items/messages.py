@@ -8,10 +8,12 @@ fork in the tree (a regenerated reply, a second vendor, or two devices
 writing the same conversation). A history read lists them by sequence, as the
 proxy does.
 """
+import functools
 import json
 from typing import Iterable, Optional
 
 from items.common import Refused, json_or_none
+from turn_semantics import ids
 
 TABLE = "Message"
 _VENDOR_ERROR_PREFIX = "TURN_"
@@ -31,9 +33,9 @@ def children(messages: Iterable[dict], message_id: Optional[str]) -> list[dict]:
 
 
 class Parents:
-    """What each message of one chat follows: the message it names or, when that isn't stored, as a reply that
-    couldn't be saved, or isn't of this chat, the newest one before it. The proxy has the same rule (NewestBefore);
-    tests/fixtures/chat_parents.json holds both to it."""
+    """What each message of one chat follows: the message it names or, when that isn't stored, the prompt that it
+    answered, as a reply that couldn't be saved. The newest message before it when that isn't found either, or the
+    id isn't of this chat. The proxy has the same rule (NewestBefore); tests/fixtures/chat_parents.json holds both to it."""
 
     def __init__(self, messages: Iterable[dict]):
         self.by_id = {m["messageId"]: m for m in messages}
@@ -43,8 +45,18 @@ class Parents:
         named = child.get("previousMessageId")
         return (self.by_id.get(named) or self.before(child)) if named else None
 
-    def before(self, child: Optional[dict]) -> Optional[dict]:
-        """The newest message before `child`, or of all for None: a prompt that isn't stored yet."""
+    @functools.cached_property
+    def _answered(self) -> dict[str, dict]:
+        """The prompts by the ids that their replies get, one of each vendor (turn_semantics.ids)."""
+        vendors = {"OPENAI", "CLAUDE", "GEMINI"} | {vendor for m in self.by_id.values() if (vendor := vendor_of(m))}
+        return {ids.response_message_id(m["messageId"], vendor): m for m in self.by_id.values() if m.get("role") == "user" for vendor in vendors}
+
+    def before(self, child: Optional[dict], named: Optional[str] = None) -> Optional[dict]:
+        """What `child` follows when the message it names isn't stored; for None, a prompt that isn't stored yet and names `named`."""
+        if child is not None:
+            named = child.get("previousMessageId")
+        if named and named in self._answered:
+            return self._answered[named]
         messages, order = self.by_id.values(), _place
         if child is not None and int(child.get("sequence") or 0):
             messages = (m for m in messages if _place(m)[0] < _place(child)[0])

@@ -31,6 +31,7 @@ fun ConversationRepository.stores(conversationId: String, messages: List<Message
         val before = ChatParents(heads).before(MessageHead.of(secondArg<Message>(), usageOf = ""))
         messages.firstOrNull { it.messageId == before?.messageId }?.forThread()
     }
+    coEvery { repository.findParent(conversationId, any(), any(), any()) } answers { ChatParents(heads).before(secondArg(), thirdArg()) }
     coEvery { repository.getMessages(conversationId, any()) } answers {
         secondArg<List<String>>().mapNotNull { id -> messages.firstOrNull { it.messageId == id } }
     }

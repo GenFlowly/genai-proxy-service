@@ -232,9 +232,9 @@ class EngineTurnTest(EngineTurnCase):
             self.assertEqual([m["content"] for m in self.started[-1][1]["conversation_history"]], history)
             self.assertNotIn("Ada", json.dumps(self.started[-1][1]))
 
-    async def test_a_prompt_sent_again_after_its_reply_was_lost_is_the_same_prompt(self):
+    async def test_a_prompt_sent_again_after_its_reply_was_lost_is_the_same_prompt_unless_it_names_that_reply(self):
         first, lost = await self._chat()
-        for selected in (lost.response_message_id, None):
+        for selected in (first.response_message_id, None):
             again = await turns.start(self.store, turns.Identity("cust-1"),
                                       body("Tell me a joke", first.conversation_id, selectedResponseId=selected), body("")["aiConfig"])
             self.assertEqual((again.message_id, again.response_message_id), (lost.message_id, lost.response_message_id))
@@ -250,15 +250,15 @@ class EngineTurnTest(EngineTurnCase):
         from tests import test_chat_parents as cases
 
         for n, case in enumerate(cases.CASES):
-            for names, follows in case["next"]:
+            for names, follows, *repeats in case["next"]:
                 with self.subTest(case["name"], names=names):
                     chat = f"chat-{n}-{names}"
                     self.storage.put_item("cust-1", "Conversation", {"conversationId": chat, "client": "REACT_APP"})
-                    for row in cases.stored(case):
-                        self.storage.put_item("cust-1", "Message", {**row, "conversationId": chat, "messageId": f"{chat} {row['messageId']}",
-                                                                    "previousMessageId": row["previousMessageId"] and f"{chat} {row['previousMessageId']}"})
-                    turn = await turns.start(self.store, turns.Identity("cust-1"), body("Next", chat, selectedResponseId=names and f"{chat} {names}"),
-                                             body("")["aiConfig"])
+                    for row in cases.stored(case, f"{chat} "):
+                        self.storage.put_item("cust-1", "Message", {**row, "conversationId": chat})
+                    turn = await turns.start(self.store, turns.Identity("cust-1"),
+                                             body((repeats or ["Next"])[0], chat, selectedResponseId=cases.id_of(names, f"{chat} ")), body("")["aiConfig"])
+                    self.assertEqual(len(self.storage.conversation_messages("cust-1", chat)), len(case["messages"]) + 1)
                     self.assertEqual((turn.previous_message_id, self._message(turn.message_id)["previousMessageId"]), (f"{chat} {follows}",) * 2)
 
     async def test_a_later_turn_sees_what_was_before_a_reply_that_was_not_saved(self):

@@ -27,7 +27,6 @@ import com.genflowly.models.api.PromptAndResponse
 import com.genflowly.models.api.MessageUsageResponse
 import com.genflowly.observability.Metrics
 import com.genflowly.providers.S3Provider
-import com.genflowly.repository.ChatParents
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.LARGEST_ROW_BYTES
@@ -1057,9 +1056,9 @@ class ConversationService(
     }
 
     /**
-     * What [prompt] follows: the message it names or, when its conversation has no such message, as of a reply that couldn't be saved or
-     * of another conversation, the one that is its [newest], as without a name. Each model's request stores the same prompt, so one that
-     * is there already keeps its place, and never follows itself or its own replies.
+     * What [prompt] follows: the message it names or, when its conversation has no such message, the prompt which that would answer, as of
+     * a reply that couldn't be saved, else its [newest] message, as without a name. Each model's request stores the same prompt, so one
+     * that is there already keeps its place, and never follows itself or its own replies.
      */
     private suspend fun parentOf(prompt: Message, newest: List<MessageHead>): String? {
         val named = prompt.previousMessageId?.takeIf { it.isNotBlank() } ?: return prompt.previousMessageId
@@ -1068,7 +1067,8 @@ class ConversationService(
         val stored = conversationRepository.getMessageHeads(prompt.conversationId, listOf(named, prompt.messageId), usageOf = "")
         if (stored.any { it.messageId == named }) return named
         val copy = stored.firstOrNull { it.messageId == prompt.messageId }
-        return if (copy != null && copy.previousMessageId != named) copy.previousMessageId else ChatParents(newest).before(copy)?.messageId
+        return if (copy != null && copy.previousMessageId != named) copy.previousMessageId
+        else conversationRepository.findParent(prompt.conversationId, copy, named, newest)?.messageId
     }
 
     /** The conversation's newest message, as [customerId] adds to it or owns it. */

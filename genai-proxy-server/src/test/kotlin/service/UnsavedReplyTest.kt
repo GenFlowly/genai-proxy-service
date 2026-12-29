@@ -15,6 +15,7 @@ import com.genflowly.models.Conversation
 import com.genflowly.models.Message
 import com.genflowly.models.retrieval.ConversationMessage as ThreadMessage
 import com.genflowly.repository.ConversationRepository
+import com.genflowly.repository.NEWEST_MESSAGES
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.CustomerProfileRepository
 import com.genflowly.repository.ProjectRepository
@@ -120,12 +121,26 @@ class UnsavedReplyTest {
                 )
             }
             for ((i, next) in case.next.withIndex()) {
-                val (names, follows) = next
                 val asked = store("chat$n-$i")
-                stream(asked, after = names)
-                assertEquals(follows, prompts(asked, "What is my name?").single().previousMessageId, "${case.name}, naming $names")
+                val text = next.repeats?.let(ParentCase::textOf) ?: "What is my name?"
+                stream(asked, after = next.names, prompt = text)
+                val new = prompts(asked, text).filter { it.messageId != next.repeats }
+                assertEquals(listOf(next.follows), new.map { it.previousMessageId }, "${case.name}, naming ${next.names}")
             }
         }
+    }
+
+    @Test
+    fun `the prompt whose reply is missing is found however long the chat is`() = runBlocking<Unit> {
+        val lost = MessageIds.responseMessageId("c-p2", AIVendor.OPENAI)
+        val between = (3..NEWEST_MESSAGES + 10).map { message("c", "c-m$it", if (it % 2 == 0) "user" else "assistant", "Turn $it", it, "c-m${it - 1}") }
+        val next = between.size + 3
+        chat("c", more = between + message("c", "c-old", "user", "Another", next, lost))
+        val old = conversations.getMessage("c", "c-old")!!
+        assertEquals(listOf("c-p1", "c-r1", "c-p2", "c-old"), service.getThread("c", lost, old, ThreadRoom(null, null)).messages.map { it.messageId })
+        stream("c", after = lost)
+        assertEquals("c-p2", prompts("c", "What is my name?").single().previousMessageId)
+        assertEquals(listOf(history + "What is my name?"), sent())
     }
 
     private val history = listOf("My name is Ada", "Hello Ada", "Tell me a joke")

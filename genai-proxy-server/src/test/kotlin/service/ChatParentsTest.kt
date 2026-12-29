@@ -34,21 +34,37 @@ class ParentCase(json: JsonElement) {
     /** Branches by their last message, oldest first. */
     val threads: List<List<String>> = json.jsonObject.getValue("threads").jsonArray.map { thread -> thread.jsonArray.map { it.jsonPrimitive.content } }
 
-    /** For a new prompt: the message it names, and the one it follows. */
-    val next: List<Pair<String?, String>> = json.jsonObject.getValue("next").jsonArray.map { it.jsonArray[0].jsonPrimitive.contentOrNull to it.jsonArray[1].jsonPrimitive.content }
+    /** A new prompt: the message it [names], the one it [follows], and the stored prompt whose text it [repeats]. */
+    class Next(row: JsonArray) {
+        val names = idOf(row[0].jsonPrimitive.contentOrNull)
+        val follows = row[1].jsonPrimitive.content
+        val repeats = row.getOrNull(2)?.jsonPrimitive?.content
+    }
+
+    val next: List<Next> = json.jsonObject.getValue("next").jsonArray.map { Next(it.jsonArray) }
 
     fun messages(chat: String, customer: String): List<Message> = rows.map { row -> message(chat, customer, row) }
 
     private fun message(chat: String, customer: String, row: JsonArray): Message {
         val id = row[0].jsonPrimitive.content
+        val vendor = row.getOrNull(4)?.jsonPrimitive?.content?.let(AIVendor::of) ?: AIVendor.OPENAI
         return Message(
-            messageId = id, conversationId = chat, text = "text of $id", client = "REACT_APP", role = if (id.startsWith("u")) "user" else "assistant",
-            customerId = customer, sequence = row[1].jsonPrimitive.int, systemPrompt = "", aiConfig = listOf(AIConfig(AIVendor.OPENAI, "m")),
-            createdAt = Instant.EPOCH.plusSeconds(row[2].jsonPrimitive.long).toString(), previousMessageId = row[3].jsonPrimitive.contentOrNull,
+            messageId = id, conversationId = chat, text = textOf(id), client = "REACT_APP", role = if (id.startsWith("u")) "user" else "assistant",
+            customerId = customer, sequence = row[1].jsonPrimitive.int, systemPrompt = "", aiConfig = listOf(AIConfig(vendor, "m")),
+            createdAt = Instant.EPOCH.plusSeconds(row[2].jsonPrimitive.long).toString(), previousMessageId = idOf(row[3].jsonPrimitive.contentOrNull),
         )
     }
 
     companion object {
+        private const val REPLY_TO = " reply to "
+
+        fun textOf(id: String) = "text of $id"
+
+        /** The id that a case means by [name]. */
+        private fun idOf(name: String?): String? =
+            if (name == null || REPLY_TO !in name) name
+            else MessageIds.responseMessageId(name.substringAfter(REPLY_TO), AIVendor.of(name.substringBefore(REPLY_TO)))
+
         val all: List<ParentCase> = Json.parseToJsonElement(File("../genai-engine/tests/fixtures/chat_parents.json").readText())
             .jsonObject.getValue("cases").jsonArray.map(::ParentCase)
     }
@@ -78,10 +94,12 @@ class ChatParentsTest {
     }
 
     @Test
-    fun `a new prompt has no place yet, so nothing it could come before`() {
+    fun `a new prompt that names no message follows the prompt which that would answer, else the newest`() {
         for (case in ParentCase.all) {
-            val parents = ChatParents(case.messages(chat, ada).map { MessageHead.of(it, usageOf = "") })
-            assertEquals(case.next.last().second, parents.before(null)?.messageId, case.name)
+            val heads = case.messages(chat, ada).map { MessageHead.of(it, usageOf = "") }
+            for (next in case.next.filter { next -> heads.none { it.messageId == next.names } }) {
+                assertEquals(next.follows, ChatParents(heads.shuffled(java.util.Random(1))).before(null, next.names)?.messageId, "${case.name}, naming ${next.names}")
+            }
         }
         assertEquals(null, ChatParents(emptyList()).before(null))
     }
