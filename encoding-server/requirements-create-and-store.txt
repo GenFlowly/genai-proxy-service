@@ -3,4 +3,4 @@
 # Functions state boundary (256KB payload cap).
 -r requirements.txt
 genflowly-encoding-library[ml]>=0.1.49
-pymilvus>=2.4.0
+pymilvus>=3.0.5
