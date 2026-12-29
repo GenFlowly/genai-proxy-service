@@ -45,6 +45,7 @@ class CustomerCredentialsRepository(
 
         val request =
             GetItemRequest.builder().tableName(CUSTOMER_API_KEY_TABLE).key(key)
+                .consistentRead(true)
                 .build()
 
         val response = dynamoDbClient.getItem(request)
@@ -239,6 +240,7 @@ class CustomerCredentialsRepository(
                 .projectionExpression("#sk")
                 .expressionAttributeNames(names)
                 .expressionAttributeValues(values)
+                .consistentRead(true)
             if (!startKey.isNullOrEmpty()) request.exclusiveStartKey(startKey)
             val response = dynamoDbClient.query(request.build())
             if (response.count() > 0) return@withContext true
@@ -427,6 +429,7 @@ class CustomerCredentialsRepository(
                 .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
                 .projectionExpression("#endpoint")
                 .expressionAttributeNames(mapOf("#endpoint" to VECTOR_DB_ENDPOINT))
+                .consistentRead(true)
                 .build()
         )
         response.hasItem() && !response.item()[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank()
@@ -584,6 +587,7 @@ class CustomerCredentialsRepository(
                     .keyConditionExpression("#cid = :cid")
                     .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
                     .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                    .consistentRead(true)
                     .build()
             )
         }

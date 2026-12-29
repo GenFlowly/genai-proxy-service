@@ -377,7 +377,7 @@ class KeySavedAtContractTest {
     }
 
     @Test
-    fun `the keys for a Mac are read with every write before them`() = runBlocking {
+    fun `keys are read with every write before them, for a Mac, a list and whatever follows a save`() = runBlocking {
         val reads = mutableListOf<Pair<String, Boolean?>>()
         val watched = spyk(ddb) {
             every { getItem(any<GetItemRequest>()) } answers { firstArg<GetItemRequest>().let { reads += it.tableName() to it.consistentRead(); ddb.getItem(it) } }
@@ -385,6 +385,25 @@ class KeySavedAtContractTest {
         }
         DeviceKeyDeliveryService(CustomerCredentialsRepository(watched, logger), mockk(relaxed = true), engine, logger).deliver(ME, mac, null)
         assertEquals(KeyPlace.entries.map { it.table to true }.toSet(), reads.toSet<Pair<String, Boolean?>>())
+
+        val asks = mapOf<String, suspend CustomerCredentialsRepository.() -> Any?>(
+            "the provider key" to { getCustomerApiKey("CLAUDE", ME) },
+            "its version" to { savedAtOfApiKey(ME, "CLAUDE", "enc") },
+            "the provider rows" to { getCustomerVendorItems(ME) },
+            "the list of provider keys" to { getCustomerApiKeys(ME) },
+            "any provider key" to { hasStoredVendorKey(ME) },
+            "the vector database's row" to { getCustomerVectorDBConfigItem(ME) },
+            "the vector database's state" to { getCustomerVectorDBConfigStatusList(ME) },
+            "a vector database" to { hasVectorDBConfig(ME) },
+            "a tool's key" to { getCustomerToolCredentials(ME, "WEB_SEARCH") },
+            "the list of tool keys" to { listCustomerToolCredentials(ME) },
+            "any key of a tool" to { hasToolCredentials(ME, "WEB_SEARCH") },
+        )
+        for ((what, ask) in asks) {
+            reads.clear()
+            CustomerCredentialsRepository(watched, logger).ask()
+            assertTrue(reads.isNotEmpty() && reads.all { it.second == true }, "$what: $reads")
+        }
     }
 
     @Test
