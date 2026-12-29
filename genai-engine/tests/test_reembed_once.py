@@ -236,15 +236,21 @@ class AnotherModelTest(_Counted):
         self.assertNotIn("the older text", self.paid)
         self.assertEqual((self.texts(f"parts_{NEW}", ME), self.texts(f"parts_{OLD}", ME)), (["the newer text"], []))
 
+    def test_of_an_item_in_two_old_collections_the_first_to_move_stays_and_one_is_paid_for(self):
+        self.collection("memory_voyage_3_large", pipeline_row("memory", f"MEM#{ME}-1", ME, "of another time"), model=("voyage", "voyage-3-large"))
+        self.assertEqual(self.reembed()["state"], "done")
+        self.assertEqual(sorted(self.paid), sorted([*self.mine, "answer in haiku"]))
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts("memory_voyage_3_large", ME)), (self.mine, []))
+
     def test_a_kind_that_fails_does_not_hold_up_the_others(self):
         self.collection(f"instructions_{OLD}", pipeline_row("instructions", "I1", ME, "answer in haiku"),
                         {**pipeline_row("parts", "P1", ME, "a part"), "instruction_key": ""}, model=("openai", "text-embedding-3-small"))
         items = reembed.Reembed._items
 
-        def too_large(run, client, name, type_token):
+        def too_large(run, client, name, type_token, unless=None):
             if (name, type_token) == (f"instructions_{OLD}", "instructions"):
                 raise RuntimeError("too large")
-            return items(run, client, name, type_token)
+            return items(run, client, name, type_token, unless)
 
         with patch.object(reembed.Reembed, "_items", too_large):
             status = self.reembed()

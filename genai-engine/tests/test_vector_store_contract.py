@@ -501,6 +501,53 @@ class _Contract:
         self.assertEqual(self.reembed(), ("done", None, ["text 2"]))
         self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["text 0", "text 1", "text 2"], []))
 
+    def test_a_text_that_comes_after_a_run_wrote_its_item_is_moved_by_the_next_run(self):
+        def finished():
+            self.assertEqual(self.reembed()[0], "done")
+
+        def stopped_before_it_deleted():
+            with mock.patch.object(reembed.Reembed, "_delete_through", side_effect=RuntimeError("stopped")):
+                self.assertEqual(self.reembed()[0], "failed")
+
+        def ended_with_rows_left():
+            delete, late = reembed.Reembed._delete_through, iter(range(10))
+
+            def changed_just_before(run, *args):
+                self.replace("A_0", "A", f"after write {next(late)}")
+                delete(run, *args)
+
+            with mock.patch.object(reembed.Reembed, "_delete_through", changed_just_before):
+                self.assertEqual(self.reembed()[:2], ("failed", "ROWS_LEFT"))
+
+        for first_run in (finished, stopped_before_it_deleted, ended_with_rows_left):
+            with self.subTest(first_run.__name__):
+                self.older(memory("A_0", item="A", text="first"))
+                first_run()
+                self.replace("A_0", "A", "newer")
+                self.assertEqual(self.reembed(), ("done", None, ["newer"]))
+                self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["newer"], []))
+
+    def test_what_a_run_wrote_before_it_stopped_is_not_paid_for_again(self):
+        self.older(memory("A_0", item="A", text="first"))
+        with mock.patch.object(reembed.Reembed, "_delete_through", side_effect=RuntimeError("stopped")):
+            self.reembed()
+        self.assertEqual(self.reembed(), ("done", None, []))
+        self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["first"], []))
+
+    def test_what_a_mac_wrote_over_a_moved_text_stays_and_the_old_rows_go(self):
+        self.older(memory("A_0", item="A", text="first"))
+        self.reembed()
+        self.push("A", [0], "from the Mac", kind="memory")
+        self.replace("A_0", "A", "older")
+        self.assertEqual(self.reembed(), ("done", None, []))
+        self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["from the Mac 0"], []))
+
+    def test_a_run_that_is_not_done_is_counted_by_its_reason(self):
+        self.older({**memory("lost", text="no item"), "memory_key": ""})
+        with mock.patch.object(reembed, "count") as count:
+            self.reembed()
+        count.assert_called_once_with("reembed_not_done_total", result="ROW_WITHOUT_ITEM")
+
     def test_a_re_embed_deletes_in_batches_and_only_what_moved(self):
         items = [f"{n:03d}" for n in range(cloud_vectors.DELETE_KEYS_PER_CALL + 50)]
         self.older(*(memory(f"{item}_{n}", item=item, text=f"{item} part {n}") for item in items for n in (0, 1)))
