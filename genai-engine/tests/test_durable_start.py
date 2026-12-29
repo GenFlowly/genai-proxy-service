@@ -98,6 +98,18 @@ class LeftRunTest(unittest.TestCase):
             self.assertEqual(out.stdout.split(), [str(float(left)), wait], out.stderr[-2000:])
 
 
+class StopTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_runs_rows_say_that_the_engine_is_stopped_in_order_before_dbos_is_gone(self):
+        import runs
+
+        done = []
+        with patch.object(durable_runtime, "_dbos_constructed", True), patch("dbos.DBOS.destroy", lambda: done.append("dbos gone")), \
+             patch.object(runs, "engine_stops", AsyncMock(side_effect=lambda: done.append("noted"))), \
+             patch.object(durable_runtime, "_close_pool", AsyncMock()):
+            await durable_runtime.shutdown()
+        self.assertEqual(done, ["noted", "dbos gone"])
+
+
 class CleanupLoopTest(unittest.IsolatedAsyncioTestCase):
     async def test_every_look_ends_what_names_no_machine_and_sweeps_though_the_first_fails(self):
         looks = AsyncMock(side_effect=ConnectionError("no database"))

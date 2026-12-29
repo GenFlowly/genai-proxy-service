@@ -109,6 +109,10 @@ _RECOVERY_CONCURRENCY = max(1, int(os.getenv("RUN_RECOVERY_CONCURRENCY", "2")))
 # whose stream shows no progress for 3 minutes.
 _RECOVERY_HEARTBEAT_SEC = 30.0
 _RECOVERY_POLL_SEC = 0.5
+# In the row of a run: how many recoveries it began, and whether its engine was stopped in order since then.
+_RECOVERIES, _STOPPED = "recoveries", "stopped"
+# How long a stop of the engine waits until its runs' rows say so.
+_STOP_NOTE_SEC = 2.0
 _recovery_lock = threading.Lock()
 _recovering = 0
 
@@ -241,15 +245,16 @@ _local_runs: dict[str, asyncio.Event] = {}
 
 
 @contextlib.asynccontextmanager
-async def _recovery_slot(run_id: str, stop: asyncio.Event):
-    """Hold one of the _RECOVERY_CONCURRENCY slots for a recovered run."""
+async def _recovery_slot(run_id: str, stop: asyncio.Event, alone: bool = False):
+    """Hold one of the _RECOVERY_CONCURRENCY slots for a recovered run, or all of them for one that goes `alone`."""
     global _recovering
+    slots = _RECOVERY_CONCURRENCY if alone else 1
     queued_at = time.monotonic()
     last_heartbeat = None
     while True:
         with _recovery_lock:
-            if _recovering < _RECOVERY_CONCURRENCY:
-                _recovering += 1
+            if _recovering + slots <= _RECOVERY_CONCURRENCY:
+                _recovering += slots
                 break
         if stop.is_set():
             raise DBOSWorkflowCancelledError(f"Workflow {run_id} is cancelled.")
@@ -263,7 +268,53 @@ async def _recovery_slot(run_id: str, stop: asyncio.Event):
         yield
     finally:
         with _recovery_lock:
-            _recovering -= 1
+            _recovering -= slots
+
+
+async def _outside(coroutine):
+    """What `coroutine` returns, run outside the workflow, whose recorded steps must be the same in every process."""
+    return await asyncio.create_task(coroutine, context=contextvars.Context())
+
+
+async def _broken_recoveries(run_id: str) -> int:
+    """How many recoveries of the run an engine broke down under. One that waited for a person, or whose engine was
+    stopped in order (a deploy, the Mac app's end), isn't one of them, however often that happens."""
+    row = await _outside(_attributes(run_id))
+    begun = int(row.get(_RECOVERIES) or 0)
+    if begun and (row.get(_STOPPED) or await run_events.awaiting_input(run_id)):
+        return begun - 1
+    return begun
+
+
+async def _give_up(run_id: str) -> None:
+    """Ends a run under which too many engines broke down: whoever follows it sees it end as interrupted, and what it
+    started ends with it."""
+    from dbos import DBOS
+
+    async def end_children() -> None:
+        for child in await DBOS.list_workflows_async(parent_workflow_id=run_id, status=["PENDING", "ENQUEUED"],
+                                                     load_input=False, load_output=False):
+            await DBOS.cancel_workflow_async(child.workflow_id)
+
+    count("agent_run_recovery_given_up_total")
+    logger.error("Run %s is not run again: its engine broke down in each of %d recoveries", run_id, durability.RECOVERY_ATTEMPTS)
+    for ending in (end_children, functools.partial(coding_jobs.stop_run_jobs, run_id)):
+        try:
+            await _outside(ending())
+        except Exception:
+            logger.exception("Run %s: what it started may go on", run_id)
+    raise RuntimeError(f"The engine broke down in each of {durability.RECOVERY_ATTEMPTS} recoveries of this run")
+
+
+async def engine_stops() -> None:
+    """Notes in the rows of the runs that go on in this process that it is stopped in order. Called before it stops."""
+    if not _local_runs:
+        return
+    notes = [asyncio.create_task(_note(run_id, {_STOPPED: True})) for run_id in _local_runs]
+    _, late = await asyncio.wait(notes, timeout=_STOP_NOTE_SEC)
+    failed = [n for n in notes if n not in late and n.exception() is not None]
+    if late or failed:
+        logger.warning("%d run(s) don't know that this engine was stopped in order", len(late) + len(failed))
 
 
 async def _cancelled(run_id: str, stop: asyncio.Event) -> bool:
@@ -302,39 +353,16 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
     req = RetrieveRequest.model_validate({**run_input, "stream": True})
     partition.set(req.customer_id)
 
-    # Before anything is loaded: a run that a crash cuts off is run again only when it has published (_may_be_given_up).
-    # No reader of the events makes anything of this one.
-    restarted = await run_events.latest_seq(run_id) > 0
-    if not restarted:
-        await run_events.publish(run_id, {"run_began": True})
-
-    (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
-     max_iterations) = await asyncio.to_thread(
-         _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
-    builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
-    state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
-
     logger.info("agent_run START run_id=%s customer=%s graph_id=%s", run_id, req.customer_id, req.graph_id)
+    restarted = await run_events.latest_seq(run_id) > 0
+    broken = await _broken_recoveries(run_id) if restarted else 0
+    if broken >= durability.RECOVERY_ATTEMPTS:
+        await _give_up(run_id)
     count("agent_run_started_total", source=req.request_source or "conversation")
     run_start = time.perf_counter()
 
     usage: dict = {}
     error: dict = {}
-    cfg = {"configurable": {"thread_id": run_id}}
-    graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
-    # One activity log for the whole run, across every human-input resume.
-    hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
-    recorder = ActivityRecorder(
-        node_type_map={**node_type_map, **hidden_types},
-        node_name_map={**node_name_map, **hidden_names},
-        streaming_nodes=streaming_nodes,
-        structured_output=bool(req.response_schema),
-        started_at=request_start,
-        branches=parallel.branch_map(node_configs, node_type_map),
-        routes=routes_of(node_configs),
-        test_run=req.test_run,
-        node_configs=node_configs,
-    )
     stop = _local_runs[run_id] = asyncio.Event()
     try:
         # DBOS recovery reruns this body from the top after a crash, appending
@@ -349,6 +377,38 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             await run_cleanup.delete_checkpoints(run_id)
             await run_events.publish(run_id, {"run_restarted": True})
             count("agent_run_restarted_total", source=req.request_source or "conversation")
+        else:
+            # Before anything is loaded: a run that a crash cuts off is run again only when it has published
+            # (_may_be_given_up). No reader of the events makes anything of this one.
+            await run_events.publish(run_id, {"run_began": True})
+
+        def paced():
+            # One under which an engine broke down again goes alone, so that it takes no other along any more.
+            return _recovery_slot(run_id, stop, alone=broken > 0) if restarted else contextlib.nullcontext()
+
+        async with paced():
+            if restarted:
+                await _outside(_note(run_id, {_RECOVERIES: broken + 1, _STOPPED: False}))
+            (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
+             max_iterations) = await asyncio.to_thread(
+                 _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
+            builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
+            state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
+        cfg = {"configurable": {"thread_id": run_id}}
+        graph_input = state  # dict on a fresh run; Command(resume=...) after an interrupt
+        # One activity log for the whole run, across every human-input resume.
+        hidden_types, hidden_names = for_each.hidden_steps(node_configs, node_type_map)
+        recorder = ActivityRecorder(
+            node_type_map={**node_type_map, **hidden_types},
+            node_name_map={**node_name_map, **hidden_names},
+            streaming_nodes=streaming_nodes,
+            structured_output=bool(req.response_schema),
+            started_at=request_start,
+            branches=parallel.branch_map(node_configs, node_type_map),
+            routes=routes_of(node_configs),
+            test_run=req.test_run,
+            node_configs=node_configs,
+        )
         # A For each step that needs more vendors with keys than the account
         # has stops the run here, before any call.
         problem = await asyncio.to_thread(
@@ -362,8 +422,7 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             await run_events.publish(run_id, error)
         resume_cycles = 0
         while not error:
-            slot = _recovery_slot(run_id, stop) if restarted else contextlib.nullcontext()
-            async with slot, contextlib.aclosing(stream_events_dicts(
+            async with paced(), contextlib.aclosing(stream_events_dicts(
                 graph_input,
                 graph=graph,
                 node_type_map=node_type_map,
@@ -437,6 +496,8 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
             if value is None:
                 error = {**messages.payload("RUN_INPUT_TIMEOUT"), "error_type": "resume_timeout"}
                 break
+            # The run doesn't wait any more, whoever breaks down now (_broken_recoveries). No reader makes anything of it.
+            await run_events.publish(run_id, {"run_resumed": True})
             graph_input = Command(resume=value)
             recorder.resume()
 
@@ -567,7 +628,7 @@ if durable_runtime.dbos_constructed():
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _run_agent_graph(run_id, run_input)
 
-    @DBOS.workflow(name="request_agent_run")
+    @DBOS.workflow(name="request_agent_run", max_recovery_attempts=durability.RECOVERY_ATTEMPTS)
     async def request_agent_run(run_id: str, run_input: dict) -> dict:
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _request_agent_run(run_id, run_input)
@@ -656,11 +717,10 @@ def given_up(run_id: str) -> bool:
 
 async def _may_be_given_up(run_id: str) -> bool:
     """For a run that another process started: whether that may have answered that it doesn't run it. It published
-    nothing, as a run does before anything else, and only that process knew what it had answered.
-    Read outside the workflow, whose recorded steps must be the same in every process."""
+    nothing, as a run does before anything else, and only that process knew what it had answered."""
     if await run_events.latest_seq(run_id):
         return False
-    return bool((await asyncio.create_task(record_of(run_id), context=contextvars.Context())).get(_LIMITED))
+    return bool((await _outside(record_of(run_id))).get(_LIMITED))
 
 
 async def withdraw(run_id: str) -> Optional[dict]:
@@ -695,8 +755,10 @@ async def taken_at(name: str) -> float:
 
 async def record_of(run_id: str) -> dict:
     """What the run's row says of its reply; {} when the engine doesn't save it, or has no such run."""
-    if not durable_runtime.is_ready():
-        return {}
+    return await _attributes(run_id) if durable_runtime.is_ready() else {}
+
+
+async def _attributes(run_id: str) -> dict:
     from dbos import DBOS
 
     found = await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=False, load_output=False)
@@ -705,9 +767,13 @@ async def record_of(run_id: str) -> dict:
 
 async def note_reply(run_id: str, reply: str) -> None:
     """Notes in the run's row what became of its reply."""
+    await _note(run_id, {"reply": reply})
+
+
+async def _note(run_id: str, what: dict) -> None:
     from dbos import DBOS
 
-    await DBOS.update_workflow_attributes_async(run_id, {"reply": reply}, merge=True)
+    await DBOS.update_workflow_attributes_async(run_id, what, merge=True)
 
 
 async def _claim(run_id: str, reply: Optional[dict], workflow, *args):

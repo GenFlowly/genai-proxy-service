@@ -617,7 +617,10 @@ async def shutdown() -> None:
     _late_start = _cleanup_task = _coding_sweep_task = None
     try:
         if _dbos_constructed:
+            import runs
             from dbos import DBOS
+
+            await runs.engine_stops()
 
             DBOS.destroy()
     except Exception:

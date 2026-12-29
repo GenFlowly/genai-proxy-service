@@ -244,21 +244,44 @@ class RestartTest(RecordCase):
         self._saved_once(seen, started)
         self.assertEqual(len(seen["models"]), 2, "DBOS runs it again")
 
-    def test_a_run_that_is_cut_off_while_its_agent_is_loaded_is_run_again(self):
-        (self.dir / "real").touch()
-        child = self._child("m1", "r1", "start")
+    def _cut_off_while_loading(self, mode: str, times: int) -> None:
+        """An engine that is killed while it loads the agent, for the `times`-th time."""
+        child = self._child("m1", "r1", mode)
         try:
             deadline = time.monotonic() + 60
-            while not (self.dir / "world.sqlite").exists() or not self._logged("loading"):
-                self.assertLess(time.monotonic(), deadline, "the run never began")
+            while not (self.dir / "world.sqlite").exists() or len(self._logged("loading")) < times:
+                self.assertLess(time.monotonic(), deadline, "the agent was never loaded")
                 time.sleep(0.05)
         finally:
             child.kill()
             child.communicate(timeout=10)
+
+    def test_a_run_that_is_cut_off_while_its_agent_is_loaded_is_run_again(self):
+        (self.dir / "real").touch()
+        (self.dir / "hangs").touch()
+        self._cut_off_while_loading("start", 1)
+        self._cut_off_while_loading("take-up", 2)
+        self._cut_off_while_loading("take-up", 3)
         self.assertEqual(self._logged("model"), [])
+        (self.dir / "hangs").unlink()
         seen = self._run("m1", "r2", "take-up")
-        self.assertEqual(([r["text"] for r in seen["replies"]], len(seen["models"]), seen["marks"], seen["row"]),
-                         (["Hello Ada"], 1, [], "saved"), self.log[-2000:])
+        self.assertEqual(([r["text"] for r in seen["replies"]], len(seen["models"]), seen["marks"], seen["row"], seen["status"]),
+                         (["Hello Ada"], 1, [], "saved", "SUCCESS"), self.log[-2000:])
+
+    def test_a_run_that_brings_its_engine_down_each_time_ends_as_interrupted(self):
+        for file in ("real", "kills"):
+            (self.dir / file).touch()
+        for mode in ("start", *["take-up"] * 3):
+            child = self._child("m1", "r1", mode)
+            _, err = child.communicate(timeout=120)
+            self.assertEqual(child.returncode, -signal.SIGKILL, err[-2000:])
+        seen = self._run("m1", "r1", "take-up")
+        self.assertEqual((len(self._logged("loading")), seen["models"], seen["marks"], seen["row"], seen["status"], seen["left"]),
+                         (4, [], [], "saved", "ERROR", 0), self.log[-2000:])
+        self.assertEqual([(r["text"], r.get("stopReason")) for r in seen["replies"]], [("", "interrupted")])
+        self.assertIn("is not run again: its engine broke down in each of 3 recoveries", self.log)
+        self.assertEqual(self._run("m1", "r1", "take-up")["again"], 0)
+        self.assertEqual(len(self._logged("loading")), 4, "a later restart runs it again")
 
     def test_a_reply_that_waited_for_the_database_is_saved_once_with_the_time_its_run_ended(self):
         started, before = self._killed(ended=True), time.time()

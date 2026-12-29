@@ -4,8 +4,8 @@ Not a test module.
 
     python tests/turn_record_child.py <directory> <machine> <release> <mode>
 
-While there is a file "real" the run is the engine's own, with an agent of one step; in the mode start it never
-gets loaded. With RUNS_DATABASE_URL the rows and the events are on that Postgres, reached through tests/database_way.py.
+While there is a file "real" the run is the engine's own, with an agent of one step; while there is a file "hangs" that
+never gets loaded, and while there is a file "kills" loading it ends the process. With RUNS_DATABASE_URL the rows and the events are on that Postgres, reached through tests/database_way.py.
 
 What outlives the process stands in <directory>: DBOS's rows (dbos.sqlite), and in world.sqlite the runs'
 events, the database's rows and a log of what was done. The model is a script: it says "Hello", waits for a file "go"
@@ -31,6 +31,7 @@ import contextlib
 import json
 import os
 import pathlib
+import signal
 import sqlite3
 import sys
 import threading
@@ -196,9 +197,11 @@ if (DIR / "real").exists():
         return {"generated_response": "Hello Ada"}
 
     def load(_customer_id, _graph_id, checkpointer, _snapshot):
-        if MODE == "start":
-            note("loading", run_id_of(1))
-            time.sleep(3600)
+        note("loading", run_id_of(1))
+        if (DIR / "kills").exists():
+            os.kill(os.getpid(), signal.SIGKILL)
+        while (DIR / "hangs").exists():
+            time.sleep(0.05)
         builder = StateGraph(RetrievalState)
         builder.add_node("n", step)
         builder.set_entry_point("n")
@@ -377,7 +380,8 @@ async def take_up() -> dict:
     async with asyncio.timeout(60):
         await settled()
     return {"taken": taken, "again": again, "left": replies_due._left_behind, "replies": replies(), "stored": noted("reply"),
-            "usage": noted("usage"), "models": noted("model"), "marks": marks(), "row": (await runs.record_of(run_id_of(1))).get("reply")}
+            "usage": noted("usage"), "models": noted("model"), "marks": marks(), "row": (await runs.record_of(run_id_of(1))).get("reply"),
+            "status": (await DBOS.get_workflow_status_async(run_id_of(1))).status}
 
 
 async def take_up_late() -> dict:

@@ -17,6 +17,10 @@ RUNS_FORMAT = 1
 # How long a run waits for a person's answer, silent, before it gives up.
 RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
 
+# How often a run is run again after an engine broke down under it: a run that brings its engine down
+# takes everybody's replies on it along. DBOS counts every restart, engine/runs.py for an agent's run only these.
+RECOVERY_ATTEMPTS = int(os.getenv("RUN_RECOVERY_ATTEMPTS", "3"))
+
 # The workflows a new engine takes over from an earlier one.
 ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run", "withdrawn_run")
 

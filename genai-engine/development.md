@@ -478,6 +478,16 @@ replay that reaches a different step than the old release recorded ends in `DBOS
 than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
 polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
 
+**A run that brings its engine down is given up.** It takes the replies of everybody on that machine along, so a run
+is run again after at most `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) crashes of its recoveries. Then its row
+ends `ERROR`, its stream and its reply end as interrupted, and its helpers and coding jobs are stopped
+(`agent_run_recovery_given_up_total`). DBOS's own count (`max_recovery_attempts`) goes up with every restart, also with a
+deploy's and while a run waits for a person, which on the Mac may take weeks. So `agent_run` counts itself, in its row
+(`runs._broken_recoveries`): a recovery counts when it gets its slot, and no longer when the engine was stopped in order
+after it (`runs.engine_stops`) or the run was waiting for a person. Runs in flight beside the one at fault are cut off with it;
+from the second crash on each such run goes alone, so only the one at fault uses its attempts up. The runs without
+events, `request_agent_run` and `subagent_run`, never wait for a person, and DBOS counts for them with the same limit.
+
 **Development and production are deployed alike.** `dev-proxy-server.yml` and `prod-proxy-server.yml`
 are written out separately, and so are `fly.toml` and `fly.production.toml`. A setting that only one
 of a pair has is one the other environment runs without, so `tests/test_deploys_agree.py`, which each

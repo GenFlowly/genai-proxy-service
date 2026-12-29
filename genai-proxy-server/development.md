@@ -640,6 +640,7 @@ Only these dimension keys are allowed: `operation`, `status`, `vendor`, `model`,
 | `embedding_failure_total` | source, model | retrieval-server |
 | `zilliz_credential_fallback_total` | — | encoding-library (both runtimes) |
 | `agent_run_restarted_total` | source | retrieval-server `runs.py` — a durable run DBOS recovered after a crash/redeploy and reran from the top |
+| `agent_run_recovery_given_up_total` | — | engine `runs.py` — a run that is not run again, since the engine broke down in each of its recoveries; its reply ends as interrupted |
 | `turn_done_unsaved_total` | reason (`late`\|`failed`) | retrieval-server `turn_semantics/turn.py` — an engine-path reply's `done` that went out before the reply was saved, with `TURN_REPLY_NOT_SAVED`: the save takes longer than `SAVE_WAIT_SEC` and goes on (`late`), or has failed (`failed`) |
 | `turn_reply_taken_up_total` | source (`own`\|`other`) | retrieval-server `replies_due.py` — a reply saved for a process that no longer waits for it, by the same machine or by another one |
 | `turn_runs_left_behind` | — | retrieval-server `replies_due.py` — gauge: engine-path runs that no machine brings to their end; their replies are lost |

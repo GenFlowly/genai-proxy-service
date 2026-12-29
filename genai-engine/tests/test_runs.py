@@ -9,6 +9,7 @@ read from the checkpointed final state. Run with:
     .venv/bin/python -m unittest tests.test_runs
 """
 import asyncio
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -212,8 +213,10 @@ class ApprovalWaitTest(unittest.IsolatedAsyncioTestCase):
         async def recv(topic, timeout_seconds):
             return None if timeout_seconds == 0 else {"request_id": "APPR:1", "decision": "approve"}
 
-        await self._run(graph, recv, status=SimpleNamespace(status="PENDING"))
+        published = await self._run(graph, recv, status=SimpleNamespace(status="PENDING"))
         self.assertEqual(len(graph.inputs), 2)
+        asked = next(i for i, event in enumerate(published) if "awaiting_input" in event)
+        self.assertEqual(published[asked + 1], {"run_resumed": True}, "a crash from here on is one of a run that works")
         self.assertEqual(graph.inputs[1].resume, {"request_id": "APPR:1", "decision": "approve"})
 
 
@@ -232,6 +235,8 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()), \
              patch.object(run_events, "publish", fake_publish), \
              patch.object(run_events, "latest_seq", fake_latest_seq), \
+             patch.object(runs, "_attributes", AsyncMock(return_value={})), patch.object(runs, "_note", AsyncMock()), \
+             patch.object(run_events, "awaiting_input", AsyncMock(return_value=False)), \
              patch.object(runs.allocator, "release_soon") as self.release_soon:
             summary = await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
         return summary, published
@@ -371,8 +376,6 @@ class RunAgentGraphTest(unittest.IsolatedAsyncioTestCase):
         published = []
 
         async def publish_then_cancel(run_id, event, terminal=False):
-            if "run_began" in event:  # the run can be stopped once its agent is loaded
-                return 0
             published.append(event)
             self.assertTrue(runs.signal_cancel(run_id))
             return len(published)
@@ -428,6 +431,8 @@ class RecoveredRunStateTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(runs, "_resolve_durable_graph", resolve), \
              patch.object(runs.durable_runtime, "get_checkpointer", lambda: saver), \
              patch.object(run_events, "publish", publish), patch.object(run_events, "latest_seq", latest_seq), \
+             patch.object(runs, "_attributes", AsyncMock(return_value={})), patch.object(runs, "_note", AsyncMock()), \
+             patch.object(run_events, "awaiting_input", AsyncMock(return_value=False)), \
              patch.object(runs.allocator, "release_soon"):
             await runs._run_agent_graph("run_x", dict(_RUN_INPUT))
             self.assertTrue(list(saver.list({"configurable": {"thread_id": "run_x"}})), "the first attempt left its state")
@@ -493,7 +498,7 @@ def _slow_resolve(customer_id, graph_id, checkpointer, snapshot=None):
 class RecoveryPacingTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _SlowGraph.inside = _SlowGraph.most = 0
-        self.published = {}
+        self.published, self.rows, self.parked = {}, {}, set()
 
         async def fake_publish(run_id, event, terminal=False):
             self.published.setdefault(run_id, []).append(event)
@@ -506,12 +511,90 @@ class RecoveryPacingTest(unittest.IsolatedAsyncioTestCase):
                   patch.object(runs.durable_runtime, "get_checkpointer", lambda: object()),
                   patch.object(run_events, "publish", fake_publish),
                   patch.object(run_events, "latest_seq", fake_latest_seq),
+                  patch.object(runs, "_attributes", self._row),
+                  patch.object(runs, "_note", self._note),
+                  patch.object(run_events, "awaiting_input", self._parked),
                   patch.object(runs.allocator, "release_soon"),
                   patch.object(runs, "_RECOVERY_CONCURRENCY", 1),
                   patch.object(runs, "_RECOVERY_POLL_SEC", 0.005),
                   patch.object(runs, "_RECOVERY_HEARTBEAT_SEC", 0.0)):
             p.start()
             self.addCleanup(p.stop)
+
+    async def _row(self, run_id):
+        return dict(self.rows.get(run_id, {}))
+
+    async def _note(self, run_id, what):
+        self.rows.setdefault(run_id, {}).update(what)
+
+    async def _parked(self, run_id):
+        return run_id in self.parked
+
+    async def test_only_a_recovery_that_an_engine_broke_down_under_counts(self):
+        for name, row, parked, counted in (
+                ("the first recovery", {}, False, 1), ("after a crash", {"recoveries": 1, "stopped": False}, False, 2),
+                ("after a deploy", {"recoveries": 3, "stopped": True}, False, 3), ("a crash while it waited for a person", {"recoveries": 3}, True, 3),
+                ("a deploy during its first start", {"stopped": True}, False, 1)):
+            with self.subTest(name):
+                self.rows, self.parked = {"recovered-x": dict(row)}, {"recovered-x"} if parked else set()
+                await runs._run_agent_graph("recovered-x", dict(_RUN_INPUT))
+                self.assertEqual(self.rows["recovered-x"], {"recoveries": counted, "stopped": False})
+
+    async def test_a_run_under_which_engines_broke_down_too_often_loads_nothing_and_ends_what_it_started(self):
+        self.rows = {"recovered-x": {"recoveries": 3, "stopped": False}}
+        ended = []
+
+        async def children(**which):
+            self.assertEqual(which["parent_workflow_id"], "recovered-x")
+            return [SimpleNamespace(workflow_id="child")]
+
+        async def cancel(run_id):
+            ended.append(run_id)
+
+        async def stop_jobs(run_id):
+            ended.append(f"jobs of {run_id}")
+
+        with patch("dbos.DBOS.list_workflows_async", children), patch("dbos.DBOS.cancel_workflow_async", cancel), \
+             patch.object(runs.coding_jobs, "stop_run_jobs", stop_jobs), self.assertLogs(runs.logger, "ERROR"):
+            with self.assertRaises(RuntimeError):
+                await runs._run_agent_graph("recovered-x", dict(_RUN_INPUT))
+        self.assertEqual((ended, self.published, _SlowGraph.most), (["child", "jobs of recovered-x"], {}, 0))
+
+    async def test_a_run_under_which_an_engine_broke_down_again_goes_alone(self):
+        self.rows = {"recovered-1": {"recoveries": 1}}
+        with patch.object(runs, "_RECOVERY_CONCURRENCY", 2):
+            await asyncio.gather(*(runs._run_agent_graph(f"recovered-{i}", dict(_RUN_INPUT)) for i in range(2)))
+            self.assertEqual(_SlowGraph.most, 1)
+            self.rows = {}
+            await asyncio.gather(*(runs._run_agent_graph(f"recovered-{i}", dict(_RUN_INPUT)) for i in range(2)))
+            self.assertEqual(_SlowGraph.most, 2)
+        self.assertEqual(runs._recovering, 0)
+
+    async def test_an_engine_that_is_stopped_says_so_in_the_rows_of_its_runs_and_waits_for_none_that_hangs(self):
+        async def note(run_id, what):
+            if run_id == "hangs":
+                await asyncio.sleep(60)
+            await self._note(run_id, what)
+
+        with patch.object(runs, "_note", note), patch.object(runs, "_STOP_NOTE_SEC", 0.1), \
+             patch.dict(runs._local_runs, {"goes on": asyncio.Event(), "hangs": asyncio.Event()}, clear=True), \
+             self.assertLogs(runs.logger, "WARNING"):
+            await asyncio.wait_for(runs.engine_stops(), 10)
+        self.assertEqual(self.rows, {"goes on": {"stopped": True}})
+
+    def test_the_runs_without_events_have_dbos_count_with_the_same_limit(self):
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            env = {**os.environ, "DATABASE_URL": f"sqlite:///{directory}/dbos.sqlite", "RUN_RECOVERY_ATTEMPTS": "2"}
+            out = subprocess.run([sys.executable, "-B", "-c", (
+                "import tests, runs, os; from graph import subagent; from dbos._registrations import get_func_info as info\n"
+                "print(*(info(f).max_recovery_attempts for f in (runs.request_agent_run, subagent._subagent_workflow)), flush=True); os._exit(0)")],
+                cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.stdout.split(), ["2", "2"], out.stderr[-2000:])
 
     async def test_recovered_runs_take_turns_and_queued_ones_publish_heartbeats(self):
         await asyncio.gather(*(runs._run_agent_graph(f"recovered-{i}", dict(_RUN_INPUT)) for i in range(3)))
