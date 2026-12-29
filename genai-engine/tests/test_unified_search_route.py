@@ -149,6 +149,12 @@ class RouteTest(unittest.TestCase):
         answer = ask("Biscuit")
         self.assertEqual((keys(answer), answer["mode"]), ([("memory", "MEM#04")], "keyword_only"))
 
+    def test_an_answer_by_words_says_that_the_search_by_meaning_failed(self):
+        with patch.object(unified_index, "_target", side_effect=ConnectionError("away")):
+            answer = ask("Biscuit")
+        self.assertEqual((keys(answer), answer["mode"], answer["part_failed"]), ([("memory", "MEM#04")], "keyword_only", True))
+        self.assertFalse(ask("Biscuit")["part_failed"])
+
     def test_a_failure_is_a_500_and_says_nothing_of_the_question(self):
         Index(text=FailingText()).installed(self, answers="search")
         with self.assertRaises(HTTPException) as failed, self.assertLogs("routes.unified_search", logging.ERROR) as logs:

@@ -22,6 +22,7 @@ import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.SearchAnswer
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlock
@@ -85,8 +86,9 @@ class SearchAccessContractTest {
     private val parts = PartService(partRows, shares, blocks, ContentFilter(emptyList()), null, versions)
     private val readableItems = ReadableItems.by(readableInstructions, parts)
     private var answeredBy: String? = null
+    private var partFailed = false
     private val search = UnifiedSearchService(
-        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found, answeredBy) } }, conversations, memories,
+        mockk<RetrievalServerClient> { coEvery { search(any(), any(), any(), any()) } answers { SearchAnswer(found, answeredBy, partFailed) } }, conversations, memories,
         mockk(relaxed = true),
         instructions = readableInstructions, parts = parts,
     )
@@ -177,6 +179,10 @@ class SearchAccessContractTest {
             assertEquals(emptyList(), shown("CU-else", query), query)
         }
         assertEquals(emptyList(), shown("CU-owner", "plants, Mondays!", mode = null))
+
+        partFailed = true
+        assertFailsWith<SearchUnavailableException> { shown("CU-owner", "the blue pot") }
+        assertEquals(List(2) { "Water the plants on Mondays." }, shown("CU-owner", "plants"))
     }
 
     @Test

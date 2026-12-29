@@ -79,7 +79,7 @@ async def answer(req, asked: Mapping[str, Any], seconds: float):
         logger.error("Unified search failed for customer=%s: %s", req.customer_id, rag.code_of(e))
         raise HTTPException(status_code=500, detail="Search failed") from None
     logger.info("Unified search: %d result(s), %s", len(found.found), found.mode)
-    return {"results": [_result(one) for one in found.found], "mode": found.mode}
+    return {"results": [_result(one) for one in found.found], "mode": found.mode, "part_failed": found.part_failed}
 
 
 def compare(req, results: list[dict], embedded: Mapping[str, list[float]], models: Mapping[str, str]) -> None:

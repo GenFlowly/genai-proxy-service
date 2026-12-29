@@ -1266,7 +1266,7 @@ class RetrievalServerClient(
                 match = it.match
             )
         }
-        return SearchAnswer(hits, wire.mode)
+        return SearchAnswer(hits, wire.mode, wire.part_failed)
     }
 
     /**
@@ -1534,7 +1534,9 @@ private data class SearchWireHit(
 )
 
 @Serializable
-private data class SearchWireResponse(val results: List<SearchWireHit> = emptyList(), val mode: String? = null)
+private data class SearchWireResponse(
+    val results: List<SearchWireHit> = emptyList(), val mode: String? = null, val part_failed: Boolean = false
+)
 
 /** The customer setting a search needs but doesn't have; [code] is what API clients see. */
 enum class SearchSetupReason(val code: String) {
@@ -1617,8 +1619,11 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
     }
 }
 
-/** The engine's answer, best hit first. [mode] says how it searched; null from its search over the collections. */
-data class SearchAnswer(val hits: List<SearchVectorHit>, val mode: String? = null) {
+/**
+ * The engine's answer, best hit first. [mode] says how it searched; null from its search over the collections.
+ * [partFailed]: a vendor or a cluster failed for some of what was asked, so without a hit to show the search failed.
+ */
+data class SearchAnswer(val hits: List<SearchVectorHit>, val mode: String? = null, val partFailed: Boolean = false) {
     companion object {
         /** By words alone: without an embedding key or a vector DB, or while the vendor or the cluster is away. */
         const val KEYWORD_ONLY = "keyword_only"

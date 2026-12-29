@@ -42,13 +42,13 @@ class SearchContractTest {
             "http://retrieval-server:5001"
         )
 
-        val (hits, mode) = client.search(
+        val (hits, mode, partFailed) = client.search(
             "CU1", "review sources", topN = 10, types = listOf("instructions"),
             allowedFrom = mapOf("instructions" to mapOf("CU2" to listOf("INS-words"), "CU1" to listOf("INS-both", "INS-meaning")))
         )
 
         assertEquals(json.parseToJsonElement(recorded("shared_instructions.request.json")), json.parseToJsonElement(sent))
-        assertEquals("hybrid", mode)
+        assertEquals("hybrid" to false, mode to partFailed)
         assertEquals(
             listOf(Triple("INS-both", "semantic", 0.8), Triple("INS-words", "keyword", null), Triple("INS-meaning", "semantic", 0.75)),
             hits.map { Triple(it.key, it.match, it.score) }

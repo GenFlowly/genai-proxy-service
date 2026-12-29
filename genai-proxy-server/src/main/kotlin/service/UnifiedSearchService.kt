@@ -5,9 +5,11 @@ import com.genflowly.models.Space
 import com.genflowly.models.api.SearchResponse
 import com.genflowly.models.api.SearchResultItem
 import com.genflowly.providers.RetrievalServerClient
+import com.genflowly.providers.SearchUnavailableException
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
+import io.ktor.http.HttpStatusCode
 import org.slf4j.LoggerFactory
 
 /**
@@ -95,7 +97,7 @@ class UnifiedSearchService(
     ): SearchResponse {
         val searched = types?.filter { it in kinds } ?: kinds.toList()
         if (searched.isEmpty()) return SearchResponse(emptyList())
-        val (hits, mode) = retrievalServerClient.search(customerId, query, limit + SPARE_HITS, searched)
+        val (hits, mode, partFailed) = retrievalServerClient.search(customerId, query, limit + SPARE_HITS, searched)
         val asked = Asked(customerId, query, space, mode?.let { IndexWords(query) })
         val results = reads.leased(customerId) {
             val shownHits = mutableListOf<SearchResultItem>()
@@ -107,6 +109,8 @@ class UnifiedSearchService(
             }
             shownHits.take(limit)
         }
+        // The engine answers with an error when it has no hit; that these hits can't be shown must not tell them apart from none.
+        if (partFailed && results.isEmpty()) throw SearchUnavailableException(HttpStatusCode.InternalServerError.value, "Search failed: a part of it did")
         return SearchResponse(results, mode, customerEntitlementService.searchNotice(customerId, mode)?.name)
     }
 

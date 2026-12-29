@@ -37,5 +37,6 @@
       "match": "semantic"
     }
   ],
-  "mode": "hybrid"
+  "mode": "hybrid",
+  "part_failed": false
 }
