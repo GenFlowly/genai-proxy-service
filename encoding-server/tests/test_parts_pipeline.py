@@ -239,6 +239,23 @@ class PartsPipelineTest(unittest.TestCase):
             self._store(self._plan()[0], milvus)
         self.assertEqual([r["id"] for r in milvus.rows], [row_id("CU1", "part:PRT-1", i) for i in range(11)])
 
+    def test_rows_a_mac_pushed_before_are_replaced_whatever_they_are(self):
+        for kind, key in (("message", "MSG-1"), ("memory", "MEM#1"), ("instruction", "INS-1"), ("part", "PRT-1")):
+            with self.subTest(kind=kind):
+                others = [self._row(f"{kind}:{key}#3"), self._row(f"{kind}:{key}2#0"), self._row(f"{kind}:{key}#0", "CU2")]
+                milvus = FakeMilvus([self._row(f"{kind}:{key}#{n}") for n in range(3)] + others)
+                named = f"part:{key}" if kind == "part" else key
+                keyed_items.delete_stored_batch(milvus, INSTRUCTIONS, "CU1", [{"id": row_id("CU1", named, n)} for n in range(3)])
+                self.assertEqual(milvus.rows, others)
+
+    def test_an_instruction_a_mac_pushed_and_the_pipeline_stores_is_there_once(self):
+        self.tables.put("Instructions", {"instructionId": "INS-1", "version": 2, "creator": "CU1", "name": "Coach", "instructions": "Be kind"})
+        pointer = {**part_pointer(), "data_type": "INSTRUCTION", "raw_data": {"instruction_id": "INS-1", "version": 2, "created_at": "t"}}
+        milvus = FakeMilvus([self._row(f"instruction:INS-1#{n}", version=2, instruction_key="INS-1") for n in range(2)])
+        self._store(self._plan(pointer)[0], milvus)
+        self.assertEqual([r["id"] for r in milvus.rows], [row_id("CU1", "INS-1", n) for n in range(len(milvus.rows))])
+        self.assertNotIn("earlier", [r["note_value"] for r in milvus.rows])
+
     def test_a_long_batch_is_deleted_by_calls_a_platform_cluster_takes(self):
         records = [{"id": row_id("CU1", str(n).ljust(230, "x"), 0)} for n in range(500)]
         milvus = mock.MagicMock()

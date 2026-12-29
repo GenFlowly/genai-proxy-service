@@ -1,5 +1,7 @@
 """The rows of a customer's own collections go into the shared ones under the ids the write path gives them, and
 nothing is read or changed before the person names the cluster."""
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -30,6 +32,7 @@ class ConfirmationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"ZILLIZ_ENDPOINT": endpoint, "ZILLIZ_TOKEN": "unused"}), \
                 mock.patch.object(migrate_to_shared_collections, "get_client") as get_client, \
+                contextlib.redirect_stdout(io.StringIO()), \
                 mock.patch("sys.argv", ["migrate", "--backup-dir", os.path.join(folder, "backups"), *arguments]):
             get_client.return_value.list_collections.return_value = []
             try:
