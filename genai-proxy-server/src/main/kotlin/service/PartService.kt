@@ -615,18 +615,19 @@ class PartService(
     /** What [show] makes of the latest version of each of [partIds] that [customerId] can see, by id; about 1 MB of them is held at a time. */
     suspend fun <T : Any> newest(customerId: String, partIds: Collection<String>, show: (Part) -> T?): Map<String, T> {
         val shown = HashMap<String, T>()
-        parts.rowsOf(headsSeenBy(customerId, partIds)).collect { part -> show(part)?.let { shown[part.id] = it } }
+        val reader = readerFor(customerId).also { it.load(partIds) }
+        val heads = partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }
+        parts.rowsOf(heads).collect { part -> show(part)?.let { shown[part.id] = it } }
         return shown
     }
 
-    /** Those of [partIds] that [customerId] can see, one made a moment ago included. */
+    /** Those of [partIds] that [customerId] can see, one made or shared a moment ago included: the shares' index lags, their table doesn't. */
     suspend fun readable(customerId: String, partIds: Collection<String>): Set<String> =
-        headsSeenBy(customerId, partIds, consistent = true).map { it.id }.toSet()
-
-    private suspend fun headsSeenBy(customerId: String, partIds: Collection<String>, consistent: Boolean = false): List<ItemHead> {
-        val reader = readerFor(customerId).also { it.load(partIds, consistent) }
-        return partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }
-    }
+        parts.heads(partIds, consistent = true).mapConcurrently(PARALLEL_READS) { part ->
+            val shared = if (part.creator == customerId) emptyList()
+            else listOf(customerId, PUBLIC_CUSTOMER_ID).mapNotNull { with -> shares.getEntityShare(part.id, with)?.let { with to it } }
+            part.id.takeIf { accessFrom(customerId, part.creator, shared) { blocks.isBlockedEitherWay(customerId, part.creator) } != null }
+        }.filterNotNull().toSet()
 
     /** One reader's view of parts within a request (see [Reader]). */
     fun readerFor(readerId: String) = Reader(readerId)
@@ -644,10 +645,10 @@ class PartService(
         private val names = mutableMapOf<String, String?>()
         private val blockedCreators = mutableMapOf<String, Boolean>()
 
-        suspend fun load(partIds: Collection<String>, consistent: Boolean = false) {
+        suspend fun load(partIds: Collection<String>) {
             val unknown = partIds.distinct().filter { it !in latestHeads }
             if (unknown.isEmpty()) return
-            val found = parts.heads(unknown, consistent).associateBy { it.id }
+            val found = parts.heads(unknown).associateBy { it.id }
             unknown.forEach { latestHeads[it] = found[it] }
             val present = unknown.mapNotNull { found[it] }
             val gate = Semaphore(PARALLEL_READS)

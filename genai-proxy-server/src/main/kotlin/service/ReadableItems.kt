@@ -9,9 +9,11 @@ fun interface ReadableItems {
         const val INSTRUCTIONS = "instructions"
         const val PARTS = "parts"
         val KINDS = setOf(INSTRUCTIONS, PARTS)
+        /** As long as the index keeps an item's id; the database refuses to look up a much longer one. */
+        private const val MAX_ID_CHARS = 256
 
         fun by(instructions: ReadableInstructions, parts: PartService) = ReadableItems { customerId, kind, ids ->
-            val named = ids.filter { it.isNotBlank() }
+            val named = ids.filter { it.isNotBlank() && it.length <= MAX_ID_CHARS }
             if (kind == PARTS) parts.readable(customerId, named) else instructions.readable(customerId, named)
         }
     }

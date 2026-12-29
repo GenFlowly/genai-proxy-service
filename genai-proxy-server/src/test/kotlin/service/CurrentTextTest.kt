@@ -1,5 +1,11 @@
 package com.genflowly.service
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -7,12 +13,12 @@ import kotlin.test.assertTrue
 
 /** What a search shows of an instruction or a part: a passage of its current text, whatever the index holds. */
 class CurrentTextTest {
-    private val now = CurrentText("Trip planner", "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.", listOf("Travel", "trains"))
+    private val now = CurrentText("Trip planner", "Ask for the dates first.\n\n- Book the train to Lisbon.\n- Never book flights.", "Travel", listOf("trains", "slow trips"))
 
     @Test
     fun `a chunk that still stands is shown from where it is, on one line`() {
         assertEquals("Ask for the dates first. - Book the train to Lisbon. - Never book flights.",
-            now.passage("holiday", "Trip planner\nAsk for the dates first.\n\n- Book the train to Lisbon.", byWords = false))
+            now.passage("holiday", "Trip planner\n\nAsk for the dates first.\n\n- Book the train to Lisbon.", byWords = false))
         assertEquals("- Never book flights.", now.passage("holiday", "- Never book flights.", byWords = false))
         assertEquals("- Never book flights.", now.passage("holiday", "-  Never\u00a0book \t flights.", byWords = false))
     }
@@ -49,11 +55,47 @@ class CurrentTextTest {
         assertNull(now.passage("holiday", " \n", byWords = false))
     }
 
+    /** An item as it is stored, and its text as each index has it: written and checked by the library's and the Mac host's own tests. */
+    private class Indexed(val name: String, val category: String?, val tags: List<String>, val text: String, val chunks: List<String>)
+
+    private val indexed = Json.parseToJsonElement(File("../encoding-library/tests/fixtures/indexed_item_texts.json").readText())
+        .jsonObject.getValue("cases").jsonArray.map { it.jsonObject }.map { case ->
+            fun text(field: String) = case.getValue(field).jsonPrimitive.contentOrNull
+            Indexed(text("name")!!, text("category"), case.getValue("tags").jsonArray.map { it.jsonPrimitive.content }, text("text")!!, listOf(text("library")!!, text("mac")!!))
+        }
+
+    @Test
+    fun `an item that wasn't edited is always found, by the whole of its indexed text, by any part of it and by its words`() {
+        assertTrue(indexed.size > 10)
+        for (item in indexed) for (whole in item.chunks) {
+            val current = CurrentText(item.name, item.text, item.category, item.tags)
+            for (chunk in listOf(whole) + whole.split("\n\n") + whole.lines().filter { it.isNotBlank() }) {
+                assertTrue(current.passage("zzz", chunk, byWords = false) != null, "'${item.name}': '$chunk'")
+            }
+            for (word in whole.split(Regex("""[\s\p{Z}]+""")).filter { it.length >= 2 }) {
+                assertTrue(current.passage(word, whole, byWords = true) != null, "'${item.name}': $word")
+            }
+        }
+    }
+
+    @Test
+    fun `an item is still found by its text after its name, its category or its tags changed`() {
+        for (item in indexed.filter { it.text.length < 40 && it.text != it.name && it.text.any(Char::isLetterOrDigit) && !it.text.endsWith(':') }) for (whole in item.chunks) {
+            assertTrue(CurrentText(item.name, item.text, "Another category", item.tags).passage("zzz", whole, byWords = false) != null, whole)
+            assertTrue(CurrentText(item.name, item.text, item.category, listOf("another")).passage("zzz", whole, byWords = false) != null, whole)
+        }
+        assertEquals("Be kind.", CurrentText("Hello", "Be kind.", "Work").passage("zzz", "An older name\nWork\n\nBe kind.", byWords = false))
+        assertEquals("Be kind.", CurrentText("Greeting", "Be kind.", "Home").passage("zzz", "Greeting\nWork at the office\nold, tags", byWords = false))
+    }
+
     @Test
     fun `a short line that other texts have too doesn't stand for the chunk`() {
         val text = CurrentText("n", "Rules:\nbe kind to everybody")
 
-        assertNull(text.passage("fridge", "Rules:\nthe card number is on the fridge", byWords = false))
+        for (old in listOf("the card number is on the fridge", "The card number is on the fridge.", "- the card number is on the fridge")) {
+            assertNull(text.passage("fridge", "Rules:\n$old", byWords = false), old)
+            assertNull(text.passage("fridge", "n\n\nRules:\n$old", byWords = false), old)
+        }
         assertEquals("Rules: be kind to everybody", text.passage("fridge", "Rules:", byWords = false))
     }
 
