@@ -33,7 +33,10 @@ class RecordCase(unittest.TestCase):
                                 env={**env, "PYTHONUNBUFFERED": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def _result(self, child: subprocess.Popen) -> dict:
-        out, err = child.communicate(timeout=300)
+        try:
+            out, err = child.communicate(timeout=300)
+        finally:
+            child.kill()
         self.assertEqual(child.returncode, 0, err[-3000:])
         self.log = err
         return json.loads(out.strip().splitlines()[-1])
