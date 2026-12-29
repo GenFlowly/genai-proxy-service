@@ -38,7 +38,7 @@ class RetrievalServerClientSearchErrorTest {
         "http://retrieval-server:5001"
     )
 
-    private suspend fun RetrievalServerClient.search() = search("CU-1", "tests", topN = 10)
+    private suspend fun RetrievalServerClient.search() = search("CU-1", "tests", topN = 10, types = listOf("conversation"))
 
     @Test
     fun `a 409 for a missing vector DB names that setting`() = runTest {

@@ -319,7 +319,7 @@ class CodingJobOwnerContractTest {
                 }
             }
             try { method.invoke(ddb, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
-        } as DynamoDbClient, logger, { null })
+        } as DynamoDbClient, logger, { _, _ -> null })
     }
 
     @Test
