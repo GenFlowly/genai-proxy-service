@@ -65,7 +65,7 @@ class EngineTurnRelay(
         )
     }
 
-    /** The non-streaming turn's response body, or null when the engine didn't take it. */
+    /** The non-streaming turn's response body, or null when the engine didn't take it. Throws when it did and its answer is lost ([EngineTurnsClient.completeTurn]). */
     suspend fun complete(identity: EngineIdentity, requestJson: String): String? =
         turns.completeTurn(identity, requestJson) ?: run { fallback(identity); null }
 

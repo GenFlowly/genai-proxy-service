@@ -8,6 +8,8 @@ Fly's private network, like /runs.
   POST /turns/generate-text
   GET  /turns/runs/{run_id}/stream?fromSeq=
 """
+import asyncio
+import json
 import logging
 import re
 import uuid
@@ -31,6 +33,7 @@ _CUSTOMER_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
 MAX_TURN_FIELD_CHARS = 200
 MAX_TURN_MODELS = 50
 _store = None
+_answering: set[asyncio.Task] = set()  # held so that none is collected before its models have answered
 
 
 def store():
@@ -88,14 +91,14 @@ def _check_lengths(body: dict, ai_config: dict) -> None:
             raise TurnRefused(400, "GENERATION_FIELD_TOO_LONG", field=field, max=MAX_TURN_FIELD_CHARS)
 
 
-async def _start(ident, body: dict, ai_config: dict):
+async def _start(ident, body: dict, ai_config: dict, beside=None):
     from turn_semantics import cost
     from turn_semantics import turn as turns
 
     if isinstance(ai_config, dict):
         _check_lengths(body, ai_config)
     return await turns.start(store(), ident, body, ai_config, run_id=engine_run_id(ident.account_id),
-                             rates=cost.overlaid(store().catalog_rates))
+                             rates=cost.overlaid(store().catalog_rates), beside=beside)
 
 
 @router.post("/generate-text-stream")
@@ -121,6 +124,7 @@ async def generate_text_stream(request: Request):
 
 @router.post("/generate-text")
 async def generate_text(request: Request):
+    from turn_semantics import results
     from turn_semantics import turn as turns
 
     ident = _identity(request)
@@ -136,23 +140,27 @@ async def generate_text(request: Request):
         return JSONResponse(turns.TurnRefused(400, "GENERATION_TOO_MANY_MODELS", max=MAX_TURN_MODELS).body(), status_code=400)
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
-    results = []
-    for config in configs:
-        try:
-            started = await _start(ident, body, config)
-        except turns.TurnRefused as e:
-            return JSONResponse(e.body(), status_code=e.status)
-        result = await turns.finalized(store(), started)
-        body = {**body, "conversationId": started.conversation_id}
-        usage = result["usage"]
-        results.append({
-            "text": result["text"] or ((result.get("error") or {}).get("message") or ""),
-            "aiVendor": started.ai_vendor, "conversationId": started.conversation_id,
-            "messageId": started.response_message_id, "inputTokens": usage.get("input_tokens"),
-            "outputTokens": usage.get("output_tokens"), "totalTokens": usage.get("total_tokens"),
-            **({} if result["saved"] else {"code": turns.REPLY_NOT_SAVED["code"]}),
-        })
-    return {"results": results}
+    try:
+        first = await _start(ident, body, configs[0])
+    except turns.TurnRefused as e:
+        return JSONResponse(e.body(), status_code=e.status)
+    answering = asyncio.create_task(
+        results.answers(store(), first, body, configs[1:], lambda *model: _start(ident, *model)), name=f"answers-{first.run_id}")
+    _answering.add(answering)
+    answering.add_done_callback(_answering.discard)
+    return StreamingResponse(_kept_open(answering), media_type="application/json", headers=first.headers())
+
+
+async def _kept_open(answering: asyncio.Task):
+    """The results as JSON, behind a space every KEEPALIVE_SEC until they are there: a connection that stays
+    silent is closed on the way, and the proxy would run the turn again. Whoever leaves stops no model."""
+    from turn_semantics import turn as turns
+
+    done = False
+    while not done:
+        yield " "
+        done, _ = await asyncio.wait({answering}, timeout=turns.KEEPALIVE_SEC)
+    yield json.dumps({"results": answering.result()}, separators=(",", ":"))
 
 
 @router.get("/runs/{run_id}/stream")

@@ -2,13 +2,20 @@
 headers, a durable runtime that isn't up answers 503 so the proxy falls back
 to its own path, a refusal carries the proxy's code, and a run streams only
 for its owner. Run with `python -m unittest tests.test_turns_route`."""
+import asyncio
+import json
+import pathlib
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from fastapi import Request
 
 from routes import turns as route
 from tests.service_auth_support import guarded_app, signed_client
 from turn_semantics import turn as turns
+
+
+TURN_RESULTS = pathlib.Path(__file__).parent / "fixtures" / "turn_results.json"
 
 
 def client():
@@ -79,27 +86,87 @@ class TurnsRouteTest(unittest.TestCase):
         self.assertTrue(start.call_args.kwargs["run_id"].startswith("eng_cust-1_"))
         self.assertEqual(response.headers["x-engine-run-id"], "eng_cust-1_x")
 
-    def _complete(self, configs, results):
-        started = [turns.Turn(f"eng_cust-1_{i}", "cust-1", "conv", "m", f"r{i}", "OPENAI", "gpt-5.4-nano", "REACT_APP", None)
-                   for i in range(len(configs))]
-        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
-                patch.object(turns, "start", AsyncMock(side_effect=started)), \
-                patch.object(turns, "finalized", AsyncMock(side_effect=results)):
-            return client().post("/turns/generate-text", json={**BODY, "aiConfig": configs}, headers={"X-Customer-Id": "cust-1"})
+    ANSWERED = {"text": "Hi", "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}, "status": "ok", "error": None, "saved": True}
 
-    def test_a_reply_that_is_not_saved_is_answered_with_its_text_so_that_nobody_pays_for_it_again(self):
-        """The proxy runs a turn itself that the engine didn't take: any answer but a 200."""
-        config = BODY["aiConfig"]
-        answered = {"text": "Hi", "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}, "status": "completed", "error": None}
-        unread = {"text": "", "usage": {}, "status": "interrupted", "error": None, "saved": False}
-        response = self._complete([config] * 3, [{**answered, "saved": True}, {**answered, "saved": False}, unread])
+    def _complete(self, *models):
+        """The answer to a request for a model each of `models`: what its run came to, or what its start raised."""
+        starts, outcomes = [], []
+        for i, model in enumerate(models):
+            raised = isinstance(model, Exception)
+            starts.append(model if raised else turns.Turn(
+                f"eng_cust-1_{i}", "cust-1", "conv", "m", f"r{i}", "OPENAI", "gpt-5.4-nano", "REACT_APP", None))
+            outcomes += [] if raised else [model]
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                patch.object(turns, "start", AsyncMock(side_effect=starts)) as self.start, \
+                patch.object(turns, "finalized", AsyncMock(side_effect=outcomes)):
+            return client().post("/turns/generate-text", json={**BODY, "aiConfig": [BODY["aiConfig"]] * len(models)},
+                                 headers={"X-Customer-Id": "cust-1"})
+
+    def test_once_a_model_has_answered_the_request_is_answered_with_a_result_for_each(self):
+        """The proxy runs a turn itself that the engine didn't take: any answer but a 2xx. Its own tests read the same
+        fixture, so a model that failed reads there as one that failed, not as an empty reply."""
+        with self.assertLogs("turn_semantics.results", "ERROR"):
+            response = self._complete(
+                self.ANSWERED, {**self.ANSWERED, "saved": False},
+                {**self.ANSWERED, "text": "Half an ans", "status": "error", "error": {"message": "The model is busy", "code": "VENDOR_OVERLOADED"}},
+                {"text": "", "usage": {}, "status": "interrupted", "error": None, "saved": False},
+                turns.TurnRefused(400, "GENERATION_MESSAGE_TOO_LARGE_FOR_MODEL", model="gpt-5.4-nano"),
+                RuntimeError("the table cust-1 is gone"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual([(r["text"], r["messageId"], r["totalTokens"], r.get("code")) for r in response.json()["results"]],
-                         [("Hi", "r0", 4, None), ("Hi", "r1", 4, "TURN_REPLY_NOT_SAVED"), ("", "r2", None, "TURN_REPLY_NOT_SAVED")])
+        self.assertEqual(response.headers["x-conversation-id"], "conv")
+        self.assertEqual(response.json(), json.loads(TURN_RESULTS.read_text()))
+        self.assertNotIn("the table", response.text)
+        self.assertEqual([c.kwargs["beside"] and c.kwargs["beside"].run_id for c in self.start.call_args_list], [None] + ["eng_cust-1_0"] * 5)
+        self.assertEqual([c.args[2]["conversationId"] for c in self.start.call_args_list], [""] + ["conv"] * 5)
+
+    def test_a_first_model_that_is_refused_answers_the_request(self):
+        response = self._complete(turns.TurnRefused(403, "CONVERSATION_WRITE_FORBIDDEN"), self.ANSWERED)
+        self.assertEqual((response.status_code, response.json()), (403, {"code": "CONVERSATION_WRITE_FORBIDDEN"}))
+        self.assertEqual(self.start.call_count, 1)
 
     def test_a_run_streams_only_for_its_owner(self):
         response = client().get("/turns/runs/eng_cust-2_abc/stream", headers={"X-Customer-Id": "cust-1"})
         self.assertEqual(response.status_code, 404)
+
+
+class LongAnswerTest(unittest.IsolatedAsyncioTestCase):
+    """The proxy gives a silent connection up after 300 s, and Fly after 60: the answer of a long turn stays open."""
+
+    async def test_the_answer_starts_at_once_and_is_never_silent_for_long(self):
+        self.assertLessEqual(turns.KEEPALIVE_SEC, 15)
+        models = asyncio.get_running_loop().create_future()
+        with patch.object(turns, "KEEPALIVE_SEC", 0.02):
+            body = route._kept_open(models)
+            self.assertEqual([await asyncio.wait_for(anext(body), 5) for _ in range(4)], [" "] * 4)
+            models.set_result([{"text": "Grüße"}])
+            rest = [part async for part in body]
+        self.assertEqual(json.loads("".join(rest)), {"results": [{"text": "Grüße"}]})
+        self.assertTrue(rest[-1].isascii())
+
+    async def test_whoever_leaves_stops_no_model(self):
+        """The turn is stored for them; its later models too."""
+        first_answers, asked = asyncio.Event(), []
+
+        async def finalized(store, turn):
+            await first_answers.wait()
+            return TurnsRouteTest.ANSWERED
+
+        async def start(store, ident, body, config, **_):
+            asked.append(config["model"])
+            return turns.Turn(f"eng_{config['model']}", "cust-1", "conv", "m", "r", "OPENAI", config["model"], "REACT_APP", None)
+
+        body = json.dumps({**BODY, "aiConfig": [{"aiVendor": "OPENAI", "model": model} for model in ("one", "two")]}).encode()
+        request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""},
+                          AsyncMock(return_value={"type": "http.request", "body": body, "more_body": False}))
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), patch.object(turns, "finalized", finalized), \
+                patch.object(turns, "start", start), patch.object(route, "_identity", return_value=turns.Identity("cust-1")):
+            response = await route.generate_text(request)
+            self.assertEqual(await anext(response.body_iterator), " ")
+            await response.body_iterator.aclose()
+            models, = route._answering
+            first_answers.set()
+            self.assertEqual(len(await asyncio.wait_for(models, 5)), 2)
+        self.assertEqual(asked, ["one", "two"])
 
 
 if __name__ == "__main__":

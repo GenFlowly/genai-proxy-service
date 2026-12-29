@@ -9,6 +9,12 @@ primary_region = "iad"
 # that table.
 swap_size_mb = 512
 
+# How long a stop may take before Fly ends the process: hosts/cloud/app.py closes
+# the open streams within 5 s and then waits up to 125 s for replies that the
+# database hasn't taken yet. With none it stops at once. Above the first [table],
+# as swap_size_mb.
+kill_timeout = 150
+
 [build]
   dockerfile = "Dockerfile"
 

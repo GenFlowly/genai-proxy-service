@@ -23,9 +23,13 @@ the account's own conversations can be continued (no shared-edit ones).
 import asyncio
 import contextvars
 import datetime
+import functools
 import json
 import logging
 import os
+import random
+import sys
+import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import Executor
@@ -41,7 +45,15 @@ logger = logging.getLogger(__name__)
 
 POLL_SEC = 0.25
 KEEPALIVE_SEC = 15.0
-SAVE_WAIT_SEC = 5.0  # how long an ended reply waits to be saved; the store may go on trying after that
+SAVE_WAIT_SEC = 5.0  # how long `done` waits for the reply to be saved, which is tried for longer
+# How long a finished reply is tried for while the store is away: it was paid for, and nobody sends it again.
+REPLY_SAVE_SEC = 120.0
+SAVE_PAUSE_MAX_SEC = 2.0
+# The memory of the replies that wait for the store together; one counts as LEAST_WAITING_BYTES at least, so their number has a limit too.
+MAX_WAITING_BYTES = 32 * 1024 * 1024
+LEAST_WAITING_BYTES = 64 * 1024
+# A turn that took longer than this to prepare is not run: the proxy waits 300 s for the engine's answer, then it runs the turn itself.
+START_WAIT_SEC = 240.0
 RATES_WAIT_SEC = 1.0
 # The pauses before each new try to read a run's events: in all less than the time an ended run's events are kept.
 READ_RETRY_SEC = (0.5, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 60.0, 60.0)
@@ -61,6 +73,8 @@ _DEFAULT_MAX_TOKENS = 4096
 _finalizers: dict[str, asyncio.Task] = {}
 _ended: dict[str, asyncio.Event] = {}  # beside _finalizers: a listener saw the run's end
 _saving: set[str] = set()  # beside _finalizers: the runs whose reply may still be stored
+_run_over: set[str] = set()  # beside _finalizers: the runs that have ended
+_waiting: dict[str, int] = {}  # the runs whose reply waits for the store, and the memory it takes
 # The runs of this process whose reply could not be stored, for whoever reattaches after the finalizer; the oldest go first.
 _unsaved: "OrderedDict[str, None]" = OrderedDict()
 _dropping: set[asyncio.Task] = set()  # the pending entries still to drop, held so no task is collected
@@ -92,6 +106,10 @@ class ReplyNotSaved(Exception):
     """The store didn't take a finished reply, so nobody can read it again."""
 
 
+class StoreAway(Exception):
+    """The store didn't take a reply now; the same call may succeed a moment later."""
+
+
 def conversation_deleted() -> TurnRefused:
     """The proxy's refusal (ConversationRefusedException.deleted) of a conversation that takes nothing more."""
     return TurnRefused(403, "CONVERSATION_DELETED")
@@ -111,8 +129,10 @@ class TurnStore(Protocol):
     def has_room_for(self, item: dict) -> bool:
         """Whether the store takes [item], a message's row, as one row."""
 
-    def put_message(self, account_id: str, item: dict) -> None:
-        """Stores a message; raises conversation_deleted(), with nothing stored, once its conversation was deleted."""
+    def put_message(self, account_id: str, item: dict, at: Optional[str] = None) -> None:
+        """Stores a message as of `at`, else of now; raises conversation_deleted(), with nothing stored, once its
+        conversation was deleted. StoreAway asks for the same call again, for a reply: that stores nothing twice, and
+        never replaces a reply with its id that ended later."""
 
     def touch_conversation(self, account_id: str, conversation_id: str, vendors: set[str], replied: bool) -> None: ...
 
@@ -155,8 +175,8 @@ class PortTurnStore:
     def has_room_for(self, item):
         return True
 
-    def put_message(self, account_id, item):
-        stamp = now_iso()
+    def put_message(self, account_id, item, at=None):
+        stamp = at or now_iso()
         self.storage.put_item(account_id, "Message", {**item, "createdAt": stamp, "updatedAt": stamp})
         # Looked at after the write: a deletion takes the row, then the messages written before that.
         if self.conversation(account_id, item["conversationId"]) is None:
@@ -229,6 +249,7 @@ class Turn:
     project_id: Optional[str] = None
     # What the run came to, once it is followed to its end; None after that when it can't be.
     outcome: Optional[dict] = field(default=None, repr=False)
+    ended_at: Optional[str] = None
     followed: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
 
     def headers(self) -> dict:
@@ -372,10 +393,23 @@ def _require_storable(store: TurnStore, message: dict) -> None:
         raise TurnRefused(400, "GENERATION_MESSAGE_TOO_LONG")
 
 
+def _repeats(message: dict, draft: dict) -> bool:
+    """Whether the stored `message` is the prompt `draft`."""
+    def files(m: dict) -> list:
+        return [a["attachmentId"] for a in m.get("attachments") or []]
+
+    return (message.get("role") == "user" and message.get("text") == draft["text"] and files(message) == files(draft)
+            and (message.get("toolResultsJson") or None) == draft["toolResultsJson"])
+
+
 async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, *,
-                run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None) -> Turn:
+                run_id: Optional[str] = None, rates: Optional[cost.RateLookup] = None, beside: Optional[Turn] = None) -> Turn:
+    """Checks the request, stores its prompt and starts its run. That comes last: a run is paid for, and whoever
+    hears of an error has the turn run again. `beside` is the first turn of the same request, for another model:
+    this one answers its prompt too."""
     import runs
 
+    began = time.monotonic()
     check(body, ai_config)
     prompt = body.get("prompt") if isinstance(body.get("prompt"), dict) else {}
     text = prompt.get("prompt") if isinstance(prompt.get("prompt"), str) else ""
@@ -434,14 +468,20 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
     by_id = {m["messageId"]: m for m in messages}
     previous = body.get("selectedResponseId") or None
     existing_user = None
-    if body.get("regenerateMessageId") and body.get("conversationId"):
+    if beside is not None:
+        existing_user = by_id.get(beside.message_id)
+        previous = beside.previous_message_id
+    elif body.get("regenerateMessageId") and body.get("conversationId"):
         existing_user = by_id.get(body["regenerateMessageId"])
         if existing_user is not None and existing_user.get("role") != "user":
             existing_user = None
         previous = (existing_user or {}).get("previousMessageId") or previous
-    elif not previous and body.get("conversationId") and messages:
-        latest = max(messages, key=lambda m: (int(m.get("sequence") or 0), m.get("createdAt") or ""))
-        previous = latest["messageId"]
+    if existing_user is None and previous not in by_id:
+        # No id, or one that this conversation has no message of, as of a reply that wasn't saved: on from its latest message.
+        latest = max(messages, key=lambda m: (int(m.get("sequence") or 0), m.get("createdAt") or ""), default=None)
+        if latest is not None and _repeats(latest, draft):
+            existing_user, latest = latest, by_id.get(latest.get("previousMessageId"))
+        previous = latest["messageId"] if latest is not None else None
     previous = previous or None
 
     if existing_user is not None:
@@ -465,8 +505,8 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
                            context.budget(max_in, max_tokens, "", 0, _budget_cap()),
                            by_id.get, lambda reply_id: None) if not test_run else context.Window([user_message])
     response_message_id = (str(uuid.uuid4()) if test_run else ids.response_message_id(message_id, vendor))
-    if existing_user is not None and response_message_id in by_id:
-        # A regenerate forks a sibling reply: insert-only, the earlier reply kept under its own id.
+    if existing_user is not None and (response_message_id in by_id or beside is not None and beside.response_message_id == response_message_id):
+        # Another reply of the vendor to the same prompt: insert-only, the earlier one kept under its own id.
         response_message_id = str(uuid.uuid4())
     run_id = run_id or f"run_{uuid.uuid4().hex}"
     images, files = _images_and_files(attachments)
@@ -496,14 +536,22 @@ async def start(store: TurnStore, ident: Identity, body: dict, ai_config: dict, 
                 previous, str(prompt.get("instructionId") or ""), str(prompt.get("instructionVersion") or ""),
                 sequence=sequence + 1, test_run=test_run, ai_config=user_message["aiConfig"][0],
                 project_id=project_id)
-    await runs.start_run(run_id, run_input)
     if body.get("agentId") and not test_run:
         await asyncio.to_thread(_record_agent_use, account, body["agentId"])
+    if not test_run and not body.get("conversationId") and text.strip() and client == CLIENT_REACT_APP:
+        await asyncio.to_thread(store.set_title, account, conversation_id, " ".join(text.split())[:TITLE_CHARS])
+    if time.monotonic() - began > START_WAIT_SEC:
+        raise TimeoutError(f"The turn of run {run_id} took too long to prepare")
     if not test_run:
         turn.pending_entry = pending_run_entry(response_message_id, run_id, vendor, model)
-        await asyncio.to_thread(store.add_pending_run, account, conversation_id, turn.pending_entry)
-        if not body.get("conversationId") and text.strip() and client == CLIENT_REACT_APP:
-            await asyncio.to_thread(store.set_title, account, conversation_id, " ".join(text.split())[:TITLE_CHARS])
+    try:
+        if turn.pending_entry:
+            await asyncio.to_thread(store.add_pending_run, account, conversation_id, turn.pending_entry)
+        await runs.start_run(run_id, run_input)
+    except BaseException:
+        _in_background(_let_go(store, turn), f"not-started-{run_id}")
+        raise
+    if not test_run:
         finalize_in_background(store, turn, rates)
     return turn
 
@@ -809,6 +857,7 @@ def finalize_in_background(store: TurnStore, turn: Turn, rates: Optional[cost.Ra
         _finalizers.pop(run_id, None)
         _ended.pop(run_id, None)
         _saving.discard(run_id)
+        _run_over.discard(run_id)
         error = None if ended.cancelled() else ended.exception()
         if error is not None and not isinstance(error, ReplyNotSaved):  # which _not_saved has logged
             logger.error("The finalizer of run %s failed", run_id, exc_info=error)
@@ -821,6 +870,8 @@ async def _followed(turn: Turn, ended: Optional[asyncio.Event]) -> tuple[Collect
     """follow(), with the outcome on the turn for whoever waits for no more than that (finalized)."""
     try:
         collected, status = await follow(turn.run_id, ended)
+        turn.ended_at = now_iso()
+        _run_over.add(turn.run_id)
         turn.outcome = {"text": collected.text, "usage": collected.usage or {}, "status": status, "error": collected.error}
         return collected, status
     except Exception:
@@ -831,8 +882,27 @@ async def _followed(turn: Turn, ended: Optional[asyncio.Event]) -> tuple[Collect
 
 
 async def _save(store: TurnStore, turn: Turn, item: dict) -> None:
-    await asyncio.get_running_loop().run_in_executor(
-        store.save_threads, contextvars.copy_context().run, store.put_message, turn.account_id, item)
+    """Stores the reply, again and again while the store is away: for REPLY_SAVE_SEC, or for SAVE_WAIT_SEC when the
+    replies that wait already take MAX_WAITING_BYTES. A thread is held for one try only, so none waits for another's end."""
+    memory = max(LEAST_WAITING_BYTES, sum(sys.getsizeof(value) for value in item.values()))
+    has_room = sum(_waiting.values()) + memory <= MAX_WAITING_BYTES
+    if has_room:
+        _waiting[turn.run_id] = memory
+    until = time.monotonic() + (REPLY_SAVE_SEC if has_room else SAVE_WAIT_SEC)
+    put = functools.partial(contextvars.copy_context().run, store.put_message, turn.account_id, item, at=turn.ended_at)
+    longest = 0.025
+    try:
+        while True:
+            try:
+                return await asyncio.get_running_loop().run_in_executor(store.save_threads, put)
+            except StoreAway:
+                pause = random.uniform(0, longest)
+                if time.monotonic() + pause >= until:
+                    raise
+            await asyncio.sleep(pause)
+            longest = min(SAVE_PAUSE_MAX_SEC, longest * 2)
+    finally:
+        _waiting.pop(turn.run_id, None)
 
 
 def _not_saved(turn: Turn) -> None:
@@ -903,12 +973,16 @@ def _remember_unsaved(run_id: str) -> None:
         _unsaved.popitem(last=False)
 
 
+def _in_background(work, name: str) -> None:
+    task = asyncio.create_task(work, name=name)
+    _dropping.add(task)
+    task.add_done_callback(_dropping.discard)
+
+
 async def _let_go(store: TurnStore, turn: Turn) -> None:
     """Takes the run out of its conversation's pending set, in the background when the store refuses."""
     if turn.pending_entry and not await _pending_dropped(store, turn):
-        task = asyncio.create_task(_drop_pending(store, turn), name=f"drop-pending-{turn.run_id}")
-        _dropping.add(task)
-        task.add_done_callback(_dropping.discard)
+        _in_background(_drop_pending(store, turn), f"drop-pending-{turn.run_id}")
 
 
 async def _pending_dropped(store: TurnStore, turn: Turn) -> bool:
@@ -951,3 +1025,21 @@ async def finalized(store: TurnStore, turn: Turn) -> dict:
     if turn.outcome is None:
         return {"text": "", "usage": {}, "status": STOP_REASON_INTERRUPTED, "error": None, "saved": False}
     return {**turn.outcome, "saved": saved}
+
+
+async def replies_stored(within: float) -> bool:
+    """For a host that stops: waits, `within` seconds at most, until every run that has ended has its reply stored or
+    given up, and says whether that is so. A run that still goes on isn't waited for."""
+    until = time.monotonic() + within
+    if _ended:
+        for ended in _ended.values():
+            ended.set()
+        await asyncio.sleep(POLL_SEC)
+    while open_ := [task for run_id, task in _finalizers.items() if run_id in _run_over]:
+        left = until - time.monotonic()
+        if left <= 0:
+            logger.error("Stopped with %s replies not saved", len(open_))
+            return False
+        await asyncio.wait(open_, timeout=left)
+        await asyncio.sleep(0)  # their callbacks take them out
+    return True

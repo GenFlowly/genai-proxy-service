@@ -115,6 +115,9 @@ LOG_LEVEL = getattr(
 setup_logging("retrieval-server", level=LOG_LEVEL)
 logger = logging.getLogger(__name__)
 PRICE_MAP = price_map.assert_local()
+# How long a stop leaves the open streams; whoever watched one comes back to it. After that the replies of ended runs
+# are waited for, as long as they are tried for (lifespan). kill_timeout in fly*.toml is longer than the two together.
+STOP_STREAMS_SEC = 5
 
 
 def _purge_expired_caches() -> int:
@@ -146,6 +149,10 @@ async def lifespan(app: FastAPI):
     memory_release = asyncio.create_task(allocator.release_periodically(_purge_expired_caches))
     yield
     memory_release.cancel()
+    if turns_router is not None:
+        from turn_semantics import turn as turns
+
+        await turns.replies_stored(turns.REPLY_SAVE_SEC + turns.SAVE_WAIT_SEC)
     if durable_runtime is not None:
         await durable_runtime.shutdown()
 
@@ -208,7 +215,7 @@ async def health():
     return {"status": "healthy", "price_map": PRICE_MAP}
 
 
-if __name__ == "__main__":
+def serve() -> None:
     import socket
 
     import uvicorn
@@ -222,5 +229,8 @@ if __name__ == "__main__":
     sock = socket.create_server(("", port), family=socket.AF_INET6, dualstack_ipv6=True)
     # Same level for uvicorn's own loggers — silences per-request access lines
     # (incl. /health polling) in production.
-    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL)
+    uvicorn.run(app, fd=sock.fileno(), log_level=LOG_LEVEL, timeout_graceful_shutdown=STOP_STREAMS_SEC)
 
+
+if __name__ == "__main__":
+    serve()

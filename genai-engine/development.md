@@ -362,18 +362,30 @@ read. Startup also turns on row-level security for every table in the DBOS schem
 **Saving a cloud reply.** A stream's `done` waits at most `SAVE_WAIT_SEC` (5 s,
 `turn_semantics/turn.py`) for the reply to be in DynamoDB. A reply that isn't there by then ends with
 `TURN_REPLY_NOT_SAVED`, which says that it may not be saved, and its save goes on in the background for
-up to `_REPLY_SEC` (30 s, `hosts/cloud/turn_store.py`). `turn_done_unsaved_total` counts the streams
-that ended so, `turn_reply_lost_total` the replies that were given up in the end. A turn without a
-stream (`/turns/generate-text`) waits as long and answers 200 with the text, and with that code when
-the reply isn't saved: any other status makes the proxy run the turn again, and it was paid for.
+up to `REPLY_SAVE_SEC` (2 minutes). The replies that wait together take at most `MAX_WAITING_BYTES`
+(32 MiB, and 512 of them); one beyond that is tried for 5 s only. `turn_done_unsaved_total` counts the
+streams that ended so, `turn_reply_lost_total` the replies that were given up in the end.
+
+A clean stop closes the open streams within `STOP_STREAMS_SEC` (5 s, `hosts/cloud/app.py`) and then
+waits for the replies whose run has ended, as long as they are tried for. `kill_timeout` in
+`fly.toml` and `fly.production.toml` is longer than the two together.
+
+**A run that has started is paid for.** Whatever a request needs from the database comes before
+`runs.start_run`, and nothing after it fails the request: the proxy runs a turn itself that the engine
+didn't answer with a 2xx. A turn without a stream (`/turns/generate-text`) is answered 200 once its
+first model's run has started. A space every `KEEPALIVE_SEC` keeps the connection open until all its
+models have answered, then the JSON follows. A later model that is refused, or a run that fails, is a
+result of its own in it, with `error` and no `messageId` (`turn_semantics/results.py`). A reply that
+isn't saved has its text and the code `TURN_REPLY_NOT_SAVED`.
 
 The calls a turn waits for use a client of their own with `TURN_SAVE_CONNECT_TIMEOUT_SEC` (default
 0.5) and `TURN_SAVE_READ_TIMEOUT_SEC` (0.9). One that met another transaction, a busy table or no
-answer is made again, with the same client token, as long as one more try fits into its time: 30 s
-for a reply, `_WAITED_SEC` (3.8 s) for a prompt and a price; so a try's two timeouts together should
-stay well under half of that. A transaction cancelled by a condition or for its content is never made
-again, and a reply never replaces a newer one with its id. The saves of replies have threads of their
-own, so a database that doesn't answer a turn's other writes holds no reply up.
+answer is made again, a message's with the same client token: a prompt, a pending run and a price as
+long as one more try fits into `_WAITED_SEC` (3.8 s), so a try's two timeouts together should stay
+well under half of that; a reply by its turn, which holds a thread for one try only. A transaction
+cancelled by a condition or for its content is never made again, and a reply never replaces one with
+its id that ended later. The saves of replies have threads of their own, so a database that doesn't
+answer a turn's other writes holds no reply up.
 
 Usage (`add_usage`) is added by one call of the usual client. Its own repeat after a timeout can count
 a reply's usage twice, when the database had taken the first try.

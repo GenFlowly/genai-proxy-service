@@ -1,12 +1,17 @@
 package com.genflowly.providers
 
+import com.genflowly.messages.HasServerMessage
+import com.genflowly.messages.ServerMessage
+import com.genflowly.messages.TurnMessage
+import com.genflowly.service.EngineTurnRelay
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.retry
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
-import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.HttpStatement
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
@@ -17,10 +22,15 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import mu.KLogger
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -31,11 +41,19 @@ data class EngineIdentity(val customerId: String, val clientApp: String? = null,
 /** An engine turn stream that answered: its headers, then its body as it arrives. */
 class EngineStream(val headers: Map<String, String>, val body: Flow<String>)
 
+/** The engine took a turn and its answer didn't come: its models may have answered in [conversationId], and nobody runs it again. */
+class EngineAnswerLostException(conversationId: String?, cause: Throwable) : IOException("The engine's answer broke off", cause), HasServerMessage {
+    override val serverMessage: ServerMessage get() = TurnMessage.TURN_CONNECTION_LOST
+    override val params: Map<String, String> = conversationId?.takeIf { it.isNotBlank() }?.let { mapOf("conversationId" to it) }.orEmpty()
+}
+
 /**
  * The engine's turn route on the retrieval server (`/turns`, UA-584): the web
  * app's request body with the identity as headers, the same NDJSON stream and
- * X-* headers back. A stream that doesn't answer 200 is null, and the caller
- * runs the turn on the Kotlin path instead.
+ * X-* headers back. A turn that the engine doesn't answer with a 2xx is null, and
+ * the caller runs it on the Kotlin path instead. One it answers so has started,
+ * and is paid for. So a turn is asked of the engine once: the shared client's
+ * repeats would start another run each.
  */
 class EngineTurnsClient(
     private val logger: KLogger,
@@ -50,6 +68,7 @@ class EngineTurnsClient(
                 contentType(ContentType.Application.Json)
                 setBody(requestJson)
                 longLived()
+                retry { noRetry() }
             }
         }
 
@@ -61,21 +80,34 @@ class EngineTurnsClient(
             }
         }
 
-    /** The non-streaming turn's JSON ({"results": [...]}), or null when the engine didn't take it. */
-    suspend fun completeTurn(identity: EngineIdentity, requestJson: String): String? = try {
-        val response = httpClient.post("$retrievalServerUrl/turns/generate-text") {
-            identityHeaders(identity)
-            contentType(ContentType.Application.Json)
-            setBody(requestJson)
-            longLived()
-        }
-        if (response.status.isSuccess()) response.bodyAsText() else {
-            logger.warn { "Engine turn refused (${response.status}); the Kotlin path takes it" }
+    /**
+     * The non-streaming turn's JSON ({"results": [...]}), or null when the engine didn't take it. The status comes when the first
+     * model's run has started and the JSON once all have answered; throws [EngineAnswerLostException] when it breaks off between the two.
+     */
+    suspend fun completeTurn(identity: EngineIdentity, requestJson: String): String? {
+        var taken: HttpResponse? = null
+        return try {
+            httpClient.preparePost("$retrievalServerUrl/turns/generate-text") {
+                identityHeaders(identity)
+                contentType(ContentType.Application.Json)
+                setBody(requestJson)
+                longLived()
+                retry { noRetry() }
+            }.execute { response ->
+                if (response.status.isSuccess()) {
+                    taken = response
+                    response.bodyAsText().trim().also { Json.parseToJsonElement(it).jsonObject }
+                } else {
+                    logger.warn { "Engine turn refused (${response.status}); the Kotlin path takes it" }
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            taken?.let { throw EngineAnswerLostException(it.headers[EngineTurnRelay.CONVERSATION_ID], e) }
+            logger.warn { "Engine turn unreachable (${e.javaClass.simpleName}); the Kotlin path takes it" }
             null
         }
-    } catch (e: Exception) {
-        logger.warn { "Engine turn unreachable (${e.javaClass.simpleName}); the Kotlin path takes it" }
-        null
     }
 
     private fun io.ktor.client.request.HttpRequestBuilder.identityHeaders(identity: EngineIdentity) {

@@ -74,7 +74,7 @@ def _awake_after(run_id: str) -> None:
         task.add_done_callback(lambda _task: awake.ended(run_id))
 
 
-async def start_turn(ident, body: dict, ai_config: dict):
+async def start_turn(ident, body: dict, ai_config: dict, beside=None):
     """The engine's turn (turn_semantics.turn) on This Mac's partition, recorded
     in the runs table so cancel, reattach and a restart find it."""
     import asyncio
@@ -95,7 +95,7 @@ async def start_turn(ident, body: dict, ai_config: dict):
         await sync.pull_before_turn(ident.partition, body["conversationId"])
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
-                                ai_config, run_id=run_id)
+                                ai_config, run_id=run_id, beside=beside)
     def record(conn):
         conn.execute(
             "INSERT INTO runs (run_id, account_id, conversation_id, message_id, response_message_id, generation_id)"
@@ -229,6 +229,7 @@ async def generate_text_stream(request: Request):
 
 @router.post("/generate-text")
 async def generate_text(request: Request):
+    from turn_semantics import results
     from turn_semantics import turn as turns
 
     ident = identity_of(request)
@@ -236,20 +237,11 @@ async def generate_text(request: Request):
     configs = body.get("aiConfig") if isinstance(body.get("aiConfig"), list) else []
     if not configs:
         return message(400, "GENERATION_NO_AI_VENDOR")
-    out = []
-    for config in configs:
-        try:
-            turn = await start_turn(ident, body, config)
-        except turns.TurnRefused as e:
-            return JSONResponse(e.body(), status_code=e.status)
-        result = await turns.finalized(_store(), turn)
-        body = {**body, "conversationId": turn.conversation_id}
-        out.append({"text": result["text"], "aiVendor": turn.ai_vendor, "messageId": turn.response_message_id,
-                    "conversationId": turn.conversation_id,
-                    "inputTokens": result["usage"].get("input_tokens"),
-                    "outputTokens": result["usage"].get("output_tokens"),
-                    **({} if result["saved"] else {"code": turns.REPLY_NOT_SAVED["code"]})})
-    return {"results": out}
+    try:
+        first = await start_turn(ident, body, configs[0])
+    except turns.TurnRefused as e:
+        return JSONResponse(e.body(), status_code=e.status)
+    return {"results": await results.answers(_store(), first, body, configs[1:], lambda *model: start_turn(ident, *model))}
 
 
 def _run_row(account_id: str, run_id: str):
