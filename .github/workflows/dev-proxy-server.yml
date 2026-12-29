@@ -82,7 +82,10 @@ jobs:
 
       # The stacks' IAM rules, e.g. which key each service may use with KMS
       # (UA-510): a grant that widens fails here, before anything deploys.
+      # The time limits are the test steps' and not the job's, which could end it
+      # before the engine's auth settings are restored.
       - name: Test CDK stacks
+        timeout-minutes: 15
         working-directory: ${{ env.CDK_APP_PATH }}
         run: npm test
 
@@ -102,6 +105,7 @@ jobs:
       # Includes the DynamoDB contract tests, which run DynamoDB Local in
       # Docker (preinstalled on ubuntu runners) and fail without it.
       - name: Test Proxy Server
+        timeout-minutes: 30
         working-directory: ${{ env.SERVICE_APP_PATH }}
         run: ./gradlew test --no-daemon
 
@@ -133,6 +137,7 @@ jobs:
           echo "::error::genflowly-encoding-library ${VERSION} never became installable from PyPI"; exit 1
 
       - name: Test Retrieval Server
+        timeout-minutes: 45
         working-directory: genai-engine
         run: |
           python -m pip install --upgrade pip

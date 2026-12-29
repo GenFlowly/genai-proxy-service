@@ -540,9 +540,15 @@ def renumbered_row_id(customer_id: str, stored_id: str, number: int) -> str:
 
 
 def earlier_row_ids(customer_id: str, stored_id: str) -> List[str]:
-    """What a chunk with this row_id was called before, for a writer that replaces it."""
+    """What a chunk with this row_id was called before, for a writer that replaces it: `{key}_{number}` by the
+    pipeline, `{key}#{number}` by a re-embed, and `{kind}:{key}#{number}` by a Mac's push (a part's key has its
+    kind in front already)."""
     named = _named_by(customer_id, stored_id)
-    return [f"{named[0]}_{named[1]}", f"{named[0]}#{named[1]}"] if named else []
+    if not named:
+        return []
+    key, number = named
+    pushed = () if key.startswith("part:") else ("message", "memory", "instruction")
+    return [f"{key}_{number}", f"{key}#{number}", *(f"{kind}:{key}#{number}" for kind in pushed)]
 
 
 def fit(value: Optional[str], max_bytes: int) -> str:

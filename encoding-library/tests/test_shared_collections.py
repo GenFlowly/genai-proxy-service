@@ -96,7 +96,8 @@ class RowIdTests(unittest.TestCase):
         self.assertLessEqual(max(len(i.encode()) for i in ids), 256)
 
     def test_the_names_a_chunk_had_before_are_known(self):
-        self.assertEqual(earlier_row_ids("CU1", row_id("CU1", "MEM#1_2", 3)), ["MEM#1_2_3", "MEM#1_2#3"])
+        self.assertEqual(earlier_row_ids("CU1", row_id("CU1", "MEM#1_2", 3)),
+                         ["MEM#1_2_3", "MEM#1_2#3", "message:MEM#1_2#3", "memory:MEM#1_2#3", "instruction:MEM#1_2#3"])
         self.assertEqual(earlier_row_ids("CU1", row_id("CU1", "part:PRT-1", 0)), ["part:PRT-1_0", "part:PRT-1#0"])
         for other in ("CU1:mid@example.com", "MEM#1_0", row_id("CU2", "MEM#1", 0)):
             self.assertEqual(earlier_row_ids("CU1", other), [])

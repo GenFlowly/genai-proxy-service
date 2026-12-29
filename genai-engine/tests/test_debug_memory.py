@@ -1,3 +1,4 @@
+import tracemalloc
 import unittest
 from unittest import mock
 
@@ -12,6 +13,10 @@ def _client() -> TestClient:
 
 
 class DebugMemoryEndpointTests(unittest.TestCase):
+    def setUp(self):
+        # The endpoint starts tracing for the life of its process, which here is every later test's too.
+        self.addCleanup(tracemalloc.stop)
+
     def test_disabled_returns_404(self):
         with mock.patch.dict("os.environ", {}, clear=False):
             import os

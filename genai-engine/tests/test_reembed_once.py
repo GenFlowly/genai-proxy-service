@@ -104,6 +104,12 @@ class AnotherModelTest(_Counted):
         self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
         self.assertEqual(self.texts(f"memory_{OLD}", THEM), [f"{THEM} memory {n}" for n in (1, 2, 3)])
 
+    def test_a_text_written_just_before_the_run_moves_too(self):
+        self.milvus.lagging = True
+        self.milvus.last_insert = {self.milvus._key(pipeline_row("memory", f"MEM#{ME}-3", ME, ""))}
+        self.assertEqual(self.reembed()["state"], "done")
+        self.assertEqual((self.texts(f"memory_{NEW}", ME), self.texts(f"memory_{OLD}", ME)), (self.mine, []))
+
     def test_notes_stay_where_they_are_until_the_account_is_deleted(self):
         """No app has notes; in a full database a collection for them would hold up everything else."""
         self.collection(f"notes_{OLD}", *[pipeline_row("notes", f"NOTE-{who}", who, f"{who} note") for who in (ME, THEM)],
