@@ -1,7 +1,6 @@
 """ports/cloud/rag.py: when the unified index answers, what it is built from,
 whose key embeds a question, and the comparison beside today's answer. No
 vendor, cluster, table or database is reached."""
-import ast
 import logging
 import os
 import pathlib
@@ -168,20 +167,6 @@ class TargetTest(_Environment):
         for answer in ({"side_effect": EmbeddingNoPlatformKey("openai")}, {"return_value": None}):
             with patch("encoding_library.utils.vendor_keys.resolve_embedding_key", **answer):
                 self.assertIsNone(unified_search._earlier(ME, SMALL))
-
-    def test_the_rule_is_the_one_the_vectors_are_written_by(self):
-        path = ROOT.parent / "encoding-server" / "services" / "index_customers.py"
-        if not path.exists():
-            self.skipTest("the index's write side is not in this tree")
-        written = {}
-        for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-                try:
-                    written[node.targets[0].id] = ast.literal_eval(node.value)
-                except ValueError:
-                    pass
-        for name in ("MODEL_CHOICE", "MODEL_PREFIXES", "DEFAULT_MODELS", "VENDORS"):
-            self.assertEqual(getattr(unified_search, name), written[name], name)
 
     def test_a_cluster_is_their_own_or_the_platforms_they_were_given_and_none_is_assigned(self):
         with patch("encoding_library.utils.platform_vector_db.cached_cluster", return_value=None), \

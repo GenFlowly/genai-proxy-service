@@ -68,6 +68,7 @@ encoding_library/
 ├── core/                 the algorithms and the ports; imports only the standard library
 │   ├── rag.py            Rag, the one object a host builds
 │   ├── config.py         the RAG_* variables; nothing else reads the environment
+│   ├── account_model.py  which model an account embeds with: one rule for writing and for searching
 │   ├── registry.py       what is known about a model: size, chunk sizes, floor, prefixes
 │   ├── types.py          Doc, Chunk, Hit, Item, EmbedTarget
 │   ├── metrics.py        the metric names and the labels they may carry
@@ -904,6 +905,8 @@ The library does none of this for you:
 - **Keys.** Decrypt the customer's vendor key and pass it in the `EmbedTarget`. On the Mac pass none: a local model
   needs none, and for a vendor the gateway adds it. The gateway's `Transport` says so with `injects_key = True`. Without
   that, a vendor that gets no key is not asked, and the item waits.
+- **The model.** `core.account_model.account_models(settings)` gives the models an account may embed with; the first it
+  has a key for is its model. Whoever writes its vectors and whoever searches them take it from there.
 - **Each customer's own clients.** `ZillizVectors` asks the host for a client per partition. The host
   checks the address first: https only, never a private address
   (`encoding-server/services/vector_db_endpoints.py`). For a cluster that customers share, it returns the

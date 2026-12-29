@@ -43,12 +43,6 @@ ANSWERS, COMPARES = "RAG_SEARCH_USES", "RAG_COMPARE_USES"
 CONVERSATION, MEMORY, INSTRUCTION, PART = "conversation", "memory", "instruction", "part"
 KINDS = (CONVERSATION, MEMORY, INSTRUCTION, PART)
 
-# What the customer embeds with, by the rule of the proxy (AccountEmbeddingModelService) and of the Lambda that writes
-# the vectors (encoding-server/services/index_customers.py): tests hold the names equal.
-MODEL_CHOICE = ("embeddingModelConversations", "embeddingModel", "embeddingModelNotes")
-MODEL_PREFIXES = {"voyage": "voyage", "openai": "text-embedding"}
-DEFAULT_MODELS = {"voyage": "voyage-4-large", "openai": "text-embedding-3-small"}
-VENDORS = ("voyage", "openai")
 # What a collection that says of no model holds (model_registry.resolve_model's default).
 UNDESCRIBED_MODEL = "voyage/voyage-4-large"
 
@@ -292,26 +286,18 @@ def _has_cluster(customer_id: str) -> bool:
 def _preferences(customer_id: str) -> Mapping[str, Any]:
     from ports.cloud.lazy import boto3
 
+    from encoding_library.core.account_model import MODEL_SETTINGS
+
     table = boto3.resource("dynamodb", region_name=os.environ.get("AWS_REGION", "us-east-1")).Table(
         os.environ.get("CUSTOMER_PREFERENCES_TABLE", "CustomerPreferences"))
-    return table.get_item(Key={"customerId": customer_id}, ProjectionExpression=", ".join(MODEL_CHOICE)).get("Item") or {}
-
-
-def _default_model(vendor: str) -> str:
-    """EMBEDDING_DEFAULT_MODELS as the proxy reads it: "voyage=voyage-4-large,openai=..."."""
-    for entry in os.environ.get("EMBEDDING_DEFAULT_MODELS", "").split(","):
-        name, _, model = entry.partition("=")
-        if name.strip().lower() == vendor and model.strip():
-            return model.strip()
-    return DEFAULT_MODELS[vendor]
+    return table.get_item(Key={"customerId": customer_id}, ProjectionExpression=", ".join(MODEL_SETTINGS)).get("Item") or {}
 
 
 def _models(customer_id: str) -> list[tuple[str, str]]:
     """(vendor, model) the customer may embed with; the first they have a key for is theirs."""
-    stored = _preferences(customer_id)
-    chosen = next((value for value in (str(stored.get(name) or "").strip() for name in MODEL_CHOICE) if value), "")
-    models = [(vendor, chosen) for vendor in VENDORS if chosen.startswith(MODEL_PREFIXES[vendor])]
-    return models + [(vendor, _default_model(vendor)) for vendor in VENDORS if vendor not in dict(models)]
+    from encoding_library.core.account_model import account_models
+
+    return account_models(_preferences(customer_id), os.environ.get("EMBEDDING_DEFAULT_MODELS"))
 
 
 def _embed_target(customer_id: str, vendor: str, model: str):
@@ -353,6 +339,7 @@ def _target(customer_id: str):
 
 def _earlier(customer_id: str, spec):
     """core.search.hybrid.EarlierTargets: the key for a model the customer still has vectors of."""
+    from encoding_library.core.account_model import VENDORS
     from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 
     if spec.vendor not in VENDORS:
