@@ -54,9 +54,14 @@ beforeEach(() => {
     })
     jest.spyOn(partService, 'searchParts').mockResolvedValue({ parts: [LIBRARY[0]] })
     jest.spyOn(partService, 'getPart').mockImplementation(async (_t, id) => [...MINE, ...SHARED, ...LIBRARY].find(p => p.id === id)!)
+    jest.spyOn(partService, 'getPartFollowers').mockResolvedValue({ followers: [], hidden: 0, failed: [] })
+    jest.spyOn(partService, 'getPartSharedUsers').mockResolvedValue([])
     jest.spyOn(instructionService, 'getInstructionUsage').mockResolvedValue({ usageCount: 0, conversations: [] })
     jest.spyOn(instructionService, 'getInstructionSharedUsers').mockResolvedValue([])
     jest.spyOn(versioningService, 'getDraft').mockResolvedValue({ publishedVersion: 2, draft: null })
+    jest.spyOn(versioningService, 'saveDraft').mockImplementation(async (_t, _k, _id, req) => ({
+        publishedVersion: 2, draft: { baseVersion: req.baseVersion, rev: (req.rev ?? 0) + 1, updatedAt: 'now' },
+    }))
     jest.spyOn(versioningService, 'getVersionHistory').mockResolvedValue({ type: 'instructions', entityId: 'x', publishedVersion: 2, versions: [] })
 })
 

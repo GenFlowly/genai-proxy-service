@@ -38,5 +38,10 @@ enum class VersionReason {
     /** A part the instruction follows committed a new version, re-rendered into it. */
     PART_UPDATED,
     /** A part the instruction placed was deleted: its box became the text it had. */
-    PART_REMOVED,
+    PART_REMOVED;
+
+    companion object {
+        /** Why an instruction got a version from a change to a part it places: nobody edited the instruction. */
+        val OF_A_PART = setOf(PART_UPDATED, PART_REMOVED)
+    }
 }

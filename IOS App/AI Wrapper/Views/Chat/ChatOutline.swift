@@ -7,14 +7,21 @@ struct OutlineItem: Identifiable, Equatable {
     let prompt: String
     let meta: String
     let isGenerating: Bool
+    /// False for a turn on an older page: its `id` is the turn's, not a block's on screen.
+    var isLoaded = true
 }
 
 /// The conversation's turns for the Outline and the turn in view (useConversationOutline).
 enum ChatOutline {
     /// A turn is a block that was sent; the empty editor block after the last turn is not one.
-    static func items(blocks: [ConversationBlock], vendorName: (String) -> String, now: Date = Date()) -> [OutlineItem] {
+    static func isTurn(_ block: ConversationBlock) -> Bool {
+        block.status == .resolved || block.isLoading || !block.responseMessages.isEmpty
+    }
+
+    /// The loaded turns, numbered after the `olderTurns` before them.
+    static func items(blocks: [ConversationBlock], olderTurns: Int = 0, vendorName: (String) -> String, now: Date = Date()) -> [OutlineItem] {
         blocks
-            .filter { $0.status == .resolved || $0.isLoading || !$0.responseMessages.isEmpty }
+            .filter(isTurn)
             .enumerated()
             .map { index, block in
                 var vendors: [String] = []
@@ -28,12 +35,33 @@ enum ChatOutline {
                     : [L("conversation.outline.responses", ["count": block.responseMessages.count]), names, time]
                 return OutlineItem(
                     id: block.conversationBlockId,
-                    number: index + 1,
+                    number: olderTurns + index + 1,
                     prompt: plainPrompt(block.prompt),
                     meta: parts.filter { !$0.isEmpty }.joined(separator: " · "),
                     isGenerating: block.isLoading
                 )
             }
+    }
+
+    /// The turns before the loaded ones, from the whole chat's list.
+    static func olderItems(outline: [OutlineTurn], olderTurns: Int) -> [OutlineItem] {
+        outline.prefix(olderTurns).enumerated().map { index, turn in
+            OutlineItem(
+                id: turn.promptMessageId,
+                number: index + 1,
+                prompt: turn.preview.isEmpty ? "…" : turn.preview,
+                meta: L("conversation.outline.responses", ["count": turn.responseMessageIds.count]),
+                isGenerating: false,
+                isLoaded: false
+            )
+        }
+    }
+
+    /// The turn in view, or the last one when the view isn't on one, and its place in the whole chat.
+    static func headerTurn(blocks: [ConversationBlock], olderTurns: Int, viewedId: String?) -> HeaderTurn? {
+        let turns = blocks.filter(isTurn)
+        guard let index = turns.firstIndex(where: { $0.conversationBlockId == viewedId }) ?? turns.indices.last else { return nil }
+        return HeaderTurn(number: olderTurns + index + 1, prompt: plainPrompt(turns[index].prompt), count: olderTurns + turns.count)
     }
 
     /// A prompt as one plain line, for the places that name a turn (the Outline, the header):
@@ -80,10 +108,10 @@ struct VendorUsage: Identifiable, Equatable {
     var totals: UsageTotals
     var id: String { vendor.rawValue }
 
-    /// Every vendor that answered with usage data, in the order they first answered. A reply that
-    /// also ran on other models counts each model's share under its own vendor; the conversation's
-    /// totals don't change.
-    static func byVendor(_ blocks: [ConversationBlock]) -> [VendorUsage] {
+    /// Every vendor that answered with usage data, in the order they first answered: in the turns
+    /// before the loaded ones (`older`), then in `blocks`. A reply that also ran on other models
+    /// counts each model's share under its own vendor; the conversation's totals don't change.
+    static func byVendor(_ blocks: [ConversationBlock], older: [VendorUsage] = []) -> [VendorUsage] {
         var result: [VendorUsage] = []
         func add(_ vendor: AIVendor, _ usage: UsageTotals) {
             if let index = result.firstIndex(where: { $0.vendor == vendor }) {
@@ -92,6 +120,7 @@ struct VendorUsage: Identifiable, Equatable {
                 result.append(VendorUsage(vendor: vendor, totals: usage))
             }
         }
+        older.forEach { add($0.vendor, $0.totals) }
         for block in blocks {
             for message in block.responseMessages where message.inputTokens != nil || message.outputTokens != nil || message.totalTokens != nil || message.costUsd != nil {
                 if let shares = message.usageByModel, !shares.isEmpty {
@@ -105,15 +134,40 @@ struct VendorUsage: Identifiable, Equatable {
     }
 }
 
+extension VendorUsage {
+    init?(json: JSONValue) {
+        guard let vendor = json["aiVendor"]?.string else { return nil }
+        var totals = UsageTotals()
+        totals.inputTokens = json["inputTokens"]?.int ?? 0
+        totals.outputTokens = json["outputTokens"]?.int ?? 0
+        totals.totalTokens = json["totalTokens"]?.int ?? 0
+        totals.tokensReadFromCache = json["tokensReadFromCache"]?.int ?? 0
+        totals.costUsd = json["costUsd"]?.double
+        self.init(vendor: AIVendor(rawValue: vendor), totals: totals)
+    }
+}
+
 // MARK: - Outline sheet (Outline.module.scss .sheet)
 
 /// 📱 The conversation's turns in a bottom sheet over a scrim; a tap jumps to that turn.
 struct OutlineSheet: View {
+    @EnvironmentObject private var conversation: ConversationStore
+    @EnvironmentObject private var toasts: ToastCenter
     @Environment(\.windowHeight) private var windowHeight
+    /// The loaded turns.
     let items: [OutlineItem]
+    /// How many turns lie before them.
+    var olderTurns = 0
     let currentId: String?
     let onSelect: (String) -> Void
     let onClose: () -> Void
+    /// The turn being loaded back to; the sheet stays open until it is there.
+    @State private var awaited: String?
+    @State private var loadBack: Task<Void, Never>?
+
+    private var rows: [OutlineItem] {
+        ChatOutline.olderItems(outline: conversation.outline ?? [], olderTurns: olderTurns) + items
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -128,14 +182,22 @@ struct OutlineSheet: View {
                     .frame(width: 36, height: 4)
                     .padding(.bottom, 8)
                 header
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(items) { item in
-                            row(item)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        let rows = rows
+                        LazyVStack(spacing: 2) {
+                            if olderTurns > 0, conversation.outline == nil { olderRowsLoader }
+                            ForEach(rows) { item in
+                                row(item)
+                            }
+                        }
+                        // A long chat's list starts far above the turn being read.
+                        .onChange(of: rows.count, initial: true) { _, _ in
+                            if olderTurns > 0, let currentId { proxy.scrollTo(currentId, anchor: .center) }
                         }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
@@ -154,12 +216,53 @@ struct OutlineSheet: View {
             .accessibilityLabel(L("conversation.outline.title"))
         }
         .transition(.opacity)
+        // For every load of the chat, which drops the list of the one before. Unstructured: closing
+        // the sheet must not cancel a list that's already on its way.
+        .onChange(of: conversation.openLoad, initial: true) { Task { await conversation.loadOutline() } }
+        .onDisappear {
+            loadBack?.cancel()
+            if awaited != nil { conversation.stopSeeking() }
+        }
+    }
+
+    private var olderRowsLoader: some View {
+        Group {
+            if conversation.outlineState == .failed {
+                OlderTurnsRetry { await conversation.loadOutline() }
+            } else {
+                ProgressView().controlSize(.small).accessibilityLabel(L("conversation.olderTurns.loading"))
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("outline-older-loader")
+    }
+
+    private func pick(_ item: OutlineItem) {
+        guard !item.isLoaded else {
+            onSelect(item.id)
+            onClose()
+            return
+        }
+        guard awaited == nil else { return }
+        awaited = item.id
+        loadBack = Task {
+            let blockId = await conversation.loadBack(toTurn: item.id)
+            guard !Task.isCancelled else { return }
+            awaited = nil
+            if let blockId {
+                onSelect(blockId)
+                onClose()
+            } else {
+                toasts.showToast(conversation.olderRefusal ?? L("conversation.olderTurns.failed"))
+            }
+        }
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             Text(L("conversation.outline.title")).webText(16, 600).foregroundStyle(AppTheme.textPrimary)
-            Text(L("conversation.outline.turns", ["count": items.count])).webText(16).foregroundStyle(AppTheme.textMuted)
+            Text(L("conversation.outline.turns", ["count": olderTurns + items.count])).webText(16).foregroundStyle(AppTheme.textMuted)
             Spacer(minLength: 0)
             Button(action: onClose) {
                 WebIcon(name: "close", size: 16, color: AppTheme.textPrimary)
@@ -179,16 +282,17 @@ struct OutlineSheet: View {
     private func row(_ item: OutlineItem) -> some View {
         let isCurrent = item.id == currentId
         return Button {
-            onSelect(item.id)
-            onClose()
+            pick(item)
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Text("\(item.number)")
                     .webText(11, 500)
+                    .webLineLimit(1)
                     .foregroundStyle(isCurrent ? AppTheme.textOnPrimary : AppTheme.textMuted)
-                    .frame(width: DSFont.scaledSize(20), height: DSFont.scaledSize(20))
+                    .padding(.horizontal, item.number > 99 ? 5 : 0)
+                    .frame(minWidth: DSFont.scaledSize(20), minHeight: DSFont.scaledSize(20))
                     .background(isCurrent ? AppTheme.primaryFill : AppTheme.surfaceInset)
-                    .clipShape(Circle())
+                    .clipShape(Capsule())
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     WebTruncatedLine(item.prompt)
@@ -197,6 +301,7 @@ struct OutlineSheet: View {
                     if !item.meta.isEmpty || item.isGenerating {
                         HStack(spacing: 6) {
                             if item.isGenerating { PulseDot(size: 8, color: AppTheme.primary) }
+                            if item.id == awaited { ProgressView().controlSize(.mini).accessibilityLabel(L("conversation.olderTurns.loading")) }
                             WebTruncatedLine(item.meta)
                                 .webText(11.5)
                                 .foregroundStyle(AppTheme.textMuted)

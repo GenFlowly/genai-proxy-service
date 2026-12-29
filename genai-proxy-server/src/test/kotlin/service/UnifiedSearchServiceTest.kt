@@ -12,13 +12,11 @@ import com.genflowly.providers.SearchSetupReason
 import com.genflowly.providers.SearchVectorHit
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.MemoryRepository
-import com.genflowly.repository.NotesRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.assertThrows
-import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -26,17 +24,16 @@ import kotlin.test.assertEquals
  * Unified search (UA-637): the engine's hybrid hits in their fused order, each
  * enriched and checked for visibility; a keyword-only hit keeps its match and
  * loses its score; the search runs without an embedding key and never without
- * a vector DB.
+ * a vector DB. Notes are never searched nor returned.
  */
 class UnifiedSearchServiceTest {
 
     private val retrieval = mockk<RetrievalServerClient>()
     private val conversations = mockk<ConversationRepository>(relaxed = true)
-    private val notes = mockk<NotesRepository>(relaxed = true)
     private val memories = mockk<MemoryRepository>(relaxed = true)
     private var entitlements = ALL_ENTITLEMENTS
     private val service = UnifiedSearchService(
-        retrieval, conversations, notes, memories,
+        retrieval, conversations, memories,
         CustomerEntitlementService(
             mockk { coEvery { getEntitlements(any()) } answers { entitlements } }, mockk(), mockk()
         )
@@ -56,17 +53,38 @@ class UnifiedSearchServiceTest {
 
     @Test
     fun `hits come in the engine's order, a keyword-only one marked so and without a score`() = runTest {
-        coEvery { notes.getNote("CU1", "N-words") } returns mapOf("title" to AttributeValue.builder().s("Taxes 2026").build())
-        coEvery { notes.getNote("CU1", "N-vector") } returns mapOf("title" to AttributeValue.builder().s("Old note").build())
-        coEvery { retrieval.search("CU1", "home office", 10, listOf("notes")) } returns
-            listOf(hit("notes", "N-words", 0.0, "keyword"), hit("notes", "N-vector", 0.8))
+        ownConversation("C-words", "Taxes 2026")
+        ownConversation("C-vector", "Old chat")
+        coEvery { retrieval.search("CU1", "home office", 10, listOf("conversation")) } returns
+            listOf(hit("conversation", "C-words", 0.0, "keyword"), hit("conversation", "C-vector", 0.8))
 
-        val results = service.search("CU1", "home office", 10, listOf("notes"))
+        val results = service.search("CU1", "home office", 10, listOf("conversation"))
 
-        assertEquals(listOf("N-words" to SearchResultItem.MATCH_KEYWORD, "N-vector" to SearchResultItem.MATCH_SEMANTIC),
+        assertEquals(listOf("C-words" to SearchResultItem.MATCH_KEYWORD, "C-vector" to SearchResultItem.MATCH_SEMANTIC),
             results.map { it.key to it.match })
         assertEquals(listOf(null, 0.8), results.map { it.score })
         assertEquals("Taxes 2026", results[0].title)
+    }
+
+    @Test
+    fun `an older app that asks for notes gets the other types it names, and no note`() = runTest {
+        ownConversation("C1", "Taxes 2026")
+        val asked = mutableListOf<List<String>?>()
+        coEvery { retrieval.search(any(), any(), any(), captureNullable(asked)) } returns
+            listOf(hit("notes", "N1", 0.9), hit("conversation", "C1", 0.8))
+
+        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).map { it.key })
+        assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).map { it.key })
+        assertEquals<List<List<String>?>>(listOf(listOf("conversation"), null), asked)
+    }
+
+    @Test
+    fun `notes alone are an empty answer, with or without a vector DB`() = runTest {
+        for (hasVectorDb in listOf(true, false)) {
+            entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = hasVectorDb)
+            assertEquals(emptyList(), service.search("CU1", "taxes", 10, listOf("notes")))
+        }
+        coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
     }
 
     @Test

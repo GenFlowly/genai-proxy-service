@@ -10,8 +10,12 @@ import {
     UpdateAgentRequest,
 } from '../models/requestAgents.models'
 
-export function getRequestAgentMap(): Promise<GetRequestAgentMapResponse> {
-    return apiFetch<GetRequestAgentMapResponse>(endpoints.requestAgentMap)
+/** The server still lists the action that titled notes. No app has notes, so nothing runs it. */
+const NOTE_TITLE = 'NOTE_TITLE'
+
+export async function getRequestAgentMap(): Promise<GetRequestAgentMapResponse> {
+    const map = await apiFetch<GetRequestAgentMapResponse>(endpoints.requestAgentMap)
+    return { ...map, entries: map.entries.filter((entry) => entry.requestType !== NOTE_TITLE) }
 }
 
 export async function putRequestAgentMapEntry(requestType: string, payload: PutRequestAgentMapRequest): Promise<void> {

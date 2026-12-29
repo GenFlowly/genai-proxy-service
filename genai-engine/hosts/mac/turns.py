@@ -164,6 +164,13 @@ MAX_SAVED_QUESTION_CHARS = 4000
 _keepers: dict[str, asyncio.Task] = {}
 
 
+def savers() -> list[asyncio.Task]:
+    """What still writes of a run that has ended: its reply, and a Try it run's record."""
+    from turn_semantics import turn as turns
+
+    return [*turns._finalizers.values(), *_keepers.values()]
+
+
 def keep_test_run(turn, graph_id: str, question: str) -> asyncio.Task:
     """A Try it run is kept with its agent once it ends (GenerationOrchestrator's
     testRunStore.save): the record the editor's run list shows, with the version it
@@ -247,7 +254,8 @@ async def generate_text(request: Request):
         out.append({"text": result["text"], "aiVendor": turn.ai_vendor, "messageId": turn.response_message_id,
                     "conversationId": turn.conversation_id,
                     "inputTokens": result["usage"].get("input_tokens"),
-                    "outputTokens": result["usage"].get("output_tokens")})
+                    "outputTokens": result["usage"].get("output_tokens"),
+                    **({} if result["saved"] else {"code": turns.REPLY_NOT_SAVED["code"]})})
     return {"results": out}
 
 

@@ -84,7 +84,7 @@ fun Route.registerStoreApiKeyRoutes(
         post(Routes.STORE_VENDOR_CONFIG, {
             tags("Customer")
             summary = "Store model + failover priority for an AI vendor"
-            description = "Stores which model internal generations (conversation/note titles, " +
+            description = "Stores which model internal generations (conversation titles, " +
                     "instruction personas, memory extraction) should use for this vendor, and its " +
                     "failover priority (1 = primary). Requires a stored API key for the vendor."
             request {

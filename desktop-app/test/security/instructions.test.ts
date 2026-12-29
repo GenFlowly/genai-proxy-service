@@ -9,7 +9,7 @@ import { serverGet } from '../../src/facade/forward';
 import { blocksOf, frozenOf, renderBlocks } from '../../src/facade/instructionRenderer';
 import { HandlerRegistry } from '../../src/facade/registry';
 import { buildRoutes } from '../../src/facade/routes';
-import { HOST_TOKEN_MARKER, HostIdentity, Route } from '../../src/facade/types';
+import { hostToken, HostIdentity, Route } from '../../src/facade/types';
 import { knownIdsFrom, wireBuildHandlers } from '../../src/facade/wiring';
 import { CONTENT_SECURITY_POLICY } from '../../src/main/appScheme';
 import { APP_SCHEME_ORIGIN } from '../../src/main/config';
@@ -48,7 +48,7 @@ describe('the facade logs no instruction or part text (probe 10)', () => {
     const facade = createFacade({ routes: buildRoutes(knownIdsFrom(store)), registry, identity: () => LOCAL, token: async () => null, apiOrigin: 'https://api.example.test', fetch, log });
     const api = async (method: string, apiPath: string, body?: unknown) => {
       const response = await facade(new Request(`${APP_SCHEME_ORIGIN}/api/v1${apiPath}`, {
-        method, headers: { authorization: `Bearer ${HOST_TOKEN_MARKER}`, 'content-type': 'application/json' }, ...(body !== undefined && { body: JSON.stringify(body) }),
+        method, headers: { authorization: `Bearer ${hostToken('local')}`, 'content-type': 'application/json' }, ...(body !== undefined && { body: JSON.stringify(body) }),
       }));
       const text = await response.text();
       return { status: response.status, text, body: text ? JSON.parse(text) : null };
@@ -244,11 +244,11 @@ describe('the page policy, the scheme guard and the public routes are as they we
     });
     try {
       const get = serverGet({ apiOrigin: api.url, fetch: (url, init) => fetch(url, init), userAgent: 'GenflowlyDesktop/0.0.0 runner/r', token: async () => token });
-      const answer = await get('/v1/instruction/version?instructionId=INS-1&version=2');
+      const answer = await get('cus_1', '/v1/instruction/version?instructionId=INS-1&version=2');
       expect(answer?.status).toBe(307);
       expect(seen).toEqual([{ url: '/api/v1/instruction/version?instructionId=INS-1&version=2', authorization: `Bearer ${token}`, to: 'api' }]);
       const none = serverGet({ apiOrigin: api.url, fetch: (url, init) => fetch(url, init), userAgent: 'GenflowlyDesktop/0.0.0 runner/r', token: async () => null });
-      expect(await none('/v1/instruction/version?instructionId=INS-1&version=2')).toBeNull();
+      expect(await none('cus_1', '/v1/instruction/version?instructionId=INS-1&version=2')).toBeNull();
       expect(seen).toHaveLength(1);
     } finally {
       api.server.close();

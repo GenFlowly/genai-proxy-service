@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import com.genflowly.di.AppScope
+import com.genflowly.messages.ConversationRefusedException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import com.genflowly.models.Message
@@ -145,6 +146,18 @@ class GenerationActivityDetailTest {
         coVerify(exactly = 1) { details.save(cust, "conv-1", result.responseMessageId, any()) }
         assertEquals("1", record.captured["v"].toString())
         assertEquals(expectedSteps, record.captured["steps"])
+    }
+
+    @Test
+    fun `a reply its conversation's deletion refused leaves no record, and its turn ends as usual`() = runTest {
+        coEvery { conversationService.addMessageInConversation(match { it.role == "assistant" }) } throws ConversationRefusedException.deleted()
+
+        val frames = chatTurn().flow.toList().joinToString("")
+
+        assertTrue(frames.contains("{\"t\":\"done\",\"status\":\"ok\""), frames)
+        coVerify(exactly = 1) { conversationService.addMessageInConversation(match { it.role == "assistant" }) }
+        coVerify(exactly = 0) { details.save(any(), any(), any(), any()) }
+        coVerify { conversationService.removePendingRun(cust, "conv-1", any()) }
     }
 
     @Test

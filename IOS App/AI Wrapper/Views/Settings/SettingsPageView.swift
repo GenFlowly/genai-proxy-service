@@ -345,7 +345,6 @@ struct SettingsSidebar: View {
             Button {
                 onNavigate()
                 auth.logout()
-                router.navigate(.chat)
             } label: {
                 HStack(spacing: 10) {
                     WebIcon(name: "logout", size: 18, color: AppTheme.danger)

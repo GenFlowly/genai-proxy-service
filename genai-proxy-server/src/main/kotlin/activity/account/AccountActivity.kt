@@ -4,8 +4,10 @@ import com.genflowly.Routes
 import com.genflowly.messages.AccountMessage
 import com.genflowly.messages.KeyMessage
 import com.genflowly.messages.errorResponse
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.DeleteAccountRequest
 import com.genflowly.models.api.DeleteAccountResponse
 import com.genflowly.models.api.DeleteCredentialsResponse
@@ -87,6 +89,7 @@ fun Route.registerAccountRoutes(
             } catch (e: AccountDeletionRefusedException) {
                 call.respondError(HttpStatusCode.Forbidden, e, AccountMessage.ACCOUNT_DELETE_REFUSED)
             } catch (e: Exception) {
+                e.refusal()?.let { return@delete call.respondRefusal(it) }
                 logger.error("Error deleting account", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, AccountMessage.ACCOUNT_DELETE_FAILED)
             }
@@ -113,6 +116,7 @@ fun Route.registerAccountRoutes(
                 val removed = customerCredentialsService.deleteAllCredentials(customerId)
                 call.respond(HttpStatusCode.OK, DeleteCredentialsResponse(deleted = removed))
             } catch (e: Exception) {
+                e.refusal()?.let { return@delete call.respondRefusal(it) }
                 logger.error("Error deleting credentials", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, KeyMessage.KEY_DELETE_ALL_FAILED)
             }

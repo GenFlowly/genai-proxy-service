@@ -7,6 +7,7 @@ import com.genflowly.models.ApiKeyPrincipal
 import com.genflowly.providers.CodingJobsClient
 import com.genflowly.providers.CodingReply
 import com.genflowly.repository.CodingAuditRepository
+import com.genflowly.repository.CodingJobRecord
 import com.genflowly.service.CustomerProfileService
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
@@ -210,8 +211,25 @@ class McpBridgeRoutesTest {
     }
 
     @Test
+    fun `a call of a job whose record was deleted isn't made`() = testApplication {
+        setUp()
+        val deleted: suspend () -> Unit = {
+            val response = callTool()
+            assertEquals(HttpStatusCode.NotFound, response.status)
+            assertEquals("DESKTOP_JOB_NOT_FOUND", response.json().text("code"))
+            coVerify(exactly = 0) { codingJobs.mcpCall(any(), any(), any(), any()) }
+        }
+        coEvery { audit.putMcpCall(any(), any(), any(), any()) } returns false
+        deleted()
+        coEvery { audit.reserveMcpCall(any(), any(), any()) } returns null
+        coEvery { audit.getJob("CU-A", jobId) } returns null
+        deleted()
+    }
+
+    @Test
     fun `the calls-per-job cap refuses the call after it`() = testApplication {
         setUp()
+        coEvery { audit.getJob("CU-A", jobId) } returns CodingJobRecord(emptyMap())
         calls = MAX_MCP_CALLS_PER_JOB - 1
         coEvery { codingJobs.mcpCall("CU-A", runner, jobId, any()) } returns CodingReply(200, answered("ok"))
         assertEquals(HttpStatusCode.OK, callTool().status)

@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_TOKEN_MARKER } from '../../src/facade/types';
+import { hostToken } from '../../src/facade/types';
 import { BuildStore } from '../../src/store/buildStore';
 import { vendorGuard, VendorGuard } from '../security/vendorGuard';
 import { closeApp, launchApp, LaunchedApp, LIVE, screenshotOnFailure } from './app';
@@ -19,7 +19,7 @@ import { approveRun, bundledAgent, facadeCalls, fakeCliEnv, givenInstructions, h
 const TURN_MS = 90_000;
 const INSTRUCTION_ID = '8b3e4d5c-6f7a-4b82-8c3d-4e5f6a7b8c9d';
 const RENDERED = 'You review code for an early-stage VC.\n\nCite the file and line for every claim. MARKER-UA-547';
-const AUTH = { Authorization: `Bearer ${HOST_TOKEN_MARKER}` };
+const AUTH = { Authorization: `Bearer ${hostToken('local')}` };
 
 function gitRepo(): string {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'unbiase-ws-')));

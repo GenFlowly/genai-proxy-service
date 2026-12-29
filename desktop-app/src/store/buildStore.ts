@@ -360,6 +360,7 @@ export interface SyncState {
 /** How much of a partition there is, for the attach offer and the Account page. */
 export interface PartitionCounts {
   conversations: number;
+  projects: number;
   messages: number;
   agents: number;
   localAgents: number;
@@ -1047,6 +1048,8 @@ export class BuildStore {
     this.db = new DatabaseSync(file);
     this.db.exec('pragma journal_mode = wal');
     this.db.exec('pragma foreign_keys = on');
+    // A deleted row's bytes are overwritten: they stay in the file otherwise.
+    this.db.exec('pragma secure_delete = on');
     this.migrated = migrateBuildStore(this.db);
     restrictSqliteFileModes(file);
   }
@@ -1237,12 +1240,13 @@ export class BuildStore {
     });
   }
 
-  /** Removes every row of a partition (the Account page's "Remove this account's data from this Mac"). */
+  /** Removes every row of a partition (the Account page's "Remove this account's data from this Mac"), out of the store's log too. */
   removePartition(partition: Partition): void {
     this.withRelease(partition, () => {
       for (const table of PARTITIONED_TABLES) this.db.prepare(`delete from ${table} where account_id = ?`).run(partition);
       this.db.prepare('delete from build_accounts where id = ?').run(partition);
     });
+    this.db.exec('pragma wal_checkpoint(truncate)');
   }
 
   // Conversations
@@ -1741,15 +1745,14 @@ export class BuildStore {
     return row ? String(row.ref) : null;
   }
 
-  /** Whether a live connector of any partition uses the key: the vault keeps one per credentialRef for them all. */
-  credentialRefInUse(credentialRef: string): boolean {
-    return !!this.db.prepare('select 1 from build_connectors where credential_ref = ? and deleted_at is null limit 1').get(credentialRef);
+  /** Whether a live connector of the partition uses the key. */
+  credentialRefInUse(partition: Partition, credentialRef: string): boolean {
+    return !!this.db.prepare('select 1 from build_connectors where account_id = ? and credential_ref = ? and deleted_at is null limit 1').get(partition, credentialRef);
   }
 
-  /** The partition's connectors the server has and whose key it hasn't: live, pushed, not refused, needing a key. */
-  connectorsWithoutCloudKey(partition: Partition): StoredConnector[] {
-    return this.db.prepare(`select * from build_connectors where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null and in_cloud = 0 and credential_ref != ''
-      order by credential_ref, id`).all(partition).map(connectorFrom);
+  /** The ids of the partition's connectors the server has: live, pushed, not refused. */
+  syncedConnectors(partition: Partition): string[] {
+    return this.db.prepare('select id from build_connectors where account_id = ? and deleted_at is null and pending_sync = 0 and sync_refused is null order by id').all(partition).map((row) => String(row.id));
   }
 
   /** The cloud holds the key now, for every connector of the partition that uses it. */
@@ -2253,6 +2256,7 @@ export class BuildStore {
     const count = (sql: string) => Number(this.db.prepare(sql).get(partition)!.n);
     return {
       conversations: count('select count(*) as n from build_conversations where account_id = ? and deleted_at is null'),
+      projects: count('select count(*) as n from build_projects where account_id = ? and deleted_at is null'),
       messages: count('select count(*) as n from build_messages where account_id = ?'),
       agents: count('select count(*) as n from build_agents where account_id = ? and deleted_at is null'),
       localAgents: count(`select count(*) as n from build_agents where account_id = ? and deleted_at is null and origin = 'local'`),

@@ -7,6 +7,7 @@ import { getTextGenerationModels } from '../../../../services/getTextGenerationM
 import { AIVendor } from '../../../../constants/vendors';
 import { APIKeyStatus } from '../../../../models/storeCustomerVendorAPIKeys.models';
 import { withQueryClient } from '../../../utils/queryWrapper';
+import { answerCalls } from '../../../utils/answerCalls';
 import '@testing-library/jest-dom';
 
 jest.mock('../../../../context/AuthContext', () => ({
@@ -43,6 +44,7 @@ describe('VendorModelSelect Component', () => {
     };
 
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/providers': { providers: [] } });
         jest.clearAllMocks();
         localStorage.clear();
         mockGetAccessTokenSilently.mockResolvedValue('mock-token');

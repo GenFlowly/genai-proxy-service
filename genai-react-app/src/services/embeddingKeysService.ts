@@ -5,6 +5,7 @@ import { APIKeyStatus } from '../models/storeCustomerVendorAPIKeys.models'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
+import { startChange } from '../utils/changeOrder'
 import { vendorKeyAad } from '../utils/credentialSealing'
 import { forgetSealingKey, sealForAccount } from './keySealing'
 
@@ -104,9 +105,12 @@ export async function storeEmbeddingKey(
     vendor: EmbeddingVendor,
     apiKey: string
 ): Promise<StoreEmbeddingKeyResponse> {
+    const changes = startChange(`embedding-key:${vendor}`)
     const sealed = await sealForAccount(token, apiKey, customerId => vendorKeyAad(customerId, vendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeEmbeddingKey, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
+        changes,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
@@ -130,6 +134,8 @@ export async function storeEmbeddingKey(
 export async function deleteEmbeddingKey(token: string, vendor: EmbeddingVendor): Promise<void> {
     const response = await fetchWithRetry(endpoints.deleteEmbeddingKey(vendor), {
         method: HttpMethod.DELETE,
+        safeToRepeat: 'provider-key',
+        changes: startChange(`embedding-key:${vendor}`),
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

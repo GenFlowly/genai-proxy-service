@@ -83,15 +83,12 @@ class QueryPagingTest {
         val conversations = ConversationRepository(client, logger, mockk())
 
         conversations.messagesToOpen("conv-1").toList()
-        conversations.getMessageIndex("conv-1")
-        conversations.getMessageIndex("conv-1", sizedFor = "CU-1")
         conversations.forEachText("conv-1", "CU-1") {}
-        conversations.getTurnResponses("conv-1", "m1", "CU-1")
         conversations.getLearnedFactsNaming("conv-1", "MEM#1", "CU-1")
         every { client.query(capture(queries)) } returns QueryResponse.builder().items(messageRow("m1", 0)).build()
         conversations.getMessagesPage("conv-1", null, 1_000_000, 1_000_000, {}, consistent = false) { it }
 
-        assertEquals(List(13) { 1000 }, queries.map { it.limit() })
+        assertEquals(List(7) { 1000 }, queries.map { it.limit() })
     }
 
     // ─── Instructions ─────────────────────────────────────────────────────────

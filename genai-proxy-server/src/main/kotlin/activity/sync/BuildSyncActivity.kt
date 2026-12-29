@@ -59,10 +59,14 @@ fun Route.registerBuildSyncRoutes(
                 "message's space is its conversation's; a chat row is the account's ordinary one, read by the web and the iPhone. " +
                 "Parts, then instructions ({id, updatedAt, name, snapshot}), then agents (specs) go first and come " +
                 "back as partIds, instructionIds and agentIds { macId: serverId }; parts and instructions are last-writer-wins by " +
-                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), an instruction naming a part the server " +
-                "doesn't have is SYNC_UNKNOWN_PART, and a pin past a part's latest version is pinned to it and answered in " +
-                "clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
-                "after their parent (SYNC_CONVERSATION_FULL once their conversation has reached its maximum length); tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
+                "updatedAt for their creator or an EDIT sharee (else SYNC_FORBIDDEN), one of them or an agent that other changes kept " +
+                "overtaking is SYNC_UNKNOWN_PARENT (pull, then push it again), an instruction naming a part the server " +
+                "doesn't have is SYNC_UNKNOWN_PART (one the caller can't see that the instruction places stays as published, or " +
+                "becomes the text it showed once it is gone from there), a pin past a part's latest version is pinned to it, and " +
+                "a row whose part boxes changed so is answered in clamped; titles, projects, read marks and pins are last-writer-wins by updatedAt; messages are inserted once " +
+                "after their parent (SYNC_CONVERSATION_FULL once their conversation, or the turn a reply belongs to, has reached its maximum length); a row of any table that is " +
+                "larger than the database stores is refused alone with SYNC_ROW_TOO_LARGE, nothing of it kept, and the rest of the push applies; " +
+                "tombstones win over edits; jobs mirror a Mac-run job's record, events and diff into the " +
                 "audit record. Connectors ({id, kind: mcp|openapi, label, ref, credentialRef, headers, tools | operations, " +
                 "updatedAt}), local MCP servers ({id: lms_…, name, command, args, secretNames, tools, toolsReportedAt, updatedAt}) " +
                 "and coding preferences ({scope, id, level, mcpServers, updatedAt}; tombstone id {scope}#{id}) go last, " +

@@ -180,6 +180,45 @@ class IndexTest(_Index):
         self.assertEqual(self.database.conn().execute("SELECT COUNT(*) FROM search_fts").fetchone()[0], 0)
 
 
+    def test_what_was_read_before_a_removal_isnt_indexed_after_it(self):
+        def removed(*_args):
+            self.store.remove_partition("cust-9", delete_workflows=lambda ids: None)
+
+        def left():
+            conn = self.database.conn()
+            tables = ["search_docs", "search_chunks", *[r[0] for r in conn.execute("SELECT table_name FROM vector_collections")]]
+            return {t: n for t in tables if (n := conn.execute(f"SELECT COUNT(*) FROM {t} WHERE account_id = 'cust-9'").fetchone()[0])}
+
+        # While a changed row is being indexed, and while everything is.
+        for index_it in (lambda: self.indexer.apply("cust-9", "Message", "M1"), self.indexer.reconcile):
+            self.message("cust-9", "C1", "M1", "moving day checklist")
+            with_scope = self.indexer._with_scope
+
+            def then_removed(account, doc, with_scope=with_scope):
+                scoped = with_scope(account, doc)
+                removed()
+                return scoped
+
+            self.indexer._with_scope = then_removed
+            index_it()
+            self.indexer._with_scope = with_scope
+            self.assertEqual(left(), {})
+        # While its words are turned into vectors.
+        self.message("cust-9", "C1", "M1", "moving day checklist")
+        self.indexer._apply_queued()
+        self.assertTrue(left())
+        upsert = self.index.vectors.upsert
+
+        def once_removed(*args, **kwargs):
+            removed()
+            return upsert(*args, **kwargs)
+
+        self.index.vectors.upsert = once_removed
+        self.indexer._embed_some(10)
+        self.index.vectors.upsert = upsert
+        self.assertEqual(left(), {})
+
+
 class AccountModelTest(_Index):
     """The model follows the account (I-9 rule 30): a partition embeds on its
     account's vendor model once set, the rest stay on granite, a switch is a
@@ -272,17 +311,19 @@ class RoutesTest(_Index):
         build = routes.unified("local", "train", ["conversation"], "build", 10)
         self.assertEqual([r["key"] for r in build], ["C2"])
 
-    def test_unified_search_covers_memories_and_notes(self):
+    def test_unified_search_covers_memories_and_never_a_folders_notes(self):
         self.store.put_item("local", "CustomerMemory", {"memoryId": "MEM#1", "text": "Prefers window seats",
                                                          "kind": "CORE", "category": "travel"})
         self.index.put("agent-data", search.Doc("note:global/memory/seats.md", "note", "window seats on trains",
                                                 note=True, meta={"title": "Seats"}))
         self.settle()
-        results = routes.unified("local", "window seats", ["memory", "notes"], "chat", 10)
-        by_type = {r["type"]: r for r in results}
-        self.assertEqual(by_type["memory"]["title"], "Prefers window seats")
-        self.assertEqual(by_type["memory"]["snippet"], "travel")
-        self.assertEqual(by_type["notes"]["key"], "global/memory/seats.md")
+        for types in (["memory"], ["memory", "notes"], list(routes.SEARCH_TYPES)):
+            results = routes.unified("local", "window seats", types, "chat", 10)
+            self.assertEqual([(r["type"], r["title"], r["snippet"]) for r in results],
+                             [("memory", "Prefers window seats", "travel")])
+        self.assertEqual(routes.unified("local", "window seats", ["notes"], "chat", 10), [])
+        hits, _ = self.index.hybrid("window seats", ["agent-data"], kinds=["note"])
+        self.assertEqual([h.doc_id for h in hits], ["note:global/memory/seats.md"])
 
     def test_instruction_search_answers_list_rows_best_first_and_blank_lists_all(self):
         for iid, name, text in (("I1", "Pirate", "speak like a pirate"), ("I2", "Haiku", "answer in haiku form")):

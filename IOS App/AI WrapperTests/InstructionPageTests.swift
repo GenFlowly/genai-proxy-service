@@ -44,9 +44,11 @@ struct InstructionPageLabelTests {
     @Test func sharingSaysWhoCanUseIt() {
         let alex = SearchUserResponse(customerId: "CU-alex", username: "alex")
         let everyone = SearchUserResponse(customerId: "PUBLIC", username: "public")
-        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: nil) == "Only you")
-        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: [alex]) == "You and 1 other")
-        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: [alex, everyone]) == "Everyone with the link")
+        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: .success([])) == "Only you")
+        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: .success([alex])) == "You and 1 other")
+        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: .success([alex, everyone])) == "Everyone with the link")
+        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: nil) == "Loading…")
+        #expect(InstructionLabels.sharingSummary(role: "OWNER", shares: .failure(URLError(.notConnectedToInternet))) == "Couldn't load who can open this.")
         #expect(InstructionLabels.sharingSummary(role: "VIEW", shares: nil) == "Shared with you · view only")
         #expect(InstructionLabels.sharingSummary(role: "EDIT", shares: nil) == "Shared with you · you can edit")
     }

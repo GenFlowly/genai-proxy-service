@@ -40,10 +40,10 @@ interface Uploaded {
 function upload(window: Page, name: string, type: string, bytes: Buffer): Promise<Uploaded> {
   return window.evaluate(async ([fileName, mediaType, base64]) => {
     const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    const auth = { Authorization: 'Bearer host-identity' };
+    const auth = { Authorization: 'Bearer host-identity.local' };
     const presigned = await fetch('/api/v1/attachments', { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName, mediaType, sizeBytes: data.length }) });
     const presign = await presigned.json();
-    const put = await fetch(presign.uploadUrl, { method: 'PUT', headers: { 'Content-Type': presign.mediaType }, body: data });
+    const put = await fetch(presign.uploadUrl, { method: 'PUT', headers: { ...auth, 'Content-Type': presign.mediaType }, body: data });
     const viewed = await fetch(`/api/v1/attachments/url?attachmentId=${encodeURIComponent(presign.attachmentId)}`, { headers: auth });
     const view = await viewed.json();
     const content = await fetch(view.url);
@@ -100,7 +100,7 @@ test.describe('Attachments as This Mac through the engine sidecar (UA-622), CI m
     const turn = await page.evaluate(async (attachments) => {
       const response = await fetch('/api/v1/generate-text-stream', {
         method: 'POST',
-        headers: { Authorization: 'Bearer host-identity', 'Content-Type': 'application/json' },
+        headers: { Authorization: 'Bearer host-identity.local', 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: { prompt: 'What is in these?', attachments }, aiConfig: { aiVendor: 'OPENAI', model: 'gpt-5.4-nano' }, conversationId: '', client: 'REACT_APP', generationId: 'gen-attach-1' }),
       });
       return { status: response.status, text: await response.text() };

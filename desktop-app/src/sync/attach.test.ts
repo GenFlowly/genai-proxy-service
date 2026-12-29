@@ -1,5 +1,6 @@
 import { LOCAL_PARTITION, PUSHED_TABLES } from '../store/buildStore';
 import { STAGED_KEY_SUFFIX } from '../runner/secrets';
+import { connectorKeys } from '../../test/helpers/connectorKeys';
 import { codingAgentSpec, Harness, harness, LOCAL, OTHER, settle, synced, USER } from '../../test/sync/harness';
 import type { EngineCounts, EnginePartitions } from '../engine/partitions';
 import { AttachOffer, SyncError } from './syncEngine';
@@ -150,18 +151,19 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ account: P, keys: 4 }));
     });
 
-    it("a key the account got after the offer was raised is not replaced: the account's stays and the local one goes", async () => {
+    it("a key the account got after the offer was raised isn't replaced unasked: nothing moves, and the question comes again with that said", async () => {
       h = await withKeys();
       h.engine.start();
       h.identity.set(SIGNED_IN);
       await synced(h);
       expect(h.engine.status().offer?.keys.map((key) => key.replaces)).toEqual([false, false, false]);
       await h.vault.set('llm', `${P}/openai`, 'sk-account-openai');
+      await expect(h.engine.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED', message: '{"keys":"OpenAI"} ATTACH_KEYS_CHANGED' });
+      expect([await h.vault.get('llm', `${P}/openai`), await h.vault.get('llm', 'local/openai'), h.store.counts(LOCAL_PARTITION).conversations]).toEqual(['sk-account-openai', 'sk-local-openai', 1]);
+      expect(h.engine.status().offer?.keys.map((key) => key.replaces)).toEqual([true, false, false]);
       await h.engine.attachLocalData();
       await synced(h);
-      expect(await h.vault.get('llm', `${P}/openai`)).toBe('sk-account-openai');
-      expect(h.vault.names('llm').sort()).toEqual([`${P}/openai`, `${P}/openai${STAGED_KEY_SUFFIX}`]);
-      expect(h.log).toHaveBeenCalledWith('local data attached', expect.objectContaining({ keys: 3 }));
+      expect(await h.vault.get('llm', `${P}/openai`)).toBe('sk-local-openai');
     });
 
     it('Not now moves no key', async () => {
@@ -175,6 +177,93 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
       expect(h.vault.names('embedding')).toEqual(['local/voyage']);
       expect(h.vault.names('search')).toEqual(['local/tavily']);
     });
+  });
+
+  describe('the connector keys This Mac holds (UA-663)', () => {
+    const MINE = 'https://wiki.mine.example';
+    const THEIRS = 'https://wiki.account.example';
+    async function withKey(): Promise<Harness> {
+      const h = await harness({ identity: LOCAL, mac: true });
+      h.store.putConnector(LOCAL_PARTITION, { id: 'wiki', kind: 'mcp', label: 'Wiki', ref: `${MINE}/mcp`, credentialRef: 'WIKI', tools: [{ name: 'search', description: '' }] });
+      await connectorKeys(h.vault).set(LOCAL_PARTITION, 'WIKI', { token: 'of This Mac' }, [MINE]);
+      return h;
+    }
+    const kept = async (partition: string) => [(await connectorKeys(h.vault).read(partition, 'WIKI'))?.credentials.token, connectorKeys(h.vault).addressesOf(partition, 'WIKI')];
+
+    it("the offer flags one the account already has here, and Sync, which the dialog had confirmed, replaces it with its addresses", async () => {
+      h = await withKey();
+      await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of This Mac', [MINE]], [undefined, []]]);
+    });
+
+    it("the offer flags one the cloud already has for the account, though this Mac has no copy of it: confirmed, this Mac's goes up in its place", async () => {
+      h = await withKey();
+      h.store.putConnector(P, { id: 'wiki_2', kind: 'mcp', label: 'Wiki', ref: `${MINE}/mcp`, credentialRef: 'WIKI', tools: [{ name: 'search', description: '' }] });
+      h.store.markKeyInCloud(P, 'WIKI');
+      h.server.storeKey('WIKI');
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]);
+      await h.engine.attachLocalData();
+      await synced(h);
+      expect(await kept(P)).toEqual(['of This Mac', [MINE]]);
+      expect([h.server.openKey(P, 'WIKI'), connectorKeys(h.vault).changedHere(P, 'WIKI')]).toEqual([{ token: 'of This Mac' }, null]);
+    });
+
+    it("one the account got after the offer was raised isn't replaced unasked, nor does it get an address of the other", async () => {
+      h = await withKey();
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: false, connectorKey: 'WIKI' }]);
+      await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
+      await expect(h.engine.attachLocalData()).rejects.toMatchObject({ code: 'ATTACH_KEYS_CHANGED' });
+      await synced(h);
+      expect([await kept(P), await kept(LOCAL_PARTITION)]).toEqual([['of the account', [THEIRS]], ['of This Mac', [MINE]]]);
+      expect(h.engine.status().offer?.keys).toEqual([{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]);
+    });
+
+    it("the Account page's Sync asks the question again, for what is there now; Sync needs one that was asked for the account in use", async () => {
+      h = await withKey();
+      h.engine.start();
+      h.identity.set(SIGNED_IN);
+      await synced(h);
+      h.engine.dismissAttachOffer();
+      await expect(h.engine.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+      const offers: AttachOffer[] = [];
+      h.engine.onAttachOffer((offer) => offers.push(offer));
+      await connectorKeys(h.vault).set(P, 'WIKI', { token: 'of the account' }, [THEIRS]);
+      await h.engine.offerAttach();
+      expect(offers.map((offer) => [offer.account.id, offer.connectors, offer.keys])).toEqual([[P, 1, [{ name: 'Wiki', replaces: true, connectorKey: 'WIKI' }]]]);
+      h.identity.set({ mode: 'signedIn', user: OTHER });
+      await expect(h.engine.attachLocalData()).rejects.toThrow('Nothing is offered to this account.');
+      expect(await kept(LOCAL_PARTITION)).toEqual(['of This Mac', [MINE]]);
+      await synced(h);
+      h.identity.set(LOCAL);
+      await synced(h);
+      await h.engine.offerAttach();
+      expect([h.engine.status().offer, offers.length]).toEqual([null, 1]);
+    });
+  });
+
+  it("a question that can't be asked yet is left out: the sign-in and its sync go on", async () => {
+    h = await harness({ identity: LOCAL });
+    h.store.createConversation(LOCAL_PARTITION, { title: 'Done as This Mac' });
+    jest.spyOn((h.engine as unknown as { attach: { offer(): Promise<unknown> } }).attach, 'offer').mockRejectedValueOnce(new SyncError('ENGINE_STARTING'));
+    h.engine.start();
+    h.identity.set(SIGNED_IN);
+    await synced(h);
+    expect(h.log).toHaveBeenCalledWith('attach not offered', { reason: 'ENGINE_STARTING' });
+    expect(h.engine.status()).toMatchObject({ phase: 'idle', offer: null });
+    await h.engine.offerAttach();
+    expect(h.engine.status().offer).toMatchObject({ conversations: 1 });
   });
 
   it('Keep apart changes nothing, and the question comes back on the next sign-in', async () => {
@@ -215,7 +304,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
     expect(h.store.conversation(P, theirs.id)).toBeNull();
     expect(h.store.pendingCount(OTHER.id, PUSHED_TABLES)).toBe(1);
     expect(h.store.pendingCount(LOCAL_PARTITION, PUSHED_TABLES)).toBe(1);
-    expect(h.engine.partitions().map((p) => ({ id: p.id, current: p.current, conversations: p.counts.conversations }))).toEqual([{ id: P, current: true, conversations: 1 }]);
+    expect(h.engine.partitions().map((p) => ({ id: p.id, current: p.current, conversations: p.counts?.conversations }))).toEqual([{ id: P, current: true, conversations: 1 }]);
   });
 
   it('Remove this account’s data deletes that partition alone, signing out when it is the one in use, and refuses an unknown account', async () => {
@@ -247,7 +336,7 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
   });
 
   describe('with the engine sidecar running (UA-630)', () => {
-    const ENGINE_COUNTS: EngineCounts = { conversations: 5, agents: 2, jobs: 0, instructions: 1, parts: 3, connectors: 1 };
+    const ENGINE_COUNTS: EngineCounts = { onlyHere: null, conversations: 5, projects: 1, agents: 2, jobs: 0, instructions: 1, parts: 3, connectors: 1 };
 
     function fakeEngine(options: { refuse?: string; countsFail?: boolean } = {}) {
       const calls: string[] = [];
@@ -267,6 +356,8 @@ describe('attaching the local Build data on the first sign-in (UA-459)', () => {
           if (options.countsFail) throw new SyncError('ENGINE_STARTING');
           return ENGINE_COUNTS;
         }),
+        keysQuiet: jest.fn(async () => undefined),
+        keySet: jest.fn(async () => undefined),
       };
       return { engine, calls };
     }

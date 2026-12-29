@@ -8,7 +8,7 @@ import type { FacadeRequest, Handler, HostIdentity } from '../../../src/facade/t
 import type { Job } from '../../../src/runner/job';
 import { HeldConnectors } from '../../../src/connectors/held';
 import { LocalJobApi } from '../../../src/runner/localJobApi';
-import type { ConnectorKeys } from '../../../src/runner/secrets';
+import type { ConnectorKeys } from '../../../src/connectors/keys';
 import type { BuildStore, Partition } from '../../../src/store/buildStore';
 import { fakeRequest, LOCAL_IDENTITY, tempStore, type FakeRequestInit } from '../handlers/fakeRequest';
 import { assertValid } from '../validateSchema';

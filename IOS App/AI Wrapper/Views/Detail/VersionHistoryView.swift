@@ -350,7 +350,7 @@ struct VersionHistoryView: View {
         defer { busy = false }
         do {
             let token = try await auth.getAccessTokenSilently()
-            try await VersioningService.discardDraft(token: token, type: type, id: entityId, rev: draft.rev)
+            _ = try await VersioningService.discardDraft(token: token, type: type, id: entityId, rev: draft.rev, as: AnySnapshot.self)
             confirmingDiscard = false
             await load(before: nil)
         } catch {

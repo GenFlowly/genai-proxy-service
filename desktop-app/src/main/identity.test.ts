@@ -143,7 +143,19 @@ describe('IdentityService', () => {
     }
   });
 
-  it('/onboard refusing the token (401) fails the sign-in; 404 or 410 marks the account detached', async () => {
+  it.each([404, 410])('a %i of /onboard that does not say that the account is gone deletes nothing: the account waits, as with no server (UA-663)', async (status) => {
+    const t = setup();
+    try {
+      await t.service.start();
+      t.onboard.mockResolvedValueOnce({ status, body: { code: 'NOT_FOUND' } });
+      await t.service.signIn();
+      expect([t.service.state.mode, t.service.detached, t.accountGone.mock.calls.length]).toEqual(['cached', false, 0]);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("/onboard refusing the token (401) fails the sign-in; the server's word that the account is gone marks it detached", async () => {
     const t = setup();
     try {
       await t.service.start();
@@ -151,14 +163,14 @@ describe('IdentityService', () => {
       await expect(t.service.signIn()).rejects.toThrow(SignInFailed);
       expect(t.service.state.mode).toBe('local');
       expect(t.service.detached).toBe(false);
-      t.onboard.mockResolvedValueOnce({ status: 410, body: null });
+      t.onboard.mockResolvedValueOnce({ status: 404, body: { code: 'ACCOUNT_PROFILE_NOT_FOUND' } });
       await t.service.signIn();
       expect(t.service.state).toEqual({ mode: 'signedIn', user: { id: 'auth0|u1', name: 'Neel', email: 'n@example.com', picture: 'https://img.example/n.png' } });
       expect(t.service.detached).toBe(true);
       expect((JSON.parse(t.recordText()) as IdentityRecord).detached).toBe(true);
       // Gone at sign-in counts once too: a later 404 from a route adds nothing.
       expect(t.accountGone).toHaveBeenCalledTimes(1);
-      t.service.accountGone();
+      t.service.accountGone('auth0|u1');
       expect(t.accountGone).toHaveBeenCalledTimes(1);
     } finally {
       t.cleanup();
@@ -367,22 +379,58 @@ describe('IdentityService', () => {
     }
   });
 
-  it('accessSession gives the token with its expiry while signed in, refreshed first when about to expire; none as This Mac or cached', async () => {
+  it('accountToken gives the account\'s token while signed in to it, refreshed first when about to expire; none as This Mac, cached, or for another account', async () => {
     const t = setup();
     try {
       await t.service.start();
-      expect(await t.service.accessSession()).toBeNull();
+      expect(await t.service.accountToken('cus_1')).toBeNull();
       await t.service.signIn();
-      expect(await t.service.accessSession()).toEqual({ token: at(1), expiresAt: NOW + 3_600_000 });
+      expect(await t.service.accountToken('cus_1')).toBe(at(1));
+      expect(await t.service.accountToken('cus_2')).toBeNull();
       await jest.advanceTimersByTimeAsync(3_600_000 - REFRESH_LEAD_MS - 1_000);
       t.auth0.refresh.mockRejectedValueOnce(new Auth0Unreachable('no connection'));
       await jest.advanceTimersByTimeAsync(1_000);
       expect(t.service.state.mode).toBe('cached');
-      expect(await t.service.accessSession()).toBeNull();
+      expect(await t.service.accountToken('cus_1')).toBeNull();
       expect(t.auth0.refresh).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(REFRESH_BACKOFF_MS[0]);
       expect(t.service.state.mode).toBe('signedIn');
-      expect(await t.service.accessSession()).toEqual({ token: at(2), expiresAt: NOW + 3_600_000 });
+      expect(await t.service.accountToken('cus_1')).toBe(at(2));
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('accountToken gives none when another account signed in while the token was refreshed', async () => {
+    const t = setup();
+    try {
+      await t.service.start();
+      await t.service.signIn();
+      const asked = t.service.accountToken('cus_1');
+      t.service.testSignIn(at(9), { id: 'cus_2', name: 'Other' });
+      expect(await asked).toBeNull();
+      expect(await t.service.accountToken('cus_2')).toBe(at(9));
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it('says who is signed in and in use at this moment, and asks for a new token only for that account', async () => {
+    const t = setup();
+    const said = (account: string) => [t.service.signedInTo(account), t.service.inUse(account)];
+    try {
+      await t.service.start();
+      expect([said('cus_1'), said('local')]).toEqual([[false, false], [false, false]]);
+      await t.service.signIn();
+      expect([said('cus_1'), said('cus_2')]).toEqual([[true, true], [false, false]]);
+      await t.service.accountTokenRejected('cus_2');
+      expect(t.auth0.refresh).not.toHaveBeenCalled();
+      t.auth0.refresh.mockRejectedValueOnce(new Auth0Unreachable('no connection'));
+      await t.service.accountTokenRejected('cus_1');
+      expect(t.auth0.refresh).toHaveBeenCalledTimes(1);
+      expect([t.service.state.mode, said('cus_1')]).toEqual(['cached', [false, true]]);
+      await t.service.signOut();
+      expect(said('cus_1')).toEqual([false, false]);
     } finally {
       t.cleanup();
     }
@@ -411,12 +459,15 @@ describe('IdentityService', () => {
     const t = setup();
     try {
       await t.service.start();
-      t.service.accountGone();
+      t.service.accountGone('cus_1');
       expect(t.service.detached).toBe(false);
       expect(t.accountGone).not.toHaveBeenCalled();
       await t.service.signIn();
-      t.service.accountGone();
-      t.service.accountGone();
+      // The answer to a call of the account before says nothing about this one (UA-846).
+      t.service.accountGone('cus_0');
+      expect(t.service.detached).toBe(false);
+      t.service.accountGone('cus_1');
+      t.service.accountGone('cus_1');
       expect(t.service.detached).toBe(true);
       expect(t.log.mock.calls.filter(([event]) => event === 'account gone from the server')).toHaveLength(1);
       // The account's keys leave once (UA-636); who was signed in stays on disk, so its data is a detached partition, not gone.

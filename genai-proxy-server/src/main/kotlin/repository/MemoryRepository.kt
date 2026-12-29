@@ -156,7 +156,7 @@ class MemoryRepository(
         at: String? = null,
         opId: String? = null,
     ): Boolean {
-        val current = ensureVersioned(customerId, memory) ?: return false
+        val current = versionedAsRead(customerId, memory) ?: return false
         val snapshot = MemorySnapshot(text, ordered(current.effectivePlacements()))
         return commit(customerId, current, snapshot, cause, "update text of ${memory.memoryId}", at = at, opId = opId)
     }
@@ -177,7 +177,7 @@ class MemoryRepository(
         opId: String? = null,
     ): Boolean {
         require(placements.isNotEmpty()) { "A memory must apply somewhere" }
-        val current = ensureVersioned(customerId, memory) ?: return false
+        val current = versionedAsRead(customerId, memory) ?: return false
         val snapshot = MemorySnapshot(current.text, ordered(placements))
         return commit(customerId, current, snapshot, cause, "set placements of ${memory.memoryId}", from, to, at, opId)
     }
@@ -199,7 +199,7 @@ class MemoryRepository(
         from: List<MemoryPlacement>? = null,
         to: List<MemoryPlacement>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val current = ensureVersioned(customerId, memory) ?: return@withContext false
+        val current = versionedAsRead(customerId, memory) ?: return@withContext false
         val head = versions.getVersion(VersionedType.MEMORY, current.memoryId, current.version)
         val standing = MemorySnapshot.of(current)
         val restored = head?.copy(version = current.version + 2)
@@ -328,14 +328,22 @@ class MemoryRepository(
         return read.takeIf { it.versioned }
     }
 
+    /** [memory] with its history in versions ([ensureVersioned]); null when it is gone or changed since it was read. */
+    private suspend fun versionedAsRead(customerId: String, memory: CustomerMemory): CustomerMemory? =
+        ensureVersioned(customerId, memory)?.takeIf { it.rev == memory.rev }
+
+    /** The condition that the row hasn't changed since [memory] was read; it names #rev and puts its value in [values]. */
+    private fun sameRev(memory: CustomerMemory, values: MutableMap<String, AttributeValue>): String =
+        if (memory.rev == 0L) "attribute_not_exists(#rev)" else {
+            values[":rev"] = n(memory.rev)
+            "#rev = :rev"
+        }
+
     /** Points the memory at its versions, unless it changed since [memory] was read. */
     private suspend fun markVersioned(customerId: String, memory: CustomerMemory, version: Int): Boolean =
         withContext(Dispatchers.IO) {
             val values = mutableMapOf(":v" to n(version), ":versions" to s(HISTORY_IN_VERSIONS))
-            val revCondition = if (memory.rev == 0L) "attribute_not_exists(#rev)" else {
-                values[":rev"] = n(memory.rev)
-                "#rev = :rev"
-            }
+            val revCondition = sameRev(memory, values)
             try {
                 dynamoDbClient.updateItem(
                     UpdateItemRequest.builder()
@@ -399,6 +407,7 @@ class MemoryRepository(
      * Hard delete — memories are user-visible learned data, kept only while
      * wanted. With an operation log, the DELETE operation ([cause]: the
      * person's unless said otherwise) is the memory's tombstone for the Macs.
+     * False when the memory is gone, or changed since it was read as [seen].
      */
     suspend fun deleteMemory(
         customerId: String,
@@ -406,12 +415,18 @@ class MemoryRepository(
         cause: MemoryChangeCause = MemoryChangeCause(MemoryChangeType.REMOVED_BY_YOU),
         at: String? = null,
         opId: String? = null,
+        seen: CustomerMemory? = null,
     ): Boolean = withContext(Dispatchers.IO) {
+        val values = mutableMapOf<String, AttributeValue>()
+        val condition = "attribute_exists($MEMORY_ID_KEY)" + seen?.let { " AND ${sameRev(it, values)}" }.orEmpty()
+        val names = if (seen == null) null else mapOf("#rev" to REV)
         val delete = TransactWriteItem.builder().delete(
             Delete.builder()
                 .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
                 .key(memoryKey(customerId, memoryId))
-                .conditionExpression("attribute_exists($MEMORY_ID_KEY)")
+                .conditionExpression(condition)
+                .expressionAttributeNames(names)
+                .expressionAttributeValues(values.ifEmpty { null })
                 .build()
         ).build()
         val deleted = if (ops == null) {
@@ -420,7 +435,9 @@ class MemoryRepository(
                     DeleteItemRequest.builder()
                         .tableName(DynamoDBConstants.CUSTOMER_MEMORY_TABLE)
                         .key(memoryKey(customerId, memoryId))
-                        .conditionExpression("attribute_exists($MEMORY_ID_KEY)")
+                        .conditionExpression(condition)
+                        .expressionAttributeNames(names)
+                        .expressionAttributeValues(values.ifEmpty { null })
                         .build()
                 )
                 true

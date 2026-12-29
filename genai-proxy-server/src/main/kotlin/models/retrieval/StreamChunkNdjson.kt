@@ -58,8 +58,9 @@ fun StreamChunk.toNdjsonFrame(seq: Long? = null): String? {
  * ends). Without this, the client cannot tell "the server finished" from "the
  * connection died mid-response" — both look identical as a closed stream —
  * so it would silently treat a truncated response as complete. [status] is
- * "ok" | "error" | "cancelled"; [message] carries the error reason when
- * [status] is "error"; [seq] is the last seq relayed, as on every frame.
+ * "ok" | "error" | "cancelled"; [error] carries the reason when [status] is
+ * "error". With the code TURN_REPLY_NOT_SAVED the reply streamed whole and could
+ * not be stored: a client keeps its text on the screen. [seq] is the last seq relayed, as on every frame.
  */
 fun doneNdjsonFrame(status: String, error: StreamChunk.Error? = null, seq: Long? = null): String {
     val messageField = error?.let { ",\"m\":${JsonPrimitive(it.message)}${it.codeFields()}" } ?: ""

@@ -123,6 +123,8 @@ export const RESTART_WINDOW_MS = 10 * 60_000;
 export const MEMORY_LIMIT_BYTES = 1.2 * 1024 ** 3;
 /** The first launch after an install also waits for macOS to scan every new binary in the package (~25 s measured). */
 export const START_TIMEOUT_MS = 120_000;
+/** Starts in a row that time out before it is `failed`: the timeout alone spaces them too far apart for the restart window. */
+export const MAX_START_TIMEOUTS = 2;
 export const QUIT_GRACE_MS = 5_000;
 /** A failed engine download is tried again after 30 s, 1, 2, then every 5 minutes, while online. */
 export const DOWNLOAD_RETRY_MS = [30_000, 60_000, 120_000, 300_000] as const;
@@ -158,8 +160,8 @@ function alive(pid: number): boolean {
  * Starts the engine sidecar at app launch and keeps it running (UA-605): the paired package put in
  * place, a fresh token and socket folder per launch, the host socket up before the sidecar, the
  * launch line on stdin, then health until it answers the paired version. A crash restarts it after
- * 1 s, 5 s, then 30 s, at most five times in ten minutes, then `failed`; a version mismatch is
- * `failed` at once, never used. While ready, health is read every few seconds and an idle sidecar
+ * 1 s, 5 s, then 30 s, at most five times in ten minutes, then `failed`, as after two starts in a
+ * row that time out; a version mismatch is `failed` at once, never used. While ready, health is read every few seconds and an idle sidecar
  * above ~1.2 GB is restarted. A sidecar a crashed app left behind is killed before the next starts.
  * Quit is SIGTERM, five seconds, then SIGKILL. While a run is live the Mac is kept from idle sleep.
  */
@@ -171,6 +173,9 @@ export class EngineSupervisor {
   private launchToken: string | null = null;
   private engine: PreparedEngine | null = null;
   private restarts: number[] = [];
+  /** Launches in a row that never got ready, and how many of the last ones timed out. */
+  private unready = 0;
+  private startTimeouts = 0;
   private stopping = false;
   private plannedRestart = false;
   private healthFailures = 0;
@@ -299,7 +304,7 @@ export class EngineSupervisor {
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.restarts = [];
-    this.restartFailed = null;
+    this.unready = this.startTimeouts = 0;
     this.options.log('engine retry');
     await this.start();
   }
@@ -511,6 +516,7 @@ export class EngineSupervisor {
     this.engine = engine;
     this.healthFailures = 0;
     this.lastHealth = null;
+    this.restartFailed = null;
     this.plannedRestart = false;
     const token = newToken();
     let sockets: SocketDir;
@@ -571,7 +577,7 @@ export class EngineSupervisor {
     void this.pollUntilReady(generation);
   }
 
-  /** Why the last launch ended, when it wasn't a crash of its own: a start that timed out. */
+  /** Why this launch ended, when it wasn't a crash of its own: a start that timed out. */
   private restartFailed: EngineFailure | null = null;
 
   private pipeOutput(child: ChildProcess): void {
@@ -645,7 +651,7 @@ export class EngineSupervisor {
     if (this.startTimer !== null) this.timers.clearTimeout(this.startTimer);
     this.startTimer = null;
     this.lastHealth = health;
-    this.restartFailed = null;
+    this.unready = this.startTimeouts = 0;
     this.retryAttempt = 0;
     this.set({ kind: 'ready', version: health.version });
     this.scheduleHealth(generation);
@@ -753,13 +759,20 @@ export class EngineSupervisor {
     return backoff[Math.min(Math.max(this.restarts.length - 1, 0), backoff.length - 1)];
   }
 
-  /** A crash: restarted after the backoff, unless the window's restarts are used up. */
+  /**
+   * A crash: restarted after the backoff, unless the window's restarts are used up. Launches that
+   * never got ready count however far apart they are, so one that hangs or dies slowly ends in
+   * `failed` too, with its Retry.
+   */
   private crashed(generation: number, failure: EngineFailure): void {
     const now = this.now();
     const window = this.options.restartWindowMs ?? RESTART_WINDOW_MS;
     this.restarts = [...this.restarts.filter((at) => now - at < window), now];
-    if (this.restarts.length > (this.options.maxRestarts ?? MAX_RESTARTS)) {
-      this.options.log('engine gave up', { restarts: this.restarts.length - 1 });
+    if (this.lastHealth === null) this.unready += 1;
+    this.startTimeouts = failure === 'ENGINE_START_TIMEOUT' ? this.startTimeouts + 1 : 0;
+    const allowed = this.options.maxRestarts ?? MAX_RESTARTS;
+    if (this.restarts.length > allowed || this.unready > allowed || this.startTimeouts >= MAX_START_TIMEOUTS) {
+      this.options.log('engine gave up', { restarts: Math.max(this.restarts.length, this.unready) - 1 });
       this.set({ kind: 'failed', code: failure });
       return;
     }

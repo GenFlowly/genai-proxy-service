@@ -20,6 +20,22 @@ import org.junit.jupiter.api.Tag
 class ConversationHeapMeasurement {
     private val logger = KotlinLogging.logger("ConversationHeapMeasurement")
 
+    /** Of a chat of tiny messages, so that nearly all a page takes is the chat's map. */
+    @Test
+    fun `the live peak of a page and of an outline`() {
+        HeapServer.recreateTables()
+        Content.TINY.store("many", 4_000_000)
+        val estimate = runBlocking { ConversationRepository(DynamoDbLocal.client, logger, mockk()).messageHeads("many", "CU-reader").toList() }.sumOf(HeapWeight::ofHead)
+        for (view in listOf("limit=50", "view=outline")) HeapServer("-Xmx3g", "-Dunlimited=true").use { server ->
+            server.read("none")
+            server.number("/peak")
+            Thread.sleep(500)
+            val idle = server.number("/peak")
+            val status = server.get("chat?conversationId=many&$view", 0, "CU-reader")
+            println("HEAP $view: status=$status peak=${(server.number("/peak") - idle) / 1024} MiB, the map alone estimated=${estimate / 1024 / 1024} MiB")
+        }
+    }
+
     @Test
     fun `the live peak of one read`() {
         HeapServer.recreateTables()

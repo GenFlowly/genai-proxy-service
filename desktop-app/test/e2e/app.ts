@@ -343,8 +343,13 @@ export async function readToEnd(dialog: Page): Promise<void> {
 
 /** Presses Run once all of what the run dialog asks about was scrolled into view: with a picked instruction it is more than one window. */
 export async function pressRun(dialog: Page): Promise<void> {
+  await goOn(dialog, 'Run');
+}
+
+/** Presses the button that goes on, `name`, once a dialog's end was seen and a press counts. */
+export async function goOn(dialog: Page, name: string): Promise<void> {
   await readToEnd(dialog);
-  await dialog.getByRole('button', { name: 'Run' }).click();
+  await dialog.getByRole('button', { name }).click();
 }
 
 /** Presses the button that refuses, once a press counts: the ones that allow are free no sooner (UA-803). Playwright waits forever after a press that the app ignored. */
@@ -461,14 +466,22 @@ function runFolders(runnerId: string | null, pid: number | undefined): string[] 
     || (pid !== undefined && name.startsWith('unbiase-opencode-') && owner(name) === String(pid)));
 }
 
-/** Every file under a folder that contains the text, for checking a secret never reached disk. */
+/** Every file under a folder that contains the text, for checking a secret never reached disk. A running app's files come and go meanwhile. */
 export function filesContaining(dir: string, text: string): string[] {
   const found: string[] = [];
+  const contains = (file: string) => {
+    try {
+      return fs.readFileSync(file).includes(text);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  };
   const walk = (folder: string) => {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       const full = path.join(folder, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && fs.readFileSync(full).includes(text)) found.push(full);
+      else if (entry.isFile() && contains(full)) found.push(full);
     }
   };
   walk(dir);

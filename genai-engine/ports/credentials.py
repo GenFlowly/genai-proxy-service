@@ -8,7 +8,7 @@ gateway port.
 """
 from typing import Iterable, Optional, Protocol
 
-GATEWAY = "gateway"
+from graph_tools.providers.keys import GATEWAY as GATEWAY, StoredKey
 
 
 class CredentialsPort(Protocol):
@@ -18,7 +18,7 @@ class CredentialsPort(Protocol):
     def api_key(self, account_id: str, provider: str) -> Optional[str]:
         """A provider's key for a direct call (validation, model lists), or GATEWAY."""
 
-    def tools(self, account_id: str, refs: Iterable[str]) -> dict[str, dict]:
-        """Connector credentials by credential ref, like resolve_tool_credentials."""
+    def tools(self, account_id: str, refs: Iterable[str]) -> dict[str, StoredKey]:
+        """Connector keys by credential ref, like resolve_tool_credentials."""
 
     def has_key(self, account_id: str, provider: str) -> bool: ...

@@ -49,7 +49,7 @@ def _request_body(task: dict) -> dict:
     body = {
         "customer_id": _env("EVAL_CUSTOMER_ID"),
         "client": "evals",
-        "data_type": "note",
+        "data_type": "text",
         "request_source": "conversation",
         "raw_data": {"query_data": task["query"]},
         "llm_provider": _env("EVAL_PROVIDER", "openai"),

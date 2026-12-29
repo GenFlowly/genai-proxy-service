@@ -3,8 +3,10 @@ package com.genflowly.activity.agent
 import com.genflowly.Routes
 import com.genflowly.messages.AgentMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.refusal
 import com.genflowly.messages.respondError
 import com.genflowly.messages.respondMessage
+import com.genflowly.messages.respondRefusal
 import com.genflowly.models.api.ErrorResponse
 import com.genflowly.models.api.ProviderStatsResponse
 import com.genflowly.service.CustomerProfileService
@@ -59,6 +61,7 @@ fun Route.registerProviderStatsRoutes(
             } catch (e: IllegalStateException) {
                 call.respondError(HttpStatusCode.NotFound, e, AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to call.parameters["graphId"])
             } catch (e: Exception) {
+                e.refusal()?.let { return@get call.respondRefusal(it) }
                 logger.error("Provider stats failed for $customerId", e.redactedForLog())
                 call.respondMessage(HttpStatusCode.InternalServerError, GeneralMessage.INTERNAL_ERROR)
             }

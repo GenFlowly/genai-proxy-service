@@ -7,6 +7,7 @@ import com.genflowly.messages.params
 import com.genflowly.messages.VoiceMessage
 import com.genflowly.messages.ServerMessage
 import com.genflowly.messages.GeneralMessage
+import com.genflowly.messages.GenerationMessage
 import com.genflowly.messages.HasServerMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.requireInput
@@ -92,6 +93,8 @@ class VoiceSessionService(
     private val webhooks: VoiceWebhookPolicy = VoiceWebhookPolicy.fromEnv(),
     /** What the threads of running generations and voice sessions may take of this instance. */
     private val reads: ConversationReads = ConversationReads(),
+    /** The models' context windows; without it a session opens with as much of the thread as the server may hold. */
+    private val modelCatalog: ModelCatalogService? = null,
 ) {
     private val logger = LoggerFactory.getLogger("VoiceSessionService")
 
@@ -227,6 +230,11 @@ class VoiceSessionService(
         val promptJson = init["prompt"]?.jsonObject
         val instructionId = promptJson?.get("instructionId")?.jsonPrimitive?.content ?: ""
         val instructionVersion = promptJson?.get("instructionVersion")?.jsonPrimitive?.content ?: ""
+        listOf("aiConfig.model" to model, "prompt.instructionId" to instructionId, "prompt.instructionVersion" to instructionVersion)
+            .firstOrNull { (_, value) -> value.length > MAX_TURN_FIELD_CHARS }
+            ?.let { (field, _) ->
+                return SessionInitResult.Rejected(GenerationMessage.GENERATION_FIELD_TOO_LONG, params("field" to field, "max" to MAX_TURN_FIELD_CHARS))
+            }
         val systemPrompt = if (instructionId.isNotBlank()) {
             instructionService.getInstructionVersion(
                 customerId, instructionId, instructionVersion.toIntOrNull() ?: 1
@@ -255,13 +263,17 @@ class VoiceSessionService(
         }
 
         // --- Load prior messages as context for the voice model ---
-        val lastMessageId: String? = conversationService.getLatestMessageId(conversationId)
+        val lastMessageId: String? = conversationService.getLatestMessageId(conversationId, customerId)
+        val window = windowOf(vendor, model)
+        val threadRoom = ThreadRoom(
+            ContextEstimate.budget(window, maxTokens ?: 0, systemPrompt, snapshotCapTokens = 0), ContextEstimate.largest(window, systemPrompt),
+        )
         val (thread, threadHold) = try {
             reads.readThread(customerId, HeapWeight::ofThread) {
-                reads.gather(customerId, most = reads.largestThread, tooLarge = { ConversationRefusedException.full() }) { gathering ->
-                    lastMessageId?.let { id ->
-                        conversationService.getMessageThread(conversationId, id) { gathering.take(HeapWeight.ofThread(listOf(it))) }
-                    }.orEmpty()
+                reads.gather(customerId, most = reads.largestThread, tooLarge = ConversationRefusedException::tooLarge) { gathering ->
+                    conversationService.getThread(conversationId, lastMessageId, current = null, threadRoom) {
+                        gathering.takeIfRoom(HeapWeight.ofThread(listOf(it)))
+                    }.texts()
                 }
             }
         } catch (e: ConversationRefusedException) {
@@ -312,6 +324,15 @@ class VoiceSessionService(
                 threadHold = threadHold
             )
         )
+    }
+
+    /** How many tokens [model] reads at most; null when the catalog doesn't say. */
+    private suspend fun windowOf(vendor: AIVendor, model: String): Int? = try {
+        modelCatalog?.getCatalogEntry(vendor, model)?.maxInputTokens
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     /**
@@ -413,7 +434,8 @@ class VoiceSessionService(
                     role, message.messageId, conversationId
                 )
             } catch (e: Exception) {
-                logger.error("Failed to persist voice transcript in conversation $conversationId", e)
+                if (e is ConversationRefusedException && e.isDeleted) logger.info("Kept no voice {} transcript: conversation {} was deleted", role, conversationId)
+                else logger.error("Failed to persist voice transcript in conversation $conversationId", e)
             }
         }
     }

@@ -8,6 +8,7 @@ import { getCustomerAgents } from '../services/agentsService';
 import { getEmbeddingModels } from '../services/embeddingKeysService';
 import { customerAgentsCache, requestAgentsCache } from '../services/defaultsCacheService';
 import { withQueryClient } from '../test/utils/queryWrapper';
+import { answerCalls } from '../test/utils/answerCalls';
 
 jest.mock('../context/AuthContext');
 jest.mock('../services/providerCatalogService', () => ({
@@ -41,6 +42,7 @@ const authedState = (overrides: Record<string, unknown> = {}) => ({
 
 describe('useDefaultsPrefetch', () => {
     beforeEach(() => {
+        answerCalls({ 'GET /api/v1/instructions': { instructions: [] } });
         jest.clearAllMocks();
         localStorage.clear();
         mockFetchCatalog.mockResolvedValue({ providers: [] });

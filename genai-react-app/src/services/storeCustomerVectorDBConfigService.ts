@@ -6,6 +6,7 @@ import {
 } from "../models/storeCustomerVectorDBConfig.models";
 import { fetchWithRetry } from "../utils/apiUtils";
 import { serverMessageErrorFrom } from "../utils/serverMessage";
+import { startChange } from '../utils/changeOrder'
 import { vectorDbAad } from '../utils/credentialSealing'
 import { forgetSealingKey, sealForAccount } from './keySealing'
 
@@ -19,9 +20,12 @@ export async function storeCustomerVectorDBConfig(
     payload: StoreCustomerVectorDBConfigRequest
 ): Promise<StoreCustomerVectorDBConfigResponse> {
     const document = JSON.stringify({ endpoint: payload.endpoint, token: payload.token })
+    const changes = startChange(`vector-db:${payload.vendor}`)
     const sealed = await sealForAccount(token, document, customerId => vectorDbAad(customerId, payload.vendor), 'keys')
     const response = await fetchWithRetry(endpoints.storeCustomerVectorDBConfig, {
         method: HttpMethod.POST,
+        safeToRepeat: 'provider-key',
+        changes,
         headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,

@@ -12,7 +12,7 @@ export interface LaunchMessage {
   token: string;
   /** Where the sidecar listens: `/engine/*` and the proxy's `/api/v1/*`. */
   apiSocket: string;
-  /** Where Electron listens for the sidecar: the vendor gateway, the coding and MCP ports, `/host/*`. */
+  /** Where Electron listens for the sidecar: the vendor gateway, our API (`/cloud/*`), the coding and MCP ports, `/host/*`. */
   hostSocket: string;
   dataDir: string;
   modelsDir: string;
@@ -71,10 +71,20 @@ export const ENGINE_CODES = {
   ENGINE_UNAUTHORIZED: 'ENGINE_UNAUTHORIZED',
 } as const;
 
-/** The host socket's own refusals besides the gateway's. */
-export const HOST_CODES = {
-  /** `GET /host/account` for `local`, or for an account this Mac isn't signed in to now (cached, signed out). */
+/** The refusals of the sidecar's way to our API (`/cloud/*` on the host socket). Never carries a token, an address or a body. */
+export const CLOUD_CODES = {
+  /** A call for `local`, or for an account this Mac isn't signed in to now (cached, signed out). */
   ACCOUNT_NOT_SIGNED_IN: 'ACCOUNT_NOT_SIGNED_IN',
+  /** A method and path that aren't among the sidecar's (CLOUD_ROUTES). */
+  CLOUD_NOT_ALLOWED: 'CLOUD_NOT_ALLOWED',
+  /** Our API, or the bucket, gave no answer: the sidecar takes it for being offline. */
+  CLOUD_UNREACHABLE: 'CLOUD_UNREACHABLE',
+  /** Our API named an address for a file that isn't our bucket's. */
+  CLOUD_FILE_NOT_OURS: 'CLOUD_FILE_NOT_OURS',
+  /** A file's name that was never given out, was used already, or is another partition's. */
+  CLOUD_FILE_UNKNOWN: 'CLOUD_FILE_UNKNOWN',
+  /** A file without a length, or longer than one may be. */
+  CLOUD_FILE_TOO_LARGE: 'CLOUD_FILE_TOO_LARGE',
 } as const;
 
 /** The vendor gateway's own refusals (`/vendor/*` on the host socket). Never carries a key, a URL or a body. */

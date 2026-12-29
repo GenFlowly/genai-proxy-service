@@ -78,6 +78,15 @@ export function parseAttachmentOrigins(value: unknown): string[] | null {
   return origins.every((origin) => HTTPS_SOURCE.test(origin)) ? [...new Set(origins)] : null;
 }
 
+/** Whether the url is on one of those origins, as the page's connect-src matches them: https on its usual port, `*.` for any name below. */
+export function onAttachmentOrigin(url: URL, origins: readonly string[]): boolean {
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) return false;
+  return origins.some((origin) => {
+    const host = origin.slice('https://'.length);
+    return host.startsWith('*.') ? url.hostname.endsWith(host.slice(1)) : url.hostname === host;
+  });
+}
+
 /**
  * The page's Content-Security-Policy: scripts only from the scheme; styles from the scheme and
  * inline, which the composer's editor (CodeMirror) needs for the style elements it makes; API calls

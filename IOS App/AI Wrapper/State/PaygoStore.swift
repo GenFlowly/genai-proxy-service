@@ -22,7 +22,8 @@ final class PaygoStore: ObservableObject {
     /// The last LIMIT_REACHED or NO_PLATFORM_KEY a request was refused with this session.
     @Published private(set) var refusal: ServerMessage?
 
-    private var customerId: String?
+    /// Whose plan this is. A refusal is of the account that asked, which may not be the one that is there when it comes.
+    private(set) var customerId: String?
 
     private struct CachedClass: Codable {
         var accountClass: String?
@@ -60,15 +61,15 @@ final class PaygoStore: ObservableObject {
 
     /// Remembers `message` when it is a PAYGO refusal; returns whether it was one.
     @discardableResult
-    func record(_ message: ServerMessage?) -> Bool {
-        guard let message, Self.isRefusal(message) else { return false }
+    func record(_ message: ServerMessage?, of asker: String?) -> Bool {
+        guard let message, Self.isRefusal(message), asker == customerId else { return false }
         refusal = ServerMessage(code: message.code, params: message.params)
         return true
     }
 
     /// A request got through, so the last refusal no longer holds.
-    func clearRefusal() {
-        if refusal != nil { refusal = nil }
+    func clearRefusal(of asker: String?) {
+        if refusal != nil, asker == customerId { refusal = nil }
     }
 
     /// Why work that needs the AI can't run now, as a server message (usePaygo.ts paygoNotice):

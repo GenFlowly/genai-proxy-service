@@ -57,6 +57,11 @@ data class Connector(
      * which of its keys haven't reached the cloud yet.
      */
     val macs: List<MacRef> = emptyList(),
+    /**
+     * The addresses its requests go to (KeyAddress), so an app can say where a key typed for it goes
+     * and send them with it. Empty for kind "local", and without one a key goes to.
+     */
+    val addresses: List<String> = emptyList(),
 )
 
 @Serializable

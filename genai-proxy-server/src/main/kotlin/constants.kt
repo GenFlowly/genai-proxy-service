@@ -64,6 +64,9 @@ object DynamoDBConstants {
 
     const val MESSAGE_TABLE = "Message"
     const val MESSAGE_ID_SORT_KEY = "messageId"
+    // Lists a conversation's messages by number, without their content. Built
+    // after the deploy that adds it, so only MessageSequenceIndex queries it.
+    const val MESSAGE_SEQUENCE_GSI_KEY = "conversationSequenceIndex"
 
     const val CUSTOMER_PREFERENCES_TABLE = "CustomerPreferences"
     
@@ -206,6 +209,12 @@ object DynamoDBConstants {
     const val SYNC_SEQ_KEY = "syncSeq"
     const val CONVERSATION_SYNC_GSI_KEY = "syncIndex"
     const val BUILD_SYNC_SEQ_KEY = "buildSyncSeq"
+    // Beside the counter and advanced with it: the numbers of the conversations and agents
+    // numbered last, which the indexes they are listed from may not show yet.
+    const val BUILD_SYNC_RECENT_KEY = "buildSyncRecent"
+    // Beside it too: the highest number taken in each second of the last half minute, and the
+    // highest one before them, by epoch second.
+    const val BUILD_SYNC_TIMES_KEY = "buildSyncTimes"
     // "usageSeq#<deviceId>" on the customer's CustomerPreferences item: the last usage row of
     // that Mac added to CustomerAIUsage, advanced in the transaction that adds the row.
     const val USAGE_SYNC_SEQ_PREFIX = "usageSeq#"
@@ -237,6 +246,10 @@ object DynamoDBConstants {
     // (the single PENDING_RUN_ID_KEY above only kept the last writer). Each element
     // encodes responseMessageId, runId, vendor, model. Cleared per-run as each ends.
     const val PENDING_RUNS_KEY = "pendingRuns"
+    // The conversation's newest messages (String Set of RecentMessage.encode()),
+    // added by whoever saves one: the message index lists a message a moment
+    // after it is saved, and the next opening must have it already.
+    const val RECENT_MESSAGES_KEY = "recentMessages"
 
     // Tool credentials — per-customer, per-toolType
     const val CUSTOMER_TOOL_CREDENTIALS_TABLE = "CustomerToolCredentials"
@@ -248,6 +261,16 @@ object DynamoDBConstants {
     // Read by the retrieval-server's ToolCredentialResolver in the same
     // GetItem as the credentials.
     const val TOOL_SETTINGS_KEY = "settings"
+    // Where the row's credentials may be sent: JSON {"key", "addresses"}, `key` the SHA-256 (hex) of
+    // the stored credentials it was written for. The engine reads it (graph/tool_credentials.py);
+    // no list, or one for other credentials, means the key hasn't one yet (ConnectorKeyAddresses).
+    const val TOOL_KEY_ADDRESSES_KEY = "keyAddresses"
+    // When the credentials were stored; a settings write leaves it alone.
+    const val TOOL_KEY_SAVED_AT_KEY = "keySavedAt"
+    // The item KeyAddressMigration writes once every connector key has its list. In the keys' own
+    // table, so that the engine can read it wherever it can read a key.
+    const val KEY_ADDRESS_MIGRATION_ITEM_ID = "SYSTEM#MIGRATION#KEY_ADDRESSES"
+    const val KEY_ADDRESS_MIGRATION_SORT_KEY = "DONE"
     // The web search key and its settings: onboarding and Settings > Tools save
     // them under this toolType, and the retrieval-server's web_search tool reads it.
     const val WEB_SEARCH_TOOL_TYPE = "WEB_SEARCH"
@@ -495,7 +518,7 @@ object ResponseHeaders {
 const val SYSTEM_SCOPE = "SYSTEM"
 
 // Platform-standard embedding model, sent explicitly on every encoding-server
-// call. Collection creation and note encoding must agree on this: the model
+// call. Collection creation and encoding must agree on this: the model
 // fixes the vector dimension baked into the Milvus collection schema, and
 // retrieval resolves the query encoder from the collection's stored metadata.
 object EmbeddingConstants {

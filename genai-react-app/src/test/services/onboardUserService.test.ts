@@ -36,6 +36,8 @@ describe('onboardUserService', () => {
         // Assert
         expect(mockFetchWithRetry).toHaveBeenCalledWith(endpoints.onboardCustomer, {
             method: HttpMethod.POST,
+            safeToRepeat: 'sign-in',
+            background: true,
             retries: 1,
             headers: {
                 'Content-Type': 'application/json',

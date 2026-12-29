@@ -71,7 +71,7 @@ class SealedToolCredentialsTest {
     init {
         every { kmsClient.getPublicKey(any<GetPublicKeyRequest>()) } returns publicKeyResponse()
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
-        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), capture(stored), any()) } returns Unit
+        coEvery { repository.saveCustomerToolCredentials(any(), any(), any(), capture(stored), any()) } returns true
         coEvery { repository.getCustomerToolCredentials(any(), any()) } answers {
             mapOf("credentials" to AttributeValue.builder().s(stored.captured).build())
         }

@@ -52,7 +52,7 @@ data class InstructionPartResponse(
     val latestVersion: Int? = null,
     /** The reader can't see the part (not shared with them, or deleted): [name] and [text] are what it rendered with. */
     val unavailable: Boolean = false,
-    /** The part no longer exists (and is [unavailable]). */
+    /** The part no longer exists (and is [unavailable]), or a draft names one the reader can't see. */
     val deleted: Boolean = false,
     /** The part text this instruction version rendered with. */
     val text: String = "",

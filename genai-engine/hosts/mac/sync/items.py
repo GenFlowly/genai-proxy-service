@@ -15,7 +15,7 @@ import json
 import logging
 from typing import Callable, Optional
 
-from hosts.mac.sync.state import TOMBSTONES_TABLE
+from hosts.mac.sync.state import NO_PLACE, TOMBSTONES_TABLE
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,13 @@ def pushable(storage, account: str, kind: str, item_id: str) -> Optional[dict]:
     return None if module.role_of(row, account) == module.VIEW else row
 
 
+def changed_here(storage, account: str, kind: str, item_id: str) -> bool:
+    """Whether a marked row that isn't pushable holds something of the person's: their change to an
+    agent of the account, which no push carries. A pull writes without a mark."""
+    row = _latest(storage, account, kind, item_id) if kind == AGENT else None
+    return row is not None and row.get("syncOrigin") == CLOUD
+
+
 def wire_row(storage, account: str, kind: str, item_id: str, row: dict) -> Optional[dict]:
     """The row as the push carries it; None when it can't be made (an agent whose spec won't export)."""
     if kind == AGENT:
@@ -92,9 +99,12 @@ def mapped_batch(storage, state, account: str, requeued: set, add: Callable[[str
             if f"{table}:{item_id}" in requeued:
                 continue
             row = pushable(storage, account, kind, item_id)
+            if row is None and not changed_here(storage, account, kind, item_id):
+                stale.append((table, item_id))
+                continue
             sent = wire_row(storage, account, kind, item_id, row) if row is not None else None
             if sent is None:
-                stale.append((table, item_id))
+                state.refuse(account, [(table, item_id)], NO_PLACE)
                 continue
             if not add(BODY[kind], table, item_id, sent):
                 break
@@ -259,7 +269,7 @@ def rewrite_ids(storage, state, account: str, kind: str, id_map: dict) -> None:
             storage.delete_item(account, TOMBSTONES_TABLE, {"tombstoneKey": f"{table}#{old}"})
             storage.put_item(account, TOMBSTONES_TABLE, {**tombstone, "tombstoneKey": f"{table}#{new}", "itemId": new})
             state.unmark(account, [(TOMBSTONES_TABLE, f"{table}#{old}")])
-        if kind == AGENT and state.is_pending(account, "CodingPreferences", f"agent#{old}"):
+        if kind == AGENT and state.is_marked(account, "CodingPreferences", f"agent#{old}"):
             state.unmark(account, [("CodingPreferences", f"agent#{old}")])
             state.mark(account, "CodingPreferences", f"agent#{new}")
         state.unmark(account, [(table, old)])

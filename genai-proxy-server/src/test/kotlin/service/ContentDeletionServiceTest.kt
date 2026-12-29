@@ -29,7 +29,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Deleting one conversation or note. Pinned here: the request makes it
+ * Deleting one conversation, and the deletions of notes that are still open. Pinned here: the request makes it
  * unreachable before it returns; files go before the messages that name
  * them, and both before the vectors; a file another fork still uses is kept
  * and checked again by the final sweep; the final sweep repeats every stage.
@@ -87,13 +87,13 @@ class ContentDeletionServiceTest {
 
     @Test
     fun `a conversation is unreachable before the request returns, and the rest follows`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.createOrRestart(any(), any()) } returns true
         coEvery { jobs.get(PurgeJobType.CONVERSATION, "CU1", "C1") } returns conversation(stage = 0, parentId = "C0")
 
         service.requestConversationDeletion("CU1", "C1", parentId = "C0")
 
         coVerifyOrder {
-            jobs.createIfAbsent(match { it.itemId == "C1" && it.parentId == "C0" }, now.plus(PurgeJobRunner.LEASE))
+            jobs.createOrRestart(match { it.itemId == "C1" && it.parentId == "C0" }, now.plus(PurgeJobRunner.LEASE))
             purge.deleteConversationShares("C1")
             purge.deleteConversationRow("CU1", "C1")
             jobs.recordStage(conversationJob(), STAGE_HIDDEN, any())
@@ -104,7 +104,7 @@ class ContentDeletionServiceTest {
 
     @Test
     fun `a failure to hide it fails the request and leaves the job due now`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.createOrRestart(any(), any()) } returns true
         coEvery { jobs.get(PurgeJobType.CONVERSATION, "CU1", "C1") } returns conversation(stage = 0)
         coEvery { purge.deleteConversationRow(any(), any()) } throws IllegalStateException("throttled")
 
@@ -117,8 +117,8 @@ class ContentDeletionServiceTest {
     @Test
     fun `ids that could widen a file prefix are refused`() = runTest {
         assertFailsWith<IllegalArgumentException> { service.requestConversationDeletion("CU/1", "C1", null) }
-        assertFailsWith<IllegalArgumentException> { service.requestNoteDeletion("CU1", "") }
-        coVerify(exactly = 0) { jobs.createIfAbsent(any(), any()) }
+        assertFailsWith<IllegalArgumentException> { service.requestConversationDeletion("CU1", "", null) }
+        coVerify(exactly = 0) { jobs.createOrRestart(any(), any()) }
     }
 
     @Test
@@ -309,19 +309,16 @@ class ContentDeletionServiceTest {
     }
 
     @Test
-    fun `a note's row goes before the request returns, then its document and vectors`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
-        coEvery { jobs.get(PurgeJobType.NOTE, "CU1", "N1") } returns note(stage = 0)
-
-        service.requestNoteDeletion("CU1", "N1")
+    fun `a note's deletion that is still open is finished - its row, then its document and vectors`() = runTest {
+        assertEquals(PurgeOutcome.WaitUntil(now.plus(FINAL_SWEEP_DELAY)), service.run(note(stage = 0)))
 
         coVerifyOrder {
             purge.deleteNoteRow("CU1", "N1")
             purge.deletePendingVectorRow("CU1", "N1")
             jobs.recordStage(noteJob(), STAGE_HIDDEN, any())
+            documents.purgeNote("CU1", "N1")
+            retrieval.deleteNoteVectors("CU1", "N1")
         }
-        coVerify(timeout = 5_000) { documents.purgeNote("CU1", "N1") }
-        coVerify(timeout = 5_000) { retrieval.deleteNoteVectors("CU1", "N1") }
     }
 
     @Test
@@ -367,12 +364,12 @@ class ContentDeletionServiceTest {
 
     @Test
     fun `a test run's coding records are deleted by a job that is retried until done`() = runTest {
-        coEvery { jobs.createIfAbsent(any(), any()) } returns true
+        coEvery { jobs.createOrRestart(any(), any()) } returns true
         coEvery { jobs.get(PurgeJobType.TEST_RUN, "CU1", "test_CU1_abc") } returns testRun(stage = 0)
 
         withCoding.requestTestRunDeletion("CU1", "test_CU1_abc")
 
-        coVerify { jobs.createIfAbsent(match { it.type == PurgeJobType.TEST_RUN && it.itemId == "test_CU1_abc" }, now.plus(PurgeJobRunner.LEASE)) }
+        coVerify { jobs.createOrRestart(match { it.type == PurgeJobType.TEST_RUN && it.itemId == "test_CU1_abc" }, now.plus(PurgeJobRunner.LEASE)) }
         coVerify(timeout = 5_000) { coding.deleteRunJobs("CU1", listOf("test_CU1_abc")) }
         coVerify(timeout = 5_000) { jobs.complete(testRunJob(), now) }
     }

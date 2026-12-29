@@ -35,6 +35,8 @@ export interface FetchDeps extends Pick<PinnedOptions, 'ca' | 'dial' | 'userAgen
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Every address `host` resolves to; the system resolver when left out. */
   lookup?: (host: string) => Promise<string[]>;
+  /** Asked once its addresses were checked and before anything is sent, with the origin the request goes to: what it throws ends the request as it is. */
+  permit?: (origin: string) => Promise<void>;
 }
 
 export const systemLookup = async (host: string): Promise<string[]> => (await dns.promises.lookup(host, { all: true, verbatim: true })).map((a) => a.address);
@@ -581,6 +583,7 @@ export async function safeRequest(request: SafeRequest, deps: FetchDeps): Promis
   const params = request.params && request.params.size ? [...request.params] : null;
   const url = httpxUrl(request.url, params);
   const addresses = await fetchedAddresses(url, request.url, checked, deps);
+  await deps.permit?.(new URL(url).origin);
   const send = deps.fetch ?? pinnedFetch({ url: new URL(url), addresses }, deps);
   const { body, contentType } = encodeBody(request);
   const sent: [string, string][] = [...headers];

@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import com.genflowly.config.ConversationReads
 import com.genflowly.models.Conversation
 import com.genflowly.models.api.Project
 import com.genflowly.repository.ConversationRepository
@@ -8,6 +9,7 @@ import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.test.runTest
@@ -27,7 +29,10 @@ class ConversationCreateInProjectTest {
     private val client = "REACT_APP"
     private val proj = "PRJ123"
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
+        every { it.reads } returns ConversationReads()
+        coEvery { it.getNewestMessages(any(), any()) } returns emptyList()
+    }
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val customerProfileRepo = mockk<CustomerProfileRepository>(relaxed = true)
     private val projectRepo = mockk<ProjectRepository>()

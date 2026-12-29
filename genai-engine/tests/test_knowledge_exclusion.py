@@ -6,7 +6,8 @@ Knowledge search vs. what is already in the prompt (context plan §5):
     doesn't shrink,
   * scope "this_conversation" searches only this conversation's exchanges
     and those of the conversations it was forked from,
-  * two hits with the same text (a fork's copy and its source) come back once.
+  * two hits with the same text (a fork's copy and its source) come back once,
+  * the notes left in a vector DB are never searched, nor promised to the model.
 
 Run with `python -m unittest tests.test_knowledge_exclusion`.
 """
@@ -55,19 +56,19 @@ class SearchKnowledgeExclusionTests(unittest.TestCase):
         self.assertEqual(2 + 4, client.search.call_args.kwargs["limit"])
         self.assertIn("message_key", client.search.call_args.kwargs["output_fields"])
 
-    def test_notes_are_never_excluded_and_ask_for_no_more(self):
-        hits = [{"id": "n1", "distance": 0.9, "entity": {"note_value": "note", "note_key": "a9", "message_key": "a9"}}]
-        results, client = self._search(hits, ["notes_voyage_4_large"], exclude_message_ids={"a9"})
-        self.assertEqual(["n1"], [r["id"] for r in results])
+    def test_emails_are_never_excluded_and_ask_for_no_more(self):
+        hits = [{"id": "e1", "distance": 0.9, "entity": {"note_value": "email", "message_key": "a9"}}]
+        results, client = self._search(hits, ["email_voyage_4_large"], exclude_message_ids={"a9"})
+        self.assertEqual(["e1"], [r["id"] for r in results])
         self.assertEqual(2, client.search.call_args.kwargs["limit"])
 
     def test_this_conversation_searches_its_own_exchanges_only(self):
         results, client = self._search(
             [_hit("a2_0", "folded", 0.9, message_key="a2")],
-            ["conversation_voyage_4_large", "notes_voyage_4_large"],
+            ["conversation_voyage_4_large", "email_voyage_4_large"],
             conversation_keys=["C1", "PARENT"],
         )
-        self.assertEqual(1, client.search.call_count, "the notes collection is not searched")
+        self.assertEqual(1, client.search.call_count, "the email collection is not searched")
         self.assertEqual("conversation_voyage_4_large", client.search.call_args.kwargs["collection_name"])
         self.assertEqual(
             'customer_id == "CU1" and (conversation_key in ["C1", "PARENT"])',
@@ -79,6 +80,42 @@ class SearchKnowledgeExclusionTests(unittest.TestCase):
         results, client = self._search([_hit("a2_0", "folded", 0.9)], ["conversation_voyage_4_large"], conversation_keys=[])
         self.assertEqual([], results)
         client.search.assert_not_called()
+
+
+class NotesLeftInAVectorDbTests(unittest.TestCase):
+    def _search(self, *collections):
+        from graph.nodes import retrieval
+
+        client = MagicMock()
+        client.list_collections.return_value = list(collections)
+        client.describe_collection.return_value = {"description": None}
+        client.search.side_effect = lambda collection_name, **_: [[
+            {"id": collection_name, "distance": 0.9, "entity": {"note_value": collection_name}},
+        ]]
+        with (
+            patch.object(retrieval, "get_milvus_client", return_value=client),
+            patch.object(retrieval, "customer_embedding_model", return_value=MagicMock()),
+            patch.object(retrieval, "create_embeddings", return_value=[{"vector": [0.1, 0.2]}]) as embed,
+            patch.object(retrieval, "visible_results", side_effect=lambda customer_id, results: results),
+        ):
+            results = asyncio.run(retrieval.search_knowledge("CU1", "trams", 5, 0.5, {}))
+        return sorted(r["id"] for r in results), [c.kwargs["collection_name"] for c in client.search.call_args_list], embed
+
+    def test_they_are_never_searched(self):
+        found, searched, _ = self._search("notes_voyage_4_large", "conversation_voyage_4_large", "email_voyage_4_large")
+        self.assertEqual(["conversation_voyage_4_large", "email_voyage_4_large"], found)
+        self.assertNotIn("notes_voyage_4_large", searched)
+
+    def test_notes_alone_are_an_empty_answer_that_costs_no_embedding(self):
+        found, searched, embed = self._search("notes_voyage_4_large")
+        self.assertEqual(([], []), (found, searched))
+        embed.assert_not_called()
+
+    def test_the_model_is_not_told_of_notes(self):
+        from voice.graph_tool import KNOWLEDGE_TOOL
+
+        for words in (SearchKnowledgeBaseTool.description, KNOWLEDGE_TOOL["description"]):
+            self.assertNotRegex(words, r"(?i)\bnotes?\b")
 
 
 class UniqueTextsTests(unittest.TestCase):

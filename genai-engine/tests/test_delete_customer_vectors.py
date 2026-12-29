@@ -147,23 +147,25 @@ class PlatformClusterDeleteTests(unittest.TestCase):
 
 
 class DeletePartVectorsTests(unittest.TestCase):
-    """/delete-part-vectors: a deleted part's chunks go from the parts
-    collections, only the customer's rows, on each cluster they may be on."""
+    """/delete-part-vectors: a deleted part's chunks go from the instructions
+    collections and any parts ones, only the customer's rows, on each cluster
+    they may be on."""
 
     def _run(self, clients, part_key="PRT-1"):
         with patch.object(notes_module, "get_milvus_clients_for_delete", return_value=clients):
             return signed_call(delete_part_vectors, DeletePartVectorsRequest(customer_id="CU1", part_key=part_key))
 
-    def test_only_the_parts_collections_lose_the_parts_rows(self):
+    def test_only_the_collections_that_hold_parts_lose_the_parts_rows(self):
         own = _FakeMilvus(["parts_voyage_4_large", "instructions_voyage_4_large", "notes_voyage_4_large"])
         platform = _FakeMilvus(["parts_voyage_4_large"])
 
         result = self._run([own, TenantGuardedClient(platform, "CU1", "SAKcluster000001")])
 
-        expected = ("parts_voyage_4_large", 'customer_id == "CU1" and (part_key == "PRT-1")')
-        self.assertEqual(own.deletes, [expected])
-        self.assertEqual(platform.deletes, [expected])
-        self.assertEqual(result, {"status": "success", "deleted": {"parts_voyage_4_large": 6}})
+        its_rows = 'customer_id == "CU1" and (part_key == "PRT-1")'
+        self.assertEqual(own.deletes, [("parts_voyage_4_large", its_rows), ("instructions_voyage_4_large", its_rows)])
+        self.assertEqual(platform.deletes, [("parts_voyage_4_large", its_rows)])
+        self.assertEqual(result, {"status": "success",
+                                  "deleted": {"parts_voyage_4_large": 6, "instructions_voyage_4_large": 3}})
 
     def test_the_key_is_escaped(self):
         own = _FakeMilvus(["parts_voyage_4_large"])

@@ -1,6 +1,7 @@
 package com.genflowly.service
 
 import io.mockk.verify
+import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.ProjectMessage
@@ -17,6 +18,7 @@ import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.ShareRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.test.runTest
@@ -36,7 +38,10 @@ class ConversationSpaceTest {
     private val cust = "cust-1"
     private val client = "REACT_APP"
 
-    private val conversationRepo = mockk<ConversationRepository>(relaxed = true)
+    private val conversationRepo = mockk<ConversationRepository>(relaxed = true).also {
+        every { it.reads } returns ConversationReads()
+        coEvery { it.getNewestMessages(any(), any()) } returns emptyList()
+    }
     private val shareRepo = mockk<ShareRepository>(relaxed = true)
     private val projectRepo = mockk<ProjectRepository>()
     private val service = ConversationService(

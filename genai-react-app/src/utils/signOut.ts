@@ -19,10 +19,14 @@ export const SIGN_OUT_KEYS: readonly string[] = [SIGNED_OUT_AT_KEY, SIGNED_IN_AT
 /** The whole message: it names no account and carries no token. */
 export const SIGN_OUT_MESSAGE = { type: 'signed-out' } as const
 
+function timeOf(value: string | null): number | null {
+    const time = Number(value)
+    return Number.isFinite(time) && time > 0 ? time : null
+}
+
 function readTime(key: string): number | null {
     try {
-        const time = Number(localStorage.getItem(key))
-        return Number.isFinite(time) && time > 0 ? time : null
+        return timeOf(localStorage.getItem(key))
     } catch {
         return null
     }
@@ -36,9 +40,18 @@ function writeTime(key: string, time: number): void {
     }
 }
 
-/** Notes that this tab holds a session that began at [since], unless a newer one is noted already. */
+/** Notes that this tab holds a session that began at [since], unless a newer one is noted already. A time later than now is a clock's that was wrong. */
 export function recordSignIn(since: number): void {
-    if ((readTime(SIGNED_IN_AT_KEY) ?? 0) < since) writeTime(SIGNED_IN_AT_KEY, since)
+    const noted = readTime(SIGNED_IN_AT_KEY)
+    if (noted === null || noted < since || noted > Date.now()) writeTime(SIGNED_IN_AT_KEY, since)
+}
+
+function forgetTime(key: string): void {
+    try {
+        localStorage.removeItem(key)
+    } catch {
+        // No storage: nothing was kept
+    }
 }
 
 export interface PendingSignOut {
@@ -50,11 +63,19 @@ export interface PendingSignOut {
 
 /**
  * The sign-out another tab recorded that this tab has yet to act on: one no earlier than [since], when
- * this tab's session began, and later than [handled], the last one it acted on.
+ * this tab's session began, and not [handled], the last one it acted on. One this tab was [told] of happened
+ * while it was open, whatever the clock said. A time later than now is a clock's that was wrong: it would end
+ * each new session until the clock passes it, so it is forgotten.
  */
-export function pendingSignOut(since: number, handled: number): PendingSignOut | null {
+export function pendingSignOut(since: number, handled: number, told = false): PendingSignOut | null {
     const at = readTime(SIGNED_OUT_AT_KEY)
-    if (at === null || at < since || at <= handled) return null
+    if (at === null || at === handled) return null
+    const now = Date.now()
+    if (!told && at > now && since <= now) {
+        forgetTime(SIGNED_OUT_AT_KEY)
+        return null
+    }
+    if (!told && at < since) return null
     const signedIn = readTime(SIGNED_IN_AT_KEY)
     return { at, signedInAgain: signedIn !== null && signedIn > at }
 }
@@ -69,9 +90,18 @@ export interface SignOutChannel {
  * Each tab keeps its own Auth0 tokens in memory, so a sign-out in one tab reaches the others only when it
  * tells them. [onMaybeSignedOut] runs whenever another tab of this origin may have signed out: its message,
  * its storage write, and this tab coming back from the back-forward cache or into view, which a tab that
- * slept would otherwise never hear of. pendingSignOut says whether one did. A tab never hears its own.
+ * slept would otherwise never hear of. pendingSignOut says whether one did; [told] is true when another tab
+ * said so. A tab never hears its own.
  */
-export function openSignOutChannel(onMaybeSignedOut: () => void): SignOutChannel {
+export function openSignOutChannel(onMaybeSignedOut: (told: boolean) => void): SignOutChannel {
+    // The sign-out this tab knows of. Its time again is no news: a tab put it back after clearing the storage,
+    // or a message came before the write it is about, whose storage event follows.
+    let known = readTime(SIGNED_OUT_AT_KEY)
+    const tell = (at: number | null) => {
+        if (at === null || at === known) return
+        known = at
+        onMaybeSignedOut(true)
+    }
     let channel: BroadcastChannel | null = null
     try {
         if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel(SIGN_OUT_CHANNEL)
@@ -80,17 +110,17 @@ export function openSignOutChannel(onMaybeSignedOut: () => void): SignOutChannel
     }
     if (channel) {
         channel.onmessage = (event: MessageEvent) => {
-            if (event.data?.type === SIGN_OUT_MESSAGE.type) onMaybeSignedOut()
+            if (event.data?.type === SIGN_OUT_MESSAGE.type) tell(readTime(SIGNED_OUT_AT_KEY))
         }
     }
     const onStorage = (event: StorageEvent) => {
-        if (event.key === SIGNED_OUT_AT_KEY && event.newValue) onMaybeSignedOut()
+        if (event.key === SIGNED_OUT_AT_KEY) tell(timeOf(event.newValue))
     }
     const onPageShow = (event: PageTransitionEvent) => {
-        if (event.persisted) onMaybeSignedOut()
+        if (event.persisted) onMaybeSignedOut(false)
     }
     const onVisibilityChange = () => {
-        if (document.visibilityState === 'visible') onMaybeSignedOut()
+        if (document.visibilityState === 'visible') onMaybeSignedOut(false)
     }
     window.addEventListener('storage', onStorage)
     window.addEventListener('pageshow', onPageShow)
@@ -153,4 +183,35 @@ export async function leaveEndedSession(
 ): Promise<void> {
     await revokeQuietly(auth0)
     open(url)
+}
+
+/** In this tab's sessionStorage: somebody else signed in here, which the page it opens next says. It names nobody. */
+export const TAKEN_OVER_KEY = 'tab_taken_over'
+
+/**
+ * Leaves the page of a person whose session ended and whose tab Auth0 has given somebody else's tokens, from
+ * the session the browser holds by now. Nothing is revoked or signed out: the tokens are that person's. The
+ * page opened afresh is theirs from the start, so it has nobody to leave again.
+ */
+export function leaveTakenOverTab(url: string, open: (url: string) => void = target => window.location.assign(target)): void {
+    window.addEventListener('pagehide', () => {
+        try {
+            sessionStorage.clear()
+            sessionStorage.setItem(TAKEN_OVER_KEY, '1')
+        } catch {
+            // No storage: nothing was kept in the tab, and the page opened next can't say why
+        }
+    }, { once: true })
+    open(url)
+}
+
+/** Whether this page was opened in place of another person's; true once. */
+export function wasTakenOver(): boolean {
+    try {
+        const taken = sessionStorage.getItem(TAKEN_OVER_KEY) !== null
+        if (taken) sessionStorage.removeItem(TAKEN_OVER_KEY)
+        return taken
+    } catch {
+        return false
+    }
 }

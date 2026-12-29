@@ -10,7 +10,9 @@ final class AuthStore: ObservableObject {
 
     let auth0: Auth0Service
 
-    @Published var customerId: String? = CacheStore.shared.readString(StorageSuffix.customerIdGlobal)
+    @Published var customerId: String? = CacheStore.shared.readString(StorageSuffix.customerIdGlobal) {
+        didSet { APIClient.transport.changes.signedIn(as: customerId) }
+    }
     @Published var aiVendorAPIKeyStatusList: [AIVendorAPIKeyStatus] = []
     @Published var vectorDBConfigStatusList: [VectorDBConfigStatus] = []
     @Published var aiConfigPreferences: AIConfigPreferences?
@@ -37,6 +39,8 @@ final class AuthStore: ObservableObject {
     @Published var aiDataConsentRequired = false
     @Published var aiDataConsentAt: String?
 
+    /// The session that the app was launched with; nil when nobody was signed in.
+    private let launchSession: Int?
     private var onboardRetryTask: Task<Void, Never>?
     private var onboardFailed = false
     /// `/instructions` carries each instruction's usage, draft and part boxes, `/onboard` only the
@@ -49,6 +53,8 @@ final class AuthStore: ObservableObject {
 
     /// Lets the other stores drop what they hold in memory, before the wipe below.
     var onLogout: (() -> Void)?
+    /// Replaced in tests: the device's data is every other test's too.
+    var wipeDevice: () -> Void = { LocalSessionData.wipe() }
 
     /// Strict authentication: Auth0 session AND onboarded customerId.
     var isAuthenticated: Bool { isAuth0Authenticated && customerId != nil }
@@ -91,7 +97,10 @@ final class AuthStore: ObservableObject {
         if CommandLine.arguments.contains("--debug-expire-access-token") { auth0.debugExpireAccessToken() }
         if CommandLine.arguments.contains("--debug-break-refresh-token") { auth0.debugBreakRefreshToken() }
         #endif
-        isAuth0Authenticated = debugAuthed || auth0.hasSession
+        let isSignedIn = debugAuthed || auth0.hasSession
+        launchSession = isSignedIn ? auth0.sessionGeneration : nil
+        isAuth0Authenticated = isSignedIn
+        APIClient.transport.changes.signedIn(as: customerId)
         if let customerId {
             loadCaches(customerId: customerId)
         }
@@ -101,9 +110,10 @@ final class AuthStore: ObservableObject {
     }
 
     /// The cache's files were shut at launch, so the account's id and lists couldn't be read; they
-    /// are once the files open.
+    /// are once the files open. They are of the person the app was launched for: somebody who has
+    /// signed in since waits for the server to say who they are.
     func restoreCachedAccount() {
-        guard isAuth0Authenticated, customerId == nil,
+        guard isAuth0Authenticated, launchSession == session, customerId == nil,
               let cached = CacheStore.shared.readString(StorageSuffix.customerIdGlobal) else { return }
         customerId = cached
         loadCaches(customerId: cached)
@@ -117,8 +127,53 @@ final class AuthStore: ObservableObject {
         await onboard()
     }
 
+    /// The session that is there now. A call takes it before it waits, and tells by it whether the person has signed out
+    /// since, and perhaps in again.
+    var session: Int { auth0.sessionGeneration }
+
+    /// Asks the server as the person signed in now. Nil when they have signed out before it answered: nothing of theirs, not
+    /// even a failure, is the next person's. `session` is the one the question belongs to, when that began before. Every
+    /// store asks this way (LateAnswersTests).
+    func ask<Answer>(in session: Int? = nil, _ question: (_ token: String) async throws -> Answer) async -> Result<Answer, Error>? {
+        let session = session ?? self.session
+        guard session == self.session else { return nil }
+        let answer: Result<Answer, Error>
+        do { answer = .success(try await question(try await getAccessTokenSilently())) } catch { answer = .failure(error) }
+        return session == self.session ? answer : nil
+    }
+
+    /// The same for a caller that needs an answer: the end of the session is thrown.
+    func askOrThrow<Answer>(_ question: (_ token: String) async throws -> Answer) async throws -> Answer {
+        guard let answer = await ask(question) else { throw Auth0Service.AuthError.loginRequired }
+        return try answer.get()
+    }
+
+    /// The token of the person signed in now, for what goes on asking later, such as the saves of a draft. Never the next
+    /// person's.
+    func tokenSource() -> () async throws -> String {
+        let session = session
+        return { [weak self] in
+            guard let self, session == self.session else { throw Auth0Service.AuthError.loginRequired }
+            return try await getAccessTokenSilently()
+        }
+    }
+
+    /// The last session that the server ended. Not one that the person signed out of.
+    private(set) var expiredSession: Int?
+
+    /// Whether the server ended `session`, and nobody has signed in since.
+    func hasExpired(_ session: Int) -> Bool { expiredSession == session && !isAuth0Authenticated }
+
+    /// Signs out when `session`, which the server refused, is still the one that is there.
+    func endSession(_ session: Int) {
+        guard session == self.session else { return }
+        logout()
+        expiredSession = session
+    }
+
     func logout() {
         onboardRetryTask?.cancel()
+        isOnboarding = false
         onLogout?()
         // In-memory state
         customerId = nil
@@ -141,27 +196,33 @@ final class AuthStore: ObservableObject {
         aiDataConsentRequired = false
         aiDataConsentAt = nil
         PaygoStore.shared.setCustomer(nil)
+        APIClient.transport.changes.leave()
         // Tokens (Keychain)
         auth0.clearSession()
         isAuth0Authenticated = false
         ProviderCatalog.shared.reset()
-        LocalSessionData.wipe()
+        wipeDevice()
     }
 
-    /// Mirrors getAccessTokenSilently with logout-on-login_required.
+    /// Mirrors getAccessTokenSilently with logout-on-login_required. A refresh that ends after its session is no word on
+    /// the one that is there now, and a guest has none to end.
     func getAccessTokenSilently() async throws -> String {
+        let session = session
         do {
             return try await auth0.getAccessTokenSilently()
         } catch Auth0Service.AuthError.loginRequired {
-            logout()
+            if !auth0.hasSession, isAuth0Authenticated || customerId != nil {
+                logout()
+                expiredSession = session
+            }
             throw Auth0Service.AuthError.loginRequired
         }
     }
 
     /// Not optimistic: the consent screen stays up until the server has recorded the agreement.
     func acceptAiDataConsent() async throws {
-        let token = try await getAccessTokenSilently()
-        aiDataConsentAt = try await OnboardingService.acceptAiDataConsent(token: token)
+        guard let agreedAt = try await ask({ try await OnboardingService.acceptAiDataConsent(token: $0) })?.get() else { return }
+        aiDataConsentAt = agreedAt
         aiDataConsentRequired = false
     }
 
@@ -170,12 +231,10 @@ final class AuthStore: ObservableObject {
     func onboard() async {
         guard isAuth0Authenticated, let auth0User = auth0.currentUser() else { return }
         isOnboarding = true
+        guard let answer = await ask({ try await OnboardUserService.onboardCustomer(user: auth0User, token: $0) }) else { return }
         defer { isOnboarding = false }
         do {
-            let token = try await getAccessTokenSilently()
-            let data = try await OnboardUserService.onboardCustomer(user: auth0User, token: token)
-            // Signed out while this was in flight.
-            guard isAuth0Authenticated else { return }
+            let data = try answer.get()
 
             if let newCustomerId = data.customerId {
                 if newCustomerId != customerId {
@@ -216,9 +275,7 @@ final class AuthStore: ObservableObject {
             aiDataConsentAt = data.aiDataConsentAt
             onboardFailed = false
             // Names and options follow when it arrives; a slow catalog mustn't hold the app back.
-            Task { await ProviderCatalog.shared.load(token: token) }
-        } catch Auth0Service.AuthError.loginRequired {
-            // Already logged out by getAccessTokenSilently
+            Task { await ProviderCatalog.shared.load(auth: self) }
         } catch {
             AppObservability.capture(error, context: ["where": "onboard"])
             onboardFailed = true
@@ -291,19 +348,20 @@ final class AuthStore: ObservableObject {
             isInstructionsLoaded = true
             return
         }
-        do {
-            var token = ""
-            if isAuth0Authenticated {
-                token = (try? await getAccessTokenSilently()) ?? ""
-            }
-            let session = customerId
-            let response = try await InstructionService.getCustomerInstructions(token: token)
-            guard session == customerId else { return }
-            applyFetchedInstructions(response.instructions, signedIn: !token.isEmpty, stamp: stamp)
-        } catch {
-            // Keep cached data
-        }
+        let signedIn = isAuth0Authenticated
+        guard let answer = signedIn
+            ? await ask({ try await InstructionService.getCustomerInstructions(token: $0) })
+            : await askAsGuest({ try await InstructionService.getCustomerInstructions(token: "") }) else { return }
+        // A failure keeps the cached data.
+        if case .success(let response) = answer { applyFetchedInstructions(response.instructions, signedIn: signedIn, stamp: stamp) }
         isInstructionsLoaded = true
+    }
+
+    /// Asks for what everyone may read. Nil when somebody has signed in before it answered: theirs is more than that.
+    private func askAsGuest<Answer>(_ question: () async throws -> Answer) async -> Result<Answer, Error>? {
+        let answer: Result<Answer, Error>
+        do { answer = .success(try await question()) } catch { answer = .failure(error) }
+        return isAuth0Authenticated ? nil : answer
     }
 
     /// The instruction as it is now, its latest version; an older one isn't kept.
@@ -332,17 +390,13 @@ final class AuthStore: ObservableObject {
         guard isAuth0Authenticated else { return }
         let stamp = cacheVersions?["parts"]
         if !force, isPartsLoaded, let stamp, stamp == partsStamp { return }
-        guard let token = try? await getAccessTokenSilently() else { return }
-        let session = customerId
-        do {
+        guard let answer = await ask({ token in
             async let mine = PartService.list(token: token, scope: .mine)
             async let shared = PartService.list(token: token, scope: .shared)
-            let (own, others) = try await (mine, shared)
-            guard session == customerId else { return }
-            applyParts(mine: own, shared: others, stamp: stamp)
-        } catch {
-            // Keep cached data
-        }
+            return try await (mine, shared)
+        }) else { return }
+        // A failure keeps the cached data.
+        if case .success(let (mine, shared)) = answer { applyParts(mine: mine, shared: shared, stamp: stamp) }
         isPartsLoaded = true
     }
 

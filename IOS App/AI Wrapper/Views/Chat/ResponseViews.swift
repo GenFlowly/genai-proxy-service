@@ -30,15 +30,17 @@ struct ResponseGroupView: View {
     /// Each vendor is auto-selected at most once, or toggles would be undone mid-stream.
     @State private var autoSelected: Set<String> = []
     /// What this turn added to memory: one state for every vendor's card.
-    @State private var learnedMemory = TurnLearnedMemory()
+    @State private var learnedMemory: TurnLearnedMemory
+
+    init(block: ConversationBlock, onSelectionChange: @escaping (AskSelection?) -> Void) {
+        self.block = block
+        self.onSelectionChange = onSelectionChange
+        _learnedMemory = State(initialValue: TurnLearnedMemory(messages: block.responseMessages))
+    }
 
     private var maxVendors: Int { width >= 900 ? 2 : 1 }
 
-    /// A refusal has no text and no error but must still render: its stop reason is the
-    /// only thing explaining the empty answer.
-    private var visibleMessages: [Message] {
-        block.responseMessages.filter { !$0.text.isEmpty || $0.isLoading || $0.error != nil || $0.stopReason != nil }
-    }
+    private var visibleMessages: [Message] { block.visibleMessages }
 
     /// Failover priority (1 = primary) orders responses; unprioritized vendors keep
     /// arrival order after them.
@@ -47,11 +49,7 @@ struct ResponseGroupView: View {
     }
 
     private var availableVendors: [String] {
-        var seen = Set<String>()
-        let vendors = visibleMessages.compactMap { message -> String? in
-            seen.insert(message.aiVendor.rawValue).inserted ? message.aiVendor.rawValue : nil
-        }
-        return vendors.enumerated().sorted { a, b in
+        block.vendors.enumerated().sorted { a, b in
             let pa = priority(a.element), pb = priority(b.element)
             return pa == pb ? a.offset < b.offset : pa < pb
         }.map(\.element)
@@ -991,10 +989,10 @@ struct AttachmentCard: View {
         Task {
             defer { isLoading = false }
             do {
-                let token = try await auth.getAccessTokenSilently()
-                let url = try await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId)
                 let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: fallbackName)
-                preview = try await AttachmentFiles.download(url, named: name)
+                preview = try await AttachmentFiles.download(for: auth, named: name) {
+                    try await AttachmentService.viewURL(token: $0, attachmentId: attachment.attachmentId)
+                }
             } catch {
                 failed = true
             }
@@ -1010,6 +1008,14 @@ struct ResolvedAttachmentThumbnails: View {
     @State private var urls: [String: URL] = [:]
     /// The downloaded image while the preview shows it.
     @State private var preview: URL?
+    /// The images are within `lead` screens of the page. Every loaded turn is laid out, and a long
+    /// chat can hold hundreds of them.
+    @State private var isNear = false
+
+    /// How many screens before they come into view the images are asked for.
+    static let lead: CGFloat = 1
+    /// Turns that come in above the page are on it until it has moved, and a flick passes many.
+    static let settleTime: Duration = .milliseconds(150)
 
     private var images: [AttachmentRef] { attachments.filter { !$0.isPDF } }
     private var pdfs: [AttachmentRef] { attachments.filter(\.isPDF) }
@@ -1043,7 +1049,11 @@ struct ResolvedAttachmentThumbnails: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 12)
-        .task(id: images.map(\.attachmentId).joined(separator: ",")) { await loadURLs() }
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let page = proxy.bounds(of: .scrollView(axis: .vertical))?.height else { return true }
+            return Self.isNear(proxy.frame(in: .scrollView(axis: .vertical)), pageHeight: page)
+        } action: { isNear = $0 }
+        .task(id: isNear ? images.map(\.attachmentId).joined(separator: ",") : "") { await loadURLs() }
         .quickLookPreview($preview)
         .onChange(of: preview) { closed, _ in
             if let closed { AttachmentFiles.remove(closed) }
@@ -1052,12 +1062,19 @@ struct ResolvedAttachmentThumbnails: View {
 
     private func open(_ attachment: AttachmentRef, from url: URL) async {
         let name = AttachmentFiles.fileName(attachment.filename, mediaType: attachment.mediaType, fallback: "image")
-        preview = try? await AttachmentFiles.download(url, named: name)
+        preview = try? await AttachmentFiles.download(for: auth, named: name) { _ in url }
+    }
+
+    /// `frame` is where the images are, from the top of the page.
+    static func isNear(_ frame: CGRect, pageHeight: CGFloat) -> Bool {
+        frame.maxY > -pageHeight * lead && frame.minY < pageHeight * (1 + lead)
     }
 
     private func loadURLs() async {
-        guard auth.isAuthenticated, !images.isEmpty, let token = try? await auth.getAccessTokenSilently() else { return }
-        for attachment in images {
+        guard isNear, auth.isAuthenticated, images.contains(where: { urls[$0.attachmentId] == nil }) else { return }
+        try? await Task.sleep(for: Self.settleTime)
+        guard !Task.isCancelled, let token = try? await auth.getAccessTokenSilently() else { return }
+        for attachment in images where urls[attachment.attachmentId] == nil {
             if let url = try? await AttachmentService.viewURL(token: token, attachmentId: attachment.attachmentId) {
                 urls[attachment.attachmentId] = url
             }

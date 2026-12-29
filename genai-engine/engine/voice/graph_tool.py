@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 KNOWLEDGE_TOOL = {
     "name": "search_knowledge_base",
     "description": (
-        "Search the user's knowledge base (notes, documents, saved data) and answer "
+        "Search the user's knowledge base (documents, saved data) and answer "
         "questions grounded in it. Use this for any question that may relate to the "
         "user's stored information."
     ),

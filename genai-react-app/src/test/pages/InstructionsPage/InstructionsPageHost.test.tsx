@@ -76,6 +76,8 @@ describe.each(['local', 'cached'] as const)('as %s (no account to reach)', mode 
         expect(within(details).getByTestId('instruction-sharing-hint')).toHaveTextContent(hint)
         expect(within(details).queryByTestId('instruction-manage-sharing')).not.toBeInTheDocument()
         expect(instructionService.getInstructionSharedUsers).not.toHaveBeenCalled()
+        expect(within(details).getByTestId('instruction-details-sharing'))
+            .toHaveTextContent(mode === 'local' ? 'SharingOnly you' : "SharingCouldn't load who can open this.")
         expect(await within(screen.getByTestId('instruction-usage')).findByText('2')).toBeInTheDocument()
         expect(screen.getByTestId('instruction-commit')).toBeInTheDocument()
         expect(screen.getByTestId('instruction-sheet-meta')).toHaveTextContent('created by you')
