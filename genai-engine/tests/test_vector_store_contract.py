@@ -11,6 +11,8 @@ import unittest
 import uuid
 from unittest import mock
 
+from encoding_library.observability import JsonFormatter
+from encoding_library.utils import platform_vector_db, vector_db
 from encoding_library.utils.embedding_utils import EmbeddingKeyMissing
 from encoding_library.utils.model_registry import EMBEDDING_MODEL_DIMENSIONS
 from encoding_library.utils.vector_db import TenantGuardedClient, TenantIsolationError
@@ -323,6 +325,37 @@ class _Contract:
         self.assertIn(f"Keyword search over '{MEMORIES}' failed", told)
         self.assertNotIn("zebra", told)
 
+    def test_the_client_of_production_logs_every_failed_attempt_and_no_word_of_the_search(self):
+        """get_milvus_client gives the routes a client that tries again and logs each error, which quotes the filter."""
+        self.collection()
+        self.put(memory("a", text="a zebra"))
+        plain, clients = self.client, {}
+        cluster = platform_vector_db.ClusterTarget("SAKcluster000001", "https://platform.example", "token")
+        for name, assigned in (("own", None), ("platform", cluster)):
+            with mock.patch.object(vector_db, "_cached_milvus_client", return_value=plain), mock.patch.object(platform_vector_db, "cached_cluster", return_value=assigned), \
+                    mock.patch.object(vector_db, "get_zilliz_credentials", return_value=("https://own.example", "token")), \
+                    mock.patch("graph.vector_db_endpoints.check_endpoint"):
+                clients[name] = vector_db.get_milvus_client(ME, record_usage=False)
+        self.enterContext(mock.patch.object(vector_db, "_record_cluster_op"))
+        self.enterContext(mock.patch("encoding_library.utils.retry._delay_for", return_value=0))
+        for name, client in clients.items():
+            for vector, wrong in ((None, 'note_value like "%zebra\\%"'), ([1.0, 0.0], 'zebra ~ "x"')):
+                with self.subTest(client=name, by="meaning" if vector else "words"), mock.patch("content_logging.LOG_USER_CONTENT", False), \
+                        mock.patch("routes.search._row_filter", side_effect=lambda req, kind, data_type, also="": customer_filter(ME, wrong)), \
+                        self.assertLogs() as logs, self.assertRaises(HTTPException) as failed:
+                    self.client = client
+                    try:
+                        self.answer("zebra", vector=vector)
+                    finally:
+                        self.client = plain
+                self.assertEqual(failed.exception.status_code, 500)
+                attempts = [r for r in logs.records if r.name == "encoding_library.utils.retry"]
+                self.assertEqual([r.levelname for r in attempts[:3]], ["WARNING", "WARNING", "ERROR"])
+                formatted = [JsonFormatter("test").format(r) for r in logs.records] + logs.output
+                self.assertNotIn("zebra", "\n".join(formatted))
+                for record in attempts:
+                    self.assertRegex(record.getMessage(), r": (AssertionError|MilvusException \(code \d+\))$")
+
     # --- what the engine makes of it ----------------------------------------------
     def push(self, item: str, numbers, text: str, customer: str = ME, client=None, kind: str = "conversation", **meta) -> None:
         port = self.vectors if client is None else fake_vectors(client)
@@ -399,6 +432,87 @@ class _Contract:
                 self.assertEqual((sorted(vendor.texts), self.texts(customer, MEMORIES)), (texts, texts))
                 self.assertEqual((self.texts(customer, old), self.texts(other, old)), ([], texts))
                 self.client.drop_collection(old)
+
+    def reembed(self, meanwhile=None, client=None) -> tuple:
+        """A run for ME out of the older model's collection: how it ended, and the texts it had embedded.
+        `meanwhile(texts)` happens while the vendor embeds them."""
+        embedded = []
+
+        class Vendor:
+            model_id, model_revision = MODEL, None
+
+            def embed(self, texts):
+                embedded.extend(texts)
+                if meanwhile:
+                    meanwhile(texts)
+                return [[1.0, 0.0] for _ in texts]
+
+        state = reembed.start(ME, MODEL, vectors=self.vectors if client is None else fake_vectors(client), embedder_for=lambda *asked: Vendor(),
+                              runner=lambda job: job(), chats_indexed=lambda customer: True)
+        return state["state"], state["error"], embedded
+
+    def older(self, *rows) -> None:
+        for name in (OLD_MEMORIES, MEMORIES):
+            if self.client.has_collection(name):
+                self.client.drop_collection(name)
+        self.collection(model="openai/text-embedding-3-small")
+        self.put(*rows, into=OLD_MEMORIES)
+
+    def replace(self, row_id: str, item: str, text: str) -> None:
+        """What the pipeline does with an item that was saved again: a new row, here under the same id."""
+        self.client.delete(collection_name=OLD_MEMORIES, filter=keyed_filter(ME, "memory_key", [item]))
+        self.put(memory(row_id, item=item, text=text), into=OLD_MEMORIES)
+
+    def test_a_text_that_comes_during_a_re_embed_moves_too(self):
+        for name, client in (("own", None), ("platform", self.guarded())):
+            with self.subTest(name):
+                self.older(memory("A_0", item="A", text="first"), memory("A_0", STRANGER, "A", "theirs"))
+                new = [memory("Z_0", item="Z", text="came meanwhile")]
+                self.assertEqual(self.reembed(lambda texts: new and self.put(new.pop(), into=OLD_MEMORIES), client), ("done", None, ["first", "came meanwhile"]))
+                self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["came meanwhile", "first"], []))
+                self.assertEqual(self.texts(STRANGER, OLD_MEMORIES), ["theirs"])
+
+    def test_a_text_replaced_during_a_re_embed_moves_as_it_is_now(self):
+        """Before the item's turn, while it is embedded, and after it was written."""
+        for during in ("a", "b", "c"):
+            with self.subTest(during=during):
+                self.older(*(memory(f"{item}_0", item=item, text=item.lower()) for item in "ABC"))
+                newer = ["b, newer"]
+                state, error, embedded = self.reembed(lambda texts: during in texts and newer and self.replace("B_0", "B", newer.pop()))
+                self.assertEqual((state, error, self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), ("done", None, ["a", "b, newer", "c"], []))
+                self.assertEqual(embedded, ["a", "b, newer", "c"] if during == "a" else ["a", "b", "b, newer", "c"] if during == "b" else ["a", "b", "c", "b, newer"])
+
+    def test_a_row_that_names_no_item_is_never_deleted_unmoved(self):
+        self.older(memory("A_0", item="A", text="first"), {**memory("lost", text="no item"), "memory_key": ""})
+        for embedded in (["first"], []):
+            self.assertEqual(self.reembed(), ("failed", "ROW_WITHOUT_ITEM", embedded))
+            self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["first"], ["no item"]))
+
+    def test_a_re_embed_that_leaves_rows_is_not_done_and_the_next_one_moves_them(self):
+        self.older(memory("0_0", item="0", text="text 0"))
+        coming = iter(range(1, 100))
+
+        def one_more(texts):
+            n = next(coming)
+            self.put(memory(f"{n}_0", item=str(n), text=f"text {n}"), into=OLD_MEMORIES)
+
+        self.assertEqual(self.reembed(one_more), ("failed", "ROWS_LEFT", ["text 0", "text 1"]))
+        self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["text 0", "text 1"], ["text 2"]))
+        self.assertEqual(self.reembed(), ("done", None, ["text 2"]))
+        self.assertEqual((self.texts(name=MEMORIES), self.texts(name=OLD_MEMORIES)), (["text 0", "text 1", "text 2"], []))
+
+    def test_a_re_embed_deletes_in_batches_and_only_what_moved(self):
+        items = [f"{n:03d}" for n in range(cloud_vectors.DELETE_KEYS_PER_CALL + 50)]
+        self.older(*(memory(f"{item}_{n}", item=item, text=f"{item} part {n}") for item in items for n in (0, 1)))
+        # Its first batch is gone by then.
+        late = [lambda: self.put(memory("late_0", item="late", text="late"), into=OLD_MEMORIES)]
+        with mock.patch.object(self.client, "delete", wraps=self.client.delete) as delete:
+            state, error, _ = self.reembed(lambda texts: texts[0].startswith("240") and late and late.pop()())
+        self.assertEqual((state, error, self.texts(name=OLD_MEMORIES)), ("done", None, []))
+        self.assertEqual(len(self.texts(name=MEMORIES)), len(items) + 1)
+        filters = [call.kwargs["filter"] for call in delete.call_args_list if call.kwargs["collection_name"] == OLD_MEMORIES]
+        self.assertEqual(len(filters), 4)
+        self.assertTrue(all(f.startswith(customer_filter(ME) + " and (id in [") for f in filters), filters[0][:80])
 
 
 class StandInTest(_Contract, unittest.TestCase):
