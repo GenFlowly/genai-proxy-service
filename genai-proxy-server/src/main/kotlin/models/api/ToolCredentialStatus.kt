@@ -16,4 +16,7 @@ data class ToolCredentialStatus(
     val settings: Map<String, String>? = null,
     /** Where a connector's key may be sent; null for a key that has no list, and for a built-in tool's. */
     val addresses: List<String>? = null,
+    /** When the stored key was saved, which names it in [StoreToolCredentialsRequest.knownSavedAt]: only another key changes it.
+     * Null without a key. */
+    val savedAt: String? = null,
 )

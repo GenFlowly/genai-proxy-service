@@ -12,6 +12,7 @@ import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.KeySave
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.coVerifyOrder
@@ -67,6 +68,7 @@ class CustomerCredentialsHuggingFaceTest {
     @Test
     fun `storing the HUGGINGFACE token encrypts and stores without provider validation or probe`() = runTest {
         coEvery { kms.encrypt("hf_abc", KeyContext.customerKey(cid, "HUGGINGFACE")) } returns "enc-hf"
+        coEvery { credsRepo.saveCustomerApiKey(cid, "HUGGINGFACE", "enc-hf") } returns KeySave.Saved(emptyMap())
 
         val status = service.validateAndStoreEmbeddingKey(cid, EmbeddingVendor.HUGGINGFACE, "hf_abc")
 
@@ -82,6 +84,7 @@ class CustomerCredentialsHuggingFaceTest {
     fun `storing a VOYAGE key still validates against the provider`() = runTest {
         coEvery { retrieval.validateStoredKey("voyage", cid, "VOYAGE", true, null) } returns KeyValidationResult(valid = true)
         coEvery { kms.encrypt("pa-key", KeyContext.customerKey(cid, "VOYAGE")) } returns "enc-voyage"
+        coEvery { credsRepo.promoteStagedApiKey(cid, "VOYAGE", "enc-voyage") } returns KeySave.Saved(emptyMap())
 
         val status = service.validateAndStoreEmbeddingKey(cid, EmbeddingVendor.VOYAGE, "pa-key")
 
@@ -90,7 +93,7 @@ class CustomerCredentialsHuggingFaceTest {
         coVerifyOrder {
             credsRepo.saveStagedApiKey(cid, "VOYAGE", "enc-voyage")
             retrieval.validateStoredKey("voyage", cid, "VOYAGE", true, null)
-            credsRepo.promoteStagedApiKey(cid, "VOYAGE")
+            credsRepo.promoteStagedApiKey(cid, "VOYAGE", "enc-voyage")
         }
     }
 

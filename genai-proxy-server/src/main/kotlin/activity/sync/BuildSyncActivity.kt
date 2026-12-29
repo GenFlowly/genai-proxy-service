@@ -110,7 +110,8 @@ fun Route.registerBuildSyncRoutes(
                 "per live memory the first time, then the operations since the cursor; usage pushes only. Chat changes are read by time; a row changed within the last " +
                 "${BuildSyncService.CHAT_WATERMARK_LAG.seconds} s may come again on the next pull, last-writer-wins by updatedAt. Code " +
                 "agents only; the parts and instructions the account owns or has shared with it, and every part those instructions " +
-                "place. settings { hash, connectors[], localMcpServers[], codingPreferences[] } is the whole of those three, " +
+                "place. settings { hash, connectors[], connectorKeys[{credentialRef, savedAt}], localMcpServers[], codingPreferences[] } is the " +
+                "whole of those (connectorKeys: every connector key the cloud has, never its value), " +
                 "answered when its hash isn't ?settingsHash: a row missing from it was removed. 400 SYNC_CURSOR_INVALID for a " +
                 "cursor that isn't this account's."
             request {

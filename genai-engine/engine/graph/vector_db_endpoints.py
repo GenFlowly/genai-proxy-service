@@ -11,14 +11,19 @@ port 443 or 19530, and a host safe_client accepts (no internal name such as
 raises VectorDbEndpointRefused before any connection. Platform clusters come
 from our own configuration and are not wrapped.
 
+install() also puts each try the library makes, to connect and on a client, within
+the time of the search it is for (graph.off_loop).
+
 clients_for_delete() is get_milvus_clients_for_delete for purges: the platform
 cluster comes first, so the customer's vectors there are deleted even when their
 own cluster can't be used, which then fails the purge.
 """
+import inspect
 import logging
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
+from graph import off_loop
 from graph.messages import CodedMessage
 from graph_tools.providers.safe_client import UnsafeRequestError, resolve_public_addresses
 
@@ -58,9 +63,10 @@ def check_endpoint(endpoint) -> None:
 
 def install() -> None:
     """Wrap encoding_library's connect path for a customer's own cluster with
-    check_endpoint. Idempotent."""
+    check_endpoint, and its tries with off_loop's limit. Idempotent."""
     from encoding_library.utils import vector_db
 
+    _limit_tries(vector_db)
     original = vector_db._own_client
     if getattr(original, "_endpoint_checked", False):
         return
@@ -79,6 +85,24 @@ def install() -> None:
 
     checked_own_client._endpoint_checked = True
     vector_db._own_client = checked_own_client
+
+
+def _limit_tries(vector_db) -> None:
+    connect, cached = vector_db.retry_call, vector_db._cached_milvus_client
+    # A library that takes `time_left` keeps its connecting within off_loop's limit itself.
+    connects_in_time = getattr(connect, "_in_time", False) or "time_left" in inspect.signature(connect).parameters
+
+    def connect_in_time(client_class, *args, **kwargs):
+        return connect(off_loop.in_time(client_class), *args, **kwargs)
+
+    def cached_in_time(endpoint, token):
+        return off_loop.limited_tries(cached(endpoint, token))
+
+    connect_in_time._in_time = cached_in_time._in_time = True
+    if not connects_in_time:
+        vector_db.retry_call = connect_in_time
+    if not getattr(cached, "_in_time", False):
+        vector_db._cached_milvus_client = cached_in_time
 
 
 def clients_for_delete(customer_id: str) -> Iterator:

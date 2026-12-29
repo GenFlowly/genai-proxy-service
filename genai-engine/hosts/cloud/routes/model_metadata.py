@@ -313,7 +313,7 @@ async def _fetch_for_vendor(
         return VendorModelMetadata(
             provider=vendor.provider, models=[], error=f"unsupported provider: {vendor.provider}"
         )
-    api_key = resolve_api_key(vendor.provider, vendor.customer_id, vendor.platform_key_id)
+    api_key = await asyncio.to_thread(resolve_api_key, vendor.provider, vendor.customer_id, vendor.platform_key_id)
     if not api_key:
         return VendorModelMetadata(provider=vendor.provider, models=[], error="no key for this vendor")
     try:
