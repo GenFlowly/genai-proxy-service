@@ -2622,7 +2622,7 @@
         },
         "macSearch": {
             "whatTitle": "What is indexed",
-            "whatText": "Imported conversations, Build conversations and notes on this Mac are cut into chunks and indexed by words and by meaning, so search finds a past run from a paraphrase of its prompt. The index stays on this Mac. With your embedding key turned on, your account's texts are sent to that key's provider to be indexed.",
+            "whatText": "Imported conversations, Build conversations and notes on this Mac are cut into chunks and indexed on this Mac, by words and by meaning, so search finds a past run from a paraphrase of its prompt. With your embedding key turned on, your account's texts are sent to that key's provider to be indexed.",
             "whenTitle": "When it runs",
             "whenText": "The index catches up in the background after an import and as Build conversations are written. It waits while a coding job runs and while the Mac is on battery.",
             "update": "Update Unbiase Code to search what is on this Mac.",
@@ -3939,6 +3939,7 @@
         "ENGINE_REQUEST_FAILED": "The request couldn't be completed. Try again.",
         "ENGINE_GRAPH_FAILED": "The agent couldn't finish this request. Try again.",
         "SEARCH_EMBEDDING_KEY_MISSING": "Search needs an embedding provider key. Add one in Settings.",
+        "SEARCH_UNAVAILABLE": "Search didn't work this time. Try again.",
         "SEARCH_VECTOR_DB_NOT_CONFIGURED": "Search needs a vector database. Set one up in Settings.",
         "VECTOR_DB_ENDPOINT_REFUSED": "Your vector database's address ({{host}}) can't be used: it must be a public https address on port 443 or 19530.",
         "VOICE_AI_DATA_CONSENT_REQUIRED": "Agree to how your data is shared in the app to continue.",
