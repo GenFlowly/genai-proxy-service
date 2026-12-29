@@ -246,9 +246,9 @@ class AllowlistTest(unittest.TestCase):
             self.assertIn(entry, used, f"covers nothing any more, remove it: {entry[0].pattern} {entry[1].pattern}")
 
     def test_a_pending_entry_covers_its_own_line_and_no_other_install_of_the_file(self):
-        self.assertEqual(refused(".github/workflows/dev-encoding-server.yml", "          pip install -r requirements.lock.txt\n"), [])
-        for command in ("pip install requests", "pip install -r requirements.txt", "python -m pip install --upgrade pip"):
-            for path in (".github/workflows/dev-encoding-server.yml", ".github/workflows/prod-proxy-server.yml"):
+        self.assertEqual(refused(".github/workflows/mac-engine-tests.yml", "          python -m pip install --upgrade pip\n"), [])
+        for command in ("pip install requests", "pip install -r requirements.txt", "pip install -r requirements.lock.txt"):
+            for path in (".github/workflows/mac-engine-tests.yml", ".github/workflows/dev-encoding-server.yml", ".github/workflows/prod-proxy-server.yml"):
                 self.assertEqual(len(refused(path, f"          {command}\n")), 1, (path, command))
         self.assertEqual(len(refused("encoding-server/Dockerfile.ingestion", "RUN pip install requests\n")), 1)
 
@@ -295,6 +295,15 @@ class TreeTest(unittest.TestCase):
 # An install from an index, or one no hash covers, put back into each place that had it, in memory:
 # (file, the text that is there, the text put in its place).
 REINTRODUCED = [
+    ("encoding-server/requirements.txt", "../encoding-library[legacy]", "genflowly-encoding-library>=0.1.49"),
+    ("encoding-server/requirements-parse-and-chunk.txt", "../encoding-library[ml]", "genflowly-encoding-library[ml]>=0.1.49"),
+    ("encoding-server/requirements.lock.txt", "httpx==0.28.1 \\", "genflowly-encoding-library==0.1.53 \\"),
+    ("encoding-server/Dockerfile.ingestion", "--no-index --no-build-isolation --no-deps --no-cache-dir /tmp/encoding-library", "/tmp/encoding-library"),
+    ("encoding-server/Dockerfile.milvus_base", "--no-index ", ""),
+    ("encoding-server/Dockerfile.parse_and_chunk", "--no-build-isolation ", ""),
+    ("encoding-server/Dockerfile.create_and_store", " /tmp/encoding-library --target", " genflowly-encoding-library --target"),
+    (".github/workflows/dev-encoding-server.yml", "--no-index ", ""),
+    (".github/workflows/prod-encoding-server.yml", " ../encoding-library\n", " genflowly-encoding-library\n"),
     ("genai-engine/requirements.txt", "../encoding-library[legacy,zilliz,prometheus]", "genflowly-encoding-library[prometheus]>=0.1.49"),
     ("genai-engine/requirements.lock.txt", "httpx==0.28.1 \\", "genflowly-encoding-library==0.1.53 \\"),
     ("genai-engine/Dockerfile", "--prefix=/install ./encoding-library", "--prefix=/install encoding-library"),

@@ -219,15 +219,16 @@ Dockerfile.*                       # one image per pipeline step (see below)
 
 Shared chunking/embedding/model logic lives in the sibling `encoding-library`
 package (`encoding_library.utils.embedding_utils`, `model_registry`,
-`voyage_batch`, `processors/*`).
+`voyage_batch`, `processors/*`), installed from this repository and never from
+an index (`development.md`, "The shared library").
 
 ## Local development
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv                     # the repository's .python-version
 source .venv/bin/activate
-pip install -r requirements.txt              # plus per-image requirements as needed
-pip install -e ../encoding-library
+pip install --require-hashes --no-deps -r requirements.lock.txt   # what CI tests with
+pip install --no-deps -e ../encoding-library                      # edits to it apply at once
 ```
 
 Handlers can be invoked directly with a synthesized API Gateway v2 event:
@@ -257,8 +258,7 @@ Requires AWS credentials (DynamoDB for auth) and `QUEUE_URL` pointing at a
 queue you can write to.
 
 Tests need no AWS access or network (the vector store is faked). From this
-directory, with a venv that has the requirements and `encoding-library`
-installed (the retrieval-server venv works too):
+directory, with the venv above (the engine's works too):
 
 ```bash
 python -m unittest discover -s tests -t .
@@ -267,14 +267,16 @@ python -m unittest discover -s tests -t .
 ## Build and deploy
 
 Each pipeline step is a Docker image (separate ECR repos, built from the
-matching `Dockerfile.*`):
+matching `Dockerfile.*`, from the repository's root because each installs
+`encoding-library/`: `docker build -f encoding-server/Dockerfile.ingestion .`;
+milvus-base first, tagged `milvus-base`, for the two images on it):
 
 | Image | Dockerfile | Backs |
 |---|---|---|
 | milvus-base | `Dockerfile.milvus_base` | base layer (pymilvus etc.) |
 | ingestion | `Dockerfile.ingestion` | ingest-notes lambda |
 | parse-and-chunk | `Dockerfile.parse_and_chunk` | parse_and_chunk, trigger lambda |
-| create-embeddings | `Dockerfile.create_embeddings` | realtime embed step |
+| create-and-store | `Dockerfile.create_and_store` | realtime embed and store step |
 | store-embeddings | `Dockerfile.store_embeddings` | store step + batch accumulator + poller |
 | create-collections | `Dockerfile.create_collections` | /create-collections + Zilliz heartbeat (CMD override) |
 

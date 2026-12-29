@@ -2,8 +2,8 @@
 
 Read the root `AGENTS.md` first. The Lambdas here read customers' documents, emails and notes,
 embed them with the customer's key and write vectors to the customer's vector database. This
-file also covers `encoding-library/` (the Lambdas and the Mac's engine install it from PyPI as
-`genflowly-encoding-library`, the cloud's engine from the checkout). `development.md` is the developer guide.
+file also covers `encoding-library/` (the Lambdas and the cloud's engine install it from the checkout,
+the Mac's engine from PyPI as `genflowly-encoding-library`). `development.md` is the developer guide.
 
 ## Layout
 
@@ -27,22 +27,29 @@ file also covers `encoding-library/` (the Lambdas and the Mac's engine install i
 - Outbound: vendor calls go to literal URLs (Voyage). A customer-supplied endpoint (vector DB) is
   validated on write and on use: https only, allowlisted hosts, `secure=True`; never connect to a
   private or link-local address. Semgrep `httpx-outside-safe-client` covers `httpx` here too.
-- Dependencies: the Dockerfiles install a lock file; the target is
-  `pip install --require-hashes --no-deps -r <lock>` from locks compiled with hashes (semgrep
-  `pip-install-without-hashes`). A new dependency goes in the `.txt` and its compiled `.lock.txt`
-  in the same change.
-- The library is published from CI only (`publish-encoding-library.yml`); never `twine upload` by
+- Dependencies: the Dockerfiles install a hash-pinned lock with
+  `pip install --require-hashes --no-deps -r <lock>` (semgrep `pip-install-without-hashes`). A new
+  dependency goes in the `.txt`, or the library's extra it belongs to, and the compiled `.lock.txt`
+  in the same change; the lock's header has the command.
+- The library is installed by path, `--no-index --no-build-isolation --no-deps`, and a requirement
+  names the folder (`../encoding-library[legacy]`), never the distribution:
+  `python3 tools/ci/check-installs.py .` checks it. `development.md`, "The shared library", has the rest.
+- The images build from the repository's root; a new source folder an image copies needs its line in
+  the root `.dockerignore`.
+- The library is published, for the Mac's engine, from CI only (`publish-encoding-library.yml`); never `twine upload` by
   hand, and never ship scratch modules in `src/` (everything there is published).
 
 ## Commands
 
 ```sh
-# encoding-server, in a venv built from the lock file
+# encoding-server, in a venv built from the lock file and ../encoding-library
 python -m unittest discover -s tests -t .
 flake8 . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
 # encoding-library
 pip install -e .[dev]
 pytest                      # CI's runner; new tests are plain unittest.TestCase classes
+# an image, from the repository's root
+docker build -f encoding-server/Dockerfile.ingestion .
 ```
 
 Both packages' tests import `tools/testing/offline.py` first: it takes the shell's AWS login away
