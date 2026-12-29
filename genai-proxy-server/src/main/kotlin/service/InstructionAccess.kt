@@ -30,9 +30,13 @@ class ReadableInstructions(private val instructions: InstructionRepository, priv
     /** What [id]'s [version], or its newest, is called, when [customerId] may read it. */
     suspend fun name(customerId: String, id: String, version: Int?): String? = named(customerId, id, version)?.name
 
-    /** What the newest version of each of [ids] is called, "" without a name, by id: those that [customerId] may read, [PARALLEL_READS] read at a time. */
-    suspend fun names(customerId: String, ids: Collection<String>): Map<String, String> =
-        ids.distinct().mapConcurrently(PARALLEL_READS) { id -> named(customerId, id, version = null)?.let { id to it.name.orEmpty() } }.filterNotNull().toMap()
+    /** What [show] makes of the newest version of each of [ids] that [customerId] may read, by id; about 1 MB of them is held at a time. */
+    suspend fun <T : Any> newest(customerId: String, ids: Collection<String>, show: (Instruction) -> T?): Map<String, T> {
+        val heads = ids.distinct().mapConcurrently(PARALLEL_READS) { head(customerId, it) }.filterNotNull()
+        val shown = HashMap<String, T>()
+        instructions.rowsOf(heads).collect { row -> show(row)?.let { shown[row.id] = it } }
+        return shown
+    }
 
     private suspend fun named(customerId: String, id: String, version: Int?): InstructionRepository.Named? {
         val named = instructions.nameOf(id, version)

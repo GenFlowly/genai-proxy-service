@@ -58,7 +58,7 @@ class UnifiedSearchServiceTest {
     fun `hits come in the engine's order, a keyword-only one marked so and without a score`() = runTest {
         ownConversation("C-words", "Taxes 2026")
         ownConversation("C-vector", "Old chat")
-        coEvery { retrieval.search("CU1", "home office", 10, listOf("conversation")) } returns
+        coEvery { retrieval.search("CU1", "home office", 10 + 50, listOf("conversation")) } returns
             listOf(hit("conversation", "C-words", 0.0, "keyword"), hit("conversation", "C-vector", 0.8))
 
         val results = service.search("CU1", "home office", 10, listOf("conversation"))
@@ -133,14 +133,27 @@ class UnifiedSearchServiceTest {
     }
 
     @Test
+    fun `hits that can't be shown make room for the next ones, which are looked up only then`() = runTest {
+        (1..30).forEach { ownConversation("C$it", "Chat $it") }
+        val found = (1..30).map { hit("conversation", "C$it", 1.0 / it) }
+        coEvery { retrieval.search(any(), any(), any(), any()) } returns found
+
+        assertEquals((1..10).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).map { it.key })
+        coVerify(exactly = 0) { conversations.getConversationById("C11", any()) }
+
+        (1..12).forEach { ownConversation("C$it", "Gone", archived = true) }
+        assertEquals((13..22).map { "C$it" }, service.search("CU1", "taxes", 10, listOf("conversation")).map { it.key })
+    }
+
+    @Test
     fun `without a vector DB nothing is searched, without an embedding key the engine is asked`() = runTest {
         entitlements = ALL_ENTITLEMENTS.copy(isVectorDbStoringEnabled = false)
         assertEquals(SearchSetupReason.VECTOR_DB, assertThrows<SearchNotConfiguredException> { service.search("CU1", "x", 10) }.reason)
         coVerify(exactly = 0) { retrieval.search(any(), any(), any(), any()) }
 
         entitlements = ALL_ENTITLEMENTS.copy(isEmbeddingCreationEnabled = false)
-        coEvery { retrieval.search("CU1", "x", 10, service.kinds.toList()) } returns emptyList()
+        coEvery { retrieval.search("CU1", "x", 10 + 50, service.kinds.toList()) } returns emptyList()
         assertEquals(emptyList(), service.search("CU1", "x", 10))
-        coVerify(exactly = 1) { retrieval.search("CU1", "x", 10, service.kinds.toList()) }
+        coVerify(exactly = 1) { retrieval.search("CU1", "x", 10 + 50, service.kinds.toList()) }
     }
 }
