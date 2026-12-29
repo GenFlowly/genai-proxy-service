@@ -96,7 +96,8 @@ final class PagedChat {
     let session: TestSession
     let auth: AuthStore
     let ai = AIStore()
-    let toasts = ToastCenter()
+    /// They stay until the test is over: other tests can hold the main actor for longer than a toast is shown.
+    let toasts = ToastCenter(after: { _, _ in })
     private(set) var waits: [Duration] = []
 
     init(_ chats: [String: Int]) {
