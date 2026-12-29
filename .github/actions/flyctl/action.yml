@@ -14,7 +14,7 @@ runs:
       run: |
         set -euo pipefail
         dir="$(mktemp -d)"
-        curl -fsSL -o "$dir/flyctl.tar.gz" \
+        curl -fsSL --retry 3 -o "$dir/flyctl.tar.gz" \
           "https://github.com/superfly/flyctl/releases/download/v${FLYCTL_VERSION}/flyctl_${FLYCTL_VERSION}_Linux_x86_64.tar.gz"
         echo "$FLYCTL_SHA256  $dir/flyctl.tar.gz" | sha256sum -c -
         tar -xzf "$dir/flyctl.tar.gz" -C "$dir" flyctl

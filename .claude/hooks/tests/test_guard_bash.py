@@ -181,6 +181,8 @@ ASK = [
     "perl -pi -e 's/a/b/' .husky/pre-commit",
     "echo x | tee .claude/settings.json",
     "cp /tmp/x tools/security/run-tool.sh",
+    "sed -i '' 's/a/b/' tools/ci/check-installs.py",
+    "echo 3.13 > .python-version",
     "mv .github/scripts/workflow_policy_check.py /tmp/",
     "rm .husky/pre-commit && git commit -m x",
     "printf 'x' > .github/workflows/security-checks.yml",

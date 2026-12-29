@@ -137,6 +137,26 @@ jobs:
           "$RUNNER_TEMP/lint/bin/flake8" . --count --select=E9,F63,F7,F82,B019 --show-source --statistics
           python -m unittest discover -s tests -t . -v
 
+      # Before the first stack deploys: a download that fails must not leave new stacks with old apps.
+      - name: Set up Fly.io CLI
+        uses: ./.github/actions/flyctl
+
+      # Both images before anything is deployed: a build that fails leaves the stacks and both apps as
+      # they are. The releases below take these two.
+      - name: Build the Fly images
+        id: images
+        timeout-minutes: 75
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          # The engine's from the repository's root: it installs encoding-library/ from there, and
+          # .dockerignore there names what is sent. Its Dockerfile is the one beside the config.
+          # --no-cache: Fly's remote builder caches layers, and a release must never ship one built
+          # from anything but this commit (2026-10-25 outage: a crash-looping image from a stale layer).
+          engine=$(bash .github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" genai-engine/fly.toml --no-cache)
+          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.toml)
+          { echo "engine=$engine"; echo "proxy=$proxy"; } >> "$GITHUB_OUTPUT"
+
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
       # AWS_DEPLOY_ROLE_ARN_<STAGE>; no workflow holds an AWS access key (UA-694).
       - name: Configure AWS credentials (OIDC role)
@@ -191,9 +211,6 @@ jobs:
         working-directory: ${{ env.CDK_APP_PATH }}
         run: node_modules/.bin/cdk deploy gen-ai-proxy-service-FlyioIamStack --require-approval never
 
-      - name: Set up Fly.io CLI
-        uses: ./.github/actions/flyctl
-
       # UA-679: the engine refuses an unsigned call when it enforces the proxy's signature, and the
       # engine deploys before the proxy, so an engine that enforced ahead of a proxy that doesn't
       # sign yet would refuse every call until the new proxy is live (and for good if its deploy
@@ -218,7 +235,7 @@ jobs:
       # chose, the proxy the configured one) (UA-679). Every value is read from Secrets Manager and
       # masked before any other use; a missing or empty one stops the job before any `flyctl
       # secrets` call.
-      # Set right after the IAM stack, ahead of the builds, so replaced keys reach both apps
+      # Set right after the IAM stack, ahead of the releases, so replaced keys reach both apps
       # within a restart.
       - name: Set the Fly apps' AWS keys and service key
         id: fly_secrets
@@ -320,6 +337,7 @@ jobs:
       - name: Deploy Retrieval Server to Fly.io
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          ENGINE_IMAGE: ${{ steps.images.outputs.engine }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_CA_CERT: ${{ secrets.SUPABASE_CA_CERT }}
         run: |
@@ -349,20 +367,17 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage DATABASE_SSL_ROOT_CERT="$SUPABASE_CA_CERT"
           fi
 
-          # From the repository's root: the image installs encoding-library/ from there, and
-          # .dockerignore there names what is sent. The Dockerfile is the one beside the config.
-          # --no-cache: Fly's remote builder caches layers, and a release must never ship one built
-          # from anything but this commit (2026-10-25 outage: a crash-looping image from a stale layer).
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so
           # the new machines adopt the runs the old release left in flight
           # (genai-engine/development.md, "Releases, recovery and replay").
-          flyctl deploy --config genai-engine/fly.toml --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
+          flyctl deploy --config genai-engine/fly.toml --app $APP_NAME --image "$ENGINE_IMAGE" --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       - name: Deploy Proxy Server to Fly.io
         id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          PROXY_IMAGE: ${{ steps.images.outputs.proxy }}
           AUTH0_MGMT_DOMAIN: ${{ secrets.AUTH0_MGMT_DOMAIN }}
           AUTH0_MGMT_CLIENT_ID: ${{ secrets.AUTH0_MGMT_CLIENT_ID }}
           AUTH0_MGMT_CLIENT_SECRET: ${{ secrets.AUTH0_MGMT_CLIENT_SECRET }}
@@ -399,7 +414,7 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
-          flyctl deploy --app $APP_NAME --yes
+          flyctl deploy --app $APP_NAME --image "$PROXY_IMAGE" --yes
 
       # After the proxy deploy, even when a step above failed: the configured mode goes back on the
       # engine once the new proxy is live and signs, the replaced key comes off it once the proxy
