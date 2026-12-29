@@ -64,7 +64,7 @@ class GenerationWriteAccessRoutesTest {
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { shares.getConversationShare(any(), any()) } returns null
         coEvery { shares.getConversationShare(conv, VIEWER) } returns ShareRole.VIEW
         coEvery { credentials.hasCustomerApiKey(any(), any()) } returns true

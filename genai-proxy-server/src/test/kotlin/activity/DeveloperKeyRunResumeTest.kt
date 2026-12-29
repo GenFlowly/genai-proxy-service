@@ -65,7 +65,7 @@ class DeveloperKeyRunResumeTest {
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { conversations.getPendingRuns(owner, conv) } returns listOf(
             PendingRun("msg-1", cloudRun, "OPENAI", "gpt-5.4-nano", author = owner),
             PendingRun("msg-2", macRun, "OPENAI", "gpt-5.4-nano", author = owner, onMac = true),

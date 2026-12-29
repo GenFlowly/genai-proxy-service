@@ -43,12 +43,11 @@ _GROUP_FIELD_BY_TYPE = {
     "memory": "memory_key",
     "instructions": "instruction_key",
     "parts": "part_key",
-    # "email": rows are one-per-email already (id = message_id)
 }
 
-# No app has notes, but vectors made from old ones can still be in a vector DB
-# until they are deleted: their collections are never searched.
-_NOT_SEARCHED = {"notes"}
+# No app has notes or emails, but vectors made from old ones can still be in a
+# vector DB until they are deleted: their collections are never searched.
+_NOT_SEARCHED = {"notes", "email"}
 
 # Requested across all collections; schemas have enable_dynamic_field=True so
 # fields a given schema lacks are tolerated (same convention as the RAG
@@ -57,7 +56,6 @@ _OUTPUT_FIELDS = [
     "note_value", "title", "subject", "client", "created_at", "date",
     "conversation_key", "message_key", "memory_key",
     "instruction_key", "part_key", "version", "category",
-    "from_email", "folder",
 ]
 
 
