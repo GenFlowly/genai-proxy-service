@@ -22,8 +22,10 @@ checkWithNagPacks(app, stage);
 
 new OneTimeDeploymentPerStageStack(app, 'BootstrapStack', { stage })
 
-// Deployed by hand, once per account, like BootstrapStack; no workflow deploys it.
-new AuditStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-AuditStack`, { stage });
+// Production only: its trail records the whole account, and prod-proxy-server.yml deploys it last.
+if (stage === STAGES.PROD) {
+    new AuditStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-AuditStack`, { stage });
+}
 
 const dynamoDBStack = new DynamoDBStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-DynamoDBStack`, {});
 const kmsStack = new KmsStack(app, `${RESOURCE_NAMES.GEN_AI_PROXY_SERVICE}-KmsStack`, { stage })
