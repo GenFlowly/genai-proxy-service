@@ -104,7 +104,7 @@ export const FACADE_CODES = {
   ENGINE_FAILED: 'ENGINE_FAILED',
   /** The call was made for an account that isn't the one in use any more (UA-846): nothing was done. The page never repeats it. */
   ACCOUNT_CHANGED: 'ACCOUNT_CHANGED',
-  /** This Mac reaches no internet (the connectivity probe, I-9 rule 38): replies wait; search, memory and notes work. */
+  /** This Mac reaches no internet (the connectivity probe, I-9 rule 38): replies wait; search and memory work. */
   NO_INTERNET: 'NO_INTERNET',
   /** The vendor gateway couldn't reach the model provider with the internet up; shown on the reply card, never as a toast. */
   VENDOR_UNREACHABLE: 'VENDOR_UNREACHABLE',
