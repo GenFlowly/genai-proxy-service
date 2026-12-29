@@ -38,6 +38,9 @@ export interface CustomerRequestAgentStatus {
     platformGraphId?: string | null
 }
 
+/** The server still lists the action that titled notes. No app has notes, so nothing runs it. */
+const NOTE_TITLE = 'NOTE_TITLE'
+
 /** graphId → the actions it serves: this account's overrides and the platform agents. */
 export function requestTypesByAgent(statuses: CustomerRequestAgentStatus[]): Map<string, string[]> {
     const byAgent = new Map<string, string[]>()
@@ -46,7 +49,7 @@ export function requestTypesByAgent(statuses: CustomerRequestAgentStatus[]): Map
         const types = byAgent.get(graphId) ?? []
         if (!types.includes(requestType)) byAgent.set(graphId, [...types, requestType])
     }
-    statuses.forEach(status => {
+    statuses.filter(status => status.requestType !== NOTE_TITLE).forEach(status => {
         add(status.entry?.graphId, status.requestType)
         add(status.platformGraphId, status.requestType)
     })

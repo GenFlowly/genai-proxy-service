@@ -5,7 +5,7 @@ import { ToastProvider } from '../../../context/ToastContext'
 import { getConnectivity, setConnectivity } from '../../../stores/connectivityStore'
 import type { MacConnectivity } from '../../../utils/macBridge'
 
-const MAC_TEXT = 'No internet. Replies need your model provider; search, memory and notes still work here.'
+const MAC_TEXT = 'No internet. Replies need your model provider; search and memory still work here.'
 const WEB_TEXT = "No internet. Nothing works until you're back online."
 
 function installConnectivityBridge(initial: MacConnectivity) {

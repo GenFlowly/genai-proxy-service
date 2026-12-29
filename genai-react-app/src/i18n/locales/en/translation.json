@@ -225,7 +225,6 @@
         },
         "usedFor": {
             "CONVERSATION_TITLE": "Conversation title",
-            "NOTE_TITLE": "Note title",
             "MEMORY_EXTRACTION": "Memory extraction",
             "INSTRUCTION_PERSONA": "Instruction persona"
         },
@@ -1643,14 +1642,14 @@
         },
         "zilliz": {
             "title": "Connect your vector database",
-            "description": "Zilliz Cloud stores your conversation and note embeddings so you can search and recall them later.",
+            "description": "Zilliz Cloud stores the embeddings of your conversations and memories so you can search and recall them later.",
             "linkLabel": "Create a free Zilliz Cloud cluster",
             "invalidEndpoint": "That doesn't look like a valid Zilliz Cloud endpoint.",
             "invalidToken": "That doesn't look like a valid Zilliz Cloud token."
         },
         "voyage": {
             "title": "Connect Voyage AI",
-            "description": "Voyage AI generates the embeddings used to index and search your conversations and notes.",
+            "description": "Voyage AI generates the embeddings used to index and search your conversations and memories.",
             "linkLabel": "Get a Voyage AI API key",
             "keyPlaceholder": "pa-...",
             "hfTokenHint": "Hugging Face token (optional)",
@@ -4088,7 +4087,7 @@
         "ANSWER_LOST": "Something went wrong. This may have been done, so check before you try again.",
         "ENGINE_FAILED": "The engine couldn't start.",
         "ACCOUNT_CHANGED": "You switched accounts, so this wasn't done.",
-        "NO_INTERNET": "No internet. Replies need your model provider; search, memory and notes still work here.",
+        "NO_INTERNET": "No internet. Replies need your model provider; search and memory still work here.",
         "VENDOR_UNREACHABLE": "Your model provider couldn't be reached. Check the connection and try again.",
         "SIGN_OUT_AFTER_SYNC": "This Mac is still syncing. Signing out goes on as soon as that is done.",
         "KEY_REPLACED_ELSEWHERE": "Your {{vendor}} key was replaced on {{setOn}} ({{replacedAt}}). The newer key is the one in use.",

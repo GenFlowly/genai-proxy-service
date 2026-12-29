@@ -1015,12 +1015,12 @@
 "onboarding.llm.keyPlaceholder" = "sk-...";
 "onboarding.llm.pickVendorError" = "Pick a provider before saving a key.";
 "onboarding.zilliz.title" = "Connect your vector database";
-"onboarding.zilliz.description" = "Zilliz Cloud stores your conversation and note embeddings so you can search and recall them later.";
+"onboarding.zilliz.description" = "Zilliz Cloud stores the embeddings of your conversations and memories so you can search and recall them later.";
 "onboarding.zilliz.linkLabel" = "Create a free Zilliz Cloud cluster";
 "onboarding.zilliz.invalidEndpoint" = "That doesn't look like a valid Zilliz Cloud endpoint.";
 "onboarding.zilliz.invalidToken" = "That doesn't look like a valid Zilliz Cloud token.";
 "onboarding.voyage.title" = "Connect Voyage AI";
-"onboarding.voyage.description" = "Voyage AI generates the embeddings used to index and search your conversations and notes.";
+"onboarding.voyage.description" = "Voyage AI generates the embeddings used to index and search your conversations and memories.";
 "onboarding.voyage.linkLabel" = "Get a Voyage AI API key";
 "onboarding.voyage.keyPlaceholder" = "pa-...";
 "onboarding.voyage.hfTokenHint" = "Hugging Face token (optional)";
@@ -3252,7 +3252,7 @@
 "serverMessages.ANSWER_LOST" = "Something went wrong. This may have been done, so check before you try again.";
 "serverMessages.ENGINE_FAILED" = "The engine couldn't start.";
 "serverMessages.ACCOUNT_CHANGED" = "You switched accounts, so this wasn't done.";
-"serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search, memory and notes still work here.";
+"serverMessages.NO_INTERNET" = "No internet. Replies need your model provider; search and memory still work here.";
 "serverMessages.VENDOR_UNREACHABLE" = "Your model provider couldn't be reached. Check the connection and try again.";
 "serverMessages.SIGN_OUT_AFTER_SYNC" = "This Mac is still syncing. Signing out goes on as soon as that is done.";
 "serverMessages.KEY_REPLACED_ELSEWHERE" = "Your {{vendor}} key was replaced on {{setOn}} ({{replacedAt}}). The newer key is the one in use.";
