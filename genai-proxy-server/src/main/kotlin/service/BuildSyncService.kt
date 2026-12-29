@@ -65,6 +65,7 @@ import com.genflowly.models.api.LocalMcpTool
 import com.genflowly.models.api.McpConnectorTool
 import com.genflowly.models.api.McpServerRef
 import com.genflowly.models.api.SaveLocalMcpServerRequest
+import com.genflowly.observability.Metrics
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.CodingAuditRepository
@@ -87,6 +88,7 @@ import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.repository.SyncPosition
 import com.genflowly.repository.UsageSyncRepository
 import com.genflowly.repository.dynamoNumber
+import com.genflowly.repository.isFailedDatabaseCall
 import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
@@ -123,6 +125,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 
 private val logger = KotlinLogging.logger {}
 
@@ -525,8 +528,16 @@ class BuildSyncService(
             context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) })
         } catch (e: IllegalArgumentException) {
             context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e))
+        } catch (e: DynamoDbException) {
+            if (e.isFailedDatabaseCall() || e.isTooLargeForDynamoDb()) throw e
+            // The stored agent asks for a read DynamoDB never takes: thrown, it would fail every push from now on.
+            logger.warn { "Build sync: the Mac's agent $id is refused, the server's copy can't be read: ${e.javaClass.simpleName}" }
+            unreadable("push")
+            context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(IllegalArgumentException()))
         }
     }
+
+    private fun unreadable(on: String) = Metrics.count("build_sync_agent_unreadable_total", 1.0, "on" to on)
 
     /** A row's `snapshot`: an object, or a string holding one; null otherwise. */
     private fun snapshotOf(row: JsonObject): JsonObject? = when (val value = row["snapshot"]) {
@@ -1625,17 +1636,26 @@ class BuildSyncService(
 
     /**
      * The rows of those of [graphIds] that are the customer's agents, in that order, each with whether it
-     * is a live Code agent. Nothing of their steps is read but the types.
+     * is a live Code agent. Nothing of their steps is read but the types. A live agent with a step whose type
+     * isn't known, and none that makes it a Code agent, is left out: the Mac would delete its copy of an agent
+     * that is said to be none.
      */
     private fun agentRows(customerId: String, graphIds: List<String>): Flow<Pair<Map<String, AttributeValue>, Boolean>> = flow {
         for (ids in graphIds.chunked(AGENTS_AT_ONCE)) {
             val rows = graphRepository.graphHeads(customerId, ids).associateBy { it[GRAPH_ID_KEY]?.s() }
-            fun nodeIdsOf(row: Map<String, AttributeValue>) = row[GRAPH_NODE_IDS_KEY]?.l()?.mapNotNull { it.s() }.orEmpty()
+            fun nodeIdsOf(row: Map<String, AttributeValue>) = row[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s().orEmpty() }.orEmpty()
             val live = rows.values.filterNot { it.containsKey(DELETED_AT_KEY) }
             val typeById = graphRepository.nodeTypes(live.flatMap(::nodeIdsOf)).associate { it[NODE_ID_KEY]?.s() to it[NODE_TYPE_KEY]?.s() }
             for (row in ids.mapNotNull { rows[it] }) {
-                val category = row[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name
-                emit(row to (!row.containsKey(DELETED_AT_KEY) && AgentCategory.of(nodeIdsOf(row).map { typeById[it] }, category) == AgentCategory.CODE.name))
+                val isLive = !row.containsKey(DELETED_AT_KEY)
+                val types = nodeIdsOf(row).map { typeById[it] }
+                val isCode = isLive && AgentCategory.of(types, row[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name) == AgentCategory.CODE.name
+                if (isLive && !isCode && (types.isEmpty() || null in types)) {
+                    logger.warn { "Build sync: agent ${row[GRAPH_ID_KEY]?.s()} goes to no Mac, it has a step without a type" }
+                    unreadable("pull")
+                    continue
+                }
+                emit(row to isCode)
             }
         }
     }
@@ -1643,7 +1663,8 @@ class BuildSyncService(
     /**
      * The agent as the account's Mac keeps it; null, and the Mac goes without it, when it can't be exported or
      * its texts take more than half of what one answer may: whatever page it comes to has room for the
-     * other half, so one agent never keeps a pull from ending.
+     * other half, so one agent never keeps a pull from ending. A database that doesn't answer fails the pull
+     * instead: one that went on would never come back to this agent.
      */
     private suspend fun specOf(customerId: String, graphId: String, gathering: ConversationReads.Gathering): JsonObject? {
         val spec = try {
@@ -1653,8 +1674,9 @@ class BuildSyncService(
         } catch (e: ConversationReads.OutOfRoom) {
             throw e
         } catch (e: Exception) {
-            if (e.refusal()?.retryAfterSeconds != null) throw e
+            if (e.refusal()?.retryAfterSeconds != null || e.isFailedDatabaseCall()) throw e
             logger.warn { "Build sync: agent $graphId goes to no Mac, its export failed: ${e.javaClass.simpleName}" }
+            unreadable("pull")
             return null
         }
         if (spec == null) logger.warn { "Build sync: agent $graphId goes to no Mac, it is too large" }

@@ -534,9 +534,7 @@ class MemoryService(
                 async {
                     id to try {
                         ConversationInfo(conversationService.getConversationTitle(id, customerId), available = true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+                    } catch (e: ConversationAccessDeniedException) {
                         ConversationInfo(title = null, available = false)
                     }
                 }
