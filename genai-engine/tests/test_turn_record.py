@@ -279,7 +279,7 @@ class RestartTest(RecordCase):
         self.assertEqual((len(self._logged("loading")), seen["models"], seen["marks"], seen["row"], seen["status"], seen["left"]),
                          (4, [], [], "saved", "ERROR", 0), self.log[-2000:])
         self.assertEqual([(r["text"], r.get("stopReason")) for r in seen["replies"]], [("", "interrupted")])
-        self.assertIn("is not run again: its engine broke down in each of 3 recoveries", self.log)
+        self.assertIn("is not run again: its engine broke down 3 times while it was recovered", self.log)
         self.assertEqual(self._run("m1", "r1", "take-up")["again"], 0)
         self.assertEqual(len(self._logged("loading")), 4, "a later restart runs it again")
 

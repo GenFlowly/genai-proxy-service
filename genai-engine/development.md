@@ -479,14 +479,21 @@ than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for D
 polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
 
 **A run that brings its engine down is given up.** It takes the replies of everybody on that machine along, so a run
-is run again after at most `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) crashes of its recoveries. Then its row
-ends `ERROR`, its stream and its reply end as interrupted, and its helpers and coding jobs are stopped
-(`agent_run_recovery_given_up_total`). DBOS's own count (`max_recovery_attempts`) goes up with every restart, also with a
-deploy's and while a run waits for a person, which on the Mac may take weeks. So `agent_run` counts itself, in its row
-(`runs._broken_recoveries`): a recovery counts when it gets its slot, and no longer when the engine was stopped in order
-after it (`runs.engine_stops`) or the run was waiting for a person. Runs in flight beside the one at fault are cut off with it;
-from the second crash on each such run goes alone, so only the one at fault uses its attempts up. The runs without
-events, `request_agent_run` and `subagent_run`, never wait for a person, and DBOS counts for them with the same limit.
+is recovered only until `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) engines broke down while it worked. Then its
+row ends `ERROR`, its stream and its reply end as interrupted, and its helpers and coding jobs are stopped
+(`agent_run_recovery_given_up_total`). `agent_run` counts this in its own row (`runs._crashes`), which says `at_work`
+exactly while the recovered run holds a slot. So a crash doesn't count against a run that waits for a slot, a person or a
+coding job, and an engine that is stopped in order (a deploy, the Mac app's end) takes the mark back (`runs.engine_stops`).
+A run that has recorded a new step since its last recovery starts at 0 again. From the first crash that counts on it
+goes alone: the other recovered runs wait.
+
+New runs don't wait, and nothing tells whose fault a crash was. So a crash that a new run or the machine itself causes
+counts against the recovered run that works at that moment; one long step that is cut off this way three times in a
+row ends the run.
+
+DBOS's own count (`max_recovery_attempts`) goes up with every restart, a deploy's too, and while a run waits. It is the only one that
+`request_agent_run` and `subagent_run` have, so their limit is higher (10, `RESTARTS`). A helper that brings the engine
+down ends sooner, with the run it belongs to.
 
 **Development and production are deployed alike.** `dev-proxy-server.yml` and `prod-proxy-server.yml`
 are written out separately, and so are `fly.toml` and `fly.production.toml`. A setting that only one

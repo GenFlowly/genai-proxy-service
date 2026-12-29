@@ -380,7 +380,7 @@ async def _run_as_child_workflow(child_state: dict, recursion_limit: int, name, 
 if durability.dbos_constructed():
     from dbos import DBOS
 
-    @DBOS.workflow(name="subagent_run", max_recovery_attempts=durability.RECOVERY_ATTEMPTS)
+    @DBOS.workflow(name="subagent_run", max_recovery_attempts=durability.RESTARTS)
     async def _subagent_workflow(child_state: dict, recursion_limit: int, name) -> dict:
         from ports import partition
 
