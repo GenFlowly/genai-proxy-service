@@ -349,6 +349,8 @@ struct DeleteKeysDialog: View {
                 ? L("settingsPage.profileSettings.deleteData.keysDeleted", ["count": count])
                 : L("settingsPage.profileSettings.deleteData.keysDeletedNone")
         }
+        // Some may be gone all the same: the pages show what is stored.
+        if error != nil { auth.resyncAccount() }
     }
 }
 

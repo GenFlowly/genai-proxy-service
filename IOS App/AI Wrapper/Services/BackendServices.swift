@@ -820,8 +820,12 @@ enum StoreConfigService {
         let change = Change.ofKeys([.provider(aiVendor)])
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), safeToRepeat: .providerKey, change: change, as: StoreCustomerVendorApiKeyResponse.self)
-        } catch let error as APIError {
+            let response = try await ToolsService.storeSealed(
+                StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), to: Endpoints.storeCustomerVendorApiKey, token: token, safeToRepeat: .providerKey, change: change, as: StoreCustomerVendorApiKeyResponse.self
+            )
+            if response.apiKeyStatus.updateSuccessful == true { change.isStored(response.apiKeyStatus) }
+            return response
+        } catch let error as APIError where !error.isKeyChangedMeanwhile {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
         }
@@ -833,7 +837,11 @@ enum StoreConfigService {
         let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
         let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
         do {
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), safeToRepeat: .providerKey, change: change, as: StoreCustomerVectorDBConfigResponse.self)
+            let response = try await ToolsService.storeSealed(
+                StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), to: Endpoints.storeCustomerVectorDBConfig, token: token, safeToRepeat: .providerKey, change: change, as: StoreCustomerVectorDBConfigResponse.self
+            )
+            if response.configStatus.updateSuccessful == true { change.isStored(response.configStatus) }
+            return response
         } catch {
             ToolsService.forgetSealingKey()
             throw error
@@ -899,13 +907,14 @@ enum AccountService {
     /// Removes every key and credential the user stored; returns how many. The model lists
     /// those keys reached go with them.
     static func deleteAllCredentials(token: String, customerId: String?) async throws -> Int {
-        APIClient.transport.changes.beginRemovalOfAllKeys()
-        let (data, _) = try await APIClient.request(Endpoints.deleteAllCredentials, method: .delete, token: token)
-        if let customerId {
-            CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.embeddingModels))
-            CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.aiVendorModels))
+        try await APIClient.transport.changes.removeAllKeys {
+            let (data, _) = try await APIClient.request(Endpoints.deleteAllCredentials, method: .delete, token: token)
+            if let customerId {
+                CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.embeddingModels))
+                CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.aiVendorModels))
+            }
+            return (try? JSONDecoder().decode(DeleteCredentialsResponse.self, from: data))?.deleted ?? 0
         }
-        return (try? JSONDecoder().decode(DeleteCredentialsResponse.self, from: data))?.deleted ?? 0
     }
 }
 

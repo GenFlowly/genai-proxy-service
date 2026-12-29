@@ -63,7 +63,7 @@ private let tries = APIClient.defaultRetries + 1
 /// Runs `body` with every request answered by `answer`, and the network there or not, one entry for each time it is asked.
 @MainActor
 func onServer<T>(
-    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true], calls: AccessCalls? = nil,
+    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true], calls: ChangeCalls? = nil,
     wait: @escaping @MainActor (TimeInterval) async -> Void = { _ in }, _ body: () async throws -> T
 ) async rethrows -> T {
     StubServer.start(answer)

@@ -73,5 +73,8 @@ extension Error {
     var isDraftChanged: Bool { (self as? APIError)?.code == "VERSION_DRAFT_CHANGED" }
 
     /// What to say of a change that failed: `refused`, the screen's own words, only when it was not done.
-    func changeFailure(_ refused: String) -> String { isAnswerLost ? localizedDescription : refused }
+    func changeFailure(_ refused: String) -> String { isAnswerLost || self is MayBeUndone ? localizedDescription : refused }
+
+    /// Another key was saved while this one was tried: that one stays.
+    var isKeyChangedMeanwhile: Bool { (self as? APIError)?.code == "KEY_CHANGED_MEANWHILE" }
 }

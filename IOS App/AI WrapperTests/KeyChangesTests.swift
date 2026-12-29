@@ -2,36 +2,50 @@ import Foundation
 import Testing
 @testable import AI_Wrapper
 
-/// Takes every change of a key, and has the names a connector reads its key by.
+/// Takes every change of a key, lists the stored ones, and has the names a connector reads its key by.
 private nonisolated final class KeyServer: @unchecked Sendable {
     private let lock = NSLock()
     private var bodies: [Data] = []
     private let publicKey: String
-    /// Nobody knows whether the first change was made.
-    private let firstFails: Bool
+    /// Its answers to some of the changes, the first one being 1.
+    private let answers: [Int: StubServer.Answer]
+    private let takesKnownSavedAt: Bool
 
-    init(publicKey: String, firstFails: Bool = false) {
+    init(publicKey: String, answers: [Int: StubServer.Answer] = [:], takesKnownSavedAt: Bool = false) {
         self.publicKey = publicKey
-        self.firstFails = firstFails
+        self.answers = answers
+        self.takesKnownSavedAt = takesKnownSavedAt
     }
 
     /// What the changes sent, one entry each.
     var sent: [Data] { lock.withLock { bodies } }
 
     func answer(_ request: URLRequest) -> StubServer.Answer {
+        let path = request.url?.lastPathComponent
+        if path == "onboard" { return .status(200, Self.account) }
         guard request.httpMethod == "GET" else {
-            let isFirst = lock.withLock { bodies.append(request.sentBody); return bodies.count == 1 }
-            return isFirst && firstFails ? .status(502) : .status(200, Self.isSaved)
+            let number = lock.withLock { bodies.append(request.sentBody); return bodies.count }
+            return answers[number] ?? .status(200, Self.isSaved)
         }
-        switch request.url?.lastPathComponent {
-        case "sealing-key": return .status(200, #"{"keyId":"k","algorithm":"RSAES_OAEP_SHA_256","publicKey":"\#(publicKey)"}"#)
+        switch path {
+        case "sealing-key":
+            let takes = takesKnownSavedAt ? #","takesKnownSavedAt":true"# : ""
+            return .status(200, #"{"keyId":"k","algorithm":"RSAES_OAEP_SHA_256","publicKey":"\#(publicKey)"\#(takes)}"#)
         case "tools": return .status(200, Self.tools)
+        case "tool-credentials": return .status(200, #"{"toolCredentialStatuses":[{"toolType":"TOOL","connected":true,"savedAt":"of TOOL"}]}"#)
+        case "embedding-keys":
+            return .status(200, #"{"statuses":[{"vendor":"HUGGINGFACE","isAPIKeyValid":true,"status":"API key is valid","savedAt":"of HUGGINGFACE"}]}"#)
         default: return .status(404)
         }
     }
 
-    private static let isSaved = #"{"apiKeyStatus":{"aiVendor":"CLAUDE"},"keyStatus":{"vendor":"HUGGINGFACE","isAPIKeyValid":true,"status":""},"#
-        + #""configStatus":{"vendor":"Zilliz"},"toolCredentialStatus":{"toolType":"TOOL","connected":true}}"#
+    private static let account = #"{"aiVendorAPIKeyStatusList":[{"aiVendor":"CLAUDE","status":"API key is valid","savedAt":"of CLAUDE"},"#
+        + #"{"aiVendor":"OPENAI","status":"API Key is not set"}],"vectorDBConfigStatusList":[{"vendor":"Zilliz","status":"PRESENT","savedAt":"of Zilliz"}]}"#
+
+    private static let isSaved = #"{"apiKeyStatus":{"aiVendor":"CLAUDE","updateSuccessful":true,"savedAt":"new"},"#
+        + #""keyStatus":{"vendor":"HUGGINGFACE","isAPIKeyValid":true,"status":"","updateSuccessful":true,"savedAt":"new"},"#
+        + #""configStatus":{"vendor":"Zilliz","updateSuccessful":true,"savedAt":"new"},"#
+        + #""toolCredentialStatus":{"toolType":"TOOL","connected":true,"savedAt":"new"}}"#
 
     static let spec = "https://api.example.com/spec"
     /// Two calls of the connector read its key by names of their own, and one of another connector by a third.
@@ -52,6 +66,10 @@ enum KeyChange: String, CaseIterable, CustomTestStringConvertible {
     case removeAll
 
     var testDescription: String { rawValue }
+    var isRemoval: Bool { rawValue.hasPrefix("remove") }
+    /// Also what is only kept beside a key.
+    var isSave: Bool { !isRemoval }
+    var savesKey: Bool { isSave && self != .saveModel && self != .saveToolSettings }
 
     @MainActor static let connector = Connector(id: "tool", kind: "openapi", label: "Tool", ref: KeyServer.spec, toolCount: 1, credentialRef: "TOOL")
 
@@ -94,12 +112,21 @@ extension RepeatedChangesTests {
         /// The calls that change something.
         private var changes: [String] { StubServer.asked.filter { !$0.hasPrefix("GET") } }
 
-        private func server(firstFails: Bool = false) -> KeyServer { KeyServer(publicKey: Self.pair?.spki ?? "", firstFails: firstFails) }
+        private func server(_ answers: [Int: StubServer.Answer] = [:], takesKnownSavedAt: Bool = false) -> KeyServer {
+            KeyServer(publicKey: Self.pair?.spki ?? "", answers: answers, takesKnownSavedAt: takesKnownSavedAt)
+        }
+
+        /// A gateway's answer: its server may still be at work.
+        private nonisolated static let nobodyKnows = StubServer.Answer.status(502)
+        private static let refused = StubServer.Answer.status(403, #"{"code":"FORBIDDEN","error":"No"}"#)
+        private static let tooMany = StubServer.Answer.status(429, #"{"code":"RATE_LIMITED","error":"Too many"}"#)
 
         /// Makes `older`, whose first try fails, and while the second one is due `meanwhile`.
-        private func waiting(_ older: KeyChange, meanwhile: @escaping () async -> Void) async -> (changes: [String], older: Error?) {
+        private func waiting(
+            _ older: KeyChange, answers: [Int: StubServer.Answer] = [1: nobodyKnows], calls: ChangeCalls? = nil, meanwhile: @escaping () async -> Void
+        ) async -> (changes: [String], older: Error?) {
             let pause = Pause()
-            return await onServer(server(firstFails: true).answer, wait: { _ in await pause.wait() }) {
+            return await onServer(server(answers).answer, calls: calls, wait: { _ in await pause.wait() }) {
                 chat.signIn(as: "first")
                 defer { chat.auth.logout() }
                 let first = Task { await failure { try await older.make() } }
@@ -120,10 +147,10 @@ extension RepeatedChangesTests {
             (.saveTool, .saveTool), (.saveTool, .saveConnector), (.saveConnector, .saveTool), (.saveTool, .removeTool), (.removeTool, .saveTool),
             (.saveToolSettings, .saveToolSettings), (.saveToolSettings, .removeTool),
         ]
-        private static let byAllGoing = KeyChange.allCases.filter { $0.rawValue.hasPrefix("save") }.map { ($0, KeyChange.removeAll) }
+        private static let byAllGoing = KeyChange.allCases.filter(\.isSave).map { ($0, KeyChange.removeAll) }
 
         @Test(arguments: ofOneKey + byAllGoing) func anOlderChangeOfAKeyDoesNotUndoANewerOne(older: KeyChange, newer: KeyChange) async {
-            let end = await waiting(older) { #expect(await failure { try await newer.make() } == nil) }
+            let end = await waiting(older, calls: ChangeCalls(timeAtWork: .zero)) { #expect(await failure { try await newer.make() } == nil) }
             #expect(end.changes.count == 2, "one each")
             #expect(end.older?.isReplaced == true)
             #expect(end.older?.localizedDescription == L("common.changeReplaced"))
@@ -154,6 +181,237 @@ extension RepeatedChangesTests {
                 #expect(await older.value?.isReplaced == true)
                 #expect(changes.count == 1)
             }
+        }
+
+        // MARK: A call that is out
+
+        /// Starts `older` and gives `body` the task of it while its call is out.
+        private func out<T>(_ older: KeyChange, _ body: (Task<Error?, Never>) async -> T) async -> T {
+            chat.signIn(as: "first")
+            defer { chat.auth.logout() }
+            StubServer.heldMethod = older.isRemoval ? "DELETE" : "POST"
+            StubServer.isHolding = true
+            let task = Task { await failure { try await older.make() } }
+            await settle { changes.count == 1 }
+            #expect(changes.count == 1)
+            StubServer.isHolding = false
+            return await body(task)
+        }
+
+        /// Time enough for a call that doesn't wait.
+        private func pass() async { try? await Task.sleep(for: .milliseconds(120)) }
+
+        /// The server asks the provider before it stores a key: a newer change that overtakes that is undone by it.
+        @Test(arguments: ofOneKey + byAllGoing) func aNewerChangeOfAKeyWaitsForTheAnswerToTheOlderOne(older: KeyChange, newer: KeyChange) async {
+            await onServer(server().answer) {
+                await out(older) { first in
+                    let last = Task { await failure { try await newer.make() } }
+                    await pass()
+                    #expect(changes.count == 1)
+                    StubServer.release()
+                    #expect(await last.value == nil)
+                    #expect(await first.value?.isReplaced == true)
+                    #expect(changes.count == 2)
+                    #expect(changes.last?.hasPrefix(newer.isRemoval ? "DELETE" : "POST") == true)
+                }
+            }
+        }
+
+        @Test(arguments: ofTwoKeys) func aChangeOfAnotherKeyWaitsForNothing(older: KeyChange, other: KeyChange) async {
+            await onServer(server().answer) {
+                await out(older) { first in
+                    #expect(await failure { try await other.make() } == nil)
+                    #expect(changes.count == 2)
+                    StubServer.release()
+                    #expect(await first.value == nil)
+                }
+            }
+        }
+
+        /// The next person may have a key of the same provider.
+        @Test func aCallOfTheLastPersonHoldsNobodyUp() async {
+            await onServer(server().answer) {
+                await out(.saveProvider) { first in
+                    chat.auth.logout()
+                    chat.signIn(as: "second")
+                    #expect(await failure { try await KeyChange.saveProvider.make(as: "second") } == nil)
+                    #expect(await failure { try await KeyChange.removeAll.make(as: "second") } == nil)
+                    #expect(changes.count == 3)
+                    StubServer.release()
+                    _ = await first.value
+                }
+            }
+        }
+
+        /// Nobody looks for a key that they have removed.
+        @Test(arguments: ofOneKey + byAllGoing) func aRemovalDoesNotWaitForeverAndSaysWhenAKeyMayStillComeBack(older: KeyChange, newer: KeyChange) async {
+            await onServer(server().answer, calls: ChangeCalls(longestWait: .milliseconds(150))) {
+                await out(older) { first in
+                    let error = await failure { try await newer.make() }
+                    #expect(changes.count == 2)
+                    #expect((error is MayBeUndone) == (newer.isRemoval && older.savesKey))
+                    #expect(error == nil || error?.changeFailure("Not removed") == lostText)
+                    StubServer.release()
+                    _ = await first.value
+                }
+            }
+        }
+
+        @Test(arguments: [(KeyChange.saveTool, KeyChange.removeTool), (.saveEmbedding, .removeEmbedding), (.saveProvider, .removeAll)])
+        func aRemovalSaysWhenAnUnansweredSaveMayStillCome(older: KeyChange, newer: KeyChange) async {
+            let end = await waiting(older) { #expect(await failure { try await newer.make() } is MayBeUndone) }
+            #expect(end.changes.count == 2)
+        }
+
+        // MARK: All of them
+
+        @Test(arguments: [KeyChange.saveProvider, .saveOtherProvider]) func aKeyThatIsSavedAfterAllWereRemovedStays(newer: KeyChange) async {
+            await onServer(server().answer) {
+                await out(.saveProvider) { first in
+                    let removal = Task { await failure { try await KeyChange.removeAll.make() } }
+                    await pass()
+                    let last = Task { await failure { try await newer.make() } }
+                    await pass()
+                    #expect(changes.count == 1)
+                    StubServer.release()
+                    #expect(await last.value == nil)
+                    #expect(await removal.value == nil)
+                    _ = await first.value
+                    #expect(changes.map { $0.hasPrefix("DELETE") } == [false, true, false])
+                }
+            }
+        }
+
+        @Test func aNewerKeyWaitsForEveryTryOfTheRemoval() async {
+            let pause = Pause()
+            await onServer(server([1: Self.tooMany]).answer, wait: { _ in await pause.wait() }) {
+                chat.signIn(as: "first")
+                defer { chat.auth.logout() }
+                let removal = Task { await failure { try await KeyChange.removeAll.make() } }
+                await settle { pause.isOn }
+                let last = Task { await failure { try await KeyChange.saveProvider.make() } }
+                await pass()
+                #expect(changes.count == 1)
+                pause.end()
+                #expect(await removal.value == nil)
+                #expect(await last.value == nil)
+                #expect(changes.map { $0.hasPrefix("DELETE") } == [true, true, false])
+            }
+        }
+
+        /// It has replaced nothing then.
+        @Test func aSaveThatWaitsGoesOnWhenTheRemovalOfAllKeysFails() async {
+            let end = await waiting(.saveProvider, answers: [1: Self.nobodyKnows, 2: Self.refused]) {
+                #expect(await failure { try await KeyChange.removeAll.make() } != nil)
+            }
+            #expect(end.changes.count == 3)
+            #expect(end.older == nil)
+        }
+
+        @Test func aSaveThatWaitsIsLeftOutWhenNobodyKnowsWhetherAllKeysWereRemoved() async {
+            let end = await waiting(.saveProvider, answers: [1: Self.nobodyKnows, 2: Self.nobodyKnows]) {
+                #expect(await failure { try await KeyChange.removeAll.make() }?.isAnswerLost == true)
+            }
+            #expect(end.changes.count == 2)
+            #expect(end.older?.isReplaced == true)
+        }
+
+        @Test(arguments: [true, false]) func aSavedKeyWaitsToHearWhetherAllWereRemoved(isRemoved: Bool) async {
+            await onServer(server(isRemoved ? [:] : [2: Self.refused]).answer) {
+                await out(.saveProvider) { first in
+                    let removal = Task { await failure { try await KeyChange.removeAll.make() } }
+                    await pass()
+                    StubServer.release()
+                    #expect(await first.value?.isReplaced ?? false == isRemoved)
+                    #expect((await removal.value == nil) == isRemoved)
+                    #expect(changes.count == 2)
+                }
+            }
+        }
+
+        // MARK: A key that was saved elsewhere
+
+        private struct Sent: Decodable {
+            let knownSavedAt: String?
+            let sealed: SealedCredential?
+        }
+
+        /// Has the server list the keys, makes `changes`, and gives what each call sent.
+        private func sent(_ answers: [Int: StubServer.Answer] = [:], takes: Bool = true, by changes: () async -> Void) async throws -> [Sent] {
+            let server = server(answers, takesKnownSavedAt: takes)
+            await onServer(server.answer) {
+                chat.signIn(as: "first")
+                defer { chat.auth.logout() }
+                chat.session.set("e30.\(Data(#"{"sub":"s","email":"e"}"#.utf8).base64EncodedString()).x", for: "id_token")
+                await chat.auth.onboard()
+                _ = try? await EmbeddingService.getKeys(token: "t")
+                _ = try? await ToolsService.getCredentialStatuses(token: "t")
+                await changes()
+            }
+            return try server.sent.filter { !$0.isEmpty }.map { try JSONDecoder().decode(Sent.self, from: $0) }
+        }
+
+        private static let stored: [(KeyChange, String)] = [
+            (.saveProvider, "of CLAUDE"), (.saveOtherProvider, "none"), (.saveEmbedding, "of HUGGINGFACE"), (.saveVectorDb, "of Zilliz"),
+            (.saveTool, "of TOOL"), (.saveOtherTool, "none"), (.saveConnector, "of TOOL"),
+        ]
+
+        /// The first try is the person's word of this moment. The server knows its own key again by the sealed value.
+        @Test(arguments: stored) func aRepeatedSaveNamesTheKeyThatItMayReplace(save: KeyChange, known: String) async throws {
+            for takes in [true, false] {
+                let tries = try await sent([1: Self.nobodyKnows, 2: Self.tooMany], takes: takes) { #expect(await failure { try await save.make() } == nil) }
+                #expect(tries.map(\.knownSavedAt) == [nil] + (takes ? [known, known] : [nil, nil]))
+                #expect(tries[0].sealed != nil && tries.allSatisfy { $0.sealed == tries[0].sealed })
+                ToolsService.forgetSealingKey()
+            }
+        }
+
+        @Test func whatIsKeptBesideAKeyNamesNone() async throws {
+            let tries = try await sent([1: Self.nobodyKnows]) { #expect(await failure { try await KeyChange.saveToolSettings.make() } == nil) }
+            #expect(tries.count == 2 && tries.allSatisfy { $0.knownSavedAt == nil && $0.sealed == nil })
+        }
+
+        @Test(arguments: stored.map(\.0)) func aSaveIsRefusedOnceAnotherKeyWasSavedElsewhere(save: KeyChange) async throws {
+            let text = "Another key for it was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again."
+            let refusal = StubServer.Answer.status(409, #"{"code":"KEY_CHANGED_MEANWHILE","params":{"name":"it"},"error":"\#(text)"}"#)
+            let tries = try await sent([1: Self.tooMany, 2: refusal, 3: Self.tooMany]) {
+                #expect(await failure { try await save.make() }?.localizedDescription == text)
+                #expect(await failure { try await save.make() } == nil)
+            }
+            #expect(tries.count == 4)
+            #expect(tries[3].knownSavedAt == nil, "nobody knows which one is stored now")
+        }
+
+        @Test func aSavedKeyIsTheOneThatTheNextSaveMayReplace() async throws {
+            let tries = try await sent([2: Self.nobodyKnows]) {
+                for _ in 1...2 { #expect(await failure { try await KeyChange.saveProvider.make() } == nil) }
+            }
+            #expect(tries.map(\.knownSavedAt) == [nil, nil, "new"])
+        }
+
+        /// An older key of the person's own isn't one from elsewhere.
+        @Test func aSaveThatBeganWhileAnOlderOneWasOutNamesNone() async throws {
+            let tries = try await sent([2: Self.nobodyKnows]) {
+                StubServer.heldMethod = "POST"
+                StubServer.isHolding = true
+                let older = Task { await failure { try await KeyChange.saveProvider.make() } }
+                await settle { StubServer.asked("/store-api-key") == 1 }
+                StubServer.isHolding = false
+                let newer = Task { await failure { try await KeyChange.saveProvider.make() } }
+                await pass()
+                StubServer.release()
+                #expect(await newer.value == nil)
+                #expect(await older.value?.isReplaced == true)
+            }
+            #expect(tries.map(\.knownSavedAt) == [nil, nil, nil])
+        }
+
+        @Test(arguments: [KeyChange.removeAll, .removeTool]) func nobodyKnowsAKeyThatWasRemoved(removal: KeyChange) async throws {
+            let tries = try await sent([2: Self.nobodyKnows]) {
+                #expect(await failure { try await removal.make() } == nil)
+                #expect(await failure { try await KeyChange.saveTool.make() } == nil)
+            }
+            #expect(tries.map(\.knownSavedAt) == [nil, nil])
         }
 
         // MARK: Whose it is

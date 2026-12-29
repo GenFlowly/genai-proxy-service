@@ -156,7 +156,13 @@ struct ToolCredentialStatus: Codable, Equatable, Identifiable {
     var settings: [String: String]?
     /// Where a connector's key may be sent; nil for a key without a list, or a built-in tool's.
     var addresses: [String]?
+    var savedAt: String?
     var id: String { toolType }
+}
+
+extension ToolCredentialStatus: KeyStatus {
+    var key: ChangeOrder.Key { .tool(toolType) }
+    var isKeyStored: Bool { connected }
 }
 
 /// What is saved under a name for the address of a call: a key that goes there, one that goes only to
@@ -192,13 +198,20 @@ struct StoreToolCredentialsRequest {
     }
 }
 
+/// A key as it is sent to be stored.
+protocol SealedKeyBody: Encodable {
+    /// The `savedAt` of the stored key that this one may replace. Without it, it replaces any.
+    var knownSavedAt: String? { get set }
+}
+
 /// `POST /api/v1/tool-credentials`, as sent.
-struct StoreToolCredentialsBody: Encodable {
+struct StoreToolCredentialsBody: SealedKeyBody {
     var toolType: String
     var authType: String
     var sealed: SealedCredential?
     var settings: [String: String]?
     var addresses: [String]?
+    var knownSavedAt: String?
 }
 
 extension StoreToolCredentialsBody {
@@ -347,15 +360,21 @@ struct EmbeddingKeyStatus: Codable, Equatable, Identifiable {
     /// Why the key was refused or can't be used, as a server message code, and its params.
     var code: String?
     var params: [String: String]?
+    var savedAt: String?
     var id: String { vendor }
     var isSet: Bool { status == APIKeyStatus.valid || isAPIKeyValid }
+}
+
+extension EmbeddingKeyStatus: KeyStatus {
+    var key: ChangeOrder.Key { .embedding(vendor) }
+    var isKeyStored: Bool { status != APIKeyStatus.notSet }
 }
 
 struct GetEmbeddingKeysResponse: Codable { var statuses: [EmbeddingKeyStatus] }
 
 struct StoreEmbeddingKeyRequest: Codable { var vendor: String; var apiKey: String }
 /// `POST /store-embedding-key` as sent: the key sealed on this device in place of `apiKey` (UA-635).
-struct StoreEmbeddingKeyBody: Encodable { var vendor: String; var sealed: SealedCredential }
+struct StoreEmbeddingKeyBody: SealedKeyBody { var vendor: String; var sealed: SealedCredential; var knownSavedAt: String? }
 struct StoreEmbeddingKeyResponse: Codable { var keyStatus: EmbeddingKeyStatus }
 
 struct EmbeddingVendorModels: Codable, Equatable { var vendor: String; var models: [String] }

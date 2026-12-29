@@ -96,7 +96,11 @@ enum ToolsService {
     }
 
     static func getCredentialStatuses(token: String) async throws -> [ToolCredentialStatus] {
-        try await APIClient.requestJSON(Endpoints.toolCredentials, token: token, as: GetToolCredentialStatusListResponse.self).toolCredentialStatuses
+        let changes = APIClient.transport.changes
+        let account = changes.author.account
+        let statuses = try await APIClient.requestJSON(Endpoints.toolCredentials, token: token, as: GetToolCredentialStatusListResponse.self).toolCredentialStatuses
+        changes.keyVersions.learnTools(statuses, of: account)
+        return statuses
     }
 
     /// Asked for once a session: it changes only when the cloud's key is rotated.
@@ -112,6 +116,22 @@ enum ToolsService {
     /// A refused save may mean a rotated key: the next save asks for the current one.
     static func forgetSealingKey() {
         sealingKey = nil
+    }
+
+    /// Sends a key that was sealed here. The first try replaces whatever is stored, as it was typed just now. By the time of
+    /// a later one another key may have been saved elsewhere: it replaces only the key that was stored before, where the
+    /// cloud takes that, or the very same sealed key.
+    static func storeSealed<Answer: Decodable>(
+        _ body: some SealedKeyBody, to url: URL, token: String, safeToRepeat: RepeatRule.SafeChange, change: Change, as type: Answer.Type
+    ) async throws -> Answer {
+        var repeated = body
+        if sealingKey?.takesKnownSavedAt == true { repeated.knownSavedAt = change.knownSavedAt }
+        do {
+            return try await APIClient.requestJSON(url, method: .post, token: token, body: body, repeatBody: repeated, safeToRepeat: safeToRepeat, change: change, as: type)
+        } catch {
+            if error.isKeyChangedMeanwhile { change.forgetKnownKey() }
+            throw error
+        }
     }
 
     /// `text` sealed for the account under `aad(customerId)` (UA-635: an LLM key, an embedding key or
@@ -136,7 +156,9 @@ enum ToolsService {
                 takesAddresses = key.takesAddresses == true
             }
             let body = StoreToolCredentialsBody(request, sealed: sealed, takesAddresses: takesAddresses)
-            return try await APIClient.requestJSON(Endpoints.toolCredentials, method: .post, token: token, body: body, safeToRepeat: .providerKey, change: change, as: StoreToolCredentialsResponse.self).toolCredentialStatus
+            let status = try await storeSealed(body, to: Endpoints.toolCredentials, token: token, safeToRepeat: .providerKey, change: change, as: StoreToolCredentialsResponse.self).toolCredentialStatus
+            change.isStored(status)
+            return status
         } catch let error where error is UserFacingError || error.isReplaced {
             throw error
         } catch {
@@ -152,7 +174,7 @@ enum ToolsService {
                 Endpoints.toolCredential(toolType), method: .delete, token: token, safeToRepeat: .providerKey,
                 change: .ofKeys([.tool(toolType), .toolSettings(toolType)], isRemoved: true)
             )
-        } catch where error.isReplaced {
+        } catch where error.isReplaced || error is MayBeUndone {
             throw error
         } catch {
             throw UserFacingError(message: serverMessage(error, fallback: L("settingsPage.toolsSettings.builtInGenericError")))
@@ -261,7 +283,11 @@ enum ConnectorsService {
 /// Embedding keys + models (embeddingKeysService.ts).
 enum EmbeddingService {
     static func getKeys(token: String) async throws -> [EmbeddingKeyStatus] {
-        try await APIClient.requestJSON(Endpoints.getEmbeddingKeys, token: token, as: GetEmbeddingKeysResponse.self).statuses
+        let changes = APIClient.transport.changes
+        let account = changes.author.account
+        let statuses = try await APIClient.requestJSON(Endpoints.getEmbeddingKeys, token: token, as: GetEmbeddingKeysResponse.self).statuses
+        changes.keyVersions.learn(statuses, of: account)
+        return statuses
     }
 
     /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.
@@ -269,8 +295,12 @@ enum EmbeddingService {
         let change = Change.ofKeys([.embedding(vendor)])
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: vendor) }
-            return try await APIClient.requestJSON(Endpoints.storeEmbeddingKey, method: .post, token: token, body: StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), safeToRepeat: .providerKey, change: change, as: StoreEmbeddingKeyResponse.self).keyStatus
-        } catch let error as APIError {
+            let status = try await ToolsService.storeSealed(
+                StoreEmbeddingKeyBody(vendor: vendor, sealed: sealed), to: Endpoints.storeEmbeddingKey, token: token, safeToRepeat: .providerKey, change: change, as: StoreEmbeddingKeyResponse.self
+            ).keyStatus
+            if status.updateSuccessful == true { change.isStored(status) }
+            return status
+        } catch let error as APIError where !error.isKeyChangedMeanwhile {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.embeddingKeysSettings.storeKeyFailed", ["status": error.status, "reason": error.statusText]))
         }

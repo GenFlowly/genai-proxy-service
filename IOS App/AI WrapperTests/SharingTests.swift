@@ -335,7 +335,7 @@ extension RepeatedChangesTests {
         @Test func anEditorHearsNothingOfAGrantThatGaveNone() async {
             let forbidden = StubServer.Answer.status(403, #"{"code":"CONVERSATION_UNSHARE_FORBIDDEN","error":"No"}"#)
             let failures: [String: [AccessServer.Failure]] = ["share ada VIEW": [.notDone(Self.blocked)], "unshare ada": [.notDone(forbidden)]]
-            for (calls, busy, says) in [(AccessCalls(), nil, Self.updated), (AccessCalls(), StubServer.Answer.status(502), "May still be able to open it: @ada.")] {
+            for (calls, busy, says) in [(ChangeCalls(), nil, Self.updated), (ChangeCalls(), StubServer.Answer.status(502), "May still be able to open it: @ada.")] {
                 var failures = failures
                 if let busy { failures["share ada VIEW"]?.insert(.notDone(busy), at: 0) }
                 let server = AccessServer(failures: failures)
@@ -353,7 +353,7 @@ extension RepeatedChangesTests {
 
         @Test func aRemovalDoesNotWaitForeverAndSaysWhoMayStillGetIn() async {
             let server = AccessServer()
-            await onServer(server.answer, calls: AccessCalls(longestWait: .milliseconds(150))) {
+            await onServer(server.answer, calls: ChangeCalls(longestWait: .milliseconds(150))) {
                 _ = await closedWhileSaving(to: Self.everyone) { second, saving in
                     await saving().value
                     #expect(server.calls == ["unshare PUBLIC"])
@@ -365,7 +365,7 @@ extension RepeatedChangesTests {
 
         /// A gateway gave up on the grant. Its server may still be at work.
         @Test func aGrantWithoutAnAnswerMayStillCome() async {
-            for (calls, says) in [(AccessCalls(), "May still be able to open it: @ada."), (AccessCalls(timeAtWork: .zero), Self.updated)] {
+            for (calls, says) in [(ChangeCalls(), "May still be able to open it: @ada."), (ChangeCalls(timeAtWork: .zero), Self.updated)] {
                 let server = AccessServer(failures: ["share ada VIEW": [.done]])
                 let pause = Pause()
                 await onServer(server.answer, calls: calls, wait: { _ in await pause.wait() }) {
@@ -387,13 +387,15 @@ extension RepeatedChangesTests {
 
         /// However long it is out, as in an app that was asleep. The two minutes are for one that got no answer.
         @Test func aCallThatIsStillOutIsNotForgotten() async {
-            let calls = AccessCalls(longestWait: .milliseconds(10), timeAtWork: .milliseconds(30))
-            func access(_ role: String?) -> Access { Access(item: Self.item, customerId: Self.everyone, role: role) }
-            let call = calls.goesOut(access("VIEW"), by: "a")
+            let calls = ChangeCalls(longestWait: .milliseconds(10), timeAtWork: .milliseconds(30))
+            func access(_ role: String?, _ number: Int) -> Setting {
+                Setting(things: [.access(Self.item, customerId: Self.everyone)], value: role, account: "a", number: number)
+            }
+            let call = calls.goesOut(access("VIEW", 1))
             await pass()
-            #expect(calls.mayUndo(access(nil), by: "a"))
+            #expect(calls.mayUndo(access(nil, 2)))
             calls.end(call, isDone: false)
-            #expect(!calls.mayUndo(access(nil), by: "a"))
+            #expect(!calls.mayUndo(access(nil, 2)))
         }
 
         /// Published again while the save still has somebody to give access to. Its own removal was done by then, or refused.

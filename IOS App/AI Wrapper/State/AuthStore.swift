@@ -273,6 +273,7 @@ final class AuthStore: ObservableObject {
                 // Key STATUSES are credential-adjacent — NEVER persisted; repopulated
                 // from /onboard each launch (mirrors the web's storageKeys.ts rule).
                 aiVendorAPIKeyStatusList = statuses
+                APIClient.transport.changes.keyVersions.learn(statuses, of: customerId)
             }
             if let instructions = data.customerInstructions {
                 applyOnboardInstructions(instructions)
@@ -283,7 +284,10 @@ final class AuthStore: ObservableObject {
                 aiConfigPreferences = prefs
                 writeCache(prefs, key: preferencesCacheKey)
             }
-            if let vectorConfigs = data.vectorDBConfigStatusList { vectorDBConfigStatusList = vectorConfigs }
+            if let vectorConfigs = data.vectorDBConfigStatusList {
+                vectorDBConfigStatusList = vectorConfigs
+                APIClient.transport.changes.keyVersions.learn(vectorConfigs, of: customerId)
+            }
             if let customerId = data.customerId {
                 PaygoStore.shared.replace(customerId: customerId, accountClass: data.accountClass, tier: data.tier, usage: data.usage)
             }
