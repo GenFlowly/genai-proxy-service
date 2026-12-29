@@ -8,6 +8,7 @@ import com.genflowly.models.api.CustomerTool
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.KeyAddressList
+import com.genflowly.repository.KeyPlace
 import com.genflowly.utils.KeyAddress
 import java.time.Duration
 import java.time.Instant
@@ -44,7 +45,7 @@ class ConnectorKeyAddresses(
     suspend fun settle(customerId: String, credentialRef: String) {
         if (credentialRef.isBlank() || credentialRef in BUILT_IN_TOOL_TYPES) return
         val row = credentials.getCustomerToolCredentials(customerId, credentialRef) ?: return
-        if (!holdsKey(row) || KeyAddressList.read(row) != null || isOnItsWay(row) || credentials.isKeyAddressMigrationDone()) return
+        if (!KeyPlace.TOOL.holdsKey(row) || KeyAddressList.read(row) != null || isOnItsWay(row) || credentials.isKeyAddressMigrationDone()) return
         val used = tools.listCustomerTools(customerId).filter { it.credentialRef.trim() == credentialRef }.map(::addressOf)
         if (used.isEmpty() || null in used) return
         credentials.listToolKeyAddresses(customerId, row, used.filterNotNull().distinct().sorted())
@@ -67,8 +68,15 @@ class ConnectorKeyAddresses(
         return { ref -> ref in BUILT_IN_TOOL_TYPES || users[ref]?.any { goesTo(ref, addressOf(it)) } ?: true }
     }
 
+    /** The customer's connector keys by name, each with when it was saved, wherever it goes and whether or not a connector uses it. */
+    suspend fun savedKeys(customerId: String): Map<String, String> =
+        credentials.listCustomerToolCredentials(customerId).mapNotNull { row ->
+            val name = row[DynamoDBConstants.TOOL_TYPE_KEY]?.s()?.takeIf { it !in BUILT_IN_TOOL_TYPES } ?: return@mapNotNull null
+            KeyPlace.TOOL.savedAt(row)?.let { name to it }
+        }.toMap()
+
     private suspend fun goesTo(stored: List<Map<String, AttributeValue>>): (String, String?) -> Boolean {
-        val rows = stored.filter(::holdsKey).associateBy { it[DynamoDBConstants.TOOL_TYPE_KEY]?.s().orEmpty() }
+        val rows = stored.filter(KeyPlace.TOOL::holdsKey).associateBy { it[DynamoDBConstants.TOOL_TYPE_KEY]?.s().orEmpty() }
         val lists = rows.mapValues { (_, row) -> KeyAddressList.read(row) }
         val unlistedGoes = lists.values.any { it == null } && !credentials.isKeyAddressMigrationDone()
         return { ref, address ->
@@ -80,15 +88,13 @@ class ConnectorKeyAddresses(
     }
 
     private fun isOnItsWay(row: Map<String, AttributeValue>): Boolean {
-        val savedAt = row[DynamoDBConstants.TOOL_KEY_SAVED_AT_KEY]?.s()?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return false
-        return savedAt.plus(ON_ITS_WAY).isAfter(now())
+        val savedAt = KeyPlace.TOOL.savedAt(row) ?: return false
+        return Instant.parse(savedAt).plus(ON_ITS_WAY).isAfter(now())
     }
 
     companion object {
         /** How long a key stored without addresses waits for its connector to be saved. */
         val ON_ITS_WAY: Duration = Duration.ofHours(1)
-
-        fun holdsKey(row: Map<String, AttributeValue>): Boolean = !row[DynamoDBConstants.TOOL_CREDENTIALS_KEY]?.s().isNullOrBlank()
 
         /** The addresses the engine sends the requests of [tools] to, without those no key goes to. */
         fun addressesOf(tools: List<CustomerTool>): List<String> = tools.mapNotNull(::addressOf).distinct().sorted()

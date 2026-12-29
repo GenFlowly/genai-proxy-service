@@ -107,6 +107,10 @@ val testEnvironment = mapOf(
     "RETRIEVAL_SERVER_URL" to "http://localhost:9999",
     "KMS_KEY_ID" to "test-key",
     "ATTACHMENTS_BUCKET" to "test-bucket",
+    // Nobody's: a client without a login of its own takes this one before the shell's profile.
+    "AWS_ACCESS_KEY_ID" to "test",
+    "AWS_SECRET_ACCESS_KEY" to "test",
+    "AWS_SESSION_TOKEN" to "",
 )
 
 // Tests that run only on request, never in `test`: "budget" times the

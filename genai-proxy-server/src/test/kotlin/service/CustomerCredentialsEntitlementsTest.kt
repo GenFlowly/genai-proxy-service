@@ -6,6 +6,7 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.KeySave
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -29,7 +30,10 @@ class CustomerCredentialsEntitlementsTest {
 
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
-        coEvery { credsRepo.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns true
+        coEvery { credsRepo.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
+        coEvery { credsRepo.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
+        coEvery { credsRepo.promoteStagedApiKey(any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
+        coEvery { credsRepo.deleteStagedApiKey(any(), any(), any()) } returns true
     }
 
     @Test

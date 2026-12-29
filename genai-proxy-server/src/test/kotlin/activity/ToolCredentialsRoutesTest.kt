@@ -85,6 +85,8 @@ class ToolCredentialsRoutesTest {
         assertEquals("TUlJ", field(body, "publicKey"))
         // The apps name the addresses a key is for only to a server that says it takes them (UA-810).
         assertEquals("true", field(body, "takesAddresses"))
+        // So with the stored key it knew (UA-890): a server that doesn't know a field refuses the request.
+        assertEquals("true", field(body, "takesKnownSavedAt"))
     }
 
     @Test
@@ -150,6 +152,34 @@ class ToolCredentialsRoutesTest {
                 answer.mapValues { it.value.jsonPrimitive.content },
             )
         }
+    }
+
+    @Test
+    fun `the key the sender knew reaches the service as it was sent, and the answer names the new one (UA-890)`() {
+        for (known in listOf("2026-12-28T09:15:02.123456Z", "none")) {
+            coEvery { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed, null, knownSavedAt = known) } returns
+                StoreToolCredentialsResponse(ToolCredentialStatus("LINEAR", "api_key", connected = true, savedAt = "2026-12-28T10:00:00Z"))
+
+            val (status, body) = call(get = false, path = "/api/v1/tool-credentials", body = sealedBody.dropLast(1) + ",\"knownSavedAt\":\"$known\"}")
+
+            assertEquals(HttpStatusCode.OK, status, known)
+            val answer = Json.parseToJsonElement(body).jsonObject.getValue("toolCredentialStatus").jsonObject
+            assertEquals("2026-12-28T10:00:00Z", answer.getValue("savedAt").jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `another stored key is a 409 with a code of its own, which says nothing about that key (UA-890)`() {
+        coEvery { service.storeToolCredentials(CUSTOMER, "LINEAR", "api_key", null, null, sealed, null, knownSavedAt = "none") } throws
+            ConflictException(KeyMessage.KEY_CHANGED_MEANWHILE, mapOf("name" to "LINEAR"))
+
+        val (status, body) = call(get = false, path = "/api/v1/tool-credentials", body = sealedBody.dropLast(1) + ",\"knownSavedAt\":\"none\"}")
+
+        assertEquals(HttpStatusCode.Conflict, status)
+        val answer = Json.parseToJsonElement(body).jsonObject.filterValues { it != JsonNull }
+        assertEquals(setOf("code", "error", "params"), answer.keys)
+        assertEquals("KEY_CHANGED_MEANWHILE", field(body, "code"))
+        assertEquals(mapOf("name" to "LINEAR"), answer.getValue("params").jsonObject.mapValues { it.value.jsonPrimitive.content })
     }
 
     @Test

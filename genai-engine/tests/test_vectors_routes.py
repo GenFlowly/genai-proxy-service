@@ -4,6 +4,7 @@ background re-embed, all against a fake Milvus client. No vendor or cluster
 is reached. Run with `python -m unittest tests.test_vectors_routes`."""
 import functools
 import json
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -56,6 +57,18 @@ class _Routes(unittest.TestCase):
     def upsert(self, rows, customer=CUSTOMER, **extra):
         return self.post("/vectors/upsert", {"model": MODEL, "modelRevision": REVISION, "chunkParams": chunker.PARAMS,
                                              "rows": rows, **extra}, customer=customer)
+
+
+class OutOfTimeTest(_Routes):
+    def test_a_vector_db_that_does_not_answer_in_time_is_a_504(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with patch.object(route, "_WRITE_SECONDS", 0.05), \
+                patch.object(self.milvus, "list_collections", lambda **_: release.wait(5)), \
+                patch.object(self.milvus, "has_collection", lambda *_, **__: release.wait(5)):
+            answers = [self.upsert([row("message:M1#0", "M1", "conversation", "the train")]),
+                       self.post("/vectors/delete", {"model": MODEL, "itemIds": ["M1"]})]
+        self.assertEqual([(a.status_code, a.json()) for a in answers], [(504, {"code": "VECTORS_OUT_OF_TIME"})] * 2)
 
 
 class UpsertTest(_Routes):

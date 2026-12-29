@@ -54,6 +54,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
+import software.amazon.awssdk.core.exception.SdkException
 
 class ConversationAccessDeniedException(
     override val serverMessage: ServerMessage,
@@ -327,7 +328,12 @@ class ConversationService(
         if (withholdBuildContent && reader.conversation.space == Space.BUILD) return withheld(reader)
 
         // The runs before the messages: a reply saved in between is then read, and one saved later still has its run.
-        val title = conversationRepository.getConversationTitle(conversationId, reader.conversation.customerId)
+        val title = try {
+            conversationRepository.getConversationTitle(conversationId, reader.conversation.customerId)
+        } catch (e: SdkException) {
+            logger.warn("Conversation {} opens without its title: {}", conversationId, e.javaClass.simpleName)
+            null
+        }
         val pendingRuns = conversationRepository.getPendingRuns(reader.conversation.customerId, conversationId)
         val messages = wholeChat(conversationId, customerId) ?: return page(reader, cursor = null, mostMessages = Int.MAX_VALUE, mostBytes = Long.MAX_VALUE)
         val byId = messages.associateBy { it.messageId }

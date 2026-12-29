@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+import threading
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -68,6 +69,8 @@ _dynamodb = None
 # customer_id -> ALL memory items. CORE filtering and EPISODIC lookup both
 # read from this one cached DDB query.
 _memory_cache = BoundedCache(_CACHE_MAX_SIZE, ttl_seconds=_CACHE_TTL_SECONDS)
+_memory_change_lock = threading.Lock()
+_memory_changes = 0
 
 # customer_id -> {(model_type, model_name): [collection]}. Listing/describing
 # collections costs Zilliz round-trips on a node that runs every turn; memory
@@ -108,9 +111,21 @@ def _get_cached_memories(customer_id: str) -> list[dict]:
     cached = _memory_cache.get(customer_id)
     if cached is not None:
         return cached
+    changes = _memory_changes
     memories = _load_memories(customer_id)
-    _memory_cache.set(customer_id, memories)
+    with _memory_change_lock:
+        if changes == _memory_changes:
+            _memory_cache.set(customer_id, memories)
     return memories
+
+
+def forget_cached_memories(customer_id: str) -> None:
+    """For a host that changed the customer's memories: the next reply reads them again, and a load that began before
+    the change keeps nothing."""
+    global _memory_changes
+    with _memory_change_lock:
+        _memory_changes += 1
+        _memory_cache.pop(customer_id, None)
 
 
 def kind_here(item: dict, project_id: Optional[str]) -> Optional[str]:

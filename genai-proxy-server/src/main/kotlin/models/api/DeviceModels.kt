@@ -53,9 +53,13 @@ data class DeviceKey(
     val blob: kotlinx.serialization.json.JsonObject,
 )
 
-/** The keys set after `since`, and the server's clock to pull from next time. */
+/** A key that is stored and that the engine couldn't open: a Mac that is to replace it has to know its version. */
 @Serializable
-data class GetDeviceKeysResponse(val keys: List<DeviceKey>, val now: String)
+data class UndeliveredKey(val kind: String, val vendor: String, val updatedAt: String)
+
+/** The keys set after `since`, those of them that couldn't be handed over, and the server's clock to pull from next time. */
+@Serializable
+data class GetDeviceKeysResponse(val keys: List<DeviceKey>, val undelivered: List<UndeliveredKey>, val now: String)
 
 /** A challenge for a Mac to sign with its device key, usable once until [expiresAt] (ISO-8601 UTC). */
 @Serializable

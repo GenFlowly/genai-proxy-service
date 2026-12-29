@@ -15,6 +15,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -158,5 +159,22 @@ class AgentResolutionServiceTest {
         assertEquals("GRP9", agent.graphId)
         assertEquals("MyPersonaAgent", agent.mapKey)
         coVerify(exactly = 0) { mapRepo.getMapEntry(SYSTEM_SCOPE, any()) }
+    }
+
+    @Test
+    fun `the System agent doesn't run in place of the customer's own that couldn't be read`() = runTest {
+        val failed = DynamoDbException.builder().message("internal").statusCode(500).build()
+        coEvery { mapRepo.getMapEntry(SYSTEM_SCOPE, any()) } returns entry
+        coEvery { graphRepo.getCustomerGraph("GRP1") } returns graphItem(nodeIds = listOf("NOD1", "NOD2"))
+        coEvery { graphRepo.getCustomerGraphNode("NOD1") } returns nodeItem(config = "{}")
+
+        coEvery { mapRepo.getMapEntry("CU1", any()) } throws failed
+        assertFailsWith<DynamoDbException> { service.resolve(RequestType.INSTRUCTION_PERSONA, customerId = "CU1") }
+        coEvery { mapRepo.getMapEntry("CU1", any()) } returns entry.copy(scope = "CU1", graphId = "GRP9")
+        coEvery { graphRepo.getCustomerGraph("GRP9") } throws failed
+        assertFailsWith<DynamoDbException> { service.resolve(RequestType.INSTRUCTION_PERSONA, customerId = "CU1") }
+
+        coEvery { graphRepo.getCustomerGraph("GRP9") } returns null
+        assertEquals("GRP1", service.resolve(RequestType.INSTRUCTION_PERSONA, customerId = "CU1").graphId)
     }
 }
