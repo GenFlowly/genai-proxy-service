@@ -13,8 +13,8 @@ For every legacy collection this script:
      ({backup_dir}/{collection}.json) BEFORE touching anything,
   2. creates the shared target (schema from the type's processor, so it always
      matches what the services create),
-  3. re-inserts the rows stamped with customer_id (email row ids get the
-     'customerId:' prefix the new write path uses),
+  3. re-inserts the rows stamped with customer_id, under the ids the write
+     path uses (they name the customer),
   4. verifies the target's customer-scoped row count equals the source count,
   5. with --drop, drops the verified source collection.
 
@@ -55,7 +55,7 @@ if _LIB_SRC.is_dir():
 
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState  # noqa: E402
 from encoding_library.processors.processor_factory import ProcessorFactory  # noqa: E402
-from encoding_library.utils.vector_db import customer_filter  # noqa: E402
+from encoding_library.utils.vector_db import customer_filter, row_id  # noqa: E402
 
 LEGACY_NAME = re.compile(
     r"^(?P<cid>CU[0-9A-Fa-f]+)_(?P<type>email|notes|memory|conversation|instructions)_(?P<model>.+)$"
@@ -142,6 +142,10 @@ def transform_rows(rows: list[dict], customer_id: str, type_token: str) -> list[
             # Message-IDs are externally sourced; the shared collection
             # customer-prefixes them (see EmailProcessor.prepare_for_vector_db).
             row["id"] = f"{customer_id}:{row['id']}"[:256]
+        elif type_token != "email":
+            key, _, number = str(row.get("id", "")).rpartition("_")
+            if key and number.isdigit():
+                row["id"] = row_id(customer_id, key, int(number))
         transformed.append(row)
     return transformed
 

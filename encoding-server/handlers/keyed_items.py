@@ -17,9 +17,12 @@ from botocore.exceptions import ClientError
 
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState
 from encoding_library.observability import count
-from encoding_library.utils.vector_db import collection_data_type, customer_filter, escape_filter_value
+from encoding_library.utils.vector_db import collection_data_type, customer_filter, earlier_row_ids, escape_filter_value
 
 logger = logging.getLogger()
+
+# How many ids one delete names: as many of the longest stay under the tenant guard's limit for a filter.
+IDS_PER_DELETE = 200
 
 
 @dataclass(frozen=True)
@@ -50,9 +53,9 @@ def _keyed(state: MemoryRequestInternalState):
 
 
 def delete_prior_chunks(milvus_client, collection_name: str, state: MemoryRequestInternalState) -> None:
-    """Deletes the customer's chunks of the item's earlier versions. Chunk ids
-    are {id}_{i}, so a version with fewer chunks would strand the old tail,
-    and Milvus insert does not upsert. Rows of this version are kept: the
+    """Deletes the customer's chunks of the item's earlier versions. A chunk's
+    id has its number, not its version, so a version with fewer chunks would
+    strand the old tail, and Milvus insert does not upsert. Rows of this version are kept: the
     other batches of the same encode write them concurrently. Without a
     version every prior chunk of the item goes."""
     keyed = _keyed(state)
@@ -68,6 +71,16 @@ def delete_prior_chunks(milvus_client, collection_name: str, state: MemoryReques
         milvus_client.delete(collection_name=collection_name, filter=customer_filter(state.customer_id, match))
     except Exception as e:
         logger.warning(f"Failed to delete prior chunks of {state.data_type} {item_id}: {str(e)}")
+
+
+def delete_stored_batch(milvus_client, collection_name: str, customer_id: str, records: list) -> None:
+    """Deletes the rows that a batch's records replace, under their ids of now
+    and of before: Milvus insert does not upsert, so a batch that is stored
+    again would double them. Ids that aren't there are a no-op."""
+    ids = [i for r in records for i in (r["id"], *earlier_row_ids(customer_id, r["id"]))]
+    for start in range(0, len(ids), IDS_PER_DELETE):
+        quoted = ", ".join(f'"{escape_filter_value(i)}"' for i in ids[start:start + IDS_PER_DELETE])
+        milvus_client.delete(collection_name=collection_name, filter=customer_filter(customer_id, f"id in [{quoted}]"))
 
 
 def delete_from_parts_collections(milvus_client, stored_in: str, state: MemoryRequestInternalState) -> None:

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import unittest
+import zlib
 from unittest import mock
 
 os.environ.setdefault("AWS_REGION", "us-east-1")
@@ -16,7 +17,7 @@ from botocore.exceptions import ClientError  # noqa: E402
 from encoding_library.models.memory_request_internal_state import MemoryRequestInternalState  # noqa: E402
 from encoding_library.processors.instruction_processor import InstructionProcessor  # noqa: E402
 from encoding_library.processors.part_processor import PartProcessor  # noqa: E402
-from encoding_library.utils.vector_db import customer_filter  # noqa: E402
+from encoding_library.utils.vector_db import customer_filter, row_id  # noqa: E402
 
 from handlers import create_and_store_lambda, ingest_notes_lambda, parse_and_chunk_lambda  # noqa: E402
 from handlers import keyed_items, store_embeddings_lambda  # noqa: E402
@@ -34,14 +35,18 @@ def word_chunks(text, encoder, chunking_type=None, chunking_technique=None, chun
 class FakeMilvus:
     """Collections of rows, with the delete filters the store step sends: a
     batch's own ids, and a keyed item's chunks (of earlier versions). As in
-    Milvus, a filter's matches are deleted by their id, so another row with
-    the same one goes too."""
+    Milvus, a filter's matches are deleted by their id within the customer's
+    partition, so another row there with the same one goes too, whoever's."""
 
     _IDS = re.compile(r'^customer_id == "(?P<cid>[^"]+)" and \(id in \[(?P<ids>.*)\]\)$')
     _KEYED = re.compile(
         r'^customer_id == "(?P<cid>[^"]+)" and \((?P<field>\w+) == "(?P<key>[^"]+)"'
         r'(?: and version (?P<than><=?) (?P<version>\d+))?\)$'
     )
+
+    @staticmethod
+    def _key(row):
+        return zlib.crc32(row["customer_id"].encode()) % 16, row["id"]
 
     def __init__(self, rows=(), **collections):
         self.collections = {INSTRUCTIONS: list(rows), **{name: list(held) for name, held in collections.items()}}
@@ -75,8 +80,8 @@ class FakeMilvus:
         else:
             raise AssertionError(f"unexpected delete filter: {filter}")
         held = self.collections[collection_name]
-        gone = {(r["customer_id"], r["id"]) for r in held if matches(r)}
-        self.collections[collection_name] = [r for r in held if (r["customer_id"], r["id"]) not in gone]
+        gone = {self._key(r) for r in held if matches(r)}
+        self.collections[collection_name] = [r for r in held if self._key(r) not in gone]
         return {"delete_count": len(held) - len(self.collections[collection_name])}
 
 
@@ -213,9 +218,34 @@ class PartsPipelineTest(unittest.TestCase):
         self._store(second, milvus)
 
         mine = [r for r in milvus.rows if r["customer_id"] == "CU1"]
-        self.assertEqual(sorted(r["id"] for r in mine), sorted(f"part:PRT-1_{i}" for i in range(41)))
+        self.assertEqual(sorted(r["id"] for r in mine), sorted(row_id("CU1", "part:PRT-1", i) for i in range(41)))
         self.assertEqual({r["version"] for r in mine}, {4})
         self.assertIn(theirs, milvus.rows)
+
+    def test_customers_of_one_partition_who_share_a_part_keep_their_own_rows(self):
+        neighbour = "CU13"
+        theirs = [self._row(row_id(neighbour, "part:PRT-1", i), neighbour, version=3, instruction_key="", part_key="PRT-1") for i in range(11)]
+        self.assertEqual(FakeMilvus._key({"customer_id": neighbour, "id": ""}), FakeMilvus._key({"customer_id": "CU1", "id": ""}))
+        milvus = FakeMilvus(theirs)
+        for _ in range(2):
+            self._store(self._plan()[0], milvus)
+        self.assertEqual([r for r in milvus.rows if r["customer_id"] == neighbour], theirs)
+        self.assertEqual(len(milvus.rows), 22)
+
+    def test_a_batch_stored_again_replaces_its_rows_also_those_with_the_names_of_before(self):
+        names = [f"part:PRT-1_{i}" for i in range(11)] + ["part:PRT-1#3"]
+        milvus = FakeMilvus([self._row(name, version=3, instruction_key="", part_key="PRT-1") for name in names])
+        for _ in range(2):
+            self._store(self._plan()[0], milvus)
+        self.assertEqual([r["id"] for r in milvus.rows], [row_id("CU1", "part:PRT-1", i) for i in range(11)])
+
+    def test_a_long_batch_is_deleted_by_calls_a_platform_cluster_takes(self):
+        records = [{"id": row_id("CU1", str(n).ljust(230, "x"), 0)} for n in range(500)]
+        milvus = mock.MagicMock()
+        keyed_items.delete_stored_batch(milvus, INSTRUCTIONS, "CU1", records)
+        filters = [c.kwargs["filter"] for c in milvus.delete.call_args_list]
+        self.assertTrue(all(f.startswith('customer_id == "CU1" and (id in [') and len(f) < 65_536 for f in filters))
+        self.assertTrue(all(any(f'"{r["id"]}"' in f for f in filters) for r in records))
 
     def test_earlier_versions_chunks_go_before_this_versions_are_inserted(self):
         milvus = self._milvus()
@@ -229,7 +259,7 @@ class PartsPipelineTest(unittest.TestCase):
         self.assertEqual({(r["part_key"], r["version"], r["customer_id"]) for r in inserted}, {("PRT-1", 3, "CU1")})
         self.assertEqual(inserted[0]["note_value"], "Citations")
         self.assertEqual({r["instruction_key"] for r in inserted}, {""})
-        self.assertEqual([r["id"] for r in inserted][:2], ["part:PRT-1_0", "part:PRT-1_1"])
+        self.assertEqual([r["id"] for r in inserted][:2], [row_id("CU1", "part:PRT-1", i) for i in (0, 1)])
 
     def test_the_indexed_row_is_stamped_and_must_still_exist(self):
         ddb = mock.MagicMock()
@@ -403,6 +433,8 @@ class StoreEmbeddingsPartTest(unittest.TestCase):
             [(c[0], c.kwargs["collection_name"], c.kwargs.get("filter")) for c in milvus.mock_calls
              if c[0] in ("delete", "insert")],
             [("delete", INSTRUCTIONS, customer_filter("CU1", 'part_key == "PRT-1" and version < 4')),
+             ("delete", INSTRUCTIONS, customer_filter("CU1", 'id in [%s]' % ", ".join(
+                 f'"{i}"' for i in (row_id("CU1", "part:PRT-1", 0), "part:PRT-1_0", "part:PRT-1#0")))),
              ("insert", INSTRUCTIONS, None),
              ("delete", "parts_voyage_4_large", customer_filter("CU1", 'part_key == "PRT-1" and version <= 4'))])
         self.assertEqual(ddb.update_item.call_args.kwargs["Key"], {"partId": {"S": "PRT-1"}, "version": {"N": "4"}})

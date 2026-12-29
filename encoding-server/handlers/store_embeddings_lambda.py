@@ -10,7 +10,7 @@ from encoding_library.observability import count, set_request_id, setup_logging,
 from encoding_library.utils.model_registry import build_collection_description, resolve_model
 from encoding_library.utils.vector_db import ensure_collection, get_milvus_client
 
-from handlers.keyed_items import delete_from_parts_collections, delete_prior_chunks, mark_synced
+from handlers.keyed_items import delete_from_parts_collections, delete_prior_chunks, delete_stored_batch, mark_synced
 from handlers.vector_sync_pending import clear_pending
 from services.content_logging import default_log_level
 from services import vector_db_endpoints
@@ -65,6 +65,7 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             logger.info(f"Created missing collection '{collection_name}' (dim={dim})")
 
         delete_prior_chunks(milvus_client, collection_name, memory_request_internal_state)
+        delete_stored_batch(milvus_client, collection_name, customer_id, records)
 
         result = milvus_client.insert(collection_name=collection_name, data=records)
         # No flush: Zilliz serverless auto-seals segments and reads see growing
