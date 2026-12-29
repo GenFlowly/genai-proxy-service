@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import Request
 
+import runs
 from routes import turns as route
 from tests.service_auth_support import guarded_app, signed_client
 from turn_semantics import turn as turns
@@ -124,9 +125,49 @@ class TurnsRouteTest(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()), (403, {"code": "CONVERSATION_WRITE_FORBIDDEN"}))
         self.assertEqual(self.start.call_count, 1)
 
-    def test_a_run_streams_only_for_its_owner(self):
-        response = client().get("/turns/runs/eng_cust-2_abc/stream", headers={"X-Customer-Id": "cust-1"})
-        self.assertEqual(response.status_code, 404)
+    def test_a_run_streams_and_is_withdrawn_only_for_its_owner(self):
+        hexes = "0123456789abcdef" * 2
+        withdraw = AsyncMock(return_value=None)
+        with patch.object(route, "_ready", return_value=True), patch.object(runs, "withdraw", withdraw):
+            for run_id in (f"eng_cust-2_{hexes}", "eng_cust-1_abc", f"eng_cust-1_x_{hexes}", f"test_cust-1_{hexes}", f"eng_cust-1_{hexes}0"):
+                for answered in (client().get(f"/turns/runs/{run_id}/stream", headers={"X-Customer-Id": "cust-1"}),
+                                 client().post(f"/turns/runs/{run_id}/withdraw", headers={"X-Customer-Id": "cust-1"})):
+                    self.assertEqual((answered.status_code, answered.json()), (404, {"code": "GENERATION_RUN_NOT_FOUND"}), run_id)
+            withdraw.assert_not_called()
+            self.assertEqual(client().post(f"/turns/runs/eng_cust-1_{hexes}/withdraw", headers={"X-Customer-Id": "cust-1"}).status_code, 204)
+
+    def test_a_turn_runs_under_the_id_the_proxy_gives_and_under_a_new_one_for_a_proxy_that_gives_none(self):
+        """A proxy older than the id sends none; one that gives an id that isn't its customer's is refused before anything is saved."""
+        given = "eng_cust-1_" + "0123456789abcdef" * 2
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                patch.object(turns, "start", AsyncMock(side_effect=turns.TurnRefused(403, "STARTED"))) as start:
+            for path, body in (("-stream", BODY), ("", {**BODY, "aiConfig": [BODY["aiConfig"]]})):
+                def ask(query=""):
+                    start.reset_mock()
+                    return client().post(f"/turns/generate-text{path}{query}", json=body, headers={"X-Customer-Id": "cust-1"})
+
+                self.assertEqual(ask(f"?runId={given}").json()["code"], "STARTED")
+                self.assertEqual(start.call_args.kwargs["run_id"], given)
+                minted = {ask().json()["code"] and start.call_args.kwargs["run_id"] for _ in range(2)}
+                self.assertEqual(len(minted), 2)
+                for run_id in minted:
+                    self.assertRegex(run_id, "^eng_cust-1_[0-9a-f]{32}$")
+                for other in (given.replace("cust-1", "cust-2"), "eng_cust-1_x", "", given + "0"):
+                    self.assertEqual(ask(f"?runId={other}").status_code, 400, other)
+                    start.assert_not_called()
+
+    def test_a_turn_whose_run_id_is_taken_is_not_started(self):
+        with patch.object(route, "_ready", return_value=True), patch.object(route, "store"), \
+                patch.object(turns, "start", AsyncMock(side_effect=runs.RunIdTaken("eng_cust-1_x", True))):
+            for path, body in (("-stream", BODY), ("", {**BODY, "aiConfig": [BODY["aiConfig"]]})):
+                answered = client().post(f"/turns/generate-text{path}", json=body, headers={"X-Customer-Id": "cust-1"})
+                self.assertEqual((answered.status_code, answered.json()), (409, {"code": "GENERATION_RUN_ID_TAKEN"}))
+
+    def test_an_engine_that_isnt_up_doesnt_say_whose_a_turn_is(self):
+        with patch.object(route, "_ready", return_value=False), patch.object(runs, "withdraw", AsyncMock()) as withdraw:
+            answered = client().post("/turns/runs/eng_cust-1_" + "a" * 32 + "/withdraw", headers={"X-Customer-Id": "cust-1"})
+        self.assertEqual((answered.status_code, answered.json()), (503, {"code": "ENGINE_STARTING"}))
+        withdraw.assert_not_called()
 
 
 class LongAnswerTest(unittest.IsolatedAsyncioTestCase):

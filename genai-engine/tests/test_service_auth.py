@@ -600,6 +600,15 @@ class RunScopingTest(unittest.TestCase):
         self.assertEqual(start.await_count, 1)
         self.assertEqual(start.await_args.args[1]["customer_id"], "CU-1")
 
+    def test_a_start_that_is_asked_for_again_names_the_run_it_started_and_one_that_was_withdrawn_none(self):
+        body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "raw_data": {"query_data": "hi"},
+                "llm_provider": "openai", "llm_model": "m", "run_id": "test_CU-1_abc"}
+        taken = [self.runs_route.runs_module.RunIdTaken("test_CU-1_abc", withdrawn) for withdrawn in (False, True)]
+        with patch.object(self.runs_route.runs_module, "start_run", AsyncMock(side_effect=taken)):
+            again, withdrawn = (self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-1"}) for _ in taken)
+        self.assertEqual((again.status_code, again.json()), (200, {"run_id": "test_CU-1_abc"}))
+        self.assertEqual((withdrawn.status_code, withdrawn.json()), (409, {"detail": {"code": "GENERATION_RUN_ID_TAKEN"}}))
+
 
 class RunOwnerTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_owner_is_the_customer_the_workflow_input_names_and_is_remembered(self):

@@ -139,6 +139,10 @@ async def start_run(req: RunRequest, request: Request):
     run_input = req.model_dump(exclude={"run_id"})
     try:
         await runs_module.start_run(run_id, run_input)
+    except runs_module.RunIdTaken as e:
+        # The id names its customer, so a run that has it already is theirs: the same start, asked for again.
+        if e.withdrawn:
+            raise HTTPException(status_code=409, detail={"code": "GENERATION_RUN_ID_TAKEN"})
     except Exception:
         logger.exception("Failed to start run %s", run_id)
         raise HTTPException(status_code=500, detail="could not start run")

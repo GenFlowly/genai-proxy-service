@@ -119,7 +119,8 @@ class EngineTurnCase(unittest.IsolatedAsyncioTestCase):
                                              "awaiting_input": self.run.awaiting_input})
         patches = [
             patch.dict("sys.modules", {"run_events": run_events}),
-            patch("runs.start_run", AsyncMock(side_effect=lambda rid, run_input: self.started.append((rid, run_input)))),
+            patch("runs.start_run", AsyncMock(side_effect=lambda rid, run_input, reply=None: self.started.append((rid, run_input)))),
+            patch("runs.withdraw", AsyncMock(return_value=None)),
             patch.object(turns, "_status", AsyncMock(return_value=None)),
         ]
         for p in patches:
@@ -344,13 +345,6 @@ class EngineTurnTest(EngineTurnCase):
         await asyncio.wait_for(asyncio.gather(*turns._dropping), 5)
         conversation, = [r for (_, table, _), r in self.storage.rows.items() if table == "Conversation"]
         self.assertEqual(conversation["pendingRuns"], [])
-
-    async def test_a_turn_that_took_too_long_to_prepare_is_not_run(self):
-        """The proxy has given up on it by then, and has run it itself."""
-        self.assertLess(turns.START_WAIT_SEC, 300)
-        with patch.object(turns, "START_WAIT_SEC", -1), self.assertRaises(TimeoutError):
-            await turns.start(self.store, turns.Identity("cust-1"), body("hi"), body("hi")["aiConfig"])
-        self.assertEqual(self.started, [])
 
     async def test_an_unknown_conversation_is_refused_as_the_proxy_refuses_it(self):
         with self.assertRaises(turns.TurnRefused) as refused:

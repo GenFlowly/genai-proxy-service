@@ -1,0 +1,270 @@
+"""
+The cloud engine's turn route over DBOS on SQLite, in a process of its own, for tests/test_turn_record.py.
+Not a test module.
+
+    python tests/turn_record_child.py <directory> <machine> <release> <mode> [seconds]
+
+What outlives the process stands in <directory>: DBOS's rows (dbos.sqlite), and in world.sqlite the runs'
+events, the database's rows and a log of what was done. The model is a script: it says "Hello", waits for a file "go"
+in the directory when the prompt says so, says " Ada" and ends. The database takes no reply while there is a file "away".
+
+Modes; each prints a JSON object at its end:
+  claims    who gets a turn when starts and withdrawals meet, through the route
+  start     starts a turn whose model waits, prints its marks and goes on until it is killed
+  take-up   the engine after a restart; looks at the replies that are due, with [seconds] for how long ago a run has
+            ended, waits for what it took up and prints what the chat has
+"""
+import asyncio
+import json
+import os
+import pathlib
+import sqlite3
+import sys
+import time
+
+DIR, MACHINE, RELEASE, MODE = sys.argv[1:5]
+LATER = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+DIR = pathlib.Path(DIR)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.environ.update({"DATABASE_URL": f"sqlite:///{DIR / 'dbos.sqlite'}", "FLY_MACHINE_ID": MACHINE,
+                   "DBOS_INTERNAL_QUEUE_POLL_SEC": "0.2", "LITELLM_LOCAL_MODEL_COST_MAP": "True"})
+if RELEASE != "-":
+    os.environ["ENGINE_RELEASE"] = RELEASE
+
+import hosts.cloud  # noqa: E402,F401  puts the engine and cloud roots on sys.path
+import durable_runtime  # noqa: E402  constructs DBOS on the SQLite file
+import run_events  # noqa: E402
+import runs  # noqa: E402
+import replies_due  # noqa: E402
+from dbos import DBOS  # noqa: E402
+from routes import turns as route  # noqa: E402
+from tests.service_auth_support import Signer, guarded_app, httpx  # noqa: E402
+from turn_semantics import turn as turns  # noqa: E402
+
+world = sqlite3.connect(DIR / "world.sqlite", timeout=30, isolation_level=None, check_same_thread=False)
+world.execute("PRAGMA journal_mode=WAL")
+world.execute("CREATE TABLE IF NOT EXISTS events (run_id, seq, event, terminal, PRIMARY KEY (run_id, seq))")
+world.execute("CREATE TABLE IF NOT EXISTS items (account, tab, pk, item, PRIMARY KEY (account, tab, pk))")
+world.execute("CREATE TABLE IF NOT EXISTS log (what, id)")
+
+
+def note(what: str, about: str) -> None:
+    world.execute("INSERT INTO log VALUES (?, ?)", (what, about))
+
+
+def noted(what: str) -> list[str]:
+    return [i for (i,) in world.execute("SELECT id FROM log WHERE what = ? ORDER BY rowid", (what,))]
+
+
+class Storage:
+    """The generic storage port over world.sqlite."""
+
+    @staticmethod
+    def _pk(table, key):
+        from ports.storage import TABLE_KEYS
+        return key[TABLE_KEYS[table]]
+
+    def get_item(self, account, table, key):
+        row = world.execute("SELECT item FROM items WHERE account = ? AND tab = ? AND pk = ?", (account, table, self._pk(table, key))).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def put_item(self, account, table, item):
+        if table == "CustomerAIUsage":
+            note("usage", str(item["requestCount"]))
+        if table == "Message" and item["role"] == "assistant":
+            note("reply", item["messageId"])
+        world.execute("INSERT OR REPLACE INTO items VALUES (?, ?, ?, ?)",
+                      (account, table, self._pk(table, item), json.dumps({**item, "customerId": account})))
+
+    def update_item(self, account, table, key, changes):
+        row = self.get_item(account, table, key)
+        if row is not None:
+            self.put_item(account, table, {**row, **changes})
+
+    def delete_item(self, account, table, key):
+        world.execute("DELETE FROM items WHERE account = ? AND tab = ? AND pk = ?", (account, table, self._pk(table, key)))
+
+    def conversation_messages(self, account, conversation_id):
+        return [item for (raw,) in world.execute("SELECT item FROM items WHERE account = ? AND tab = 'Message'", (account,))
+                if (item := json.loads(raw))["conversationId"] == conversation_id]
+
+
+class Store(turns.PortTurnStore):
+    def put_message(self, account_id, item, at=None):
+        if item["role"] == "assistant" and (DIR / "away").exists():
+            raise turns.StoreAway("no answer")
+        super().put_message(account_id, item, at)
+
+    def catalog_rates(self, vendor, model):
+        return None
+
+
+async def publish(run_id, event, terminal=False):
+    seq, = world.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE run_id = ?", (run_id,)).fetchone()
+    world.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (run_id, seq, json.dumps(event), terminal))
+    return seq
+
+
+async def read_since(run_id, from_seq=0, limit=500):
+    return [{"seq": seq, "event": json.loads(event), "terminal": bool(terminal)} for seq, event, terminal in world.execute(
+        "SELECT seq, event, terminal FROM events WHERE run_id = ? AND seq > ? ORDER BY seq", (run_id, from_seq))]
+
+
+async def nothing(*_args):
+    return None
+
+
+async def model(run_id, run_input):
+    note("model", run_id)
+    if noted("model").count(run_id) > 1:
+        await publish(run_id, {"run_restarted": True})
+    await publish(run_id, {"content": "Hello"})
+    while "wait" in run_input["raw_data"]["query_data"] and not (DIR / "go").exists():
+        await asyncio.sleep(0.05)
+    await publish(run_id, {"content": " Ada"})
+    await publish(run_id, {"usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}})
+    await publish(run_id, {"status": "completed", "run_id": run_id, "generated_response": "Hello Ada"}, terminal=True)
+    return {}
+
+
+run_events.publish, run_events.read_since = publish, read_since
+run_events.elapsed_ms = run_events.awaiting_input = nothing
+runs._run_agent_graph = model
+storage = Storage()
+route._store = Store(storage)
+
+
+def body(prompt, conversation_id=""):
+    return {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-5.4-nano"}, "prompt": {"prompt": prompt},
+            "conversationId": conversation_id, "client": "REACT_APP"}
+
+
+def run_id_of(number: int, customer: str = "cust-1") -> str:
+    return f"eng_{customer}_{number:032x}"
+
+
+def client(customer: str = "cust-1"):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=guarded_app(route.router), raise_app_exceptions=False),
+                             base_url="http://engine", auth=Signer(), headers={"X-Customer-Id": customer}, timeout=60)
+
+
+async def ask(proxy, run_id, prompt="hi"):
+    answer = await proxy.post(f"/turns/generate-text-stream?runId={run_id}", json=body(prompt))
+    return {"status": answer.status_code, "ids": {k: v for k, v in answer.headers.items() if k.startswith("x-")}, "text": answer.text}
+
+
+async def take_back(proxy, run_id):
+    answer = await proxy.post(f"/turns/runs/{run_id}/withdraw")
+    return {"status": answer.status_code, "ids": {k: v for k, v in answer.headers.items() if k.startswith("x-")}, "text": answer.text}
+
+
+async def settled():
+    while turns._finalizers or turns._dropping:
+        await asyncio.gather(*turns._finalizers.values(), *turns._dropping, return_exceptions=True)
+
+
+def chats() -> list[dict]:
+    return [json.loads(raw) for (raw,) in world.execute("SELECT item FROM items WHERE tab = 'Conversation'")]
+
+
+def replies() -> list[dict]:
+    return [m for (raw,) in world.execute("SELECT item FROM items WHERE tab = 'Message'") if (m := json.loads(raw))["role"] == "assistant"]
+
+
+async def claims() -> dict:
+    out = {}
+    async with client() as proxy, client("cust-2") as other:
+        out["started"] = await ask(proxy, run_id_of(1), "My name is Ada")
+        await settled()
+        out["row"] = await runs.record_of(run_id_of(1))
+        out["asked after"] = await take_back(proxy, run_id_of(1))
+        out["asked again to start"] = await ask(proxy, run_id_of(1))
+
+        out["asked before"] = await take_back(proxy, run_id_of(2))
+        out["started after"] = await ask(proxy, run_id_of(2))
+        out["asked twice"] = await take_back(proxy, run_id_of(2))
+
+        foreign = {"of another": run_id_of(1), "of another, unknown": run_id_of(3), "malformed": "eng_cust-2_x", "a name in it": f"{run_id_of(9, 'cust-2')}_reply",
+                   "a run of the server's": "run_1"}
+        out["refused"] = {what: await take_back(other, run_id) for what, run_id in foreign.items()}
+        out["refused to start"] = {what: (await ask(other, run_id))["status"] for what, run_id in foreign.items()}
+        out["not taken by it"] = (await ask(proxy, run_id_of(3)))["status"]
+
+        async def meet(i, pause):
+            async def after_a_pause():
+                await asyncio.sleep(pause)
+                return await take_back(proxy, run_id_of(i))
+
+            started, taken_back = await asyncio.gather(ask(proxy, run_id_of(i)), after_a_pause())
+            return [started["status"], taken_back["status"], noted("model").count(run_id_of(i))]
+
+        # The withdrawal comes earlier or later until both have won, and a while beyond.
+        out["meets"], pause = [], 0.03
+        for i in range(100, 160):
+            out["meets"].append(await meet(i, pause))
+            pause = max(0.0, pause + (0.002 if out["meets"][-1][0] == 409 else -0.002))
+
+        begin = DBOS.start_workflow_async
+
+        async def lost(workflow, *args):
+            await begin(workflow, *args)
+            raise ConnectionError("the row's commit wasn't answered") if workflow is runs.agent_run else None
+
+        DBOS.start_workflow_async = lost
+        out["start lost"] = (await ask(proxy, run_id_of(40), "a lost start"))["status"]
+        DBOS.start_workflow_async = begin
+        out["asked about it"] = await take_back(proxy, run_id_of(40))
+        await settled()
+        out["its reply"] = [r["text"] for r in replies() if r["messageId"] == out["asked about it"]["ids"]["x-response-message-id"]]
+
+        async def never(*_args):
+            raise ConnectionError("no database")
+
+        DBOS.start_workflow_async = never
+        turns.PENDING_RETRY_SEC = (0.2,)
+        out["not started"] = (await ask(proxy, run_id_of(41), "never started"))["status"]
+        await asyncio.sleep(0.1)
+        DBOS.start_workflow_async = begin
+        await settled()
+        out["asked about that"] = (await take_back(proxy, run_id_of(41)))["status"]
+        await settled()
+        out["marks"] = [entry for chat in chats() for entry in chat.get("pendingRuns") or []]
+        out["rows"] = sorted({(await runs.record_of(run_id_of(i))).get("reply", "-") for i in (1, 2, 3, 40, 41)})
+    return out
+
+
+async def start() -> None:
+    turn = await route._start(route._identity(None), body("please wait"), body("")["aiConfig"], run_id=run_id_of(1))
+    while not noted("model"):
+        await asyncio.sleep(0.01)
+    print(json.dumps({"reply": turn.response_message_id, "marks": chats()[0]["pendingRuns"]}), flush=True)
+    await asyncio.sleep(3600)
+
+
+async def take_up() -> dict:
+    if LATER:
+        now = time.time
+        replies_due.time = type("later", (), {"time": staticmethod(lambda: now() + LATER)})
+    taken = await replies_due.take_up()
+    again = await replies_due.take_up()
+    async with asyncio.timeout(60):
+        await settled()
+    return {"taken": taken, "again": again, "left": replies_due._left_behind, "replies": replies(), "stored": noted("reply"),
+            "usage": noted("usage"), "models": noted("model"), "marks": [m for chat in chats() for m in chat.get("pendingRuns") or []],
+            "row": (await runs.record_of(run_id_of(1))).get("reply")}
+
+
+async def main():
+    DBOS.launch()
+    durable_runtime._ready = True
+    if durable_runtime.ENGINE_RELEASE:
+        durable_runtime.adopt_earlier_releases(durable_runtime.ENGINE_RELEASE, durable_runtime._own_executor_ids())
+    if MODE == "start":
+        route._identity = lambda _request: turns.Identity("cust-1")
+        await start()
+    print(json.dumps(await (claims if MODE == "claims" else take_up)()), flush=True)
+    os._exit(0)
+
+
+asyncio.run(main())

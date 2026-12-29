@@ -237,15 +237,19 @@ class EnginePathRoutesTest {
 
     @Test
     fun `an answer that is lost once the engine took the turn says where to look, and nothing runs it again`() = testApplication {
-        coEvery { engine.completeTurn(any(), any()) } throws EngineAnswerLostException("CONV-E", IOException("reset by 10.0.0.7"))
+        val lost = EngineAnswerLostException("CONV-E", IOException("reset by 10.0.0.7"))
+        coEvery { engine.completeTurn(any(), any()) } throws lost
+        coEvery { engine.streamTurn(any(), any()) } throws lost
         app(onEngine)
-        val answered = turnWithoutAStream()
-        assertEquals(HttpStatusCode.InternalServerError, answered.status)
-        val error = Json.decodeFromString<ErrorResponse>(answered.bodyAsText())
-        assertEquals("TURN_CONNECTION_LOST", error.code)
-        assertEquals(mapOf("conversationId" to "CONV-E"), error.params)
-        assertFalse("10.0.0.7" in answered.bodyAsText())
+        for (answered in listOf(turnWithoutAStream(), turn())) {
+            assertEquals(HttpStatusCode.InternalServerError, answered.status)
+            val error = Json.decodeFromString<ErrorResponse>(answered.bodyAsText())
+            assertEquals("TURN_CONNECTION_LOST", error.code)
+            assertEquals(mapOf("conversationId" to "CONV-E"), error.params)
+            assertFalse("10.0.0.7" in answered.bodyAsText())
+        }
         kotlinPathNeverAnswered()
+        kotlinPathRan(0)
     }
 
     @Test

@@ -370,9 +370,28 @@ A clean stop closes the open streams within `STOP_STREAMS_SEC` (5 s, `hosts/clou
 waits for the replies whose run has ended, as long as they are tried for. `kill_timeout` in
 `fly.toml` and `fly.production.toml` is longer than the two together.
 
+**One row says whose a turn is.** The proxy gives a turn the id of its run (`?runId=`, with the signed
+customer in it; the engine mints one for a proxy that gives none), and DBOS commits the run's row
+before a model is called. When an answer doesn't say whether the turn was taken, the proxy asks
+`POST /turns/runs/{id}/withdraw`: 200 with the turn's headers when the run is there, else 204, and
+then no run starts under that id any more. That is DBOS's own rule that an id is given once: a
+withdrawal starts a workflow that does nothing under it (`runs.withdraw`), so of a start and a
+withdrawal that meet, one gets the id and the other hears so (409 `GENERATION_RUN_ID_TAKEN`). Another
+customer's run answers as one that doesn't exist. The row also names the reply (`Turn.record`: ids, no
+text), the machine that saves it, and whether that is `due`, `saved` or `lost`.
+
+**A reply outlives the machine that waits for it.** `replies_due.py` looks at the runs' rows at start-up
+and then every `RUN_CLEANUP_INTERVAL_SEC`, and saves a reply that is due and that nobody waits for: a
+machine its own at once, another machine's 10 minutes after the run ended. It is saved as any other:
+once, with the time its run ended, never over a newer one, and never in a deleted conversation. What it
+can save is a run that comes to its end. A run whose machine is gone for good, or that DBOS doesn't
+recover (below), doesn't: its reply is lost, `turn_runs_left_behind` counts it, and a warning names its id. The
+Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
+(`resume_finalizers`, `hosts/mac/turns.py`).
+
 **A run that has started is paid for.** Whatever a request needs from the database comes before
-`runs.start_run`, and nothing after it fails the request: the proxy runs a turn itself that the engine
-didn't answer with a 2xx. A turn without a stream (`/turns/generate-text`) is answered 200 once its
+`runs.start_run`, and nothing after it fails the request. A turn without a stream
+(`/turns/generate-text`) is answered 200 once its
 first model's run has started. A space every `KEEPALIVE_SEC` keeps the connection open until all its
 models have answered, then the JSON follows. A later model that is refused, or a run that fails, is a
 result of its own in it, with `error` and no `messageId` (`turn_semantics/results.py`). A reply that

@@ -146,9 +146,14 @@ async def lifespan(app: FastAPI):
     if durable_runtime is not None:
         await durable_runtime.startup()
     threading.Thread(target=_warm_platform_keys, name="platform-key-warmup", daemon=True).start()
-    memory_release = asyncio.create_task(allocator.release_periodically(_purge_expired_caches))
+    tasks = [asyncio.create_task(allocator.release_periodically(_purge_expired_caches))]
+    if turns_router is not None and durable_runtime is not None and durable_runtime.is_ready():
+        import replies_due
+
+        tasks.append(asyncio.create_task(replies_due.loop()))
     yield
-    memory_release.cancel()
+    for task in tasks:
+        task.cancel()
     if turns_router is not None:
         from turn_semantics import turn as turns
 

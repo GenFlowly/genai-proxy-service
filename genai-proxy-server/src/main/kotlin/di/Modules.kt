@@ -433,7 +433,8 @@ fun appModule(): Module = module {
         val accounts = get<com.genflowly.repository.EnginePathRepository>()
         com.genflowly.service.EnginePathSwitch(accounts::accountSetting, config.enginePathAccounts, config.enginePathAll)
     }
-    single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>()) }
+    single { com.genflowly.providers.EngineRunRecord(get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { com.genflowly.providers.EngineTurnsClient(get(), get(), get<AppConfig>().retrievalServerUrl, get<AppScope>(), get()) }
     single { com.genflowly.service.EngineTurnRelay(get(), get()) }
     single { com.genflowly.service.AttachmentService(get()) }
     single { com.genflowly.service.VoiceSessionService(get(), get(), get(), get(), get(), get(), get(), agentSpaces = get(), reads = get(), modelCatalog = get()) }

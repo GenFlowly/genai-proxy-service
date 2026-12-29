@@ -43,6 +43,7 @@ import logging
 import os
 import threading
 import time
+from typing import Optional
 
 from dbos._error import DBOSWorkflowCancelledError
 
@@ -81,6 +82,7 @@ logger = logging.getLogger(__name__)
 
 # In-graph HITL (interrupt/resume) config.
 _RESUME_TOPIC = "resume"
+_WITHDRAWN = "withdrawn_run"
 # How long a run durably waits on POST /runs/{id}/resume before giving up.
 _RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
 # Safety cap on interrupt→resume cycles per run (runaway guard).
@@ -546,6 +548,10 @@ if durable_runtime.dbos_constructed():
     async def request_agent_run(run_id: str, run_input: dict) -> dict:
         async with run_cleanup.checkpoints_dropped_at_end(run_id):
             return await _request_agent_run(run_id, run_input)
+
+    @DBOS.workflow(name=_WITHDRAWN)
+    async def withdrawn_run() -> None:
+        """Nothing: it only has the id (withdraw)."""
 else:
     async def agent_run(run_id: str, run_input: dict) -> dict:  # type: ignore[misc]
         raise RuntimeError("durable runs not configured (DATABASE_URL unset)")
@@ -554,17 +560,73 @@ else:
         raise RuntimeError("durable runs not configured (DATABASE_URL unset)")
 
 
-async def start_run(run_id: str, run_input: dict):
-    """Start a run in the background under workflow-id=run_id (idempotent: a
-    duplicate run_id returns the existing workflow's handle). Started directly,
-    not through a DBOS queue: a queue costs a worker polling Postgres every
-    second and up to a poll interval of start latency. Returns the DBOS handle."""
+class RunIdTaken(Exception):
+    """A run has this id already, or it was `withdrawn`: nothing was started."""
+
+    def __init__(self, run_id: str, withdrawn: bool):
+        super().__init__(f"Run id {run_id} is {'withdrawn' if withdrawn else 'taken'}")
+        self.withdrawn = withdrawn
+
+
+async def start_run(run_id: str, run_input: dict, reply: Optional[dict] = None):
+    """Start a run in the background under workflow-id=run_id. Its row, which DBOS
+    writes before the run begins, is the record of who has the turn: of all who
+    start or withdraw an id one gets it, the others raise RunIdTaken. `reply` names
+    the reply that this engine saves of the run (Turn.record), by ids only; without
+    one the caller saves it. Started directly, not through a DBOS queue: a queue
+    costs a worker polling Postgres every second and up to a poll interval of start
+    latency. Returns the DBOS handle."""
     if not durable_runtime.is_ready():
         raise RuntimeError("durable runs not ready")
-    from dbos import DBOS, SetWorkflowID
+    return await _claim(run_id, reply, agent_run, run_id, run_input)
 
-    with SetWorkflowID(run_id):
-        return await DBOS.start_workflow_async(agent_run, run_id, run_input)
+
+async def withdraw(run_id: str) -> Optional[dict]:
+    """After this no run starts under `run_id` any more: None. Or one has: what its row
+    says of its reply, {} when the engine doesn't save that."""
+    if not durable_runtime.is_ready():
+        raise RuntimeError("durable runs not ready")
+    try:
+        await _claim(run_id, None, withdrawn_run)
+        return None
+    except RunIdTaken as e:
+        return None if e.withdrawn else await record_of(run_id)
+
+
+async def take(name: str) -> bool:
+    """Whether the caller is the one who gets `name`, which is given once."""
+    try:
+        await _claim(name, None, withdrawn_run)
+        return True
+    except RunIdTaken:
+        return False
+
+
+async def record_of(run_id: str) -> dict:
+    """What the run's row says of its reply; {} when the engine doesn't save it, or has no such run."""
+    if not durable_runtime.is_ready():
+        return {}
+    from dbos import DBOS
+
+    found = await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=False, load_output=False)
+    return (found[0].attributes if found else None) or {}
+
+
+async def note_reply(run_id: str, reply: str) -> None:
+    """Notes in the run's row what became of its reply."""
+    from dbos import DBOS
+
+    await DBOS.update_workflow_attributes_async(run_id, {"reply": reply}, merge=True)
+
+
+async def _claim(run_id: str, reply: Optional[dict], workflow, *args):
+    from dbos import DBOS, SetWorkflowAttributes, SetWorkflowID, error
+
+    try:
+        with SetWorkflowID(run_id, workflow_id_reuse_policy="reject"), SetWorkflowAttributes(reply):
+            return await DBOS.start_workflow_async(workflow, *args)
+    except error.DBOSWorkflowIDInUseError as e:
+        raise RunIdTaken(run_id, withdrawn=e.workflow_name == _WITHDRAWN) from None
 
 
 async def run_request_agent(run_id: str, run_input: dict) -> dict:

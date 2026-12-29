@@ -14,7 +14,7 @@ import logging
 RUNS_FORMAT = 1
 
 # The workflows a new engine takes over from an earlier one.
-ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run")
+ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run", "withdrawn_run")
 
 MODULES = {
     "durable_runtime": (

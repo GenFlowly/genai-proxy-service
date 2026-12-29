@@ -26,7 +26,8 @@ private val logger = KotlinLogging.logger {}
  * relay forwards the web app's body as it came, passes the frames through and
  * keeps what cancel and reattach need. A turn the engine doesn't take (its
  * route refuses, is down, or is older than this one) falls back to the Kotlin
- * path, so the switch never costs a reply.
+ * path, so the switch never costs a reply. Whether the engine took it says the
+ * row of its run ([com.genflowly.providers.EngineRunRecord]), so none is run twice.
  */
 class EngineTurnRelay(
     private val turns: EngineTurnsClient,
@@ -46,7 +47,7 @@ class EngineTurnRelay(
     /** response message id or client generation id -> (customer, run) */
     private val active = ConcurrentHashMap<String, Pair<String, String>>()
 
-    /** Null when the engine didn't take the turn: the caller runs the Kotlin path. */
+    /** Null when the engine didn't take the turn: the caller runs the Kotlin path. Throws when it did and its stream can't be had ([EngineTurnsClient.streamTurn]). */
     suspend fun start(identity: EngineIdentity, requestJson: String, config: AIConfig, generationId: String?): Started? {
         val opened = turns.streamTurn(identity, requestJson) ?: return fallback(identity)
         fun header(name: String) = opened.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
@@ -129,9 +130,10 @@ class EngineTurnRelay(
 }
 
 /**
- * Ids of the runs the engine path starts, `eng_<customerId>_<hex>` (the
- * engine's turn route mints them): the owner is in the id, so reattach and
- * resume can check the caller without a conversation (as [TestRuns]).
+ * Ids of the runs the engine path starts, `eng_<customerId>_<hex>`, given by
+ * the proxy with the turn: the owner is in the id, so reattach and resume can
+ * check the caller without a conversation (as [TestRuns]), and so does the
+ * engine for every question about the run.
  */
 object EngineRuns {
     private const val PREFIX = "eng_"
