@@ -184,7 +184,7 @@ class DynamoPendingTest(ConcurrentPendingConformance, PendingStoreConformance, D
         (stored,) = self.table_rows(self.name)
         self.assertRegex(stored.pop("writer")["S"], r"^[0-9a-f]{16}$")
         self.assertEqual(stored, {
-            "pk": {"S": "A"}, "sk": {"S": "item#note#k1"}, "kind": {"S": KIND}, "itemKey": {"S": "k1"},
+            "pk": {"S": "A"}, "sk": {"S": f"item#{KIND}#k1"}, "kind": {"S": KIND}, "itemKey": {"S": "k1"},
             "version": {"N": "3"}, "mode": {"S": MODE_BATCH}, "state": {"S": "submitted"},
             "queuedAt": {"N": "1700000001"}, "queue": {"S": "batch#submitted"},
             "turn": {"S": "A\x1f0001700000001.000000"}, "jobId": {"S": "job-1"},
@@ -197,7 +197,7 @@ class DynamoPendingTest(ConcurrentPendingConformance, PendingStoreConformance, D
         (shape,) = self.table_rows(self.name)
         for start in range(0, len(queued), 25):
             self.client.batch_write_item(RequestItems={self.name: [{"PutRequest": {"Item": {
-                **shape, "pk": {"S": one.partition}, "sk": {"S": f"item#note#{one.key}"}, "itemKey": {"S": one.key},
+                **shape, "pk": {"S": one.partition}, "sk": {"S": f"item#{KIND}#{one.key}"}, "itemKey": {"S": one.key},
                 "queuedAt": {"N": str(int(one.queued_at))}, "turn": {"S": f"{one.partition}\x1f{one.queued_at:020.6f}"},
             }}} for one in queued[start:start + 25]]})
         self.assertEqual(self.store.counts(), {(MODE_BATCH, "pending"): 1301})

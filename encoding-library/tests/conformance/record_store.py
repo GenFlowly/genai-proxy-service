@@ -5,8 +5,9 @@ A subclass is a unittest.TestCase that also provides:
 * make(): the store under test, called once a test.
 * seed(partition, kind, key, *, text, title, parent, revision, scope): puts an
   item the store would index, or a later revision of it. `kind` is ITEM (no
-  parent, no scope) or CHILD (under `parent`, in `scope`: SCOPE or
-  OTHER_SCOPE). The document's text holds `text`.
+  parent, no scope), CHILD (under `parent`, in `scope`: SCOPE or OTHER_SCOPE)
+  or OWNED (no parent, no scope, its text is its title). The document's text
+  holds `text`.
 * hide(partition, kind, key, parent): the item is still there, not to be shown.
 * remove(partition, kind, key, parent): the item is gone.
 """
@@ -18,6 +19,8 @@ from encoding_library.core.types import MATCH_BOTH, MATCH_KEYWORD, MATCH_SEMANTI
 
 ITEM = "instruction"
 CHILD = "conversation"
+# Two customers can have a row of this kind under one id; an instruction's or a part's id is one maker's.
+OWNED = "memory"
 SCOPE, OTHER_SCOPE = "chat", "build"
 CREATED = "2026-12-20T10:00:00Z"
 
@@ -220,13 +223,13 @@ class RecordStoreConformance(OverAnAdapter):
                 self.assertEqual([i.key for i in self.store.hydrate([self.me, self.other], [as_mine, as_theirs])], [wanted])
 
     def test_one_key_in_two_partitions_is_two_items(self):
-        key = self.item("same", text="what I wrote", title="Mine")
-        # An instruction's id is its row's key whoever made it: theirs is another version, so both rows are there.
-        self.item("same", self.other, text="what they wrote", title="Theirs", revision=2)
-        self.assertIn("what I wrote", self.store.load(self.me, ITEM, key).text)
-        self.assertIn("what they wrote", self.store.load(self.other, ITEM, key).text)
-        items = self.store.hydrate([self.me, self.other], [hit(self.other, ITEM, key), hit(self.me, ITEM, key)])
-        self.assertEqual([(i.partition, i.title) for i in items], [(self.other, "Theirs"), (self.me, "Mine")])
-        self.remove(self.me, ITEM, key)
-        self.assertIsNone(self.store.load(self.me, ITEM, key))
-        self.assertIsNotNone(self.store.load(self.other, ITEM, key))
+        key = f"MEM#{self._name('same')}"
+        for partition, text in ((self.me, "what I wrote"), (self.other, "what they wrote")):
+            self.seed(partition, OWNED, key, text=text, title=text)
+        self.assertIn("what I wrote", self.store.load(self.me, OWNED, key).text)
+        self.assertIn("what they wrote", self.store.load(self.other, OWNED, key).text)
+        items = self.store.hydrate([self.me, self.other], [hit(self.other, OWNED, key), hit(self.me, OWNED, key)])
+        self.assertEqual([(i.partition, i.title) for i in items], [(self.other, "what they wrote"), (self.me, "what I wrote")])
+        self.remove(self.me, OWNED, key)
+        self.assertIsNone(self.store.load(self.me, OWNED, key))
+        self.assertIsNotNone(self.store.load(self.other, OWNED, key))
