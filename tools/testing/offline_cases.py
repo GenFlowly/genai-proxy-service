@@ -52,8 +52,13 @@ class StaysHereTest(OfflineCase):
                               capture_output=True, text=True, check=True)
         self.assertEqual(said.stdout.split(), [AWS_URL, "None"])
 
+    def test_no_login_of_the_shell_is_left(self):
+        self.assertEqual({name for name in os.environ if name.startswith("AWS_")} & {"AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_ROLE_ARN"}, set())
+
 
 class AwsStaysHereTest(OfflineCase):
+    """For the packages that have boto3."""
+
     def test_a_client_of_aws_has_nobodys_login_and_an_address_that_answers_nothing(self):
         import boto3
 
@@ -69,9 +74,6 @@ class AwsStaysHereTest(OfflineCase):
                 boto3.client("dynamodb").list_tables()
             except Exception:
                 pass
-
-    def test_no_login_of_the_shell_is_left(self):
-        self.assertEqual({name for name in os.environ if name.startswith("AWS_")} & {"AWS_PROFILE", "AWS_SESSION_TOKEN", "AWS_ROLE_ARN"}, set())
 
 
 class GrpcStaysHereTest(unittest.TestCase):
