@@ -1,6 +1,5 @@
 package com.genflowly.heap
 
-import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.models.FrozenPart
 import com.genflowly.models.Instruction
 import com.genflowly.models.Part
@@ -8,9 +7,11 @@ import com.genflowly.models.PartBlock
 import com.genflowly.models.TextBlock
 import com.genflowly.service.ItemLists
 import com.genflowly.utils.HeapWeight
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Tag
+import org.junit.jupiter.api.Timeout
 
 /**
  * What one list of instructions, or one page of parts, takes of the heap beside what [HeapWeight]
@@ -18,7 +19,8 @@ import org.junit.jupiter.api.Tag
  * estimate must stay at or above the measured peak less one page (ConversationReads.PAGE_HEAP_BYTES).
  */
 @Tag("heap")
-class ItemListHeapMeasurement {
+@Timeout(60, unit = TimeUnit.MINUTES)
+class ItemListHeapMeasurement : HeapTests() {
 
     @Test
     fun `the live peak of one list`() {
@@ -42,8 +44,8 @@ class ItemListHeapMeasurement {
     }
 
     private fun measure(what: String, path: String, items: List<Any>) {
-        ItemLists.recreateTables()
-        val lists = ItemLists(DynamoDbLocal.client)
+        ItemLists.recreateTables(database)
+        val lists = ItemLists(database.client)
         val estimate = items.sumOf { item ->
             runBlocking {
                 when (item) {
@@ -53,7 +55,7 @@ class ItemListHeapMeasurement {
                 }
             }
         }
-        HeapServer("-Xmx3g", "-Dunlimited=true").use { server ->
+        database.served("-Xmx3g", "-Dunlimited=true") { server ->
             server.get(path, 0, "CU-none")
             server.number("/peak")
             Thread.sleep(500)

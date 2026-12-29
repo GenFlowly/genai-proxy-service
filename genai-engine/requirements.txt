@@ -6,13 +6,17 @@ pydantic
 genflowly-encoding-library[prometheus]>=0.1.49
 
 # Milvus client (previously came in via the encoding library's [ml] extra)
-pymilvus>=2.4.0
+pymilvus>=3.0.5
 
 # Metrics: /metrics endpoint scraped by Fly's org Prometheus
 prometheus-client
 prometheus-fastapi-instrumentator
 
 langgraph>=1.2
+# orjson has memory-safety bugs its author hasn't fixed (CVE-2026-120506, CVE-2026-111186): the
+# minimum versions of these two, pymilvus and the Postgres checkpointer are the first without it.
+langgraph-sdk>=0.4.16
+langsmith>=0.16.11
 # Durable agentic runs (see DURABLE_AGENTS_DBOS_PLAN.md): DBOS durable workflows
 # + LangGraph Postgres checkpointer on Supabase. Versions verified in the P0
 # spike against the Supabase session pooler (dbos 3.0.0, checkpoint-postgres
@@ -20,7 +24,7 @@ langgraph>=1.2
 # dbos is pinned exactly: durable_runtime._quiet_idle_polling sets DBOS internals
 # written against this version.
 dbos==3.4.0
-langgraph-checkpoint-postgres>=3.1.2
+langgraph-checkpoint-postgres>=3.3.0
 psycopg[binary,pool]>=3.3.6
 langchain-core
 langchain-openai
