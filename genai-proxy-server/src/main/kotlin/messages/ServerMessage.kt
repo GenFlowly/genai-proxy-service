@@ -168,8 +168,8 @@ class ConversationRefusedException private constructor(
 class ListRefusedException(message: ServerMessage) : RefusedException(HttpStatusCode.PayloadTooLarge, message)
 
 /**
- * A read the database didn't answer within the request's limit ([com.genflowly.config.DatabaseTimeLimits]):
- * the request stored nothing, so it can be sent again.
+ * A call the database didn't answer within the request's limit ([com.genflowly.config.DatabaseTimeLimits]), or only
+ * in part however often it was asked: the request can be sent again.
  */
 class DatabaseBusyException : RefusedException(HttpStatusCode.ServiceUnavailable, GeneralMessage.SERVER_BUSY, retryAfterSeconds = 5)
 

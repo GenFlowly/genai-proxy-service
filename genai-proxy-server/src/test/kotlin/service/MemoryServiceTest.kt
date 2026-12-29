@@ -1,5 +1,6 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import com.genflowly.di.AppScope
 import com.genflowly.messages.ConversationMessage
 import com.genflowly.models.Message
@@ -373,6 +374,16 @@ class MemoryServiceTest {
         assertEquals(false, updated.conversationAvailable)
         assertNull(updated.youSaid)
         coVerify(exactly = 0) { conversations.getMessage("GONE", any()) }
+    }
+
+    @Test
+    fun `a conversation whose title can't be read is not called deleted`() = runTest {
+        stored(memory(profileCore))
+        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } returns
+            listOf(MemoryChange("c1", MemoryChangeType.LEARNED, "t1", version = 1, conversationId = "CONV1", messageId = "M2"))
+        coEvery { conversations.getConversationTitle("CONV1", "CU1") } throws DynamoDbException.builder().message("internal").build()
+
+        assertFailsWith<DynamoDbException> { service.getMemoryDetail("CU1", "MEM#1") }
     }
 
     @Test

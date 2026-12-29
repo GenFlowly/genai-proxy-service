@@ -47,7 +47,7 @@ class PartRepository(
     suspend fun getLatestHead(partId: String): ItemHead? = versions.head(partId)
 
     /** The newest version of each of [partIds] that exists, without its text, in their order. */
-    suspend fun heads(partIds: Collection<String>): List<ItemHead> = versions.heads(partIds)
+    suspend fun heads(partIds: Collection<String>, consistent: Boolean = false): List<ItemHead> = versions.heads(partIds, consistent)
 
     /** The newest version of every part [creator] made, without its text; [found] as [VersionedRows.headsBy] calls it. */
     suspend fun headsBy(creator: String, found: (Int) -> Unit = {}): List<ItemHead> = versions.headsBy(creator, found)

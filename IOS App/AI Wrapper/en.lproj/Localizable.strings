@@ -2929,6 +2929,7 @@
 "serverMessages.KEY_NAME_RESERVED" = "The key name '{{name}}' belongs to a built-in tool. Give the connector's key another name.";
 "serverMessages.KEY_NAME_INVALID" = "The key's name has an invisible character in it that can't be used. Type the name again.";
 "serverMessages.KEY_TYPE_ON_WEBSITE" = "The Mac app couldn't save this connector's key in the cloud. Type the key again on the website, in Settings → Connectors.";
+"serverMessages.KEY_CHANGED_MEANWHILE" = "Another key for {{name}} was saved in the cloud in the meantime, so this one wasn't saved there. To use it everywhere, type it again.";
 "serverMessages.KEY_VECTOR_DB_ENDPOINT_REFUSED" = "The vector database endpoint must be an https address on a public host name, on port 443 or 19530.";
 "serverMessages.KEY_DEVELOPER_NAME_LENGTH_INVALID" = "Key name must be between 1 and 100 characters";
 "serverMessages.KEY_DEVELOPER_NOT_FOUND" = "API key not found";
@@ -3144,6 +3145,7 @@
 "serverMessages.TOOL_DEFINITION_MCP_MANIFEST_NOT_A_LIST" = "MCP tool '{{name}}' discoveredTools must be a list";
 "serverMessages.UNSAFE_REQUEST_NO_HOST" = "Request has no host";
 "serverMessages.UNSAFE_REQUEST_HOST_UNRESOLVED" = "Could not resolve host '{{host}}'";
+"serverMessages.UNSAFE_REQUEST_LOOKUPS_BUSY" = "Too many addresses are being looked up right now. Try again in a moment.";
 "serverMessages.UNSAFE_REQUEST_HOST_NO_ADDRESSES" = "Host '{{host}}' resolved to no addresses";
 "serverMessages.UNSAFE_REQUEST_HOST_NOT_PUBLIC" = "Host '{{host}}' resolves to a non-public address and cannot be called";
 "serverMessages.UNSAFE_REQUEST_NOT_HTTPS" = "Only https URLs are allowed (got '{{scheme}}')";

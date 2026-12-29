@@ -10,6 +10,8 @@ data class StoreCustomerVendorApiKeyRequest(
     val apiKey: String? = null,
     /** The key sealed on the device (UA-635), AAD `gfy-vendor-key:v1\n{customerId}\n{aiVendor}` over the key text. */
     val sealed: SealedCredential? = null,
+    /** As in [com.genflowly.models.api.StoreToolCredentialsRequest]. */
+    val knownSavedAt: String? = null,
 )
 
 /**

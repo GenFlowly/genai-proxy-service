@@ -1,12 +1,19 @@
 package com.genflowly.repository
 
+import com.genflowly.messages.DatabaseBusyException
 import com.genflowly.models.AIConfig
 import com.genflowly.models.AIVendor
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.test.runTest
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
+import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.BatchWriteItemResponse
 import software.amazon.awssdk.services.dynamodb.model.CancellationReason
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
@@ -15,6 +22,7 @@ import software.amazon.awssdk.services.dynamodb.model.QueryResponse
 import software.amazon.awssdk.services.dynamodb.model.ReturnConsumedCapacity
 import software.amazon.awssdk.services.dynamodb.model.Select
 import software.amazon.awssdk.services.dynamodb.model.TransactionCanceledException
+import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -65,6 +73,34 @@ class DynamoSupportTest {
         assertEquals("gpt-5", parsed.model)
         assertNull(parsed.thinkingLevel)
         assertNull(parsed.maxTokens)
+    }
+
+    // ─── Batches ──────────────────────────────────────────────────────────────
+
+    @Test
+    fun `a batch read that never gets one of its keys fails instead of answering without it`() = runTest {
+        val client = mockk<DynamoDbClient>()
+        every { client.batchGetItem(any<BatchGetItemRequest>()) } answers {
+            val asked = firstArg<BatchGetItemRequest>().requestItems().getValue("T")
+            BatchGetItemResponse.builder().responses(mapOf("T" to asked.keys().filter { it != mapOf("id" to s("b")) }))
+                .unprocessedKeys(mapOf("T" to asked.toBuilder().keys(mapOf("id" to s("b"))).build())).build()
+        }
+
+        assertFailsWith<DatabaseBusyException> { client.batchGetWithRetry("T", listOf(mapOf("id" to s("a")), mapOf("id" to s("b")))) }
+        verify(exactly = 4) { client.batchGetItem(any<BatchGetItemRequest>()) }
+    }
+
+    @Test
+    fun `a batch write that leaves a row out fails, and one that stores it later doesn't`() = runTest {
+        val client = mockk<DynamoDbClient>()
+        val row = mapOf("T" to listOf(WriteRequest.builder().putRequest { it.item(mapOf("id" to s("a"))) }.build()))
+        val left = BatchWriteItemResponse.builder().unprocessedItems(row).build()
+        every { client.batchWriteItem(any<BatchWriteItemRequest>()) } returns left
+        assertFailsWith<DatabaseBusyException> { client.batchWriteWithRetry(row) }
+
+        every { client.batchWriteItem(any<BatchWriteItemRequest>()) } returnsMany listOf(left, left, left, BatchWriteItemResponse.builder().build())
+        client.batchWriteWithRetry(row)
+        verify(exactly = 8) { client.batchWriteItem(any<BatchWriteItemRequest>()) }
     }
 
     // ─── queryAll ─────────────────────────────────────────────────────────────

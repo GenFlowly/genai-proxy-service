@@ -16,8 +16,6 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import com.genflowly.models.StoreCustomerVectorDBConfigRequest
 import com.genflowly.models.StoreCustomerVectorDBConfigResponse
-import com.genflowly.models.VectorDBConfigStatus
-import com.genflowly.models.VectorDBConfigStatusValue
 import org.slf4j.LoggerFactory
 import com.genflowly.service.CustomerCredentialsService
 import com.genflowly.service.CustomerProfileService
@@ -34,7 +32,7 @@ fun Route.registerStoreVectorDBConfigRoutes(
             summary = "Store a vector DB configuration"
             description = "Stores the customer's vector database endpoint and token for the given vendor: as typed " +
                     "(endpoint, token) or sealed on the device as one {\"endpoint\",\"token\"} document (sealed, see GET " +
-                    "tool-credentials/sealing-key; AAD gfy-vectordb:v1\\n{customerId}\\n{vendor}), never both."
+                    "tool-credentials/sealing-key; AAD gfy-vectordb:v1\\n{customerId}\\n{vendor}), never both. knownSavedAt as in POST tool-credentials."
             request {
                 body<StoreCustomerVectorDBConfigRequest> {
                     description = "Vector DB vendor, endpoint and token"
@@ -45,6 +43,9 @@ fun Route.registerStoreVectorDBConfigRoutes(
                 code(HttpStatusCode.OK) {
                     description = "Storage status of the configuration"
                     body<StoreCustomerVectorDBConfigResponse>()
+                }
+                code(HttpStatusCode.Conflict) {
+                    description = "KEY_CHANGED_MEANWHILE: another connection than the one knownSavedAt names is stored; KEY_SEALING_KEY_CHANGED"
                 }
             }
         }) {
@@ -66,6 +67,7 @@ fun Route.registerStoreVectorDBConfigRoutes(
                     endpoint = request.endpoint,
                     token = request.token,
                     sealed = request.sealed,
+                    knownSavedAt = request.knownSavedAt,
                     setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
                 )
             } catch (e: IllegalArgumentException) {
@@ -76,17 +78,7 @@ fun Route.registerStoreVectorDBConfigRoutes(
                 return@post call.respondError(HttpStatusCode.ServiceUnavailable, e, KeyMessage.KEY_SEALING_UNAVAILABLE)
             }
             
-            logger.info("Vector DB Config stored for vendor {}: {}", vendor, stored)
-
-            val response = StoreCustomerVectorDBConfigResponse(
-                configStatus = VectorDBConfigStatus(
-                    vendor = vendor,
-                    isConfigValid = true,
-                    status = VectorDBConfigStatusValue.PRESENT,
-                    updateSuccessful = true
-                )
-            )
-            call.respond(response)
+            call.respond(StoreCustomerVectorDBConfigResponse(configStatus = stored))
         }
     }
 }

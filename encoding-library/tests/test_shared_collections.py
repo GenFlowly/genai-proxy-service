@@ -10,6 +10,7 @@ declares customer_id.
 Run (needs pymilvus for the schema tests):
     pytest tests -q
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -182,6 +183,21 @@ class ProcessorSharedSchemaTests(unittest.TestCase):
             field = next((f for f in schema.fields if f.name == "customer_id"), None)
             self.assertIsNotNone(field, f"{data_type} schema lacks customer_id")
             self.assertTrue(field.is_partition_key, f"{data_type} customer_id is not the partition key")
+
+
+class IndexedItemTextTests(unittest.TestCase):
+    """The text of an instruction and a part as it is indexed. The proxy tells by it which passage a search found
+    (CurrentTextTest reads the same file): another form needs its rule there first."""
+
+    def test_the_text_is_the_one_the_proxy_knows(self):
+        cases = json.loads((Path(__file__).parent / "fixtures" / "indexed_item_texts.json").read_text(encoding="utf-8"))["cases"]
+        for case in cases:
+            instruction = case["kind"] == "INSTRUCTION"
+            raw = {"instruction_id": "I1", "instructions": case["text"], "category": case["category"], "tags": case["tags"]} if instruction \
+                else {"part_id": "P1", "text": case["text"]}
+            state = _state(case["kind"], {**raw, "name": case["name"]})
+            with self.subTest(case["name"]):
+                self.assertEqual(ProcessorFactory.get_processor(state).get_text_to_encode(state), case["library"])
 
 
 class PartProcessorTests(unittest.TestCase):

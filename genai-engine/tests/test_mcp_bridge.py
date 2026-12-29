@@ -72,7 +72,8 @@ class CallToolTest(BridgeTestCase):
         call = AsyncMock(return_value=_Result("3 results in src/agentPath.ts"))
         with patch.object(McpTool, "_call", call):
             reply = await mcp_bridge.call_tool("CU-A", "mcp-github", "search_code", {"q": "agentPath"})
-        headers, args = call.await_args.args
+        headers, args, customer_id = call.await_args.args
+        self.assertEqual(customer_id, "CU-A")
         self.assertEqual(headers["Authorization"], f"Bearer {KEY}")
         self.assertEqual(args, {"q": "agentPath"})
         self.assertEqual(reply, {"content": "3 results in src/agentPath.ts", "isError": False, "chars": 29})

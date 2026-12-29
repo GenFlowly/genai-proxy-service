@@ -5,6 +5,7 @@ touches the vendor, so it can't tell whether a key works. This endpoint makes
 one cheap authenticated call to the vendor (their list-models API) purely to
 check the key.
 """
+import asyncio
 import logging
 
 from fastapi import APIRouter, Request
@@ -126,14 +127,14 @@ async def _check_via_litellm(provider: str, api_key: str) -> None:
         # in the header). A refused base is not probed another way either.
         url = f"{base.rstrip('/')}/models"
         response = await safe_client.request(
-            "GET", url, headers={"Authorization": f"Bearer {api_key}"}, timeout=_PROBE_TIMEOUT_SECONDS,
+            "GET", url, customer_id=None, headers={"Authorization": f"Bearer {api_key}"}, timeout=_PROBE_TIMEOUT_SECONDS,
         )
         if response.status_code in (401, 403):
             raise PermissionError(f"{response.status_code} from {provider}'s list-models API")
         if response.ok:
             # Success only proves the key if the endpoint actually checks
             # auth — some providers serve /models publicly (OpenRouter).
-            anonymous = await safe_client.request("GET", url, timeout=_PROBE_TIMEOUT_SECONDS)
+            anonymous = await safe_client.request("GET", url, customer_id=None, timeout=_PROBE_TIMEOUT_SECONDS)
             if not anonymous.ok:
                 return
             logger.info(
@@ -195,7 +196,7 @@ async def validate_key(req: ValidateKeyRequest, request: Request) -> ValidateKey
     if checker is None:
         async def checker(api_key: str) -> None:
             await _check_via_litellm(req.provider, api_key)
-    api_key = _key_to_check(req)
+    api_key = await asyncio.to_thread(_key_to_check, req)
     if not api_key:
         return ValidateKeyResponse(provider=req.provider, valid=False, error="no key to check")
     try:

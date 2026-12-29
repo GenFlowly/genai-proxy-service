@@ -392,6 +392,7 @@ fun Application.configureRouting(
     deviceKeys: com.genflowly.service.DeviceKeyDeliveryService? = null,
     vectorSync: com.genflowly.providers.EngineVectorsClient? = null,
     accountEmbeddingModel: com.genflowly.service.AccountEmbeddingModelService? = null,
+    readableItems: com.genflowly.service.ReadableItems? = null,
     partService: com.genflowly.service.PartService? = null,
     enginePath: com.genflowly.service.EnginePathSwitch = com.genflowly.service.EnginePathSwitch.OFF,
     engineRelay: com.genflowly.service.EngineTurnRelay? = null,
@@ -439,8 +440,8 @@ fun Application.configureRouting(
         buildSync?.let { registerBuildSyncRoutes(it, customerProfileService, desktopReleases, conversationReads) }
         registerBlobSyncRoutes(attachmentService, customerProfileService, Duration.ofSeconds(appConfig.syncBlobUrlSeconds), desktopReleases)
         devices?.let { registerDeviceRoutes(it, customerProfileService, desktopReleases, deviceKeys, com.genflowly.repository.DeviceLimits.of(appConfig), com.genflowly.activity.desktop.DeviceAccess.of(appConfig)) }
-        if (vectorSync != null && accountEmbeddingModel != null) {
-            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, appConfig.syncVectorsMaxRows, desktopReleases)
+        if (vectorSync != null && accountEmbeddingModel != null && readableItems != null) {
+            registerVectorSyncRoutes(vectorSync, accountEmbeddingModel, customerProfileService, readableItems, appConfig.syncVectorsMaxRows, desktopReleases)
         }
         codingAudit?.let { registerCodingJobRecordRoutes(it, customerProfileService) }
         registerCodingPreferenceRoutes(codingPreferenceService, customerProfileService)

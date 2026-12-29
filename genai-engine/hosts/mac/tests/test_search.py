@@ -3,7 +3,9 @@ storage port, hybrid ranking, the routes' shapes and the engine's search port.
 A fake embedder stands in for granite (test_search_live runs the real one)."""
 import asyncio
 import hashlib
+import json
 import os
+import pathlib
 import shutil
 import tempfile
 import unittest
@@ -160,6 +162,18 @@ class IndexTest(_Index):
         self.settle()
         self.assertEqual(self.index.keyword("pirate", ["local"]), [])
         self.assertEqual([h.doc_id for h in self.index.keyword("haiku", ["local"])], ["instruction:I1"])
+
+    def test_an_items_text_is_the_one_the_proxy_knows(self):
+        """The proxy tells by it which passage a search found (CurrentTextTest reads the same file)."""
+        path = pathlib.Path(__file__).resolve().parents[4] / "encoding-library/tests/fixtures/indexed_item_texts.json"
+        for case in json.loads(path.read_text(encoding="utf-8"))["cases"]:
+            if case["kind"] == "INSTRUCTION":
+                doc = search._instruction_doc({"instructionId": "I1", "name": case["name"], "instructions": case["text"],
+                                               "category": case["category"], "tags": case["tags"]})
+            else:
+                doc = search._part_doc({"partId": "P1", "name": case["name"], "text": case["text"]})
+            with self.subTest(case["name"]):
+                self.assertEqual(doc.text, case["mac"])
 
     def test_a_deleted_conversation_takes_its_messages_out(self):
         self.conversation("local", "C1")
