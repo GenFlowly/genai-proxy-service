@@ -65,6 +65,9 @@ class FakePartStore {
             val id = firstArg<String>()
             shares[id].orEmpty().map { ShareRow(it.key, it.value, sharedBy[id]?.get(it.key)) }
         }
+        coEvery { repo.entityShares(any(), any()) } answers {
+            firstArg<Collection<String>>().associateWith { shares[it].orEmpty().filterKeys { with -> with in secondArg<Collection<String>>() } }
+        }
         every { repo.itemsSharedWith(any(), any()) } answers {
             val prefix = secondArg<String>()
             shares.filter { it.key.startsWith(prefix) }.toSortedMap()

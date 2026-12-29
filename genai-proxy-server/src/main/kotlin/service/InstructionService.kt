@@ -785,23 +785,28 @@ class InstructionService(
         }
 
         val visible = gathered(customerId) { visibleTo(customerId, it) }
-        val heads = visible.all.associateBy { it.id }
+        val searched = visible.all.map { it.id }
         customerEntitlementService.requireSearchable(customerId)
         val found = retrievalServerClient.found(
             customerId,
             q,
             limit = SEMANTIC_SEARCH_TOP_N,
             types = listOf("instructions"),
-            allowedKeys = mapOf("instructions" to heads.keys.toList())
+            allowedKeys = mapOf("instructions" to searched)
         )
+        val searchedIds = searched.toSet()
+        val roles = HashMap<String, ShareRole>()
         val rows = gathered(customerId) { gathering ->
             val answering = found.shown(SEMANTIC_SEARCH_TOP_N) { hits ->
-                val hitOf = hits.associateBy { it.key }
-                instructionRepository.rowsOf(hits.mapNotNull { heads[it.key] }).mapNotNull { row ->
+                val hitOf = hits.filter { it.key in searchedIds }.associateBy { it.key }
+                // The engine can take seconds: what may be shown, and which text is the newest, is read after it.
+                val heads = instructionRepository.heads(hitOf.keys, consistent = true).associateBy { it.id }
+                roles += rolesNow(customerId, heads.values, shareRepository, blockService)
+                instructionRepository.rowsOf(hitOf.keys.filter { it in roles }.mapNotNull { heads[it] }).mapNotNull { row ->
                     hitOf.getValue(row.id).answeredBy(row.currentText()) { row }
                 }
             }
-            mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>().also { answering.gatherInto(it, gathering, visible::roleOf) }
+            mutableListOf<Pair<com.genflowly.models.Instruction, ShareRole>>().also { answering.gatherInto(it, gathering, roles::getValue) }
         }
         GetCustomerInstructionListResponse(responsesOf(customerId, rows))
     }
