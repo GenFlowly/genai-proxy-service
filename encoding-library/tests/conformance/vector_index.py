@@ -496,6 +496,35 @@ class VectorIndexConformance(OverAnAdapter):
         expected = {self.ref(key, n): f"{key} {n}" for key in keys for n in (0, 1)}
         self.assertEqual(dict(self.index.texts(list(expected), self.a)), expected if self.KEEPS_TEXT else {})
 
+    # --- models ------------------------------------------------------------------
+    def test_models_are_those_the_partition_has_vectors_of(self):
+        b, c = self.spec("b"), self.spec("c", dims=4)
+        self.assertEqual(self.index.models(self.P1), [])
+        self.seed()
+        self.seed(kind=self.PARENT_KIND, spec=b)
+        self.index.upsert(self.P2, self.KIND, c, [VectorRow("theirs", 0, vec(1, dims=4))])
+        self.assertEqual(self.index.models(self.P1), [self.a.id, b.id])
+        self.assertEqual(self.index.models(self.P2), [c.id])
+        self.assertEqual(self.index.models("CU-CONF-NOBODY"), [])
+
+    def test_models_of_some_kinds_and_besides_some(self):
+        b = self.spec("b")
+        self.seed()
+        self.seed(kind=self.PARENT_KIND, spec=b)
+        for expected, asked in (([self.a.id], {"kinds": [self.KIND]}), ([b.id], {"kinds": [self.PARENT_KIND]}),
+                                ([self.a.id, b.id], {"kinds": [self.PARENT_KIND, self.KIND]}),
+                                ([], {"kinds": [self.OTHER_KIND]}), ([], {"kinds": []}), ([], {"kinds": ["unregistered"]}),
+                                ([b.id], {"besides": [self.a.id]}), ([], {"besides": [self.a.id, b.id]}),
+                                ([], {"kinds": [self.KIND], "besides": [self.a.id]})):
+            with self.subTest(**asked):
+                self.assertEqual(self.index.models(self.P1, **asked), expected)
+
+    def test_a_model_whose_vectors_are_deleted_is_none_of_them(self):
+        self.seed()
+        self.seed(spec=self.spec("b"))
+        self.index.delete(self.P1, model=self.a.id)
+        self.assertEqual(self.index.models(self.P1), [self.spec("b").id])
+
     # --- collections -----------------------------------------------------------
     def test_describe_is_none_until_the_first_write(self):
         self.assertIsNone(self.describe(self.index, self.KIND, self.a))
@@ -539,7 +568,8 @@ class VectorIndexConformance(OverAnAdapter):
         self.index.texts([self.ref("k-six")], self.a)
         self.index.keys(self.P1, self.KIND)
         self.holds()
-        for operation in ("upsert", "search", "count", "describe", "delete", "texts", "keys", "holds"):
+        self.index.models(self.P1)
+        for operation in ("upsert", "search", "count", "describe", "delete", "texts", "keys", "holds", "models"):
             self.assertEqual(self.sink.total(metrics.ADAPTER_CALLS, adapter=self.ADAPTER, operation=operation), 1, operation)
         with self.assertRaises(ValueError):
             self.index.upsert(self.P1, self.KIND, self.a, [VectorRow("short", 0, [1.0])])

@@ -677,6 +677,7 @@ class RequestTest(unittest.TestCase):
         index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0])
         index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], parents=AWKWARD)
         index.count(P1, self.spec)
+        index.models(P1)
         index.texts([ChunkRef(P1, kind, key, n) for kind in DEFAULT_KINDS for key in AWKWARD if key for n in (0, 1)],
                     self.spec)
         index.delete(P1, "memory", keys=AWKWARD)
@@ -692,6 +693,7 @@ class RequestTest(unittest.TestCase):
         self._write()
         index = ZillizVectors(lambda partition: TenantGuardedClient(self.client, P2, "cluster-test"))
         for call in (lambda: index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0]), lambda: index.count(P1, self.spec),
+                     lambda: index.models(P1),
                      lambda: index.texts([ChunkRef(P1, "memory", "a", 0)], self.spec),
                      lambda: index.delete(P1), lambda: index.delete(P1, "memory", keys=["a"]),
                      lambda: index.upsert(P1, "memory", self.spec, [_row("memory", "a", 0, "t", [1.0, 0.0, 0.0, 0.0])])):
@@ -713,6 +715,43 @@ class RequestTest(unittest.TestCase):
         sent = [kwargs["filter"] for _, kwargs in self._calls("delete")]
         self.assertGreater(len(sent), 2)
         self.assertLessEqual(max(map(len, sent)), zilliz.DEFAULT_MAX_FILTER_CHARS)
+
+    # --- models ------------------------------------------------------------------
+    EARLIER = _spec("text-embedding-3-small", id="openai/text-embedding-3-small", vendor="openai")
+
+    def test_a_shared_clusters_models_are_a_customers_only_with_a_row_of_theirs(self):
+        from encoding_library.utils.vector_db import TenantGuardedClient
+
+        index = ZillizVectors(lambda partition: TenantGuardedClient(self.client, partition, "cluster-test"))
+        self._write()
+        self._write(P2, spec=self.EARLIER)
+        self._write(P2, kind="part", spec=self.EARLIER)
+        self.assertEqual(index.models(P1), [self.spec.id])
+        self.assertEqual(index.models(P2), [self.EARLIER.id])
+        self.assertEqual((index.models(P2, kinds=["part"]), index.models(P2, kinds=["instruction"])), ([self.EARLIER.id], []))
+
+    def test_a_model_left_out_costs_no_request_and_another_one_row_and_its_description(self):
+        for kind in ("conversation", "memory", "part"):
+            self._write(kind=kind)
+        self.client.calls.clear()
+        self.assertEqual(self.index.models(P1, besides=[self.spec.id]), [])
+        self.assertEqual([name for name, _ in self.client.calls], ["list_collections"])
+        for kind in ("conversation", "memory", "part"):
+            self._write(kind=kind, spec=self.EARLIER)
+        self.client.calls.clear()
+        self.assertEqual(self.index.models(P1, besides=[self.spec.id]), [self.EARLIER.id])
+        self.assertEqual([name for name, _ in self.client.calls], ["list_collections", "query", "describe_collection"])
+        (_, sent), = self._calls("query")
+        self.assertEqual((sent["limit"], sent["output_fields"]), (1, ["id"]))
+
+    def test_a_collection_that_names_no_model_has_the_hosts_only_when_it_is_named_by_it(self):
+        self._write(kind="memory")
+        self._write(kind="conversation", spec=self.EARLIER)
+        described = self.client.describe_collection
+        self.client.describe_collection = lambda name, **kw: {**described(name, **kw), "description": ""}
+        self.assertEqual(self.index.models(P1), [])
+        index = ZillizVectors(lambda partition: self.client, undescribed_model=self.spec.id)
+        self.assertEqual(index.models(P1), [self.spec.id])
 
     def test_a_search_over_many_parents_and_scopes_answers_as_one_filter_would(self):
         kinds = {"conversation": replace(DEFAULT_KINDS["conversation"], scope_field="scope")}

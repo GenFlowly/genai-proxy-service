@@ -3,7 +3,7 @@ keyed (modelType, modelName), that tunes how text is cut for it and may
 describe a model the library does not know.
 
 Attributes, all optional: chunkSize, chunkOverlap (tokens), dims, maxTokens,
-floor, batchCapable, contextual, queryPrefix, documentPrefix. A row's
+floor, family, batchCapable, contextual, queryPrefix, documentPrefix. A row's
 attributes stand over HOSTED_MODELS, else over what `fallback` says of the model. A model
 neither knows is described by a row with dims and maxTokens.
 
@@ -46,6 +46,11 @@ HOSTED_MODELS: Mapping[str, tuple[int, int, bool]] = {
     "openai/text-embedding-3-large": (3072, 8191, False),
     "openai/text-embedding-ada-002": (1536, 8191, False),
 }
+# "All embeddings created with the 4 series are compatible with each other" (docs.voyageai.com/docs/embeddings), which
+# names these models. It does not name voyage-context-4.
+VOYAGE_4 = "voyage-4"
+FAMILIES: Mapping[str, str] = {f"voyage/{name}": VOYAGE_4 for name in ("voyage-4-large", "voyage-4", "voyage-4-lite",
+                                                                       "voyage-4-nano")}
 
 
 @dataclass(frozen=True)
@@ -102,7 +107,7 @@ class DynamoRegistry:
         if model_id in HOSTED_MODELS:
             dims, max_tokens, contextual = HOSTED_MODELS[model_id]
             return ModelSpec(id=model_id, vendor=vendor, name=name, dims=dims, max_tokens=max_tokens,
-                             batch_capable=True, contextual=contextual)
+                             batch_capable=True, contextual=contextual, family=FAMILIES.get(model_id))
         if self._fallback is None:
             return None
         try:
@@ -151,10 +156,11 @@ class DynamoRegistry:
             size = min(DEFAULT_CHUNK_SIZE_TOKENS, max_tokens)
             base = ModelSpec(id=model_id, vendor=vendor, name=name, dims=dims, max_tokens=max_tokens,
                              chunk_size_tokens=size,
-                             chunk_overlap_tokens=size * DEFAULT_CHUNK_OVERLAP_TOKENS // DEFAULT_CHUNK_SIZE_TOKENS)
+                             chunk_overlap_tokens=size * DEFAULT_CHUNK_OVERLAP_TOKENS // DEFAULT_CHUNK_SIZE_TOKENS,
+                             family=FAMILIES.get(model_id))
         changes = {"dims": dims, "max_tokens": max_tokens, "floor": attributes.fraction("floor"),
                    "batch_capable": attributes.flag("batchCapable"), "contextual": attributes.flag("contextual"),
-                   "query_prefix": attributes.text("queryPrefix"),
+                   "family": attributes.text("family"), "query_prefix": attributes.text("queryPrefix"),
                    "document_prefix": attributes.text("documentPrefix")}
         size, overlap = attributes.integer("chunkSize", 1), attributes.integer("chunkOverlap", 0)
         if size is not None or overlap is not None:

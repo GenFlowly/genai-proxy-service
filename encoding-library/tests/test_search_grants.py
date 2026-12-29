@@ -164,6 +164,27 @@ class GrantsTest(unittest.TestCase):
         self.assertEqual([key for key, _, _ in self.vendor.asked], ["my-key"])
         self.assertEqual([usage[0] for usage in self.usage], [ME])
 
+    def test_a_searcher_may_be_limited_to_some_of_their_own_items(self):
+        doc = Doc(ME, "instruction", "not asked for", "another blood pressure plan of mine")
+        self.text.put(doc, [Chunk(0, doc.text)])
+        self.vectors.upsert(ME, "instruction", SPEC, [VectorRow(doc.key, 0, self.vendor.embed([doc.text], spec=SPEC, key=None).vectors[0])])
+        self.vendor.asked.clear()
+        grants = {ME: [("instruction", "mine")], **self.GRANT}
+        result = self.rag.search([], self.MEANING, grants=grants, targets=self.MY_TARGET, searcher=ME)
+        self.assertEqual({(i.partition, i.key, i.match) for i in result.items},
+                         {(ME, "mine", MATCH_SEMANTIC), (OTHER, "shared", MATCH_SEMANTIC)})
+        self.assertEqual([key for key, _, _ in self.vendor.asked], ["my-key"])
+        self.assertEqual([usage[0] for usage in self.usage], [ME])
+
+    def test_whoever_searches_never_embeds_with_the_target_of_another(self):
+        owners = EmbedTarget(SPEC.id, "the-owner's-key")
+        for partitions, targets in (([], {OTHER: owners}), ([], {ME: TARGET, OTHER: owners}), ([ME], {OTHER: owners})):
+            with self.subTest(partitions=partitions, targets=list(targets)), self.assertRaises(ValueError):
+                self.rag.search(partitions, QUERY, grants=self.GRANT, targets=targets, searcher=ME)
+        with self.assertRaises(ValueError):
+            self.rag.search([], QUERY, grants={ME: [("instruction", "mine")]}, targets=self.MY_TARGET)
+        self.assertEqual((self.vendor.asked, self.usage), ([], []))
+
     def test_a_searcher_with_two_models_asks_a_granting_partition_once_in_each(self):
         self.build(model_of={OTHER: OTHERS})
         mine = {ME: TARGET, "me-too": EmbedTarget(OTHERS.id, "my-other-key"),

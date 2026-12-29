@@ -454,8 +454,10 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
 | `recall_policy` | memory recall | two telling words, or be found by meaning too | item |
 
 - **Filters:** `kinds`, `scopes`, `parents`. An empty list matches nothing. `None` does not filter.
-- **The floor** is the first of these that is set: the policy's, the model's, `RAG_FLOOR`. For example,
-  `search_policy(rag.config, floor=0.5)`.
+- **The floor** is the first of these that is set: the call's (`search_policy(rag.config, floor=0.5)`), the policy's in
+  `RAG_FLOORS`, the model's, `RAG_FLOOR`.
+- **One result per chat:** `search_policy(rag.config, granularity="parent")` gives the best item under each parent. An
+  item without a parent is a result of its own.
 - **`mode`** is `hybrid`, `keyword_only`, or `semantic_only` (the query holds no usable word).
 - **`part_failed`** is true when a vendor or the vector store failed for any part of the search: one model of
   several, one partition that shared an item, a second look for more. `mode` can be `hybrid` all the same. It is
@@ -469,10 +471,27 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
   | nothing | `True` | answers with an error, never with "nothing found" |
 
   A partition without a target or a key, a model that cannot be asked here (`can_embed` is `False`), and items
-  that still wait to be embedded are no failure. An error of the text index or of the record store is raised, also
+  that still wait to be embedded are no failure. Vectors of an earlier model the registry does not know are one: they
+  are there and were not searched. An error of the text index or of the record store is raised, also
   when the search by meaning would have found something: without them it is not known what the searcher may see.
 - **A very long query** is read from its start: `RAG_QUERY_MAX_CHARS` characters of it are embedded, and
   `RAG_QUERY_MAX_WORDS` words of those are looked at for the words to search for.
+
+An account that moved to another model still has vectors of the earlier one. `earlier` has them searched too, until the
+items are embedded again:
+
+```python
+result = rag.search(["customer-1"], "dentist", targets=mine, earlier=lambda partition, spec: EmbedTarget(spec.id, "a key"))
+assert result.items
+```
+
+- It is called only for a model the partition has vectors of (`VectorIndex.models`), and gives the target for it, or
+  `None` without a key. Those items are then found by words, and `rag_search_models_skipped_total` counts it.
+- Models of one `family` (Voyage's 4 series) share a vector space: the query is embedded once for all of them. Every
+  other family is one more embedding, with a floor of its own.
+- Cosines of two families cannot be compared. Each family makes its own list, and an item stands where its better list
+  has it.
+- `embedded={"voyage/voyage-4-large": vector}` gives a query's vectors that the host has already.
 
 `grants` adds single items that other partitions shared with the searcher:
 
@@ -488,8 +507,10 @@ assert {item.key for item in result.items} == {"memory-1", "shared"}  # and neve
 - `targets` holds the searcher's own partitions only: the question is embedded with the searcher's key and on
   their bill, never with the owner's. Another partition's target raises `ValueError`. When only granted items are
   searched (`partitions` is empty), it may hold the one target of whoever searches.
-- A shared item is found by meaning when its owner uses the same model as the searcher, and else by its words
-  only. A search without a target finds it by its words only too.
+- To search only some of the searcher's own items, leave `partitions` empty, name them in `grants` too, and say who
+  searches: `rag.search([], "dentist", grants={"customer-1": [...], ...}, targets=mine, searcher="customer-1")`.
+- A shared item is found by meaning when its owner uses the same model as the searcher, and with `earlier` in any
+  model the searcher has a key for. Else it is found by its words only, as in a search without a target.
 - The owner's vector store is asked with the question's vector, never with its words.
 
 ### Delete
@@ -601,6 +622,7 @@ metrics.set_sink(metrics.NullSink())  # the default: metrics go nowhere
 | `rag_text_index_lag_seconds` | the time from the save to being found by words. Only for saves that came with `saved_at` |
 | `rag_vector_index_lag_seconds` | the time from being queued to having vectors |
 | `rag_search_requests_total` (`policy`, `mode`) | how many searches ran without meaning (`mode="keyword_only"`) |
+| `rag_search_models_skipped_total` (`model`, `code`) | a search left out vectors of an earlier model. `code="no_key"`: the account has no key for it any more. `code="unknown_model"`: the registry does not have it |
 | `rag_collection_param_mismatch_total` | a collection holds chunks cut in two ways |
 
 ### The adapters of the cloud and of the Mac
@@ -712,6 +734,7 @@ them to an adapter or to its scheduler.
 | `RAG_DEFAULT_MODE` | `batch` | library | `sync` or `batch`, for a kind that has no mode of its own |
 | `RAG_TYPE_MODES` | none | library | modes by kind: `instruction:sync,part:sync`. `register_kind(mode=)` wins over it |
 | `RAG_FLOOR` | `0.6` | library | the least cosine of a hit by meaning, for a model without its own floor |
+| `RAG_FLOORS` | none | library | the floor by policy, over the models' own: `search:0.5,recall:0.6` |
 | `RAG_MIN_TERMS` | `search:1,tool:2,recall:2` | library | the words a keyword-only hit must hold, by policy |
 | `RAG_CANDIDATES` | `50` | library | how many hits each of the two searches gives |
 | `RAG_QUERY_MAX_CHARS` | `32000` | library | the characters of a query that are read and embedded. The rest is left out |
@@ -812,7 +835,7 @@ class MyTextIndexTest(TextIndexConformance, unittest.TestCase):
 
 - **Hosted model:** a row in the `EmbeddingModelRegistry` table, keyed `modelType` (the vendor) and
   `modelName`. It needs `dims` and `maxTokens`. Optional: `chunkSize`, `chunkOverlap`, `floor`,
-  `contextual`, `batchCapable`, `queryPrefix`, `documentPrefix`. Well-known models are in `HOSTED_MODELS` in
+  `family` (the name of a vector space it shares with other models), `contextual`, `batchCapable`, `queryPrefix`, `documentPrefix`. Well-known models are in `HOSTED_MODELS` in
   `adapters/dynamo_registry.py` and need no row.
 - **Local model:** a folder `<RAG_MODELS_DIR>/<model id>/` with a `manifest.json` and the files it lists,
   with their hashes. The names there are `chunkSizeTokens` and `chunkOverlapTokens`. `ManifestRegistry` reads the
@@ -1205,6 +1228,9 @@ here, in the same commit.
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
 | `get_embedding_model`, `get_embedding_model_for_customer` | They take `timeout_seconds`: the time a request to the vendor has, with its tries in `create_embeddings`. Without it nothing changes. |
 | `rag.search` | `SearchResult.part_failed` is new. Nothing found with it set is an error and not "nothing found" (§4). |
+| `rag.search` | It takes `earlier`, which has the vectors of an account's earlier models searched too, and `embedded`, a query's vectors the host has already. Without them nothing changes (§4). |
+| `SearchPolicy`, `RAG_FLOORS` | `granularity="parent"` gives one result under each parent. `RAG_FLOORS` sets the floor of each policy. |
+| `VectorIndex.models` | It is new, and every adapter of a host's own needs it for `earlier`. |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
 | `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |

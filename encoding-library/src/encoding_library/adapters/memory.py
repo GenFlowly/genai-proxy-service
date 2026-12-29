@@ -178,6 +178,9 @@ class MemoryVectors:
         return {key: rows[0].parent for (_, p, k, key), rows in self._rows.items()
                 if p == partition and k == kind and (parent is None or rows[0].parent == parent)}
 
+    def models(self, partition, *, kinds=None, besides=()) -> list[str]:
+        return sorted({m for m, p, k, _ in self._rows if p == partition and _allowed(k, kinds) and m not in besides})
+
     def describe(self, kind, spec: ModelSpec, *, partition: Optional[str] = None) -> Optional[CollectionInfo]:
         return self._collections.get((kind, spec.id))
 

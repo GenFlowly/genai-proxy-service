@@ -68,12 +68,20 @@ class ModelSpec:
     contextual: bool = False
     revision: Optional[str] = None
     floor: Optional[float] = None
+    # The name of the vector space, where several models share one (Voyage's 4 series): a question embedded with any of
+    # them finds the vectors of all of them. None: the model's own.
+    family: Optional[str] = None
     # Adapter-specific facts (a local model's folder, variant files and their hashes).
     extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def chunk_params(self) -> ChunkParams:
         return ChunkParams(self.chunk_size_tokens, self.chunk_overlap_tokens)
+
+    @property
+    def space(self) -> tuple[str, int]:
+        """Two models' vectors can be compared when this is equal."""
+        return (self.family or self.id, self.dims)
 
 
 class ModelRegistry(Protocol):
@@ -122,7 +130,7 @@ def spec_from_manifest(manifest: Mapping[str, Any], model_dir: Optional[str] = N
         pooling=manifest.get("pooling"), query_prefix=manifest.get("queryPrefix") or None,
         document_prefix=manifest.get("documentPrefix") or None, batch_capable=False,
         contextual=bool(manifest.get("contextual")),
-        revision=source.get("revision"), floor=manifest.get("floor"),
+        revision=source.get("revision"), floor=manifest.get("floor"), family=manifest.get("family") or None,
         extra={"model_dir": model_dir, "variants": dict(manifest.get("variants") or {}),
                "files": list(manifest.get("files") or [])},
     )
