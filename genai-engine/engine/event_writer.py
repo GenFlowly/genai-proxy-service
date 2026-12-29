@@ -18,7 +18,9 @@ from dbos._error import DBOSWorkflowCancelledError
 
 import run_events
 from activity.schema import STEP_END
+from content_logging import describe_error
 from encoding_library.observability import observe
+from ports.durability import EventsNotStored
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,10 @@ logger = logging.getLogger(__name__)
 MAX_HELD_CHARS = 1_000_000
 # A text event grows to about this much.
 MAX_TEXT_CHARS = 8_000
+# How long the end of a stopped run waits for the write that is under way.
+LAST_WRITE_SEC = 5.0
+
+_writers: dict[str, "EventWriter"] = {}  # of the runs that work in this process
 
 
 class EventWriter:
@@ -33,17 +39,19 @@ class EventWriter:
         self._run_id = run_id
         self._held: list = []  # an event's JSON, or the list of the pieces that become one text event
         self._chars = self._text_chars = self._pieces = 0
-        self._terminal = False
+        self._terminal = self._dropped = False
         self._task: asyncio.Task | None = None
 
     async def publish(self, event: dict, terminal: bool = False) -> None:
         """Adds one event. The run's last one, one that waits for a person and a step's end return when they are
-        written, with everything before them; any other at once. Raises what a write raised: the run ends with it."""
+        written, with everything before them; any other at once. Raises what a write raised: the run ends with it. So
+        does one that was stopped (drop), as a cancelled workflow."""
         self._raise_failure()
         self._hold(event)
         self._terminal = terminal
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._write(), name=f"run-events-{self._run_id}")
+            self._task.add_done_callback(lambda task: task.cancelled() or task.exception())  # maybe nobody waits for it any more
         if terminal or "awaiting_input" in event or (event.get("activity") or {}).get("type") == STEP_END \
                 or self._chars >= MAX_HELD_CHARS:
             await self.written()
@@ -57,19 +65,22 @@ class EventWriter:
         self._raise_failure()
 
     async def drop(self, cancel: bool = False) -> None:
-        """Writes nothing more. Returns when no write is under way, which `cancel` cuts short."""
+        """Writes nothing more. The write under way has LAST_WRITE_SEC to end, or no time with `cancel`. The writer's
+        task ends then, but a statement that the database already has may still store its events (run_events, in the cloud)."""
+        self._dropped = True
         self._held.clear()
-        if self._task is None:
+        if self._task is None or self._task.done():
             return
-        if cancel:
+        try:
+            if not cancel:
+                await asyncio.wait({self._task}, timeout=LAST_WRITE_SEC)
+        finally:
             self._task.cancel()
-        while not self._task.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({self._task})
-        if not self._task.cancelled():
-            self._task.exception()  # nobody waits for these events any more
+        await asyncio.wait({self._task}, timeout=LAST_WRITE_SEC)
 
     def _raise_failure(self) -> None:
+        if self._dropped:
+            raise DBOSWorkflowCancelledError(f"Workflow {self._run_id} is cancelled.")
         if self._task is not None and self._task.done():
             self._task.result()
 
@@ -100,23 +111,42 @@ class EventWriter:
             observe("run_event_write_pieces", pieces)
 
 
+async def stop(run_id: str) -> None:
+    """Nothing more is written of a run that was cancelled, if it works in this process: for whoever deletes its events."""
+    writer = _writers.get(run_id)
+    if writer is not None:
+        await writer.drop()
+
+
 @contextlib.asynccontextmanager
 async def events_of(run_id: str) -> AsyncIterator[EventWriter]:
     """The run's writer. Everything it was given is written when the block ends, and when it fails, so that a reader
-    has what came before the failure. Of a run that is stopped nothing more is written: its events are deleted."""
-    writer = EventWriter(run_id)
+    has what came before the failure. Of a run that is stopped nothing more is written: its events are deleted. However
+    the block ends, no write is left behind."""
+    writer = _writers[run_id] = EventWriter(run_id)
+    cancelled = False
     try:
-        yield writer
-        await writer.written()
-    except DBOSWorkflowCancelledError:
-        await writer.drop()
-        raise
-    except Exception:
         try:
+            yield writer
             await writer.written()
+        except DBOSWorkflowCancelledError:
+            raise
         except Exception:
-            logger.warning("Run %s: its last events can't be written", run_id, exc_info=True)
+            try:
+                await writer.written()
+            except DBOSWorkflowCancelledError:
+                pass
+            except Exception as error:
+                logger.warning("Run %s: its last events can't be written: %s", run_id, _told(error))
+            raise
+    except BaseException as e:
+        cancelled = not isinstance(e, (Exception, DBOSWorkflowCancelledError))  # which is no Exception
         raise
-    except BaseException:
-        await writer.drop(cancel=True)
-        raise
+    finally:
+        if _writers.get(run_id) is writer:
+            del _writers[run_id]
+        await writer.drop(cancel=cancelled)
+
+
+def _told(error: Exception) -> str:
+    return f"{error.kind}, SQLSTATE {error.sqlstate}" if isinstance(error, EventsNotStored) else describe_error(error)

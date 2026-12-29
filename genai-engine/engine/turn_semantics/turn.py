@@ -21,6 +21,7 @@ agent), no memory extraction, no PAYGO cap or developer-key usage, and only
 the account's own conversations can be continued (no shared-edit ones).
 """
 import asyncio
+import contextlib
 import contextvars
 import datetime
 import functools
@@ -74,6 +75,7 @@ _DEFAULT_MAX_TOKENS = 4096
 REPLY_DUE, REPLY_SAVED, REPLY_LOST = "due", "saved", "lost"
 _finalizers: dict[str, asyncio.Task] = {}
 _ended: dict[str, asyncio.Event] = {}  # beside _finalizers: a listener saw the run's end
+_followed_events: dict[str, asyncio.Event] = {}  # beside _finalizers: Turn.followed
 _saving: set[str] = set()  # beside _finalizers: the runs whose reply may still be stored
 _run_over: set[str] = set()  # beside _finalizers: the runs that have ended
 _waiting: dict[str, int] = {}  # the runs whose reply waits for the store, and the memory it takes
@@ -733,6 +735,16 @@ async def _saved(run_id: str) -> bool:
     return True
 
 
+async def read_to_its_end(run_id: str) -> None:
+    """For whoever deletes the events of a run that has ended: returns when the finalizer here has read them, after
+    SAVE_WAIT_SEC at most."""
+    followed = _followed_events.get(run_id)
+    if followed is not None:
+        _ended[run_id].set()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(followed.wait(), SAVE_WAIT_SEC)
+
+
 async def _saved_elsewhere(run_id: str) -> bool:
     """The same for a run whose reply this process doesn't save: its row says how far the machine that does has come."""
     import runs
@@ -954,11 +966,13 @@ def finalize_in_background(store: TurnStore, turn: Turn, rates: Optional[cost.Ra
     run_id = turn.run_id
     _saving.add(run_id)
     _ended[run_id] = asyncio.Event()
+    _followed_events[run_id] = turn.followed
     task = _finalizers[run_id] = asyncio.create_task(finalize(store, turn, rates, _ended[run_id]), name=f"finalize-{run_id}")
 
     def over(ended: asyncio.Task) -> None:
         _finalizers.pop(run_id, None)
         _ended.pop(run_id, None)
+        _followed_events.pop(run_id, None)
         _saving.discard(run_id)
         _run_over.discard(run_id)
         error = None if ended.cancelled() else ended.exception()
