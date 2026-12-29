@@ -78,7 +78,7 @@ _LLM_ERROR_KINDS = [
     (("context length", "context_length", "contextwindow", "maximum context",
       "prompt is too long", "input is too long"),
      "context_length", "TURN_CONTEXT_TOO_LONG"),
-    (("not found", "does not exist", "model_not_found", "404"),
+    (("not found", "does not exist", "model_not_found", "404", "decommissioned"),
      "model_not_found", "TURN_MODEL_NOT_FOUND"),
 ]
 
@@ -161,6 +161,31 @@ def user_facing_llm_error(e: Exception, provider: str) -> tuple[str, dict]:
         return kind, messages.payload(code, {"provider": provider})
     detail = _extract_provider_detail(str(e))
     return kind, messages.payload(code, {"provider": provider}, detail or None)
+
+
+def _http_status(e: BaseException) -> int | None:
+    """The status a vendor's SDK keeps on its error (or the one it wraps), else the one it writes into the text."""
+    for error in (e, e.__cause__):
+        for name in ("status_code", "code"):
+            if isinstance(status := getattr(error, name, None), int):
+                return int(status)
+    written = re.search(r"\bError code: (\d{3})\b", str(e))
+    return int(written.group(1)) if written else None
+
+
+def model_is_gone(e: BaseException, model: str | None) -> bool:
+    """Whether the vendor refused the run because it has no `model` for this account. The answer has to say
+    so of the model itself: a file, a collection or an agent can be missing in a run on it too. A
+    retired model is a 400 at some vendors."""
+    if isinstance(e, DBOSMaxStepRetriesExceeded) and e.errors:
+        e = e.errors[-1]
+    if not model or _http_status(e) not in (None, 400, 404, 410):
+        return False
+    named = rf"(?<![\w.-]){re.escape(model)}(?![\w-]|\.\w)"
+    gone = (r"(?:does not exist|doesn't exist|(?:is |was )?not found|(?:is|was|has been) (?:decommissioned|retired|shut down)"
+            r"|has been deprecated|is no longer (?:available|supported))")
+    return re.search(rf"\bmodels?[\s:/'\"`]+{named}['\"`]*\s+{gone}|not_found_error.{{0,80}}\bmodel:\s*{named}",
+                     str(e), re.IGNORECASE | re.DOTALL) is not None
 
 
 async def stream_events_dicts(

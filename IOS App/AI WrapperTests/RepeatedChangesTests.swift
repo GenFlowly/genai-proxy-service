@@ -28,6 +28,17 @@ final class StubServer: URLProtocol {
         Self.answer = answer
     }
 
+    /// Answers only the held calls that `isMeant` picks, by their method and path. The next ones still wait.
+    static func release(_ isMeant: (String) -> Bool) {
+        let meant = lock.withLock {
+            defer { held.removeAll { isMeant($0.call) } }
+            return held.filter { isMeant($0.call) }
+        }
+        meant.forEach { $0.respond() }
+    }
+
+    private var call: String { "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")" }
+
     static func release() {
         isHolding = false
         let waiting = lock.withLock { defer { held = [] }; return held }
@@ -39,7 +50,7 @@ final class StubServer: URLProtocol {
     override func stopLoading() {}
 
     override func startLoading() {
-        Self.lock.withLock { Self.requests.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
+        Self.lock.withLock { Self.requests.append(call) }
         if Self.isHolding, Self.heldMethod.map({ $0 == request.httpMethod }) ?? true { Self.lock.withLock { Self.held.append(self) } } else { respond() }
     }
 
@@ -63,7 +74,7 @@ private let tries = APIClient.defaultRetries + 1
 /// Runs `body` with every request answered by `answer`, and the network there or not, one entry for each time it is asked.
 @MainActor
 func onServer<T>(
-    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true], calls: AccessCalls? = nil,
+    _ answer: @escaping (URLRequest) -> StubServer.Answer, online: [Bool] = [true], calls: ChangeCalls? = nil,
     wait: @escaping @MainActor (TimeInterval) async -> Void = { _ in }, _ body: () async throws -> T
 ) async rethrows -> T {
     StubServer.start(answer)
@@ -74,6 +85,12 @@ func onServer<T>(
         online.count > 1 ? online.removeFirst() : online[0]
     }, changes: ChangeOrder(calls: calls, author: APIClient.transport.changes.author))
     return try await APIClient.$transport.withValue(transport) { try await body() }
+}
+
+/// Until so many changes of the server that is asked wait for an older one.
+@MainActor
+func changesWait(_ count: Int = 1, sourceLocation: SourceLocation = #_sourceLocation) async {
+    await settle(sourceLocation: sourceLocation) { APIClient.transport.changes.calls.waiting.count == count }
 }
 
 /// A server that knows nothing. Unlike `StubServer`, any number of tests can use it at a time.
@@ -244,13 +261,16 @@ struct RepeatedChangesTests {
         "InstructionService.shareInstruction", "InstructionService.unshareInstruction",
         "PartService.share", "PartService.unshare",
         "ModerationService.block", "ModerationService.blockOwner", "ModerationService.unblock",
+        "StoreConfigService.storeVendorApiKey", "StoreConfigService.storeVectorDBConfig", "StoreConfigService.storeVendorConfig",
+        "ToolsService.storeCredentials", "ToolsService.deleteCredentials", "ConnectorsService.storeKey",
+        "EmbeddingService.storeKey", "EmbeddingService.deleteKey",
     ]
 
     @Test func theCallsThatMayBeSentAgainAreThese() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("AI Wrapper")
         let type = try Regex(#"(?:enum|struct|class) (\w+)[^\n]*\{$"#)
         let member = try Regex(#"static (?:func|let) (\w+)"#)
-        let entry = try Regex(#"safeToRepeat: \.(\w+)"#)
+        let entry = try Regex(#"safeToRepeat: \.(\w+)"#), change = try Regex(#"(?:change: |Change|\?\? )\.of[A-Z]"#)
         var found: [String: String] = [:], naming: Set<String> = []
         for case let file as URL in try #require(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
             var owner = "", name = ""
@@ -258,12 +278,12 @@ struct RepeatedChangesTests {
                 if !line.hasPrefix(" "), let match = try type.firstMatch(in: String(line)) { owner = String(match.output[1].substring ?? "") }
                 if line.hasPrefix("    static"), let match = try member.firstMatch(in: String(line)) { name = String(match.output[1].substring ?? "") }
                 if let match = try entry.firstMatch(in: String(line)) { found["\(owner).\(name)"] = String(match.output[1].substring ?? "") }
-                if line.contains("change: .of") { naming.insert("\(owner).\(name)") }
+                if try change.firstMatch(in: String(line)) != nil { naming.insert("\(owner).\(name)") }
             }
         }
         #expect(found == Self.named)
         #expect(naming == Self.namingWhatTheyChange)
-        #expect(Set(found.filter { ["share", "block"].contains($0.value) }.keys).isSubset(of: naming), "an older one would undo a newer one")
+        #expect(Set(found.filter { ["share", "block", "providerKey"].contains($0.value) }.keys).isSubset(of: naming), "an older one would undo a newer one")
     }
 
     /// Only the last try's answer is a refusal, and an earlier one may have been done.

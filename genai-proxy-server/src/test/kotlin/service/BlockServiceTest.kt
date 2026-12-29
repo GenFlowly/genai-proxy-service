@@ -1,5 +1,7 @@
 package com.genflowly.service
 
+import com.genflowly.repository.SyncChangeRepository
+import io.mockk.coVerifyOrder
 import com.genflowly.models.Conversation
 import com.genflowly.models.Instruction
 import com.genflowly.models.generateCustomerId
@@ -181,5 +183,24 @@ class BlockServiceTest {
 
         coVerify(exactly = 1) { blocks.unblock(a, b) }
         coVerify(exactly = 0) { blocks.unblock(a, c) }
+    }
+
+    @Test
+    fun `whoever loses an item by a block hears of it after it is taken away, by a job stored before if not at once`() = runTest {
+        coEvery { shares.conversationSharesWith(any()) } returns emptyList()
+        coEvery { shares.entitySharesWith(b) } returns listOf(ReceivedShare("INS-1", a), ReceivedShare("PRT-1", a))
+        coEvery { shares.entitySharesWith(a) } returns emptyList()
+        val feed = mockk<SyncChangeRepository>(relaxed = true)
+        val telling = BlockService(blocks, shares, purge, conversations, instructions, profiles, ItemReaders(shares, null, feed)) { now }
+
+        coEvery { feed.note(any(), any(), any(), any()) } throws IllegalStateException("contended")
+        telling.block(a, b)
+        coVerifyOrder {
+            feed.tellAgain(listOf(b), "INS-1")
+            feed.tellAgain(listOf(b), "PRT-1")
+            purge.deleteEntitySharesWith(b, listOf("INS-1", "PRT-1"))
+            feed.mark(listOf(b), "instructions", "INS-1", any())
+            feed.mark(listOf(b), "parts", "PRT-1", any())
+        }
     }
 }

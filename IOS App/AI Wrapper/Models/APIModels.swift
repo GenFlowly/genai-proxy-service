@@ -52,6 +52,7 @@ struct AIVendorAPIKeyStatus: Codable, Equatable {
     /// and its params. Never the provider's own words: they can quote the key.
     var code: String?
     var params: [String: String]?
+    var savedAt: String?
 
     var isValid: Bool { status == APIKeyStatus.valid || isAPIKeyValid == true }
 }
@@ -62,11 +63,24 @@ enum APIKeyStatus {
     static let notSet = "API Key is not set"
 }
 
+extension AIVendorAPIKeyStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.provider
+    var key: ChangeOrder.Key { .provider(aiVendor) }
+    var isKeyStored: Bool { status != APIKeyStatus.notSet }
+}
+
 struct VectorDBConfigStatus: Codable, Equatable {
     var vendor: String
     var isConfigValid: Bool?
     var status: String?          // PRESENT | NOT_SET
     var updateSuccessful: Bool?
+    var savedAt: String?
+}
+
+extension VectorDBConfigStatus: KeyStatus {
+    static let kind = ChangeOrder.Key.Kind.vectorDb
+    var key: ChangeOrder.Key { .vectorDb }
+    var isKeyStored: Bool { status != "NOT_SET" }
 }
 
 struct OnboardCustomerResponse: Codable {
@@ -1117,15 +1131,17 @@ struct StoreCustomerVendorApiKeyRequest: Codable {
 }
 
 /// `POST /store-api-key` as sent: the key sealed on this device in place of `apiKey` (UA-635).
-struct StoreCustomerVendorApiKeyBody: Encodable {
+struct StoreCustomerVendorApiKeyBody: SealedKeyBody {
     var aiVendor: String
     var sealed: SealedCredential
+    var knownSavedAt: String?
 }
 
 /// `POST /store-vector-db-config` as sent: the `{endpoint, token}` document sealed on this device (UA-635).
-struct StoreCustomerVectorDBConfigBody: Encodable {
+struct StoreCustomerVectorDBConfigBody: SealedKeyBody {
     var vendor: String
     var sealed: SealedCredential
+    var knownSavedAt: String?
 }
 
 struct StoreCustomerVendorApiKeyResponse: Codable {

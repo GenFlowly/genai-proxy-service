@@ -208,9 +208,6 @@ extension RepeatedChangesTests {
             return (first, second)
         }
 
-        /// Time enough for a call that doesn't wait.
-        private func pass() async { try? await Task.sleep(for: .milliseconds(60)) }
-
         /// The server reads the whole chat before it gives the access: a removal that overtakes that takes nothing away.
         @Test(arguments: items, [everyone, "ada"])
         func whatIsSavedAsPrivateIsPrivateAlsoWhenAGrantWasOnItsWay(item: SharedItem, whom: String) async {
@@ -219,7 +216,7 @@ extension RepeatedChangesTests {
                 var newer: Task<Void, Never>?
                 let (first, second) = await closedWhileSaving(item, to: whom) { _, saving in
                     newer = saving()
-                    await pass()
+                    await changesWait()
                     #expect(!server.calls.contains("unshare \(whom)"))
                 }
                 await newer?.value
@@ -322,7 +319,7 @@ extension RepeatedChangesTests {
                 var newer: Task<Void, Never>?
                 _ = await closedWhileSaving(item, to: "ada", isOwner: false) { _, saving in
                     newer = saving()
-                    await pass()
+                    await changesWait()
                 }
                 await newer?.value
             }
@@ -335,7 +332,7 @@ extension RepeatedChangesTests {
         @Test func anEditorHearsNothingOfAGrantThatGaveNone() async {
             let forbidden = StubServer.Answer.status(403, #"{"code":"CONVERSATION_UNSHARE_FORBIDDEN","error":"No"}"#)
             let failures: [String: [AccessServer.Failure]] = ["share ada VIEW": [.notDone(Self.blocked)], "unshare ada": [.notDone(forbidden)]]
-            for (calls, busy, says) in [(AccessCalls(), nil, Self.updated), (AccessCalls(), StubServer.Answer.status(502), "May still be able to open it: @ada.")] {
+            for (calls, busy, says) in [(ChangeCalls(), nil, Self.updated), (ChangeCalls(), StubServer.Answer.status(502), "May still be able to open it: @ada.")] {
                 var failures = failures
                 if let busy { failures["share ada VIEW"]?.insert(.notDone(busy), at: 0) }
                 let server = AccessServer(failures: failures)
@@ -353,7 +350,7 @@ extension RepeatedChangesTests {
 
         @Test func aRemovalDoesNotWaitForeverAndSaysWhoMayStillGetIn() async {
             let server = AccessServer()
-            await onServer(server.answer, calls: AccessCalls(longestWait: .milliseconds(150))) {
+            await onServer(server.answer, calls: ChangeCalls(longestWait: .milliseconds(150))) {
                 _ = await closedWhileSaving(to: Self.everyone) { second, saving in
                     await saving().value
                     #expect(server.calls == ["unshare PUBLIC"])
@@ -365,7 +362,7 @@ extension RepeatedChangesTests {
 
         /// A gateway gave up on the grant. Its server may still be at work.
         @Test func aGrantWithoutAnAnswerMayStillCome() async {
-            for (calls, says) in [(AccessCalls(), "May still be able to open it: @ada."), (AccessCalls(timeAtWork: .zero), Self.updated)] {
+            for (calls, says) in [(ChangeCalls(), "May still be able to open it: @ada."), (ChangeCalls(timeAtWork: .zero), Self.updated)] {
                 let server = AccessServer(failures: ["share ada VIEW": [.done]])
                 let pause = Pause()
                 await onServer(server.answer, calls: calls, wait: { _ in await pause.wait() }) {
@@ -387,13 +384,16 @@ extension RepeatedChangesTests {
 
         /// However long it is out, as in an app that was asleep. The two minutes are for one that got no answer.
         @Test func aCallThatIsStillOutIsNotForgotten() async {
-            let calls = AccessCalls(longestWait: .milliseconds(10), timeAtWork: .milliseconds(30))
-            func access(_ role: String?) -> Access { Access(item: Self.item, customerId: Self.everyone, role: role) }
-            let call = calls.goesOut(access("VIEW"), by: "a")
-            await pass()
-            #expect(calls.mayUndo(access(nil), by: "a"))
+            let calls = ChangeCalls(longestWait: .milliseconds(10), timeAtWork: .milliseconds(30))
+            func access(_ role: String?, _ number: Int) -> Setting {
+                Setting(things: [.access(Self.item, customerId: Self.everyone)], value: role, account: "a", number: number)
+            }
+            let call = calls.goesOut(access("VIEW", 1))
+            // Longer than either.
+            try? await Task.sleep(for: .milliseconds(60))
+            #expect(calls.mayUndo(access(nil, 2)))
             calls.end(call, isDone: false)
-            #expect(!calls.mayUndo(access(nil), by: "a"))
+            #expect(!calls.mayUndo(access(nil, 2)))
         }
 
         /// Published again while the save still has somebody to give access to. Its own removal was done by then, or refused.
@@ -476,7 +476,7 @@ extension RepeatedChangesTests {
                 }
                 await settle { StubServer.asked("/share") == 1 }
                 let newer = Task { await set(Self.everyone, role: "VIEW") }
-                await pass()
+                await changesWait()
                 StubServer.release()
                 await older.value
                 _ = await newer.value
@@ -554,7 +554,7 @@ extension RepeatedChangesTests {
                 let newer = Task {
                     if bySheet { await save(await opened(.part("p"))) } else { _ = await set(Self.everyone, role: publishes ? nil : "VIEW") }
                 }
-                await pass()
+                await changesWait()
                 #expect(server.calls.isEmpty)
                 StubServer.release()
                 #expect(isReplaced(await older.value), "the newer one says how it went")
@@ -574,7 +574,7 @@ extension RepeatedChangesTests {
                 await settle { StubServer.asked("/share") == 1 }
                 StubServer.isHolding = false
                 let newer = Task { await save(await opened()) }
-                await pass()
+                await changesWait()
                 StubServer.release()
                 await older.value
                 await newer.value
@@ -639,7 +639,7 @@ extension RepeatedChangesTests {
                 let older: Task<Result<SharingFailure?, Error>, Never>? = isOut ? nil : Task { await set(Self.everyone, role: nil, on: Self.item) }
                 if older != nil { await settle { StubServer.asked("/share") == 1 } }
                 let saving = Task { await save(sheet) }
-                if isOut { await settle { StubServer.asked("/share") == 1 } } else { await pass() }
+                if isOut { await settle { StubServer.asked("/share") == 1 } } else { await changesWait() }
                 #expect(StubServer.asked("/share") == 1)
                 chat.auth.logout()
                 StubServer.release()
@@ -739,7 +739,7 @@ extension RepeatedChangesTests {
                 chat.auth.logout()
                 chat.signIn()
                 let back = Task { await set("ada", role: nil, on: Self.item) }
-                await pass()
+                await changesWait()
                 #expect(server.calls.count == 1)
                 StubServer.release()
                 _ = await back.value
@@ -756,11 +756,10 @@ extension RepeatedChangesTests {
                 var newer: Task<Void, Never>?
                 _ = await closedWhileSaving(to: Self.everyone) { _, saving in
                     newer = saving()
-                    await pass()
+                    await changesWait()
                     chat.auth.logout()
                     chat.signIn(as: "second")
-                    await pass()
-                    #expect(server.calls.isEmpty)
+                    await staysAway { !server.calls.isEmpty }
                 }
                 await newer?.value
             }
@@ -777,7 +776,7 @@ extension RepeatedChangesTests {
                 await settle { StubServer.asked("/share") == 1 }
                 var given: Result<SharingFailure?, Error>?
                 let newer = Task { given = await set("ada", role: "EDIT", on: Self.item) }
-                await pass()
+                await changesWait()
                 chat.auth.logout()
                 await settle { given != nil }
                 #expect(isReplaced(given))

@@ -78,6 +78,7 @@ pypdfium2
 pdfplumber
 
 # Model catalog for /models listing (capability metadata per model)
+# With litellm 1.109.1, no model we ship was retired on 2026-12-29 (tests/test_shipped_models.py).
 litellm
 
 # Live vendor model-metadata lookups (/models/metadata)

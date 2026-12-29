@@ -63,10 +63,11 @@ class LocalMcpServerService(
         return server
     }
 
-    /** Removes the server, and takes it out of every coding preference that allows it. */
+    /** Takes the server out of every coding preference that allows it, then removes it: one that stops between is asked for again. */
     suspend fun remove(customerId: String, serverId: String) {
-        if (!servers.delete(customerId, serverId)) notFound(CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to serverId)
+        get(customerId, serverId)
         preferences.removeServer(customerId, McpServerRef(LOCAL, serverId))
+        if (!servers.delete(customerId, serverId)) notFound(CodingMessage.LOCAL_MCP_SERVER_NOT_FOUND, "id" to serverId)
     }
 
     /**

@@ -53,8 +53,10 @@ struct AI_WrapperApp: App {
                 .preferredColorScheme(themeMode.colorScheme)
                 .tint(AppTheme.primary)
                 .onReceive(NotificationCenter.default.publisher(for: .changeUnconfirmed)) { _ in Task { await reloadLists() } }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in readProtectedData() }
                 .onAppear {
                     AppObservability.start()
+                    restoreSession()
                     conversation.configure(auth: auth, ai: ai, toasts: toasts, history: history)
                     ai.configure(auth: auth)
                     history.configure(auth: auth, toasts: toasts)
@@ -328,9 +330,7 @@ struct AI_WrapperApp: App {
                 .onChange(of: scenePhase) { previous, phase in
                     if phase == .active {
                         // A notification missed while suspended: in front, the device is unlocked.
-                        CacheStore.shared.protectedDataAvailability(UIApplication.shared.isProtectedDataAvailable)
-                        CacheStore.shared.reopenIfNeeded()
-                        auth.restoreCachedAccount()
+                        readProtectedData()
                     }
                     if phase == .active, previous == .background {
                         Task { await auth.checkSessionOnReturn() }
@@ -339,6 +339,19 @@ struct AI_WrapperApp: App {
                     }
                 }
         }
+    }
+
+    /// What was still shut when iOS started the app, before the device's first unlock: the cache's files and the session.
+    private func readProtectedData() {
+        CacheStore.shared.protectedDataAvailability(UIApplication.shared.isProtectedDataAvailable)
+        CacheStore.shared.reopenIfNeeded()
+        restoreSession()
+        auth.restoreCachedAccount()
+    }
+
+    /// The app then opens as if it had been launched signed in, unless a link has opened a page of it already.
+    private func restoreSession() {
+        if auth.restoreSession(), !router.hasEnteredPage { router = AppRouter(signedIn: true) }
     }
 
     /// The lists as the server has them now.

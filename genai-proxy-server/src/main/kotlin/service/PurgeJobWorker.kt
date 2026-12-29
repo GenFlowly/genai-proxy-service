@@ -3,6 +3,7 @@ package com.genflowly.service
 import com.genflowly.di.AppScope
 import com.genflowly.observability.Metrics
 import com.genflowly.repository.PurgeJob
+import com.genflowly.repository.PurgeJobReplacedException
 import com.genflowly.repository.PurgeJobRepository
 import com.genflowly.repository.PurgeJobType
 import java.time.Duration
@@ -37,7 +38,7 @@ class PurgeJobRunner(
         try {
             when (val outcome = handler.run(job)) {
                 PurgeOutcome.Done -> {
-                    purgeJobs.complete(job, clock())
+                    if (!purgeJobs.complete(job, clock())) return
                     Metrics.count("purge_job_total", 1.0, "type" to type, "status" to "done")
                     logger.info("Deletion job {} finished", job.jobKey)
                 }
@@ -45,6 +46,8 @@ class PurgeJobRunner(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: PurgeJobReplacedException) {
+            logger.info("{}; this attempt ends", e.message)
         } catch (e: Exception) {
             val retryAt = clock().plusSeconds(retryDelaySeconds(job.attempts))
             Metrics.count("purge_job_total", 1.0, "type" to type, "status" to "failed")
@@ -99,17 +102,31 @@ class PurgeJobWorker(
         }
     }
 
-    /** One sweep; package-visible for tests. */
+    /**
+     * One sweep, until nothing is due. An account whose jobs took [ACCOUNT_SHARE] of it leaves its others
+     * to the next one, so a slow vector DB holds up nobody else's. Package-visible for tests.
+     */
     internal suspend fun processDueJobs() {
-        for (due in purgeJobs.dueJobs(clock(), BATCH_SIZE)) {
-            val handler = handlers[due.type] ?: continue
-            val job = purgeJobs.claim(due, clock().plus(PurgeJobRunner.LEASE)) ?: continue
-            runner.execute(job, handler)
+        val met = mutableSetOf<String>()
+        val spent = mutableMapOf<String, Duration>()
+        fun mayRun(job: PurgeJob) = spent.getOrDefault(job.customerId, Duration.ZERO) < ACCOUNT_SHARE
+        while (true) {
+            val due = purgeJobs.dueJobs(clock(), BATCH_SIZE) { it.jobKey !in met && mayRun(it) }.filter { met.add(it.jobKey) }
+            if (due.isEmpty()) return
+            for (next in due) {
+                val handler = handlers[next.type] ?: continue
+                if (!mayRun(next)) continue
+                val job = purgeJobs.claim(next, clock().plus(PurgeJobRunner.LEASE)) ?: continue
+                val from = clock()
+                runner.execute(job, handler)
+                spent.merge(job.customerId, Duration.between(from, clock()), Duration::plus)
+            }
         }
     }
 
     private companion object {
         val SWEEP_INTERVAL: Duration = Duration.ofSeconds(60)
         const val BATCH_SIZE = 25
+        val ACCOUNT_SHARE: Duration = Duration.ofSeconds(60)
     }
 }

@@ -17,9 +17,7 @@ struct ConnectorsSettingsView: View {
     private enum Flow { case openapi, mcp }
 
     private static let maxImportedOperations = 20
-    private static let mcpCredentialKey = "token"
-    private static let mcpAuthHeaders = ["Authorization": "Bearer {{credential.\(mcpCredentialKey)}}"]
-    private static let defaultSpecCredentialKey = "api_key"
+    private static let mcpAuthHeaders = ["Authorization": "Bearer {{credential.\(ConnectorsService.mcpCredentialKey)}}"]
 
     @State private var connectors: [Connector] = []
     /// Read only for connectors whose list entry doesn't say whether they're in the cloud.
@@ -621,18 +619,7 @@ struct ConnectorsSettingsView: View {
                 source += (request?[field]?.pairs ?? []).compactMap { $0.1.string }
             }
         }
-        return credentialKeys(in: source)
-    }
-
-    private static func credentialKeys(in texts: [String]) -> [String] {
-        var keys: [String] = []
-        for text in texts {
-            for match in text.matches(of: /\{\{\s*credential\.([a-zA-Z0-9_]+)\s*\}\}/) {
-                let key = String(match.output.1)
-                if !keys.contains(key) { keys.append(key) }
-            }
-        }
-        return keys
+        return ToolRules.credentialKeys(source)
     }
 
     private func runPreview() async {
@@ -665,20 +652,22 @@ struct ConnectorsSettingsView: View {
         importing = true
         defer { importing = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty {
-                let found = Self.credentialKeys(operations)
-                let names = found.isEmpty ? [Self.defaultSpecCredentialKey] : found
-                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
-                    toolType: ref,
-                    authType: "api_key",
-                    credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
-                    addresses: [keyUrl]
-                ))
-                secret = ""
-            }
-            let count = try await ConnectorsService.importSpec(token: token, specUrl: trimmedUrl, credentialRef: ref, operations: operations)
+            guard let answer = await auth.ask({ token in
+                let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty {
+                    let found = Self.credentialKeys(operations)
+                    let names = found.isEmpty ? [ConnectorsService.defaultSpecCredentialKey] : found
+                    try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
+                        toolType: ref,
+                        authType: "api_key",
+                        credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
+                        addresses: [keyUrl]
+                    ), name: ConnectorsService.keyName(of: ref, typed: credentialRef, address: keyUrl, in: connectors))
+                    secret = ""
+                }
+                return try await ConnectorsService.importSpec(token: token, specUrl: trimmedUrl, credentialRef: ref, operations: operations)
+            }) else { return }
+            let count = try answer.get()
             imported = count
             toasts.showToast(L("settingsPage.connectorsSettings.importedToast", ["count": count]))
             await load()
@@ -695,17 +684,19 @@ struct ConnectorsSettingsView: View {
         discoverError = nil
         defer { discovering = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            // Stored first: the server is asked with the key in place, and the request
-            // below names the key rather than carrying it.
-            let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty {
-                try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
-                    toolType: ref, authType: "api_key", credentials: [Self.mcpCredentialKey: key], addresses: [trimmedUrl]
-                ))
-                secret = ""
-            }
-            let result = try await ConnectorsService.discoverMcp(token: token, serverUrl: trimmedUrl, credentialRef: ref, headers: Self.mcpAuthHeaders)
+            guard let answer = await auth.ask({ token in
+                // Stored first: the server is asked with the key in place, and the request
+                // below names the key rather than carrying it.
+                let key = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty {
+                    try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
+                        toolType: ref, authType: "api_key", credentials: [ConnectorsService.mcpCredentialKey: key], addresses: [trimmedUrl]
+                    ), name: ConnectorsService.keyName(of: ref, typed: credentialRef, address: trimmedUrl, in: connectors))
+                    secret = ""
+                }
+                return try await ConnectorsService.discoverMcp(token: token, serverUrl: trimmedUrl, credentialRef: ref, headers: Self.mcpAuthHeaders)
+            }) else { return }
+            let result = try answer.get()
             if result["ok"]?.boolean == true {
                 discovery = result
                 label = result["server_name"]?.string ?? ""
@@ -756,38 +747,22 @@ struct ConnectorsSettingsView: View {
         }
     }
 
-    /// The key is filed under the names the connector's calls read it by, so a changed key
-    /// replaces the old one everywhere it was used.
     private func saveKey(_ connector: Connector) async {
         let key = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, let ref = connector.credentialRef, !ref.isEmpty else { return }
+        guard !key.isEmpty, connector.credentialRef?.isEmpty == false else { return }
+        let others = connector.keySharers(in: connectors).filter { keyAlsoFor.contains($0.id) }
         savingKey = true
         defer { savingKey = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            let names = try await credentialNames(connector, token: token)
-            let others = connector.keySharers(in: connectors).filter { keyAlsoFor.contains($0.id) }
-            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
-                toolType: ref,
-                authType: "api_key",
-                credentials: Dictionary(uniqueKeysWithValues: names.map { ($0, key) }),
-                addresses: connector.addresses.isEmpty ? nil : connector.addresses + others.flatMap(\.addresses)
-            ))
+            guard let saved = await auth.ask({
+                try await ConnectorsService.storeKey(key, for: connector, alsoFor: others, token: $0, customerId: auth.customerId)
+            }) else { return }
+            try saved.get()
             closeKeyDialog()
             toasts.showToast(L("settingsPage.connectorsSettings.keySavedToast"))
             await load()
         } catch {
             toasts.showToast(error.localizedDescription)
         }
-    }
-
-    /// The `{{credential.x}}` names the connector's stored tools read.
-    private func credentialNames(_ connector: Connector, token: String) async throws -> [String] {
-        let fallback = connector.kind == "mcp" ? Self.mcpCredentialKey : Self.defaultSpecCredentialKey
-        let rows = try await ToolsService.listTools(token: token).filter {
-            connector.kind == "mcp" ? $0.name == connector.id : $0.originRef == connector.ref
-        }
-        let names = Self.credentialKeys(in: rows.map(\.request))
-        return names.isEmpty ? [fallback] : names
     }
 }

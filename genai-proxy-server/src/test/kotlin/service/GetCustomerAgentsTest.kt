@@ -1,5 +1,9 @@
 package com.genflowly.service
 
+import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughputExceededException
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.flow.flow
+import io.mockk.every
 import com.genflowly.DynamoDBConstants.SYSTEM_GRAPH_OWNER
 import com.genflowly.SYSTEM_SCOPE
 import com.genflowly.models.RequestAgentMapEntry
@@ -217,4 +221,19 @@ class GetCustomerAgentsTest {
         coVerify(exactly = 1) { instructionRepo.nameOf("INS-1", null) }
         coVerify(exactly = 0) { instructionRepo.getInstruction(any(), any(), any()) }
     }
+
+    @Test
+    fun `agents that can't be read are an error, never no agents`() = runTest {
+        systemAgents()
+        for (broken in listOf<() -> Unit>(
+            { every { graphRepo.graphPages("CU1", *anyVararg()) } returns flow { throw busy } },
+            { every { graphRepo.nodePages("CU1", *anyVararg()) } returns flow { throw busy } },
+        )) {
+            ownGraphs = listOf(graphItem("GRP-A", isDefault = false, category = "CONVERSATION"))
+            broken()
+            assertEquals(busy, assertFailsWith<ProvisionedThroughputExceededException> { service.getCustomerAgents("CU1") })
+        }
+    }
+
+    private val busy = ProvisionedThroughputExceededException.builder().message("busy").build() as ProvisionedThroughputExceededException
 }

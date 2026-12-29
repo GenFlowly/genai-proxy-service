@@ -351,6 +351,8 @@ data class RetrievalResult(
      * Only for telling a rejected or rate-limited key apart; never shown.
      */
     val failure: String? = null,
+    /** An agent-graph run failed because the vendor has no such model for this account. */
+    val modelGone: Boolean = false,
 )
 
 /** Image reference passed to the retrieval-server, which fetches the bytes from S3 itself. */

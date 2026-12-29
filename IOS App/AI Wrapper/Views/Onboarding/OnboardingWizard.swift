@@ -460,15 +460,15 @@ private struct StepVoyageApiKey: View {
         message = nil
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            if !key.isEmpty {
-                let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: EmbeddingVendor.voyage, apiKey: key)
-                guard status.updateSuccessful == true else { return fail(status) }
-            }
-            if !hfToken.isEmpty {
-                let status = try await EmbeddingService.storeKey(token: token, customerId: auth.customerId, vendor: EmbeddingVendor.huggingFace, apiKey: hfToken)
-                guard status.updateSuccessful == true else { return fail(status) }
-            }
+            guard let answer = await auth.ask({ token -> EmbeddingKeyStatus? in
+                let customerId = auth.customerId
+                for (vendor, key) in [(EmbeddingVendor.voyage, key), (EmbeddingVendor.huggingFace, hfToken)] where !key.isEmpty {
+                    let status = try await EmbeddingService.storeKey(token: token, customerId: customerId, vendor: vendor, apiKey: key)
+                    if status.updateSuccessful != true { return status }
+                }
+                return nil
+            }) else { return }
+            if let refused = try answer.get() { return fail(refused) }
             onNext()
         } catch {
             message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription
@@ -532,8 +532,10 @@ private struct StepTavilyApiKey: View {
         message = nil
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]))
+            guard let saved = await auth.ask({
+                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: StoreToolCredentialsRequest(toolType: "WEB_SEARCH", authType: "api_key", credentials: ["api_key": key]), name: L("settingsPage.toolsSettings.builtInWebSearchLabel"))
+            }) else { return }
+            _ = try saved.get()
             onNext()
         } catch {
             message = error.localizedDescription.isEmpty ? L("onboarding.genericSaveError") : error.localizedDescription

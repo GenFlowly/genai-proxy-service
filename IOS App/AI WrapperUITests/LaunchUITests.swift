@@ -39,6 +39,14 @@ final class LaunchUITests: XCTestCase {
         assertOnANewChat("signed-in-cache-shut")
     }
 
+    /// Started before the first unlock after a restart, when nobody can say whether somebody is signed in (UA-887).
+    func testItOpensOnANewChatOnceTheSessionCanBeRead() {
+        launch("--mock-locked-keychain")
+        expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: composer)
+        waitForExpectations(timeout: 20)
+        assertOnANewChat("signed-in-keychain-opened")
+    }
+
     func testEveryLaunchOpensOnANewChat() {
         launch()
         assertOnANewChat("first-launch")
