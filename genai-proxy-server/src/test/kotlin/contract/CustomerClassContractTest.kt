@@ -13,6 +13,7 @@ import com.genflowly.models.AccountTier
 import com.genflowly.models.CustomerAccount
 import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.KeySave
 import com.genflowly.service.CustomerAccountAdminService
 import com.genflowly.service.CustomerClassBackfill
 import com.genflowly.service.CustomerProfileService
@@ -209,7 +210,9 @@ class CustomerClassContractTest {
         assertTrue(credentials.getCustomerVendorItems("CU-staging").none { it["aiVendor"]?.s()?.endsWith("#PENDING") == true })
         assertNull(credentials.getCustomerApiKey("OPENAI", "CU-staging"))
 
-        assertTrue(credentials.promoteStagedApiKey("CU-staging", "OPENAI"))
+        assertNull(credentials.promoteStagedApiKey("CU-staging", "OPENAI", "ciphertext-of-another-save"))
+        assertFalse(credentials.hasStoredVendorKey("CU-staging"))
+        assertTrue(credentials.promoteStagedApiKey("CU-staging", "OPENAI", "ciphertext-new") is KeySave.Saved)
 
         assertTrue(credentials.hasStoredVendorKey("CU-staging"))
         assertEquals("ciphertext-new", credentials.getCustomerApiKey("OPENAI", "CU-staging"))
@@ -217,11 +220,12 @@ class CustomerClassContractTest {
             it.tableName(CUSTOMER_API_KEY_TABLE).key(mapOf("customerId" to s("CU-staging"), "aiVendor" to s("OPENAI#PENDING")))
         }.item()
         assertTrue(staged.isNullOrEmpty())
-        assertFalse(credentials.promoteStagedApiKey("CU-staging", "OPENAI"))
+        assertNull(credentials.promoteStagedApiKey("CU-staging", "OPENAI", "ciphertext-new"))
 
         // A refused key's staging item is removed and leaves no key behind.
         credentials.saveStagedApiKey("CU-refused", "VOYAGE", "ciphertext-bad")
-        credentials.deleteStagedApiKey("CU-refused", "VOYAGE")
+        assertFalse(credentials.deleteStagedApiKey("CU-refused", "VOYAGE", "ciphertext-of-another-save"))
+        assertTrue(credentials.deleteStagedApiKey("CU-refused", "VOYAGE", "ciphertext-bad"))
         assertFalse(credentials.hasStoredVendorKey("CU-refused"))
     }
 

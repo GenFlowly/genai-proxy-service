@@ -14,6 +14,7 @@ import com.genflowly.providers.KMSProvider
 import com.genflowly.providers.KeyValidationResult
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.KeySave
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -55,6 +56,8 @@ class PlaintextVendorKeysTest {
     init {
         coEvery { kms.encrypt(any(), any()) } answers { "enc-${firstArg<String>()}" }
         coEvery { retrieval.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = true)
+        coEvery { repository.promoteStagedApiKey(any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
+        coEvery { repository.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
     }
 
     private fun service(refuse: Boolean) = CustomerCredentialsService(
@@ -71,13 +74,13 @@ class PlaintextVendorKeysTest {
 
         assertTrue(service.validateAndStoreVendorKey("CU1", AIVendor.OPENAI, apiKey = secret).updateSuccessful)
         assertTrue(service.validateAndStoreEmbeddingKey("CU1", EmbeddingVendor.VOYAGE, apiKey = secret).updateSuccessful)
-        assertTrue(service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://in03-abc.cloud.zilliz.com", token = "t"))
+        assertTrue(service.storeCustomerVectorDBConfig("CU1", "Zilliz", endpoint = "https://in03-abc.cloud.zilliz.com", token = "t").updateSuccessful)
 
         assertEquals(1.0, counted("llm"))
         assertEquals(1.0, counted("embedding"))
         assertEquals(1.0, counted("vector_db"))
-        coVerify { repository.promoteStagedApiKey("CU1", "OPENAI", any()) }
-        coVerify { repository.promoteStagedApiKey("CU1", "VOYAGE", any()) }
+        coVerify { repository.promoteStagedApiKey("CU1", "OPENAI", "enc-$secret", any()) }
+        coVerify { repository.promoteStagedApiKey("CU1", "VOYAGE", "enc-$secret", any()) }
         coVerify { repository.saveCustomerVectorDBConfig("CU1", "Zilliz", "enc-https://in03-abc.cloud.zilliz.com", "enc-t", any()) }
     }
 

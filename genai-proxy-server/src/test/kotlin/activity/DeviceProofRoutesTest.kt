@@ -88,7 +88,7 @@ class DeviceProofRoutesTest {
         }
         routing { registerDeviceRoutes(devices, profiles, keyDelivery = delivery, access = access, clock = { now }) }
         coEvery { devices.get(customerId, mac) } returns record()
-        coEvery { delivery.deliver(customerId, any(), any()) } returns GetDeviceKeysResponse(emptyList(), now.toString())
+        coEvery { delivery.deliver(customerId, any(), any()) } returns GetDeviceKeysResponse(emptyList(), emptyList(), now.toString())
     }
 
     private suspend fun ApplicationTestBuilder.pull(token: String = "u.desktop-azp", challenge: String? = null, signature: String? = null, runner: String? = mac): HttpResponse =

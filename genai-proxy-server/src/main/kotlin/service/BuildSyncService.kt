@@ -183,7 +183,8 @@ private val logger = KotlinLogging.logger {}
  * after everything else (a preference may name a chat, project, agent or server the same push
  * made), and `macKeys` replaces what one Mac says it holds keys for. A pull answers all three as
  * one snapshot, with its hash, whenever the hash differs from the one the Mac has (`settingsHash`):
- * a row missing from it was removed.
+ * a row missing from it was removed. The snapshot also names the connector keys stored here and when
+ * each was saved (`connectorKeys`), so that a key typed on a Mac later can say which one it replaces.
  *
  * Memories sync as operations ([MemorySyncService]): a push's `memoryOps` apply in the order
  * they happened, each once, a later change winning and a beaten text kept in the history; a
@@ -1584,8 +1585,9 @@ class BuildSyncService(
     private fun indexBound(since: Instant): String = INDEX_BOUND.format(since.truncatedTo(ChronoUnit.SECONDS))
 
     /**
-     * The account's connectors, Mac-run servers and coding preferences as one snapshot, each list
-     * in id order, and the SHA-256 (hex) of the three as `hash`; null unless all three are wired.
+     * The account's connectors, the names of the connector keys stored here with when each was saved,
+     * Mac-run servers and coding preferences as one snapshot, each list in id order, and the SHA-256
+     * (hex) of it all as `hash`; null unless all are wired.
      */
     private suspend fun settings(customerId: String): JsonObject? {
         val connectors = connectors ?: return null
@@ -1593,6 +1595,7 @@ class BuildSyncService(
         val preferences = codingPreferences ?: return null
         val body = buildJsonObject {
             put(CONNECTORS, JsonArray(connectors.synced(customerId)))
+            put("connectorKeys", JsonArray(connectors.syncedKeys(customerId)))
             put(LOCAL_MCP_SERVERS, JsonArray(servers.list(customerId).sortedBy { it.id }.map { localServerJson(it) }))
             put(CODING_PREFERENCES, JsonArray(preferences.synced(customerId).map { preference ->
                 buildJsonObject {

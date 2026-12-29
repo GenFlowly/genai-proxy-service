@@ -33,6 +33,7 @@ class CustomerCredentialsRepository(
     private val dynamoDbClient: DynamoDbClient,
     private val logger: KLogger
 ) {
+    private val storedKeys = StoredKeys(dynamoDbClient)
 
     suspend fun getCustomerApiKey(aiVendor: String, customerId: String): String? =
         withContext(Dispatchers.IO) {
@@ -50,47 +51,31 @@ class CustomerCredentialsRepository(
             return@withContext response.item()?.get("apiKey")?.s()
     }
 
+    /**
+     * Stores the key of an AI or embedding provider; [known] as in [StoredKeys]. The model and the priority on the row stay.
+     */
     suspend fun saveCustomerApiKey(
         customerId: String,
         aiVendor: String,
         encryptedKey: String,
         setOn: String = KEY_SET_ON_WEBSITE,
-    ) = withContext(Dispatchers.IO) {
-        try {
-            // UpdateItem (not PutItem) so re-saving a key preserves the
-            // customer's selectedModel/priority config on the same item.
-            val now = java.time.Instant.now().toString()
-            dynamoDbClient.updateItem(
-                UpdateItemRequest.builder()
-                    .tableName(CUSTOMER_API_KEY_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        AI_VENDOR_KEY to AttributeValue.builder().s(aiVendor).build()
-                    ))
-                    .updateExpression(
-                        "SET apiKey = :k, isAPIKeyValid = :v, updatedAt = :now, #setOn = :setOn, " +
-                                "createdAt = if_not_exists(createdAt, :now)"
-                    )
-                    .expressionAttributeNames(mapOf("#setOn" to KEY_SET_ON))
-                    .expressionAttributeValues(mapOf(
-                        ":k" to AttributeValue.builder().s(encryptedKey).build(),
-                        ":v" to AttributeValue.builder().bool(true).build(),
-                        ":now" to AttributeValue.builder().s(now).build(),
-                        ":setOn" to AttributeValue.builder().s(setOn).build(),
-                    ))
-                    .build()
-            )
-            logger.info("Saved API key for $customerId to DynamoDB")
-        } catch (e: Exception) {
-            logger.error("Failed to save API key to DynamoDB", e)
-            throw e
-        }
-    }
+        known: String? = null,
+    ): KeySave = storedKeys.save(
+        KeyPlace.VENDOR, customerId, aiVendor, listOf(encryptedKey), known, setOn, beside = mapOf("isAPIKeyValid" to bool(true)),
+    ).also { logger.info("Key of $aiVendor for $customerId: ${outcome(it)}") }
+
+    /** For the log, which never shows a row. */
+    private fun outcome(save: KeySave): String = if (save is KeySave.Saved) "saved" else "not saved, $save"
+
+    private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
+
+    private fun bool(value: Boolean): AttributeValue = AttributeValue.builder().bool(value).build()
 
     /**
      * Store the customer's selected model and failover priority (1 = primary)
      * for a vendor. Conditional on a stored key — config for a keyless vendor
      * is meaningless, so the caller gets ConditionalCheckFailedException.
+     * The key's version ([KeyPlace.savedAt]) stays as it is.
      */
     suspend fun updateCustomerVendorConfig(
         customerId: String,
@@ -104,13 +89,12 @@ class CustomerCredentialsRepository(
         val values = mutableMapOf(
             ":m" to AttributeValue.builder().s(selectedModel).build(),
             ":p" to AttributeValue.builder().n(priority.toString()).build(),
-            ":now" to AttributeValue.builder().s(java.time.Instant.now().toString()).build()
         )
         val update = if (clearThinking) {
-            "SET selectedModel = :m, #p = :p, updatedAt = :now REMOVE thinkingLevel"
+            "SET selectedModel = :m, #p = :p REMOVE thinkingLevel"
         } else {
             values[":t"] = AttributeValue.builder().s(thinkingLevel).build()
-            "SET selectedModel = :m, #p = :p, thinkingLevel = :t, updatedAt = :now"
+            "SET selectedModel = :m, #p = :p, thinkingLevel = :t"
         }
         dynamoDbClient.updateItem(
             UpdateItemRequest.builder()
@@ -166,30 +150,30 @@ class CustomerCredentialsRepository(
         }
 
     /**
-     * The staged key becomes the vendor's key (same ciphertext, through
-     * [saveCustomerApiKey] so the customer's model config on the row is
-     * kept), and the staging item goes. False when there is nothing staged.
+     * [encryptedKey] becomes the vendor's key, as [saveCustomerApiKey] stores one, and its staging item goes. Null when that item
+     * holds another key by now: saves of one vendor's key at once share it, and the check was about whichever was in it.
      */
-    suspend fun promoteStagedApiKey(customerId: String, aiVendor: String, setOn: String = KEY_SET_ON_WEBSITE): Boolean {
-        val encrypted = withContext(Dispatchers.IO) {
-            dynamoDbClient.getItem(
-                GetItemRequest.builder()
-                    .tableName(CUSTOMER_API_KEY_TABLE)
-                    .key(mapOf(
-                        CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                        AI_VENDOR_KEY to AttributeValue.builder().s(aiVendor + STAGED_SUFFIX).build()
-                    ))
-                    .consistentRead(true)
-                    .build()
-            ).item()?.get("apiKey")?.s()
-        } ?: return false
-        saveCustomerApiKey(customerId, aiVendor, encrypted, setOn)
-        deleteStagedApiKey(customerId, aiVendor)
-        return true
-    }
+    suspend fun promoteStagedApiKey(
+        customerId: String, aiVendor: String, encryptedKey: String, setOn: String = KEY_SET_ON_WEBSITE, known: String? = null,
+    ): KeySave? =
+        if (deleteStagedApiKey(customerId, aiVendor, encryptedKey)) saveCustomerApiKey(customerId, aiVendor, encryptedKey, setOn, known) else null
 
-    suspend fun deleteStagedApiKey(customerId: String, aiVendor: String) =
-        deleteCustomerApiKey(customerId, aiVendor + STAGED_SUFFIX)
+    /** Removes the vendor's staging item while it holds [encryptedKey]: one DeleteItem by the table key. Whether it did. */
+    suspend fun deleteStagedApiKey(customerId: String, aiVendor: String, encryptedKey: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            dynamoDbClient.deleteItem(
+                DeleteItemRequest.builder()
+                    .tableName(CUSTOMER_API_KEY_TABLE)
+                    .key(mapOf(CUSTOMER_ID_KEY to s(customerId), AI_VENDOR_KEY to s(aiVendor + STAGED_SUFFIX)))
+                    .conditionExpression("apiKey = :staged")
+                    .expressionAttributeValues(mapOf(":staged" to s(encryptedKey)))
+                    .build()
+            )
+            true
+        } catch (e: ConditionalCheckFailedException) {
+            false
+        }
+    }
 
     /**
      * Whether the customer stored a key for any vendor, LLM or embedding:
@@ -376,7 +360,8 @@ class CustomerCredentialsRepository(
                     status = status,
                     selectedModel = item["selectedModel"]?.s(),
                     priority = item["priority"]?.n()?.toIntOrNull(),
-                    thinkingLevel = item["thinkingLevel"]?.s()
+                    thinkingLevel = item["thinkingLevel"]?.s(),
+                    savedAt = KeyPlace.VENDOR.savedAt(item),
                 )
             }
         }
@@ -384,10 +369,8 @@ class CustomerCredentialsRepository(
     // ─── Vector DB config ─────────────────────────────────────────────────────
 
     /**
-     * Stores the customer's own vector DB connection: one UpdateItem on the
-     * table key (customerId). UpdateItem, not PutItem, so a platform cluster
-     * assignment on the row stays: the vectors the customer wrote while on
-     * PAYGO stay there until deleted.
+     * Stores the customer's own vector DB connection; [known] as in [StoredKeys]. A platform cluster
+     * assignment on the row stays: the vectors the customer wrote while on PAYGO stay there until deleted.
      */
     suspend fun saveCustomerVectorDBConfig(
         customerId: String,
@@ -396,41 +379,11 @@ class CustomerCredentialsRepository(
         /** Null for a connection sealed on the device: the whole document sits in the endpoint attribute. */
         encryptedToken: String?,
         setOn: String = KEY_SET_ON_WEBSITE,
-    ) = withContext(Dispatchers.IO) {
-        try {
-            val now = java.time.Instant.now().toString()
-            val values = mutableMapOf(
-                ":vendor" to AttributeValue.builder().s(vendor).build(),
-                ":endpoint" to AttributeValue.builder().s(encryptedEndpoint).build(),
-                ":valid" to AttributeValue.builder().bool(true).build(),
-                ":now" to AttributeValue.builder().s(now).build(),
-                ":setOn" to AttributeValue.builder().s(setOn).build(),
-            )
-            val set = "SET #vendor = :vendor, #endpoint = :endpoint, #valid = :valid, updatedAt = :now, #setOn = :setOn, createdAt = if_not_exists(createdAt, :now)"
-            val update = if (encryptedToken == null) {
-                "$set REMOVE #token"
-            } else {
-                values[":token"] = AttributeValue.builder().s(encryptedToken).build()
-                "$set, #token = :token"
-            }
-            dynamoDbClient.updateItem(
-                UpdateItemRequest.builder()
-                    .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
-                    .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
-                    .updateExpression(update)
-                    .expressionAttributeNames(mapOf(
-                        "#vendor" to VENDOR_KEY, "#endpoint" to VECTOR_DB_ENDPOINT, "#token" to VECTOR_DB_TOKEN,
-                        "#valid" to VECTOR_DB_CONFIG_VALID, "#setOn" to KEY_SET_ON,
-                    ))
-                    .expressionAttributeValues(values)
-                    .build()
-            )
-            logger.info("Saved Vector DB Config for $customerId to DynamoDB")
-        } catch (e: Exception) {
-            logger.error("Failed to save Vector DB config to DynamoDB", e)
-            throw e
-        }
-    }
+        known: String? = null,
+    ): KeySave = storedKeys.save(
+        KeyPlace.VECTOR_DB, customerId, null, listOf(encryptedEndpoint, encryptedToken), known, setOn,
+        beside = mapOf(VENDOR_KEY to s(vendor), VECTOR_DB_CONFIG_VALID to bool(true)),
+    ).also { logger.info("Vector DB connection for $customerId: ${outcome(it)}") }
 
     /**
      * The customer's vector DB row as stored (vendor, encrypted endpoint and token, updatedAt,
@@ -491,7 +444,8 @@ class CustomerCredentialsRepository(
                         vendor = item[VENDOR_KEY]?.s() ?: "Zilliz",
                         isConfigValid = item["isConfigValid"]?.bool() ?: false,
                         status = status,
-                        updateSuccessful = true
+                        updateSuccessful = true,
+                        savedAt = KeyPlace.VECTOR_DB.savedAt(item),
                     )
                 )
             } else {
@@ -506,13 +460,9 @@ class CustomerCredentialsRepository(
     // ─── Tool credentials ─────────────────────────────────────────────────────
 
     /**
-     * Upserts the provided pieces of one tool's item. UpdateItem, not PutItem:
-     * a credentials write must not clobber stored settings and a settings
-     * write must work on its own — even creating the item when the customer
-     * has no stored key at all (platform-key users tuning limits). Null
-     * arguments leave their attribute untouched, but new credentials always
-     * replace where the old ones could be sent: [addresses], or no list. With [unlessListed] they are
-     * written only while the key they would replace has no list of its own. Whether it was written.
+     * Stores the tool's key with where it may be sent ([addresses], or no list), its settings, or both; what is null stays as it is.
+     * A key's list goes with it: with [unlessListed] a key without one replaces none that has one. [knownSavedAt] is [StoredKeys]'
+     * `known`.
      */
     suspend fun saveCustomerToolCredentials(
         customerId: String,
@@ -523,70 +473,32 @@ class CustomerCredentialsRepository(
         setOn: String = KEY_SET_ON_WEBSITE,
         addresses: List<String>? = null,
         unlessListed: Boolean = false,
-    ): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val before = if (unlessListed && encryptedCredentials != null) getCustomerToolCredentials(customerId, toolType).orEmpty() else null
-            if (before != null && KeyAddressList.read(before) != null) return@withContext false
-            val now = java.time.Instant.now().toString()
-            var removes = ""
-            val sets = mutableListOf(
-                "updatedAt = :now",
-                "createdAt = if_not_exists(createdAt, :now)",
-            )
-            val values = mutableMapOf<String, AttributeValue>(
-                ":now" to AttributeValue.builder().s(now).build(),
-            )
-            val names = mutableMapOf<String, String>()
-            if (encryptedCredentials != null) {
-                sets += "#credentials = :credentials"
-                sets += "#authType = :authType"
-                sets += "#setOn = :setOn"
-                names["#credentials"] = DynamoDBConstants.TOOL_CREDENTIALS_KEY
-                names["#authType"] = DynamoDBConstants.TOOL_AUTH_TYPE_KEY
-                names["#setOn"] = KEY_SET_ON
-                values[":credentials"] = AttributeValue.builder().s(encryptedCredentials).build()
-                values[":authType"] = AttributeValue.builder().s(authType).build()
-                values[":setOn"] = AttributeValue.builder().s(setOn).build()
-                sets += "#savedAt = :now"
-                names["#savedAt"] = DynamoDBConstants.TOOL_KEY_SAVED_AT_KEY
-                names["#addresses"] = DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY
-                if (addresses != null) {
-                    sets += "#addresses = :addresses"
-                    values[":addresses"] = AttributeValue.builder().s(KeyAddressList.of(encryptedCredentials, addresses)).build()
-                } else {
-                    removes = " REMOVE #addresses"
-                }
-            }
-            if (settingsJson != null) {
-                sets += "#settings = :settings"
-                names["#settings"] = DynamoDBConstants.TOOL_SETTINGS_KEY
-                values[":settings"] = AttributeValue.builder().s(settingsJson).build()
-            }
-            val update = UpdateItemRequest.builder()
-                .tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE)
-                .key(mapOf(
-                    CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
-                    DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
-                ))
-                .updateExpression("SET " + sets.joinToString(", ") + removes)
-            if (before != null) {
-                // A list written for another key than the stored one is none. Any list saved since the read is one.
-                val others = before[DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY]
-                update.conditionExpression(if (others == null) "attribute_not_exists(#addresses)" else "#addresses = :others")
-                if (others != null) values[":others"] = others
-            }
-            update.expressionAttributeValues(values)
-            if (names.isNotEmpty()) update.expressionAttributeNames(names)
-            dynamoDbClient.updateItem(update.build())
-            logger.info("Saved tool credentials for $customerId / $toolType")
-            true
-        } catch (_: ConditionalCheckFailedException) {
-            false
-        } catch (e: Exception) {
-            logger.error("Failed to save tool credentials for $customerId / $toolType", e)
-            throw e
-        }
+        knownSavedAt: String? = null,
+    ): KeySave {
+        if (encryptedCredentials == null) return KeySave.Saved(saveToolSettings(customerId, toolType, checkNotNull(settingsJson)))
+        val beside = mapOf(
+            DynamoDBConstants.TOOL_AUTH_TYPE_KEY to s(authType),
+            DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY to addresses?.let { s(KeyAddressList.of(encryptedCredentials, it)) },
+        ) + (settingsJson?.let { mapOf(DynamoDBConstants.TOOL_SETTINGS_KEY to s(it)) } ?: emptyMap())
+        return storedKeys.save(
+            KeyPlace.TOOL, customerId, toolType, listOf(encryptedCredentials), knownSavedAt, setOn, beside, unlessListed,
+        ).also { logger.info("Key of $toolType for $customerId: ${outcome(it)}") }
     }
+
+    /** The tool's row with [settingsJson]: one UpdateItem by the table key. It sets no time: every time on the row is the key's. */
+    private suspend fun saveToolSettings(customerId: String, toolType: String, settingsJson: String): Map<String, AttributeValue> =
+        withContext(Dispatchers.IO) {
+            dynamoDbClient.updateItem(
+                UpdateItemRequest.builder()
+                    .tableName(DynamoDBConstants.CUSTOMER_TOOL_CREDENTIALS_TABLE)
+                    .key(mapOf(CUSTOMER_ID_KEY to s(customerId), DynamoDBConstants.TOOL_TYPE_KEY to s(toolType)))
+                    .updateExpression("SET #settings = :settings")
+                    .expressionAttributeNames(mapOf("#settings" to DynamoDBConstants.TOOL_SETTINGS_KEY))
+                    .expressionAttributeValues(mapOf(":settings" to s(settingsJson)))
+                    .returnValues(ReturnValue.ALL_NEW)
+                    .build()
+            ).attributes().also { logger.info("Saved tool settings for $customerId / $toolType") }
+        }
 
     /**
      * Gives the key in [row] its list of [addresses], if the row still holds that key and nobody gave
@@ -733,12 +645,11 @@ class CustomerCredentialsRepository(
                         CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
                         DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
                     ))
-                    .updateExpression("REMOVE #credentials, #authType, #addresses, #savedAt")
+                    .updateExpression("REMOVE #credentials, #authType, #addresses")
                     .expressionAttributeNames(mapOf(
                         "#credentials" to DynamoDBConstants.TOOL_CREDENTIALS_KEY,
                         "#authType" to DynamoDBConstants.TOOL_AUTH_TYPE_KEY,
                         "#addresses" to DynamoDBConstants.TOOL_KEY_ADDRESSES_KEY,
-                        "#savedAt" to DynamoDBConstants.TOOL_KEY_SAVED_AT_KEY,
                     ))
                     .build()
             )

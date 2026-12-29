@@ -548,6 +548,12 @@ class ConnectorsService(
         return (mcp + specs).sortedBy { (it["id"] as JsonPrimitive).content }
     }
 
+    /** Every connector key stored here as the Build sync's pull carries it, by name: `{credentialRef, savedAt}`, never the key. */
+    suspend fun syncedKeys(customerId: String): List<JsonObject> =
+        keyAddresses?.savedKeys(customerId).orEmpty().toSortedMap().map { (name, savedAt) ->
+            buildJsonObject { put("credentialRef", name); put("savedAt", savedAt) }
+        }
+
     private fun parsed(text: String): kotlinx.serialization.json.JsonElement =
         text.takeIf { it.isNotBlank() }?.let { runCatching { parser.parseToJsonElement(it) }.getOrNull() } ?: kotlinx.serialization.json.JsonNull
 
