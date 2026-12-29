@@ -62,20 +62,6 @@ def _cosine(a, b) -> float:
     return sum(x * y for x, y in zip(a, b)) / lengths if lengths else 0.0
 
 
-class _Pages:
-    """What query_iterator answers."""
-
-    def __init__(self, rows: list[dict], size: int):
-        self._rows, self._size = rows, size
-
-    def next(self) -> list[dict]:
-        page, self._rows = self._rows[:self._size], self._rows[self._size:]
-        return page
-
-    def close(self) -> None:
-        self._rows = []
-
-
 class FakeMilvus:
     """`collections` holds each one's rows, which a test may put there itself; a collection without a
     `schema` takes any row.
@@ -202,11 +188,6 @@ class FakeMilvus:
             if limit is not None:
                 rows = rows[offset:offset + (max(1, limit - 1) if reduce_stop_for_best else limit)]
             return [self._fields(row, {*(output_fields or ["*"]), "id"}) for row in rows]
-
-    def query_iterator(self, collection_name, batch_size=1000, filter=None, output_fields=None):
-        with self._lock:
-            return _Pages([self._fields(r, {*(output_fields or ["*"]), "id"}) for r in self._matching(collection_name, filter, "Strong")],
-                          batch_size)
 
     def search(self, collection_name, data, filter=None, limit=10, output_fields=None, search_params=None):
         """The nearest first; a hit's `entity` has the fields asked for."""
