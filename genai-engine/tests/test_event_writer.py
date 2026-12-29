@@ -6,18 +6,22 @@ import asyncio
 import contextlib
 import json
 import os
+import pickle
 import time
+import traceback
 import unittest
 import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import anyio
 from dbos._error import DBOSWorkflowCancelledError
+from psycopg.errors import UniqueViolation
 
 import event_writer
 import run_events
 import runs
+from ports.durability import EventsNotStored
 from activity import schema
 from turn_semantics.frames import chunks_of_event
 
@@ -181,6 +185,68 @@ class EventWriterTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.03)
                 self.assertEqual(self.database.events, [{"content": "a"}])
 
+    async def test_a_run_that_is_stopped_from_outside_writes_nothing_more_and_ends_as_cancelled(self):
+        self.database.gate.clear()
+        async with contextlib.AsyncExitStack() as stack:
+            events = await stack.enter_async_context(event_writer.events_of("r"))
+            for piece in "abc":
+                await events.publish({"content": piece})
+            stopped = asyncio.create_task(event_writer.stop("r"))
+            await asyncio.sleep(0.02)
+            self.assertFalse(stopped.done(), "the write under way comes first")
+            self.database.gate.set()
+            await stopped
+            self.assertEqual((self.database.ended, self.database.events), (1, [{"content": "a"}]))
+            for goes_on in (events.publish({"content": "d"}), events.written()):
+                with self.assertRaises(DBOSWorkflowCancelledError):
+                    await goes_on
+            stack.pop_all()
+        self.assertEqual(self.database.events, [{"content": "a"}])
+        event_writer._writers.clear()
+        await event_writer.stop("r")
+
+    async def test_a_cancel_during_the_last_writes_leaves_no_write_behind(self):
+        self.database.gate.clear()
+
+        async def run(error):
+            async with event_writer.events_of("r") as events:
+                await events.publish({"content": "a"})
+                await events.publish({"content": "b"})
+                if error is not None:
+                    raise error
+
+        for error in (ValueError("the graph"), None):
+            with self.subTest(error):
+                self.database.writes = []
+                running = asyncio.create_task(run(error))
+                await asyncio.sleep(0.02)
+                running.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await running
+                self.assertFalse([t for t in asyncio.all_tasks() if t.get_name().startswith("run-events-")])
+                self.assertEqual(self.database.events, [{"content": "a"}])
+                self.assertFalse(event_writer._writers)
+
+    async def test_a_stopped_run_waits_for_a_silent_database_only_so_long(self):
+        self.database.gate.clear()
+        begun = time.monotonic()
+        with patch.object(event_writer, "LAST_WRITE_SEC", 0.05), self.assertRaises(DBOSWorkflowCancelledError):
+            async with event_writer.events_of("r") as events:
+                await events.publish({"content": "a"})
+                raise DBOSWorkflowCancelledError("stopped")
+        self.assertLess(time.monotonic() - begun, 2)
+        await asyncio.sleep(0)
+        self.assertFalse([t for t in asyncio.all_tasks() if t.get_name().startswith("run-events-")])
+
+    async def test_a_line_about_a_write_that_failed_has_nothing_of_the_events(self):
+        for error, told in ((EventsNotStored("UntranslatableCharacter", "22P05"), "UntranslatableCharacter, SQLSTATE 22P05"),
+                            (RuntimeError("row: private words"), "RuntimeError")):
+            self.database.error = error
+            with self.assertLogs(event_writer.logger, "WARNING") as logged, self.assertRaises(type(error)):
+                async with event_writer.events_of("r") as events:
+                    await events.publish({"status": "completed"}, terminal=True)
+            self.assertEqual([(r.getMessage(), r.exc_info) for r in logged.records], [(f"Run r: its last events can't be written: {told}", None)])
+
     async def test_how_long_a_write_takes_and_how_many_pieces_it_has_is_measured(self):
         with patch.object(event_writer, "observe") as observe:
             async with event_writer.events_of("r") as events:
@@ -299,6 +365,27 @@ class CancelledReaderTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(run_events._calls)
 
 
+class SameNumberTest(unittest.IsolatedAsyncioTestCase):
+    """Another writer took the number first."""
+
+    async def test_a_write_is_tried_again_after_a_pause_that_no_two_writers_share(self):
+        pauses, insert = [], AsyncMock(side_effect=[UniqueViolation()] * 6 + [9])
+
+        def uniform(least, most):
+            pauses.append((least, most))
+            return 0
+
+        with patch.object(run_events, "_insert", insert), patch.object(run_events.random, "uniform", uniform):
+            self.assertEqual(await run_events.append("r", ['{"n": 1}']), 9)
+        self.assertEqual(pauses, [(0, 0.01), (0, 0.02), (0, 0.04), (0, 0.08), (0, 0.16), (0, 0.2)])
+
+    async def test_a_number_that_is_always_taken_ends_the_run(self):
+        with patch.object(run_events, "_insert", AsyncMock(side_effect=UniqueViolation())) as insert, \
+                patch.object(run_events.random, "uniform", return_value=0), self.assertRaises(EventsNotStored) as raised:
+            await run_events.append("r", ['{"n": 1}'])
+        self.assertEqual((insert.await_count, raised.exception.sqlstate), (run_events._PUBLISH_ATTEMPTS, "23505"))
+
+
 @unittest.skipUnless(DB_URL, "set CODING_TEST_DATABASE_URL to a throwaway Postgres")
 class RunEventsTableTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -337,13 +424,108 @@ class RunEventsTableTest(unittest.IsolatedAsyncioTestCase):
                     await events.publish({"activity": {"type": "step.coding", "by": name, "n": n}})
                     await asyncio.sleep(0.002)
 
-        with patch.object(run_events, "_PUBLISH_ATTEMPTS", 50):
-            await asyncio.gather(write("workflow", 100), write("runner", 100))
+        await asyncio.gather(write("workflow", 100), write("runner", 100))
 
         rows = await run_events.read_since(self.run_id)
         self.assertEqual([row["seq"] for row in rows], list(range(1, 201)))
         for name in ("workflow", "runner"):
             self.assertEqual([r["event"]["activity"]["n"] for r in rows if r["event"]["activity"]["by"] == name], list(range(100)))
+
+    async def test_a_text_with_characters_that_postgres_refuses_is_stored_without_them(self):
+        texts = ["a\x00b", "half \ud83d", "\ude00 half", "whole \U0001f600", "a \\u0000 in words", {"k\x00": ["\x00", 1]}]
+        async with event_writer.events_of(self.run_id) as events:
+            for text in texts:
+                await events.publish({"content": text, "n": 1})
+            for piece in ("one \x00", "two \ud83d", "\ude00"):
+                await events.publish({"content": piece})
+        rows = [row["event"]["content"] for row in await run_events.read_since(self.run_id)]
+        self.assertEqual(rows[:6], ["a\ufffdb", "half \ufffd", "\ufffd half", "whole \U0001f600", "a \\u0000 in words", {"k\ufffd": ["\ufffd", 1]}])
+        self.assertIn("".join(rows[6:]), ("one \ufffdtwo \U0001f600", "one \ufffdtwo \ufffd\ufffd"))
+
+    async def test_of_a_statement_that_is_refused_everything_before_the_refused_event_is_kept(self):
+        events = [json.dumps({"n": n}) for n in range(20)]
+        events[13] = '{"private words": NaN}'
+        with self.assertRaises(EventsNotStored) as raised:
+            await run_events.append(self.run_id, events, terminal=True)
+        rows = await run_events.read_since(self.run_id)
+        self.assertEqual([(row["seq"], row["event"]["n"], row["terminal"]) for row in rows], [(n + 1, n, False) for n in range(13)])
+
+        error = raised.exception
+        self.assertEqual((error.kind, error.sqlstate), ("InvalidTextRepresentation", "22P02"))
+        told = "".join(traceback.format_exception(error)) + repr(error.__dict__) + repr(pickle.loads(pickle.dumps(error)))
+        self.assertNotIn("private words", told)
+        self.assertEqual((error.__cause__, error.__context__), (None, None))
+
+    async def test_readers_that_went_wait_for_no_connection(self):
+        busy = [await self.pool.getconn() for _ in range(4)]
+        before = asyncio.all_tasks()
+        readers = [asyncio.create_task(run_events.read_since(self.run_id)) for _ in range(50)]
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.pool.get_stats()["requests_waiting"], 50)
+        for reader in readers:
+            reader.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
+        left = asyncio.all_tasks() - before
+        for conn in busy:
+            await self.pool.putconn(conn)
+        self.assertEqual(await run_events.latest_seq(self.run_id), 0)
+        self.assertEqual((left, self.pool.get_stats().get("requests_waiting", 0)), (set(), 0))
+
+    async def test_the_reply_of_a_stopped_run_has_all_that_was_written_before_its_events_go(self):
+        from dbos import DBOS
+
+        from routes import runs as route
+        from tests.service_auth_support import signed_request
+        from turn_semantics import turn as turns
+
+        status = SimpleNamespace(status="PENDING", completed_at=None)
+
+        async def cancelled(_run_id, **_kwargs):
+            status.status = "CANCELLED"
+
+        async def body():
+            async with event_writer.events_of(self.run_id) as events:
+                await events.publish({"content": "Hello"})
+                await events.written()
+                while turns._ended[self.run_id] is not None and not quiet.is_set():
+                    await asyncio.sleep(0.01)
+                await events.publish({"content": " Ada"})
+                await events.written()
+                await asyncio.sleep(0.05)
+                await events.publish({"content": " and"})
+                await events.publish({"content": " others"})
+                await asyncio.sleep(3600)
+
+        quiet = asyncio.Event()
+
+        async def found(run_id):
+            quiet.set()
+            await asyncio.sleep(0)
+            return status
+
+        followed = asyncio.Event()
+
+        async def finalizer():
+            self.collected = await turns.follow(self.run_id, turns._ended[self.run_id])
+            followed.set()
+
+        with patch.object(turns, "POLL_SEC", 3), patch.object(turns, "_status", found), patch.object(route, "_status", found), \
+                patch.object(route, "_require_ready"), patch.object(route, "_owner", AsyncMock(return_value="CU1")), \
+                patch.object(DBOS, "cancel_workflow_async", cancelled, create=True), \
+                patch.object(route.coding_jobs, "stop_run_jobs", AsyncMock(return_value=[])), \
+                patch.dict(turns._ended, {self.run_id: asyncio.Event()}), patch.dict(turns._followed_events, {self.run_id: followed}):
+            saving, working = asyncio.create_task(finalizer()), asyncio.create_task(body())
+            await asyncio.wait_for(quiet.wait(), 5)
+            while (seen := _text(row["event"] for row in await run_events.read_since(self.run_id))) == "Hello":
+                await asyncio.sleep(0.01)
+            await route.cancel_run(self.run_id, signed_request("CU1"))
+            await asyncio.wait_for(saving, 5)
+            self.assertTrue(self.collected[0].text.startswith(seen), (seen, self.collected[0].text))
+            self.assertEqual(self.collected[1], "cancelled")
+            await asyncio.sleep(0.1)
+            self.assertEqual(await run_events.read_since(self.run_id), [])
+            working.cancel()
+            await asyncio.gather(working, return_exceptions=True)
 
     async def test_the_pool_keeps_the_connection_of_a_reader_that_goes(self):
         await run_events.publish(self.run_id, {"content": "a"})

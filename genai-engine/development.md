@@ -496,12 +496,15 @@ another region, and a model writes many pieces of text in that time. So a run's 
 the statement before. Pieces of text that follow each other become one `content` event of the same shape; the others stay
 as they are. The run's last event, a question to the person and a step's end return only when everything is written. A run
 holds at most about 1 MB (`MAX_HELD_CHARS`), then it waits; what a write raises ends it; one that is stopped writes nothing
-more. How pieces fall together differs between two attempts of a run, so nothing that DBOS records may depend on it.
+more. Stop (`POST /runs/{id}/cancel`) drops what is held (`event_writer.stop`), lets the finalizer of this process read what
+is written, and only then deletes the events. Characters that Postgres refuses (NUL, half a surrogate pair) are replaced
+(`hosts/cloud/storable.py`); of a statement refused for another value everything before that event is kept. What is raised
+is `EventsNotStored`: the class and SQLSTATE of the database's error, which itself quotes the row. How pieces fall together differs between two attempts of a run, so nothing that DBOS records may depend on it.
 `run_event_write_duration_seconds` is what a statement takes, `run_event_write_pieces` how many events it took along.
 What is left is the readers' part: they ask every 0.25 s (`turn.POLL_SEC`) or 0.4 s (`/runs/{id}/stream`), and an ask that
 finds nothing reads the run's status too, several statements. That delays a text, and doesn't slow a reply.
 A reader that goes in the middle of a statement leaves it to end by itself: a connection cut off in one is closed, and the
-pool has `CHECKPOINTER_POOL_MAX` (3).
+pool has `CHECKPOINTER_POOL_MAX` (3); one that has no connection yet waits for none.
 
 **A run that brings its engine down is given up.** It takes the replies of everybody on that machine along, so a run
 is recovered only until `RUN_RECOVERY_ATTEMPTS` (3, `ports/durability.py`) engines broke down while it worked. Then its
