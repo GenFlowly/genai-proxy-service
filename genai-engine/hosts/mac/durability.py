@@ -277,7 +277,7 @@ async def startup() -> None:
     await asyncio.to_thread(db.migrate, path)
     _saver_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000)
     await _saver_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")
-    _checkpointer = checkpoints.Checkpoints(_saver_conn, serde=durable_serializer.checkpoint_serde())
+    _checkpointer = checkpoints.saver(_saver_conn, serde=durable_serializer.checkpoint_serde())
     await _checkpointer.setup()
     _events_conn = await aiosqlite.connect(path, timeout=db.BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     await _events_conn.execute(f"PRAGMA busy_timeout = {db.BUSY_TIMEOUT_MS}")

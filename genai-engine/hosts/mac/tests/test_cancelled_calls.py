@@ -97,7 +97,7 @@ class CancelledCallsTest(unittest.IsolatedAsyncioTestCase):
         await self.cancelled_everywhere(follow, lambda: events.publish("written", {"n": 1}))
 
     async def test_the_checkpoints(self):
-        saver = checkpoints.Checkpoints(await self.connect())
+        saver = checkpoints.saver(await self.connect())
         await saver.setup()
 
         async def saved():
