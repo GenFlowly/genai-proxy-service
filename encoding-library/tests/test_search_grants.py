@@ -196,6 +196,10 @@ class GrantsTest(unittest.TestCase):
         self.assertEqual(self.mode, MODE_HYBRID)
         self.assertNotIn("secret.example", "".join(logs.output))
         self.assertEqual(self.sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_search"), 1)
+        for query, found in (("pressure valve", ["mine"]), ("zebra", [])):
+            with self.subTest(query=query), self.assertLogs("encoding_library.core.search.hybrid", level="WARNING"):
+                result = self.rag.search([ME], query, grants=self.GRANT, targets=self.MY_TARGET)
+                self.assertEqual(([i.key for i in result.items], result.mode, result.part_failed), (found, MODE_HYBRID, True))
 
     def test_the_record_store_is_asked_about_the_granting_partition(self):
         self.build(records=MemoryRecords())

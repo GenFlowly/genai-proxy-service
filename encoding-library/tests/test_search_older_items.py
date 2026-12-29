@@ -310,6 +310,7 @@ class OlderItemsFakeTest(_OlderItems, unittest.TestCase):
         with self.assertLogs("encoding_library.core.search.hybrid", level="WARNING") as logs:
             result = self.search()
         self.assertEqual([(i.key, i.title, i.snippet) for i in result.items], [("n1", "Heart", "")])
+        self.assertTrue(result.part_failed)
         self.assertNotIn("private", "".join(logs.output))
         self.assertEqual(self.sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_texts"), 1)
 
