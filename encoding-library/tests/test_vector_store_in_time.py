@@ -328,6 +328,12 @@ class FrozenClusterTest(unittest.TestCase):
             lambda partition: vector_db._own_client(partition, self.address, "a-token", record_usage=False),
             timeout_seconds=self.LIMIT)
 
+    def freeze(self):
+        os.kill(self.server.pid, signal.SIGSTOP)
+        # The signal is only on its way: until the process has stopped, a thread of it can still answer.
+        _, status = os.waitpid(self.server.pid, os.WUNTRACED)
+        self.assertTrue(os.WIFSTOPPED(status))
+
     def ends(self, call, most):
         began = time.monotonic()
         with self.assertRaises(Exception):
@@ -336,12 +342,12 @@ class FrozenClusterTest(unittest.TestCase):
 
     def test_a_call_to_it_ends(self):
         self.assertEqual(self.index.count("P", SPEC, "memory"), 0)
-        os.kill(self.server.pid, signal.SIGSTOP)
+        self.freeze()
         self.ends(lambda: self.index.count("P", SPEC, "memory"), 4 * self.LIMIT)
         self.ends(lambda: self.index.delete("P", "memory"), 4 * self.LIMIT)
 
     def test_connecting_to_it_ends(self):
-        os.kill(self.server.pid, signal.SIGSTOP)
+        self.freeze()
         self.ends(lambda: self.index.count("P", SPEC, "memory"), 4 * self.LIMIT)
 
 
