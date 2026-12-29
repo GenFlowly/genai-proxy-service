@@ -1,5 +1,8 @@
 package com.genflowly.service
 
+import com.genflowly.models.Instruction
+import com.genflowly.models.Part
+
 /**
  * What an instruction or a part says now, for a search: the index can still hold what it said before. Nothing of the
  * index's text comes from here; it only tells which place of the current text answers the search.
@@ -87,3 +90,7 @@ internal class CurrentText(name: String, text: String, category: String? = null,
         fun String.linesOnOneLine(): List<String> = lines().map { it.onOneLine() }.filter { it.isNotEmpty() }
     }
 }
+
+internal fun Instruction.currentText() = CurrentText(name, instructions, category, tags.orEmpty())
+
+internal fun Part.currentText() = CurrentText(name, text)

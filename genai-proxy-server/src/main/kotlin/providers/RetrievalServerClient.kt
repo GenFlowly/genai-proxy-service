@@ -1216,6 +1216,7 @@ class RetrievalServerClient(
      * search needs, [SearchUnavailableException] on any other error response,
      * and propagates transport errors.
      */
+    @UncheckedHits
     suspend fun search(
         customerId: String,
         query: String,

@@ -23,7 +23,8 @@ import org.junit.jupiter.api.assertThrows
 
 /**
  * The picker's part search: a blank query lists the scope; otherwise the
- * index's hybrid hits over the scope's allow-list, in their order; a search
+ * index's hybrid hits over the scope's allow-list, in their order (which of them
+ * are results: [ItemSearchTest]); a search
  * that couldn't run is passed on; blocked creators' parts are in no scope.
  */
 class PartSearchTest {
@@ -59,9 +60,12 @@ class PartSearchTest {
         store.rows[id to version] = Part(id, creator, name, text, version, createdAt = updatedAt, updatedAt = updatedAt, syncedWithVectorDb = synced)
     }
 
-    private fun answer(vararg ids: String, mode: String? = null) = SearchAnswer(
-        ids.map { SearchVectorHit(type = "parts", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "") }, mode
+    /** A hit on part [id] by the text it has now. */
+    private fun hit(id: String) = SearchVectorHit(
+        type = "parts", key = id, title = "", score = 0.5, snippet = store.rows.values.lastOrNull { it.id == id }?.text.orEmpty(), matchedChunks = 1, createdAt = "",
     )
+
+    private fun answer(vararg ids: String, mode: String? = null) = SearchAnswer(ids.map(::hit), mode)
 
     private fun vectorHits(vararg ids: String, mode: String? = null) {
         coEvery { retrieval.search(any(), any(), any(), any(), any()) } returns answer(*ids, mode = mode)
@@ -126,7 +130,7 @@ class PartSearchTest {
     fun `the vector search runs over the scope's part ids, by who made each, and keeps its order`() = runTest {
         everyScope()
         val allowed = slot<Map<String, Map<String, List<String>>>>()
-        coEvery { retrieval.search(me, "sources", 50, listOf("parts"), capture(allowed)) } returns
+        coEvery { retrieval.search(me, "sources", 50 + 50, listOf("parts"), capture(allowed)) } returns
             answer("PRT-shared", "PRT-mine", "PRT-public")
 
         assertEquals(listOf("PRT-shared", "PRT-mine", "PRT-public"), ids(PartScope.ALL, " sources "))
@@ -220,7 +224,7 @@ class PartSearchTest {
     @Test
     fun `the limit bounds the answer and the vector search`() = runTest {
         (1..5).forEach { part("PRT-$it", me, "Visa $it", "visa", "2026-12-0${it}T00:00:00Z", synced = false) }
-        coEvery { retrieval.search(me, "visa", 3, any(), any()) } returns
+        coEvery { retrieval.search(me, "visa", 3 + 50, any(), any()) } returns
             answer(*(5 downTo 1).map { "PRT-$it" }.toTypedArray())
 
         assertEquals(listOf("PRT-5", "PRT-4", "PRT-3"), ids(PartScope.MINE, "visa", limit = 3))

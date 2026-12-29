@@ -49,9 +49,9 @@ class InstructionSearchErrorTest {
         every { shareRepository.itemsSharedWith(any(), "INS-") } returns emptyFlow()
     }
 
-    private fun vectorHits(vararg ids: String, mode: String? = null) {
+    private fun vectorHits(vararg ids: String, indexed: String, mode: String? = null) {
         coEvery { retrievalServerClient.search(any(), any(), any(), any(), any()) } returns SearchAnswer(ids.map {
-            SearchVectorHit(type = "instructions", key = it, title = "", score = 0.5, snippet = "", matchedChunks = 1, createdAt = "")
+            SearchVectorHit(type = "instructions", key = it, title = "", score = 0.5, snippet = indexed, matchedChunks = 1, createdAt = "")
         }, mode)
     }
 
@@ -69,7 +69,7 @@ class InstructionSearchErrorTest {
     fun `an account without a key and a vector DB finds its instructions by words, and one without a key alone is told what it adds`() = runTest {
         owned(instruction("INS-1", 1, "Tax advisor", "taxes", synced = false))
         entitlements = CustomerEntitlements()
-        vectorHits("INS-1", mode = "keyword_only")
+        vectorHits("INS-1", indexed = "taxes", mode = "keyword_only")
 
         val found = service.searchInstructions("CU-1", "taxes")
 
@@ -95,7 +95,7 @@ class InstructionSearchErrorTest {
             instruction("INS-new", 1, "Old draft", "unrelated", synced = true),
             instruction("INS-old", 1, "Visa expert", "visa", synced = true),
         )
-        vectorHits("INS-old", "INS-new", "INS-gone")
+        vectorHits("INS-old", "INS-new", "INS-gone", indexed = "visa")
 
         val found = service.searchInstructions("CU-1", "h1b visa").instructions
 

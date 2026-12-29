@@ -50,7 +50,7 @@ answered. What is in the way is logged as `rag_not_ready` with a code when the s
 the table, is asked again every minute, and `rag_ready` says when the uses were switched over. From then on a store that
 fails is an error of the search, never an empty answer.
 
-A customer without an embedding key or a cluster is answered by words: `mode` is `keyword_only`. So is one whose key,
+A customer without an embedding key or a cluster of their own is answered by words: `mode` is `keyword_only`. So is one whose key,
 model or cluster setting cannot be read (`rag_target_unreadable_total`); when the words find nothing either, that is an
 error. Items that others shared are found by their words only: no customer's cluster is ever asked another's question.
 
