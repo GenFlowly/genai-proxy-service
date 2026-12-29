@@ -214,8 +214,15 @@ class SearchTest(unittest.TestCase):
                              [("instructions", "INS-2", "instructions of CU2"), ("parts", "PRT-3", "earlier")])
 
     def test_a_guard_that_refuses_the_customers_own_scope_is_a_failed_search_not_an_empty_one(self):
+        for by_meaning in (True, False):
+            with self.subTest(by_meaning=by_meaning), self.assertRaises(HTTPException) as failed:
+                self.find(by_meaning, client=TenantGuardedClient(self.client, THEM, "SAKcluster000001"), allowed_keys={"parts": [SAME_ID]})
+            self.assertEqual(failed.exception.status_code, 500)
+
+    def test_a_list_of_instructions_the_guard_refuses_is_a_failed_search_too(self):
+        too_many = {"instructions": [SAME_ID, *(f"INS-{n:036d}" for n in range(2000))]}
         with self.assertRaises(HTTPException) as failed:
-            self.find(client=TenantGuardedClient(self.client, THEM, "SAKcluster000001"), allowed_keys={"parts": [SAME_ID]})
+            self.find(client=TenantGuardedClient(self.client, ME, "SAKcluster000001"), allowed_keys=too_many)
         self.assertEqual(failed.exception.status_code, 500)
 
 

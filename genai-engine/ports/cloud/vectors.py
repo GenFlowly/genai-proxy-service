@@ -19,7 +19,8 @@ re-embed (ports.cloud.reembed), which brings whole items, and from the Mac's
 push (hosts/cloud/routes/vectors.py), which is cut by the row: an item's
 chunks can come in several calls, the last one before the first, and any call
 twice. An item's first chunk replaces the item's earlier text, whoever wrote
-it, so an item embedded on both sides is stored once.
+it, so an item embedded on both sides is stored once; a later chunk replaces
+what it shows to be of an earlier text (ZillizVectors._outdated).
 
 pymilvus and boto3 are imported on first use, and the shared collections'
 naming and customer filter are spelled here exactly as
@@ -290,9 +291,9 @@ class ZillizVectors:
 
     def upsert(self, model, rows, *, model_revision=None, chunk_params=None, account_id: Optional[str] = None):
         """Rows grouped by their data_type into the model's collections. A row
-        replaces the one of its own id; an item's earlier text goes when the
-        item's first chunk comes (_left_over), a part's also from the
-        `parts_…` collections."""
+        replaces the one of its own id, and the call what it shows to be of
+        an earlier text (_outdated); a part's first chunk also replaces its
+        rows in the `parts_…` collections."""
         if not rows:
             return 0
         if not account_id:
@@ -314,7 +315,7 @@ class ZillizVectors:
             firsts = {record[item_field(type_token)]: record for r, record in zip(typed, records) if r["chunk"] == 0}
             # The rows' own ids too: an insert never replaces, Milvus would hold two rows of one id.
             self._delete_keys(client, name, account_id, "id", {record["id"] for record in records}
-                              | self._left_over(client, name, account_id, type_token, firsts))
+                              | self._outdated(client, name, account_id, type_token, records, firsts))
             result = client.insert(collection_name=name, data=records)
             written += int((result or {}).get("insert_count", len(typed)))
             if type_token == PARTS and firsts:
@@ -324,32 +325,44 @@ class ZillizVectors:
         return written
 
     @staticmethod
-    def _left_over(client, collection: str, account_id: str, data_type: str, firsts: dict[str, dict]) -> set[str]:
-        """The ids of the stored rows that the items' first chunks (`firsts`, by
-        item) replace: all but the chunks of the same text that came in an
-        earlier call, which have the first chunk's form of id and its version.
+    def _outdated(client, collection: str, account_id: str, data_type: str, records: list[dict], firsts: dict[str, dict]) -> set[str]:
+        """The ids of the stored rows that the call's `records` show to be of an earlier text of their items.
 
-        A version says that two texts differ, never which one is newer: the Mac
-        numbers its offline edits itself and keeps that number when the server
-        gives another, so its next text can come with a lower one, or with the
-        same. Under the same one, what came no later than a first chunk with
-        another text belongs to that text."""
-        if not firsts:
-            return set()
+        A version says that two texts differ, never which one is newer: the Mac numbers its offline edits
+        itself and keeps that number when the server gives another, so its next text can come with a lower
+        one, or with the same; a message has none. Rows of another version, or with another form of id, go
+        when the item's first chunk comes (`firsts`, by item). Under the same version these go:
+
+        - a row whose id comes with another text, and what was written no later than it: a text's rows are
+          all written after those of the text before;
+        - with the first chunk, a row that came with the stored first chunk and not now: a call that comes
+          again has all the rows it had.
+
+        Any other row can be of the same text, from another call, and stays."""
         field = item_field(data_type)
-        stored = client.query(collection_name=collection, filter=keyed_filter(account_id, field, sorted(firsts)),
-                              output_fields=["id", field, "note_value", "version", WRITTEN_AT], consistency_level="Strong")
-        by_id = {row["id"]: row for row in stored}
+        coming: dict[str, dict[str, dict]] = {}
+        for record in records:
+            coming.setdefault(record[field], {})[record["id"]] = record
+        stored: dict[str, list[dict]] = {}
+        for row in client.query(collection_name=collection, filter=keyed_filter(account_id, field, sorted(coming)),
+                                output_fields=["id", field, "note_value", "version", WRITTEN_AT], consistency_level="Strong"):
+            stored.setdefault(row[field], []).append({**row, WRITTEN_AT: row.get(WRITTEN_AT) or 0})
+
+        def text_mark(row: dict) -> tuple:
+            return row["id"].rpartition("#")[0], row.get("version")
+
         gone = set()
-        for row in stored:
-            first = firsts[row[field]]
-            before = by_id.get(first["id"])
-            same_version = (row["id"].rpartition("#")[0] == first["id"].rpartition("#")[0]
-                            and row.get("version") == first.get("version"))
-            of_another_text = (before is not None and before["note_value"] != first["note_value"]
-                               and (row.get(WRITTEN_AT) or 0) <= (before.get(WRITTEN_AT) or 0))
-            if not same_version or of_another_text:
-                gone.add(row["id"])
+        for item, rows in stored.items():
+            here = coming[item]
+            mark = text_mark(next(iter(here.values())))
+            same = [row for row in rows if text_mark(row) == mark]
+            replaced = max((row[WRITTEN_AT] for row in same
+                            if row["id"] in here and row["note_value"] != here[row["id"]]["note_value"]), default=-1)
+            gone.update(row["id"] for row in same if row[WRITTEN_AT] <= replaced)
+            if item in firsts:
+                with_first = {row[WRITTEN_AT] for row in same if row["id"] == firsts[item]["id"]}
+                gone.update(row["id"] for row in same if row["id"] not in here and row[WRITTEN_AT] in with_first)
+                gone.update(row["id"] for row in rows if text_mark(row) != mark)
         return gone
 
     @classmethod

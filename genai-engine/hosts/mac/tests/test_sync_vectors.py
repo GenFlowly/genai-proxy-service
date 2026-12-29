@@ -16,6 +16,7 @@ from unittest.mock import patch
 import httpx
 
 import ports
+from graph import chunker
 from hosts.mac import search
 from hosts.mac import keys as vault_keys
 from hosts.mac.sync import vectors as cloud_vectors
@@ -295,6 +296,26 @@ class VectorsSyncTest(unittest.IsolatedAsyncioTestCase):
                 for call in order:
                     self.server.store(call)
                 self.assertEqual(self.in_the_cloud("conversation_voyage_4_large"), chunks)
+
+    async def test_a_message_that_gets_shorter_leaves_nothing_of_the_longer_text_in_the_cloud(self):
+        begin, words = "\n\n".join(["word " * 300, "begin " * 300]), "\n\n".join(["more " * 300] * 6)
+        for shorter in (begin, f"{begin}\n\nand another end", "word"):
+            with self.subTest(chunks=len(chunker.chunk_turn(shorter))):
+                self.server.zilliz, self.server.vector_pushes = FakeMilvus(), []
+                conversation = self.h.conversation("Long")
+                message = self.h.message(conversation, "user", f"{begin}\n\n{words}")
+                self.sign_in()
+                await self.settled()
+                await self.push_everything()
+                self.assertGreater(len(self.in_the_cloud("conversation_voyage_4_large")), 6)
+
+                stored = self.h.storage.get_item(P, "Message", {"messageId": message})
+                self.h.storage.put_item(P, "Message", {**stored, "text": shorter})
+                self.indexer._apply_queued()
+                await self.push_everything()
+
+                there = {rid: text for rid, text in self.in_the_cloud("conversation_voyage_4_large").items() if message in rid}
+                self.assertEqual(there, {rid: text for rid, text in self.on_this_mac().items() if message in rid})
 
     async def test_the_text_after_offline_edits_replaces_the_one_pushed_under_the_macs_own_number(self):
         """The server makes one version of several offline edits; the text keeps the number it was indexed under."""

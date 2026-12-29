@@ -24,13 +24,18 @@ class FakeIndexParams:
 
 
 class FakeMilvus:
-    """Collections as dicts of rows by id: rows that share an id are one, as
-    Milvus deletes them. `lagging`: a query misses the last insert, as one can
-    that doesn't ask for strong consistency."""
+    """Collections as dicts of rows. As Milvus does it, a delete takes every row
+    of the partition that has the id of a match, an insert never replaces, and
+    a query with a limit gives the smallest ids and reaches no further than
+    QUERY_WINDOW rows; here each customer's rows are a partition of their own.
+    `lagging`: a query misses the last insert, as one can that doesn't ask for
+    strong consistency."""
+
+    QUERY_WINDOW = 16_384
 
     def __init__(self, lagging: bool = False):
         self.lagging = lagging
-        self.last_insert: set[str] = set()
+        self.last_insert: set[tuple] = set()
         self.collections: dict[str, dict] = {}
         self.calls: list[tuple] = []
 
@@ -55,31 +60,41 @@ class FakeMilvus:
                                              "fields": [f.name for f in schema.fields]}
 
     # --- rows ---------------------------------------------------------------------------
+    @staticmethod
+    def _key(row) -> tuple:
+        return row["customer_id"], row["id"]
+
     def insert(self, collection_name, data):
         rows = self.collections[collection_name]["rows"]
+        held = {self._key(row) for row in rows.values()}
         for row in data:
-            if row["id"] in rows:
+            if self._key(row) in held:
                 raise AssertionError(f"Milvus would hold {row['id']} twice")
-            rows[row["id"]] = dict(row)
-        self.last_insert = {row["id"] for row in data}
+            held.add(self._key(row))
+            rows[row["id"] if row["id"] not in rows else self._key(row)] = dict(row)
+        self.last_insert = {self._key(row) for row in data}
         self.calls.append(("insert", collection_name, len(data)))
         return {"insert_count": len(data)}
 
     def delete(self, collection_name, filter=None):
         rows = self.collections[collection_name]["rows"]
-        gone = [rid for rid, row in rows.items() if row_filter.matches(row, filter)]
-        for rid in gone:
-            del rows[rid]
+        matches = {self._key(row) for row in rows.values() if row_filter.matches(row, filter)}
+        gone = [name for name, row in rows.items() if self._key(row) in matches]
+        for name in gone:
+            del rows[name]
         self.calls.append(("delete", collection_name, filter))
         return {"delete_count": len(gone)}
 
-    def query(self, collection_name, filter=None, output_fields=None, limit=1000, offset=0, consistency_level=None):
+    def query(self, collection_name, filter=None, output_fields=None, limit=None, offset=0, consistency_level=None,
+              reduce_stop_for_best=False):
+        if limit is not None and offset + limit > self.QUERY_WINDOW:
+            raise RuntimeError("invalid max query result window")
         unseen = self.last_insert if self.lagging and consistency_level != "Strong" else ()
-        rows = [r for rid, r in self.collections[collection_name]["rows"].items()
-                if rid not in unseen and row_filter.matches(r, filter)]
+        rows = [r for r in self.collections[collection_name]["rows"].values()
+                if self._key(r) not in unseen and row_filter.matches(r, filter)]
         rows.sort(key=lambda r: r["id"])
         return [{k: v for k, v in r.items() if output_fields is None or k in (*output_fields, "id")}
-                for r in rows[offset:offset + limit]]
+                for r in rows[offset:None if limit is None else offset + limit]]
 
     def search(self, collection_name, data, filter=None, limit=10, output_fields=None):
         """The nearest by dot product."""

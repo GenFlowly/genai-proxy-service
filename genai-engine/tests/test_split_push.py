@@ -9,13 +9,23 @@ from encoding_library.utils.vector_db import TenantGuardedClient
 from tests.test_vectors_routes import CUSTOMER, _Routes, row
 
 CHATS, INSTRUCTIONS, PARTS = "conversation_voyage_4_large", "instructions_voyage_4_large", "parts_voyage_4_large"
+MEMORIES = "memory_voyage_4_large"
 OTHER = "cust-2"
 
 
 def pushed(kind: str, item: str, numbers, text: str, **meta) -> list[dict]:
     """Chunks as the Mac names them."""
-    data_type = {"message": "conversation", "instruction": "instructions", "part": "parts"}[kind]
+    data_type = {"message": "conversation", "memory": "memory", "instruction": "instructions", "part": "parts"}[kind]
     return [row(f"{kind}:{item}#{n}", item, data_type, f"{text} {n}", **meta) for n in numbers]
+
+
+def in_calls(chunks: list[dict]) -> list[list[list[dict]]]:
+    """The ways a text's chunks can come: in one call or two, in either order, a call twice."""
+    ways = [[chunks], [chunks, chunks]]
+    for cut in range(1, len(chunks)):
+        begin, end = chunks[:cut], chunks[cut:]
+        ways += [[begin, end], [end, begin], [begin, begin, end], [end, end, begin], [end, begin, end], [begin, end, begin]]
+    return ways
 
 
 class SplitPushTest(_Routes):
@@ -85,20 +95,44 @@ class SplitPushTest(_Routes):
                     self.push(*(pushed("part", "P", numbers, "new", version=comes_as) for numbers in calls))
                     self.assertEqual(self.texts(INSTRUCTIONS), {"part:P#0": "new 0", "part:P#1": "new 1"})
 
+    # Kinds whose texts nothing but the text itself tells apart: no version, or the same one.
+    UNNUMBERED = (("message", CHATS, {"parent": "C1"}), ("memory", MEMORIES, {}), ("instruction", INSTRUCTIONS, {"version": 3}),
+                  ("part", INSTRUCTIONS, {"version": 3}))
+
+    def follows(self, before: list[list[int]], after: str) -> None:
+        """A text of five chunks, "old", that came in the calls `before`, and then one whose chunks begin
+        as `after` says: "o" is the old text's chunk, "n" another."""
+        for kind, collection, meta in self.UNNUMBERED:
+            chunks = [pushed(kind, "X", [n], "old" if mark == "o" else "new", **meta)[0] for n, mark in enumerate(after)]
+            for way in in_calls(chunks):
+                with self.subTest(kind=kind, before=before, after=after, way=[[r["chunk"] for r in call] for call in way]):
+                    self.fresh()
+                    self.push(*(pushed(kind, "X", numbers, "old", **meta) for numbers in before), *way)
+                    self.assertEqual(self.texts(collection), {r["id"]: r["text"] for r in chunks})
+
+    def test_a_shorter_text_leaves_nothing_of_the_longer_one_however_much_of_it_is_the_same(self):
+        for after in ("o", "n", "oo", "on", "no", "nn", "oon"):
+            self.follows([[0, 1, 2, 3, 4]], after)
+
+    def test_nor_of_one_that_came_in_two_calls_or_not_to_its_end_when_it_reaches_into_what_came_last(self):
+        for before in ([[0], [1, 2, 3, 4]], [[1, 2, 3, 4], [0]], [[1, 2, 3, 4]]):
+            for after in ("nn", "on"):
+                self.follows(before, after)
+
     def test_a_text_that_follows_another_at_once_leaves_nothing_of_it(self):
         self.milvus.lagging = True
         self.push(pushed("part", "P", range(5), "old", version=1), pushed("part", "P", [0, 1], "new", version=2))
         self.assertEqual(self.texts(INSTRUCTIONS), {"part:P#0": "new 0", "part:P#1": "new 1"})
 
     def test_a_push_replaces_nothing_of_another_customer_or_of_the_other_kind(self):
-        theirs = {"id": "X_0", "customer_id": OTHER, "instruction_key": "X", "version": 1, "note_value": "theirs"}
+        theirs = {"id": "instruction:X#0", "customer_id": OTHER, "instruction_key": "X", "version": 1, "note_value": "theirs"}
         parts = [{"id": f"part:X#{n}", "instruction_key": "", "part_key": "X", "version": 1, "note_value": f"a part {n}"} for n in range(2)]
         for order in itertools.permutations(([0], [1])):
             with self.subTest(order=order):
                 self.fresh()
                 self.stored(INSTRUCTIONS, theirs, *parts)
                 self.push(*(pushed("instruction", "X", numbers, "new", version=2) for numbers in order))
-                self.assertEqual(self.texts(INSTRUCTIONS, OTHER), {"X_0": "theirs"})
+                self.assertEqual(self.texts(INSTRUCTIONS, OTHER), {"instruction:X#0": "theirs"})
                 self.assertEqual(self.texts(INSTRUCTIONS), {"part:X#0": "a part 0", "part:X#1": "a part 1",
                                                             "instruction:X#0": "new 0", "instruction:X#1": "new 1"})
 
