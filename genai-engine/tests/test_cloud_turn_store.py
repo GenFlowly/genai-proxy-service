@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import turn_store
 from botocore.exceptions import ClientError, ReadTimeoutError
 from turn_semantics import turn as turns
-from turn_semantics.turn import TurnRefused
+from turn_semantics.turn import NewerReplyStored, TurnRefused
 from turn_store import DynamoTurnStore
 
 LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
@@ -70,29 +70,25 @@ class ReplyClientTest(unittest.TestCase):
     SILENT = ReadTimeoutError(endpoint_url="https://dynamodb")
     THROTTLED = cancelled("ThrottlingError", "None")
 
-    def _saved_after(self, item, took, failure, away, pause=max):
-        """A save by a clock of its own while the database fails with `failure` for `away` seconds, each
-        try taking `took`, the last one as long as a try can: the seconds it took, and its error."""
+    def _given_up_after(self, item, took, failure):
+        """The seconds, by a clock of its own, that a save goes on for while every try takes `took` and fails, the last one as
+        long as a try can; and its error."""
         config = turn_store._reply_config()
         slowest = config.connect_timeout + config.read_timeout
-        limit = turn_store._REPLY_SEC if item["role"] == "assistant" else turn_store._WAITED_SEC
         now = [100.0]
 
         def pass_time(seconds):
             now[0] += seconds
 
         def write(**_):
-            began = now[0] - 100
-            if began >= away:
-                return
-            pass_time(slowest if began >= limit - slowest - 1e-6 else took or slowest)
+            pass_time(slowest if now[0] - 100 >= turn_store._WAITED_SEC - slowest - 1e-6 else took or slowest)
             raise failure
 
         db = MagicMock()
         db.meta.client.transact_write_items.side_effect = write
         clock = SimpleNamespace(monotonic=lambda: now[0], sleep=pass_time, time=lambda: now[0])
         error = None
-        with patch.object(turn_store, "time", clock), patch.object(turn_store.random, "uniform", lambda *ends: pause(ends)):
+        with patch.object(turn_store, "time", clock), patch.object(turn_store.random, "uniform", lambda *ends: max(ends)):
             try:
                 DynamoTurnStore(db).put_message("cust-1", item)
             except Exception as e:
@@ -106,54 +102,63 @@ class ReplyClientTest(unittest.TestCase):
         for name in ("TURN_SAVE_CONNECT_TIMEOUT_SEC", "TURN_SAVE_READ_TIMEOUT_SEC"):
             turn_store.os.environ.pop(name, None)
 
-    def test_a_reply_outlasts_a_database_that_is_away_for_seconds(self):
-        self._with_the_usual_timeouts()
-        for took, failure in ((0.005, self.THROTTLED), (None, self.SILENT)):
-            for away in (2, 3, 8, 12, 25):
-                for pause in (min, max):
-                    with self.subTest(failure=type(failure).__name__, away=away, pause=pause.__name__):
-                        seconds, error = self._saved_after(self.REPLY, took, failure, away, pause)
-                        self.assertIsNone(error)
-                        self.assertLess(seconds, away + 2.5)
-
     def test_what_a_turn_waits_for_is_over_in_time(self):
         self._with_the_usual_timeouts()
         self.assertEqual(turn_store._reply_config().retries["total_max_attempts"], 1)
-        prompt = {**self.REPLY, "role": "user"}
+        config = turn_store._reply_config()
         for took, failure in ((0.005, self.THROTTLED), (0.4, self.THROTTLED), (None, self.SILENT)):
             with self.subTest(took=took, failure=type(failure).__name__):
-                seconds, error = self._saved_after(prompt, took, failure, away=1000)
+                seconds, error = self._given_up_after({**self.REPLY, "role": "user"}, took, failure)
                 self.assertIs(error, failure)
                 self.assertLess(seconds, turns.SAVE_WAIT_SEC - turns.RATES_WAIT_SEC)
-                seconds, error = self._saved_after(self.REPLY, took, failure, away=1000)
-                self.assertIs(error, failure)
-                self.assertLess(seconds, turn_store._REPLY_SEC + 0.01)
+                seconds, error = self._given_up_after(self.REPLY, took, failure)
+                self.assertIsInstance(error, turns.StoreAway)
+                self.assertIs(error.__cause__, failure)
+                self.assertLess(seconds, config.connect_timeout + config.read_timeout + 0.01, "a reply is tried once per call")
 
     def _assert_one_write(self, requests):
         self.assertGreater(len(requests), 1)
         self.assertEqual(len({json.dumps(r, sort_keys=True) for r in requests}), 1, "the same write under the same token")
         self.assertTrue(requests[0]["ClientRequestToken"])
 
-    def test_a_save_that_met_a_busy_table_is_made_again_under_its_token(self):
-        for first in (self.CANCELLED, self.BUSY):
+    AT = "2026-12-28T10:00:00.000001Z"
+
+    def test_the_same_reply_again_is_the_same_write_under_its_token(self):
+        for first in (self.CANCELLED, self.BUSY, None):
             store, requests = self._database(first, {})
-            with patch.object(turn_store.time, "sleep"):
-                store.put_message("cust-1", self.REPLY)
+            with self.assertRaises(turns.StoreAway):
+                store.put_message("cust-1", self.REPLY, at=self.AT)
+            self.assertEqual(len(requests), 1)
+            store.put_message("cust-1", self.REPLY, at=self.AT)
             self.assertEqual(len(requests), 2)
             self._assert_one_write(requests)
 
-    def test_two_saves_have_two_tokens(self):
-        store, requests = self._database({})
-        for _ in range(2):
-            store.put_message("cust-1", self.REPLY)
-        self.assertNotEqual(*(r["ClientRequestToken"] for r in requests))
+    def test_a_prompt_that_met_a_busy_table_is_made_again_under_its_token(self):
+        store, requests = self._database(self.CANCELLED, {})
+        with patch.object(turn_store.time, "sleep"):
+            store.put_message("cust-1", {**self.REPLY, "role": "user"})
+        self._assert_one_write(requests)
 
-    def test_a_database_that_stays_busy_or_never_answers_fails_the_save(self):
-        for answer, failure in ((self.CANCELLED, ClientError), (self.BUSY, ClientError), (None, ReadTimeoutError)):
+    def test_two_replies_have_two_tokens(self):
+        store, requests = self._database({})
+        store.put_message("cust-1", self.REPLY, at=self.AT)
+        for reply, at in (({**self.REPLY, "messageId": "m2"}, self.AT), (self.REPLY, self.AT.replace("1Z", "2Z")), (self.REPLY, None)):
+            store.put_message("cust-1", reply, at=at)
+        self.assertEqual(len({r["ClientRequestToken"] for r in requests}), 4)
+
+    def test_a_pending_run_is_marked_or_refused_while_its_turn_waits(self):
+        """The run starts after it, and whoever waits longer than the proxy does has the turn run twice."""
+        store, requests = self._database(self.BUSY, {})
+        with patch.object(turn_store.time, "sleep"):
+            store.add_pending_run("cust-1", "c", "entry")
+        self.assertEqual(len(requests), 2)
+        for answer, failure in ((self.BUSY, ClientError), (None, ReadTimeoutError)):
             store, requests = self._database(answer)
-            with patch.object(turn_store, "_REPLY_SEC", 1.5), self.assertRaises(failure):
-                store.put_message("cust-1", self.REPLY)
-            self._assert_one_write(requests)
+            with patch.object(turn_store, "_WAITED_SEC", 1.5), self.assertRaises(failure):
+                store.add_pending_run("cust-1", "c", "entry")
+            self.assertGreater(len(requests), 1)
+        store, _ = self._database({"__type": "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException", "message": "gone"})
+        store.add_pending_run("cust-1", "c", "entry")
 
     def test_prices_are_asked_for_again_too_and_then_given_up(self):
         price = {"Item": {"aiVendor": {"S": "OPENAI"}, "model": {"S": "x"}, "inputCostPerMTok": {"N": "2"}}}
@@ -192,8 +197,10 @@ class SaveThreadsTest(unittest.IsolatedAsyncioTestCase):
         store = DynamoTurnStore(MagicMock())
         self.addCleanup(store.save_threads.shutdown)
         turn = turns.Turn("r1", "cust-1", "c", "m", "r", "OPENAI", "x", "REACT_APP", None)
+        turn.ended_at = ReplyClientTest.AT
         await asyncio.wait_for(turns._save(store, turn, ReplyClientTest.REPLY), 5)
-        store._dynamodb.meta.client.transact_write_items.assert_called_once()
+        put = store._dynamodb.meta.client.transact_write_items.call_args.kwargs["TransactItems"][1]["Put"]
+        self.assertEqual((put["Item"]["createdAt"], put["ExpressionAttributeValues"]), (turn.ended_at, {":own": turn.ended_at}))
         self.assertFalse(other.done())
         answered.set()
         await other
@@ -234,8 +241,7 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.assertIn("createdAt", item)
 
     def test_a_message_is_stored_with_its_name_on_its_owners_live_conversation_row_in_the_proxys_format(self):
-        self.wall = 1766800000.5
-        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "customerId": "cust-1"})
+        self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "customerId": "cust-1"}, at="2025-12-27T01:46:40.500000Z")
         self.write.assert_called_once()
         self.assertEqual(self.write.call_args.kwargs["TransactItems"][0], {"Update": {
             "TableName": "Conversation", "Key": {"customerId": "cust-1", "conversationId": "c"},
@@ -308,12 +314,23 @@ class CloudTurnStoreTest(unittest.TestCase):
         self.store.put_message("cust-1", {**reply, "role": "user"})
         self.assertNotIn("ConditionExpression", self.write.call_args.kwargs["TransactItems"][1]["Put"])
 
+    def test_the_time_of_a_stored_reply_is_told_to_its_account_only(self):
+        read = self.store._messages().get_item
+        read.return_value = {"Item": {"customerId": "cust-1", "createdAt": "2025-12-27T01:46:40.500000Z"}}
+        self.assertEqual(self.store.reply_time("cust-1", "c", "m"), "2025-12-27T01:46:40.500000Z")
+        self.assertEqual((read.call_args.kwargs["Key"], read.call_args.kwargs["ConsistentRead"]), ({"conversationId": "c", "messageId": "m"}, True))
+        self.assertIsNone(self.store.reply_time("cust-2", "c", "m"))
+        read.return_value = {}
+        self.assertIsNone(self.store.reply_time("cust-1", "c", "m"))
+
     def test_a_reply_that_a_newer_one_overtook_is_not_kept_and_is_no_deletion(self):
         self.write.reset_mock()
         self.write.side_effect = cancelled("None", "ConditionalCheckFailed")
-        with self.assertRaises(ClientError):
-            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
+        with patch.dict("os.environ", {"ATTACHMENTS_BUCKET": "files"}), self.assertRaises(NewerReplyStored):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant",
+                                              "attachments": [{"s3Key": "customers/cust-1/attachments/a"}]})
         self.write.assert_called_once()
+        self.assertEqual(self.s3.put_object_tagging.call_args.kwargs["Key"], "customers/cust-1/attachments/a")
 
     def test_a_write_that_met_another_or_a_busy_table_is_made_again(self):
         for reasons in (("TransactionConflict", "None"), ("ThrottlingError", "None"), ("None", "ProvisionedThroughputExceeded"),
@@ -348,12 +365,11 @@ class CloudTurnStoreTest(unittest.TestCase):
             self.write.assert_called_once()
 
     def test_a_write_that_fails_for_another_reason_is_no_deletion(self):
-        self.write.side_effect = cancelled("ThrottlingError", "None")
-        with self.assertRaises(ClientError):
-            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
-        self.write.side_effect = cancelled("TransactionConflict", "None")
-        with self.assertRaises(ClientError):
-            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
+        for reason in ("ThrottlingError", "TransactionConflict"):
+            self.write.side_effect = cancelled(reason, "None")
+            for role, failure in (("assistant", turns.StoreAway), ("user", ClientError)):
+                with self.subTest((reason, role)), self.assertRaises(failure):
+                    self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": role})
 
     def test_pending_runs_and_vendors_change_atomically(self):
         self.store.add_pending_run("cust-1", "c", "entry")

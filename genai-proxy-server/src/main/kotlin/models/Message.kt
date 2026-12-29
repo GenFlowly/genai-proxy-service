@@ -37,7 +37,8 @@ data class Message(
     var sequence: Int? = 0,
     val systemPrompt: String,
     val aiConfig: List<AIConfig>,
-    val previousMessageId: String?,
+    /** The message this one follows. A new prompt gets a stored one with its number ([com.genflowly.service.ConversationService.addMessageInConversation]). */
+    var previousMessageId: String?,
     val instructionId: String? = null,
     val instructionVersion: String? = null,
     val inputTokens: Int? = null,
