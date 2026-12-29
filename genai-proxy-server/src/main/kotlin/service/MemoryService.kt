@@ -415,14 +415,9 @@ class MemoryService(
         opId: String? = null,
         seen: CustomerMemory? = null,
     ) {
-        // The conversations that learned it and the runs that wrote it, read before its history goes
-        val changes = try {
-            MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)) + memoryRepository.getChanges(customerId, memoryId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
+        // The conversations that learned it and the runs that wrote it. Only its history names them, so nothing
+        // is deleted while that can't be read: their replies would show the memory for good.
+        val changes = MemoryHistory.changesOf(memoryRepository.versionsOf(memoryId)) + memoryRepository.getChanges(customerId, memoryId)
         val conversationIds = changes.mapNotNull { it.conversationId }.distinct()
         val runIds = changes.mapNotNull { it.runId }.distinct()
         if (!memoryRepository.deleteMemory(customerId, memoryId, cause, at, opId, seen)) {

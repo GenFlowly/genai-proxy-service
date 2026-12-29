@@ -51,6 +51,7 @@ class MemoryServiceTest {
             MemoryHistory.replay("CU1", memory, repo.getChanges("CU1", firstArg()))
         }
         coEvery { repo.deleteVersions(any()) } returns 0
+        coEvery { repo.getChanges(any(), any()) } returns emptyList()
     }
     private val vectors = mockk<MemoryVectorService>(relaxed = true)
     private val purge = mockk<PurgeRepository>(relaxed = true)
@@ -524,6 +525,16 @@ class MemoryServiceTest {
         assertTrue(service.deleteMemory("CU1", "MEM#1"))
 
         coVerify(timeout = 2000, exactly = 1) { conversations.removeLearnedFact("CONV1", "MEM#1", "CU1") }
+    }
+
+    @Test
+    fun `a memory isn't deleted while the chats that show it can't be read`() = runTest {
+        stored(memory(profileCore))
+        coEvery { memoryRepo.getChanges("CU1", "MEM#1") } throws IllegalStateException("busy")
+
+        assertFailsWith<IllegalStateException> { service.deleteMemory("CU1", "MEM#1") }
+
+        coVerify(exactly = 0) { memoryRepo.deleteMemory(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
