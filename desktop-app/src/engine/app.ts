@@ -50,7 +50,9 @@ export interface EngineAppDeps {
   /** The Code agents the sidecar may run that Electron holds: the bundled ones and the Build store's (UA-614). */
   agents?: Pick<AgentCatalog, 'get'>;
   /** Our API as the signed-in account, for the sidecar's sync (UA-829); it needs this Mac's runner id. */
-  cloud?: Omit<CloudGatewayOptions, 'runnerId' | 'log' | 'allowLoopbackHttp'>;
+  cloud?: Omit<CloudGatewayOptions, 'runnerId' | 'engineVersion' | 'log' | 'allowLoopbackHttp'>;
+  /** A vendor gave no answer (main/connectivity.ts asks whether it is the network). */
+  vendorUnreachable?(): void;
   /** The sync client's status whenever it changed (`POST /host/sync-status`, UA-630). */
   syncStatus?(status: Record<string, unknown>): void;
   /** This Mac's runner id, the device id the cloud binds pulled keys to (UA-634). */
@@ -224,6 +226,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
   const gateway = new VendorGateway({
     key: (namespace, partition, vendor) => keys.get(namespace, partition, vendor),
     log: deps.log,
+    unreachable: () => deps.vendorUnreachable?.(),
     bases: vendorBases(deps.env, !deps.isPackaged),
     allowLoopbackHttp: testHttp,
   });
@@ -267,7 +270,7 @@ export function engineApp(deps: EngineAppDeps): EngineApp | null {
       uploadKeys: (partition, items) => new VendorKeyUploader({ ...deps.vendorKeyUpload!, keys, log: deps.log }).upload(partition, items),
     }),
     ...(deps.agents && { agents: { get: (partition, graphId) => agentRecord(deps.agents!, partition, graphId) } }),
-    ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, log: deps.log, allowLoopbackHttp: testHttp }) }),
+    ...(deps.cloud && deps.runnerId && { cloud: new CloudGateway({ ...deps.cloud, runnerId: deps.runnerId, engineVersion: pin.version, log: deps.log, allowLoopbackHttp: testHttp }) }),
     ...(deps.syncStatus && { syncStatus: deps.syncStatus }),
     ...(deps.syncKeys && { syncKeys: deps.syncKeys }),
     ...(deps.macKeys && { macKeys: deps.macKeys }),

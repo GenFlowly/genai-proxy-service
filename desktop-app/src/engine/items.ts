@@ -32,6 +32,7 @@ export interface ItemSource {
   resolvePreference(partition: Partition, query: { conversationId?: string | null; agentId?: string | null; testRun?: boolean }): ResolvedPreference;
   savePreference(partition: Partition, input: { scope: CodingScope; id: string; level: string; mcpServers?: McpServerRef[] }): Promise<SavedPreference>;
   /** The partition's memories that match, best first, at most `limit`. */
+  /** Rejects when they could not be searched. */
   memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]>;
   memory(partition: Partition, id: string): Promise<RecalledMemory | null>;
 }
@@ -257,8 +258,10 @@ export class EngineItems implements ItemSource {
   }
 
   async memories(partition: Partition, query: string, limit: number): Promise<RecalledMemory[]> {
-    const found = await this.read(partition, `/search?q=${encodeURIComponent(query)}&types=memory&limit=${Math.max(1, Math.floor(limit))}`);
-    const rows = Array.isArray(found?.results) ? found.results : [];
+    const found = await this.get(partition, `/search?q=${encodeURIComponent(query)}&types=memory&limit=${Math.max(1, Math.floor(limit))}`);
+    // The caller says that the search failed; without an answer nothing is known of what there is.
+    if (!found) throw new Error('The memories could not be searched.');
+    const rows = Array.isArray(found.results) ? found.results : [];
     return rows.filter((r): r is Row => !!r && typeof r === 'object' && r.type === 'memory').map(memoryFrom).filter((m): m is RecalledMemory => m !== null);
   }
 

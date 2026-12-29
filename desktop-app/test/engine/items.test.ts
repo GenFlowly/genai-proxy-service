@@ -166,7 +166,9 @@ describe('the engine as the runs\' item source (UA-613, UA-614)', () => {
     expect(await items.memory('local', 'MEM#3')).toMatchObject({ about: 'episodic' });
     expect(await items.memory('local', 'MEM#9')).toBeNull();
     engine.down();
-    expect(await items.memories('local', 'pnpm or npm', 3)).toEqual([]);
+    await expect(items.memories('local', 'pnpm or npm', 3)).rejects.toThrow();
+    const refusing = new EngineItems(async () => ({ status: 502, headers: {}, body: Buffer.from('{"code":"SEARCH_UNAVAILABLE"}') }));
+    await expect(refusing.memories('local', 'pnpm or npm', 3)).rejects.toThrow('could not be searched');
     const t = tempStore();
     try {
       const switched = new SwitchedItems(storeItems(t.store));

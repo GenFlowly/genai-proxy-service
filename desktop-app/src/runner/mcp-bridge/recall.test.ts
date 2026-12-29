@@ -5,7 +5,7 @@ import { AgentDataStore } from '../../agent-data/store';
 import { feedAgentData } from '../../agent-data/searchFeed';
 import { FakeEngineSearch } from '../../../test/helpers/fakeEngineSearch';
 import { engineSearcher, memoryRecall, memoryRef, MemoryRecall, noteRef, turnRef } from './recallSearcher';
-import { formatHits, READ_MEMORY_TOOL, RECALL_MAX_HITS, RECALL_READ_CHARS, RECALL_SNIPPET_CHARS, recallHandlers, recallScope, recallTools, RecallHit, SEARCH_MEMORY_TOOL, Searcher } from './recall';
+import { formatHits, READ_MEMORY_TOOL, RECALL_MAX_HITS, RECALL_READ_CHARS, RECALL_SNIPPET_CHARS, recallHandlers, recallScope, recallTools, RecallHit, SEARCH_FAILED, SEARCH_MEMORY_TOOL, Searcher } from './recall';
 
 const DECOY = 'planted-value-other-folder';
 const textOf = (result: { content: { type: string; text?: string }[] }) => result.content.map((c) => c.text ?? '').join('');
@@ -142,6 +142,39 @@ describe('the recall tools over the engine searcher (UA-477, UA-620)', () => {
     expect(items.memories).toHaveBeenCalledWith('cus_1', 'pnpm', 2);
     expect(await bound.read('MEM#1')).toBe(learned[0]);
     expect(items.memory).toHaveBeenCalledWith('cus_1', 'MEM#1');
+  });
+
+  describe('a search of which a part failed', () => {
+    const learned = [{ id: 'MEM#1', text: 'Builds the app with pnpm, never npm.', about: 'tools', createdAt: null }];
+    const memories = (search: MemoryRecall['search']): MemoryRecall => ({ search, read: async () => null });
+    const fails = async (): Promise<never> => { throw new Error('502 with a secret text'); };
+    const said = (agentData: Pick<FakeEngineSearch, 'query'>, recall: MemoryRecall, args: Record<string, unknown>) =>
+      recallHandlers(engineSearcher(store, agentData as never, undefined, recall), mineId).call(SEARCH_MEMORY_TOOL, args);
+
+    it('says that it failed when nothing was found, and nothing of the error', async () => {
+      for (const [agentData, recall, args] of [
+        [{ query: fails }, memories(async () => []), { query: 'pnpm' }],
+        [{ query: fails }, memories(fails), { query: 'pnpm' }],
+        [{ query: fails }, memories(async () => learned), { query: 'pnpm', kind: 'note' }],
+        [index, memories(fails), { query: 'zeppelin' }],
+        [index, memories(fails), { query: 'pnpm', kind: 'memory' }],
+      ] as const) {
+        const answer = await said(agentData as never, recall, args);
+        expect([answer.isError, textOf(answer)]).toEqual([true, SEARCH_FAILED]);
+      }
+    });
+
+    it('returns what the other part found', async () => {
+      const fromMemories = await said({ query: fails } as never, memories(async () => learned), { query: 'pnpm' });
+      expect([fromMemories.isError, textOf(fromMemories)]).toEqual([undefined, expect.stringContaining('[memory]')]);
+      const fromNotes = await said(index, memories(fails), { query: 'pnpm' });
+      expect([fromNotes.isError, textOf(fromNotes)]).toEqual([undefined, expect.stringContaining('[note]')]);
+    });
+
+    it('with every part searched and nothing found says that nothing matches', async () => {
+      const answer = await said(index, memories(async () => []), { query: 'zeppelin' });
+      expect([answer.isError, textOf(answer)]).toEqual([undefined, expect.stringContaining('Nothing in past work')]);
+    });
   });
 
   it('reads a turn or a note in windows of at most the read size, from an offset', async () => {

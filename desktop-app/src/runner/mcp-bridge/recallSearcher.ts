@@ -189,17 +189,13 @@ export function chunkKindOf(kind: RecallKind | undefined): AgentDataKind | undef
  * folder, by words and by meaning, within the workspace records the job may see, and the learned
  * memories of the job's partition after them (UA-619). It reads the conversations' titles from the
  * history index and a note's name from its file, both inside the agent data folder, and never a
- * file outside it. With the sidecar down a search finds nothing.
+ * file outside it. What one of the two finds is returned though the other failed; with nothing found, a
+ * failure of either is the search's.
  */
 export function engineSearcher(store: AgentDataStore, search: Pick<EngineSearch, 'query'>, readers: RecallReaders = recallReaders(store), memories?: MemoryRecall): Searcher {
   const agentData = async (query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> => {
     const kind = chunkKindOf(filters.kind);
-    let found: AgentDataHit[];
-    try {
-      found = (await search.query(query, { workspaceIds: [...filters.workspaceIds], ...(kind && { kinds: [kind] }), limit: limit * 2 })).hits;
-    } catch {
-      return [];
-    }
+    const found = (await search.query(query, { workspaceIds: [...filters.workspaceIds], ...(kind && { kinds: [kind] }), limit: limit * 2 })).hits;
     const hits: RecallHit[] = [];
     const seen = new Set<string>();
     for (const chunk of found) {
@@ -214,18 +210,18 @@ export function engineSearcher(store: AgentDataStore, search: Pick<EngineSearch,
   };
   const learned = async (query: string, limit: number): Promise<RecallHit[]> => {
     if (!memories || limit <= 0) return [];
-    try {
-      return (await memories.search(query, limit)).map((m) => memoryHit(m, query));
-    } catch {
-      return [];
-    }
+    return (await memories.search(query, limit)).map((m) => memoryHit(m, query));
   };
   return {
     async search(query: string, filters: RecallFilters, limit: number): Promise<RecallHit[]> {
       if (filters.kind === 'memory') return learned(query, limit);
-      const hits = await agentData(query, filters, limit);
-      if (filters.kind) return hits;
-      return [...hits, ...(await learned(query, limit - hits.length))];
+      if (filters.kind) return agentData(query, filters, limit);
+      const failures: unknown[] = [];
+      const orNone = (error: unknown): RecallHit[] => { failures.push(error); return []; };
+      const hits = await agentData(query, filters, limit).catch(orNone);
+      hits.push(...(await learned(query, limit - hits.length).catch(orNone)));
+      if (!hits.length && failures.length) throw failures[0];
+      return hits;
     },
     async read(ref, offset, filters) {
       const memory = MEMORY_REF.exec(ref);

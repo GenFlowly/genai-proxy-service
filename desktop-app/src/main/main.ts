@@ -841,6 +841,7 @@ function startRunner(config: AppConfig, runnerId: string, adapters: AdapterRegis
       fetch: appFetch,
       fileOrigins: readAttachmentOrigins(path.join(__dirname, '..'), app.isPackaged),
     },
+    vendorUnreachable: () => connectivity.suspect(),
     syncStatus: (status) => engineSync?.statusPosted(status),
     runnerId,
     deviceKey: () => appSecrets.get(APP_SECRET_NAMES.deviceKey),

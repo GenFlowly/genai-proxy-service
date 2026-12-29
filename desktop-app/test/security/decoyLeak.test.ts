@@ -182,6 +182,7 @@ const runnable = ENABLED && fs.existsSync(PYTHON) && fs.existsSync(path.join(ENG
       cloud: new CloudGateway({
         apiOrigin: sync.url,
         runnerId: RUNNER,
+        engineVersion: '0.1.1',
         userAgent: `GenflowlyDesktop/0.4.0 runner/${RUNNER}`,
         token: async (partition) => (partition === P ? accountSet.token : null),
         signedIn: (partition) => partition === P,

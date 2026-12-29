@@ -82,6 +82,8 @@ describe('the vendor gateway (UA-607)', () => {
   const token = newToken();
   const seen: Seen[] = [];
   const lines: string[] = [];
+  let unreachable = 0;
+  let vendorBase: URL;
   const keys = new Map<string, string>();
 
   beforeAll(async () => {
@@ -89,8 +91,9 @@ describe('the vendor gateway (UA-607)', () => {
     socket = path.join(dir, 'host.sock');
     vendor = fakeVendor(seen);
     port = await listen(vendor);
-    const base = new URL(`http://127.0.0.1:${port}`);
+    const base = vendorBase = new URL(`http://127.0.0.1:${port}`);
     gateway = new VendorGateway({
+      unreachable: () => { unreachable++; },
       key: async (namespace, part, name) => keys.get(`${namespace}:${part}/${name}`) ?? null,
       log: (event, fields) => lines.push(`${event} ${JSON.stringify(fields ?? {})}`),
       bases: { ...vendorBases({}, false), openai: base, voyage: base, anthropic: base, google: base },
@@ -109,6 +112,7 @@ describe('the vendor gateway (UA-607)', () => {
     keys.set('llm:local/google', KEY);
     seen.length = 0;
     lines.length = 0;
+    unreachable = 0;
   });
 
   afterAll(async () => {
@@ -320,6 +324,24 @@ describe('the vendor gateway (UA-607)', () => {
     expect(seen[1]).toMatchObject({ url: '/v1/realtime/calls', body: form });
     expect(seen[1].headers['content-type']).toBe('multipart/form-data; boundary=b');
     expect(seen[1].headers.authorization).toBe(`Bearer ${KEY}`);
+  });
+
+  it('says when a vendor gives no answer, and not when it refuses', async () => {
+    const closed = http.createServer();
+    const gone = await listen(closed);
+    await new Promise((resolve) => closed.close(resolve));
+    expect((await call('POST', '/vendor/openai/v1/embeddings', '{}')).status).toBe(200);
+    keys.clear();
+    expect((await call('POST', '/vendor/openai/v1/embeddings', '{}')).status).toBe(401);
+    expect(unreachable).toBe(0);
+    keys.set('llm:local/openai', KEY);
+    vendorBase.port = String(gone);
+    try {
+      expect(await call('POST', '/vendor/openai/v1/embeddings', '{}')).toMatchObject({ status: 502 });
+    } finally {
+      vendorBase.port = String(port);
+    }
+    expect(unreachable).toBe(1);
   });
 
   it('refuses an upgrade anywhere but a realtime path', async () => {

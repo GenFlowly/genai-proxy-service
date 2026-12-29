@@ -1,5 +1,6 @@
 """The contract with Electron, in-process: the token check, the launch line,
 the identity header and the proxy's frames (UA-596, UA-599)."""
+import ast
 import base64
 import json
 import os
@@ -190,13 +191,49 @@ class FramesTest(unittest.TestCase):
 
 
 class CloudCallsTest(unittest.TestCase):
-    def test_the_sync_calls_nothing_beyond_the_list_and_no_vector_leaves_the_mac(self):
-        here = Path(__file__).parent
-        listed = {route.split(" ")[1] for route in json.loads((here / "fixtures" / "cloud_routes.json").read_text())}
-        called = {re.sub(r"\{\w+\}", "{device}", path) for source in (here.parent / "sync").glob("*.py")
-                  for path in re.findall(r"[\"'](/api/v1/[^\"'?]+)", source.read_text())}
+    """The host socket is the only way to our API, and the app sends on the listed calls alone."""
+
+    @staticmethod
+    def paths():
+        """Every path under /api/v1 or /cloud that the code of hosts/mac names, by module. Docstrings are not code."""
+        host = Path(__file__).parents[1]
+        found: dict[str, set[str]] = {}
+        for source in host.rglob("*.py"):
+            name = source.relative_to(host).as_posix()
+            if name.startswith("tests/"):
+                continue
+            tree = ast.parse(source.read_text())
+            passed = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+            for node in ast.walk(tree):
+                if id(node) in passed:
+                    continue
+                if isinstance(node, ast.JoinedStr):
+                    passed |= {id(part) for part in node.values}
+                    text = "".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    text = node.value
+                else:
+                    continue
+                if re.match(r"/(api/v1|cloud)(/|$)", text):
+                    found.setdefault(name, set()).add(re.sub(r"\{[^}]*\}", "{device}", text.split("?")[0]))
+        return found
+
+    def test_the_engine_calls_nothing_beyond_the_list_and_no_vector_leaves_the_mac(self):
+        fixture = Path(__file__).parent / "fixtures" / "cloud_routes.json"
+        listed = {route.split(" ")[1] for route in json.loads(fixture.read_text())}
+        paths = self.paths()
+        # What routes/ names it serves itself; the prefix alone is a router's.
+        called = {path for name, found in paths.items() if not name.startswith("routes/") for path in found
+                  if path.startswith("/api/v1/")}
         self.assertEqual(called, listed - {"/health"})
         self.assertEqual([path for path in listed if "vector" in path], [])
+
+    def test_only_the_wire_and_the_files_go_to_the_cloud(self):
+        """A module that names neither path has no way there, routes/ among them."""
+        paths = self.paths()
+        self.assertEqual({name: sorted(path for path in found if path.startswith("/cloud"))
+                          for name, found in paths.items() if any(path.startswith("/cloud") for path in found)},
+                         {"sync/wire.py": ["/cloud"], "sync/blobs.py": ["/cloud/file"]})
 
 
 if __name__ == "__main__":
