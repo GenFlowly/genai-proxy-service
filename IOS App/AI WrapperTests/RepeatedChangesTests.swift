@@ -244,13 +244,16 @@ struct RepeatedChangesTests {
         "InstructionService.shareInstruction", "InstructionService.unshareInstruction",
         "PartService.share", "PartService.unshare",
         "ModerationService.block", "ModerationService.blockOwner", "ModerationService.unblock",
+        "StoreConfigService.storeVendorApiKey", "StoreConfigService.storeVectorDBConfig", "StoreConfigService.storeVendorConfig",
+        "ToolsService.storeCredentials", "ToolsService.deleteCredentials", "ConnectorsService.storeKey",
+        "EmbeddingService.storeKey", "EmbeddingService.deleteKey",
     ]
 
     @Test func theCallsThatMayBeSentAgainAreThese() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("AI Wrapper")
         let type = try Regex(#"(?:enum|struct|class) (\w+)[^\n]*\{$"#)
         let member = try Regex(#"static (?:func|let) (\w+)"#)
-        let entry = try Regex(#"safeToRepeat: \.(\w+)"#)
+        let entry = try Regex(#"safeToRepeat: \.(\w+)"#), change = try Regex(#"(?:change: |Change|\?\? )\.of[A-Z]"#)
         var found: [String: String] = [:], naming: Set<String> = []
         for case let file as URL in try #require(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
             var owner = "", name = ""
@@ -258,12 +261,12 @@ struct RepeatedChangesTests {
                 if !line.hasPrefix(" "), let match = try type.firstMatch(in: String(line)) { owner = String(match.output[1].substring ?? "") }
                 if line.hasPrefix("    static"), let match = try member.firstMatch(in: String(line)) { name = String(match.output[1].substring ?? "") }
                 if let match = try entry.firstMatch(in: String(line)) { found["\(owner).\(name)"] = String(match.output[1].substring ?? "") }
-                if line.contains("change: .of") { naming.insert("\(owner).\(name)") }
+                if try change.firstMatch(in: String(line)) != nil { naming.insert("\(owner).\(name)") }
             }
         }
         #expect(found == Self.named)
         #expect(naming == Self.namingWhatTheyChange)
-        #expect(Set(found.filter { ["share", "block"].contains($0.value) }.keys).isSubset(of: naming), "an older one would undo a newer one")
+        #expect(Set(found.filter { ["share", "block", "providerKey"].contains($0.value) }.keys).isSubset(of: naming), "an older one would undo a newer one")
     }
 
     /// Only the last try's answer is a refusal, and an earlier one may have been done.

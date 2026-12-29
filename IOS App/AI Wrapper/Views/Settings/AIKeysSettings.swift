@@ -521,8 +521,7 @@ struct EmbeddingKeysSettingsView: View {
     }
 
     private func deleteKey(_ vendor: String) async throws {
-        let token = try await auth.getAccessTokenSilently()
-        try await EmbeddingService.deleteKey(token: token, vendor: vendor)
+        try await auth.askOrThrow { try await EmbeddingService.deleteKey(token: $0, vendor: vendor) }
         setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: false, status: APIKeyStatus.notSet))
     }
 }
@@ -624,7 +623,7 @@ struct VectorDBSettingsView: View {
             token = ""
             toasts.showToast(L("dbSettings.databaseConnectionsSettingsWidget.zillizSavedSuccessfully"))
         } catch {
-            toasts.showToast((error as? APIError)?.message ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
+            toasts.showToast((error as? APIError)?.message ?? (error as? ChangeReplaced)?.errorDescription ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
         }
     }
 }

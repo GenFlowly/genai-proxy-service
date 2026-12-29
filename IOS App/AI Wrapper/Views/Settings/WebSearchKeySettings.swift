@@ -136,8 +136,10 @@ struct WebSearchKeySettingsView: View {
         busy = true
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            _ = try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: request)
+            guard let saved = await auth.ask({
+                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: request)
+            }) else { return false }
+            _ = try saved.get()
             toasts.showToast(done)
             await load()
             return true
@@ -171,8 +173,8 @@ struct WebSearchKeySettingsView: View {
         busy = true
         defer { busy = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ToolsService.deleteCredentials(token: token, toolType: Self.toolType)
+            guard let removed = await auth.ask({ try await ToolsService.deleteCredentials(token: $0, toolType: Self.toolType) }) else { return }
+            try removed.get()
             toasts.showToast(L("settingsPage.toolsSettings.builtInKeyRemovedToast"))
             confirmRemove = false
             await load()

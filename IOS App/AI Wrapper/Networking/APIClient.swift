@@ -174,9 +174,10 @@ enum APIClient {
         token: String? = nil,
         body: (some Encodable)? = Optional<Int>.none,
         safeToRepeat: RepeatRule.SafeChange? = nil,
+        change: Change? = nil,
         as type: T.Type
     ) async throws -> T {
-        let (data, _) = try await request(url, method: method, token: token, body: body, safeToRepeat: safeToRepeat)
+        let (data, _) = try await request(url, method: method, token: token, body: body, safeToRepeat: safeToRepeat, change: change)
         return try JSONDecoder().decode(T.self, from: data)
     }
 }

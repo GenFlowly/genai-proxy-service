@@ -1159,10 +1159,12 @@ struct ToolsSettingsView: View {
         savingCredential = true
         defer { savingCredential = false }
         do {
-            let token = try await auth.getAccessTokenSilently()
-            try await ToolsService.storeCredentials(token: token, customerId: auth.customerId, request: StoreToolCredentialsRequest(
-                toolType: ref, authType: "api_key", credentials: values, addresses: [draft.url.trimmingCharacters(in: .whitespaces)]
-            ))
+            guard let saved = await auth.ask({
+                try await ToolsService.storeCredentials(token: $0, customerId: auth.customerId, request: StoreToolCredentialsRequest(
+                    toolType: ref, authType: "api_key", credentials: values, addresses: [draft.url.trimmingCharacters(in: .whitespaces)]
+                ))
+            }) else { return }
+            _ = try saved.get()
             draft.credentialRef = ref
             credentialValues = [:]
             toasts.showToast(L("settingsPage.toolsSettings.credentialSavedToast"))

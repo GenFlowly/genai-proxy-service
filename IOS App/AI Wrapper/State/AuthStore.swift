@@ -133,12 +133,18 @@ final class AuthStore: ObservableObject {
 
     /// Asks the server as the person signed in now. Nil when they have signed out before it answered: nothing of theirs, not
     /// even a failure, is the next person's. `session` is the one the question belongs to, when that began before. Every
-    /// store asks this way (LateAnswersTests).
+    /// store asks this way (LateAnswersTests). Until the question's first wait `customerId` is the account of the token.
     func ask<Answer>(in session: Int? = nil, _ question: (_ token: String) async throws -> Answer) async -> Result<Answer, Error>? {
         let session = session ?? self.session
         guard session == self.session else { return nil }
         let answer: Result<Answer, Error>
-        do { answer = .success(try await question(try await getAccessTokenSilently())) } catch { answer = .failure(error) }
+        do {
+            let token = try await getAccessTokenSilently()
+            guard session == self.session else { return nil }
+            answer = .success(try await question(token))
+        } catch {
+            answer = .failure(error)
+        }
         return session == self.session ? answer : nil
     }
 

@@ -817,9 +817,10 @@ enum ChatIndexingService {
 enum StoreConfigService {
     /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.
     static func storeVendorApiKey(token: String, customerId: String?, aiVendor: String, apiKey: String) async throws -> StoreCustomerVendorApiKeyResponse {
+        let change = Change.ofKeys([.provider(aiVendor)])
         do {
             let sealed = try await ToolsService.sealForAccount(text: apiKey, customerId: customerId, token: token) { CredentialSealing.vendorKeyAad(customerId: $0, vendor: aiVendor) }
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreCustomerVendorApiKeyResponse.self)
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVendorApiKey, method: .post, token: token, body: StoreCustomerVendorApiKeyBody(aiVendor: aiVendor, sealed: sealed), safeToRepeat: .providerKey, change: change, as: StoreCustomerVendorApiKeyResponse.self)
         } catch let error as APIError {
             ToolsService.forgetSealingKey()
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveKeyFailed", ["vendor": aiVendor, "reason": error.statusText]))
@@ -828,10 +829,11 @@ enum StoreConfigService {
 
     /// The endpoint and token are sealed on this device as one document for the account and vendor (UA-635).
     static func storeVectorDBConfig(token: String, customerId: String?, request: StoreCustomerVectorDBConfigRequest) async throws -> StoreCustomerVectorDBConfigResponse {
+        let change = Change.ofKeys([.vectorDb(request.vendor)])
         let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
         let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
         do {
-            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), safeToRepeat: .providerKey, as: StoreCustomerVectorDBConfigResponse.self)
+            return try await APIClient.requestJSON(Endpoints.storeCustomerVectorDBConfig, method: .post, token: token, body: StoreCustomerVectorDBConfigBody(vendor: request.vendor, sealed: sealed), safeToRepeat: .providerKey, change: change, as: StoreCustomerVectorDBConfigResponse.self)
         } catch {
             ToolsService.forgetSealingKey()
             throw error
@@ -841,7 +843,7 @@ enum StoreConfigService {
     /// Model + failover priority (1 = primary) internal generations use for a vendor.
     static func storeVendorConfig(token: String, request: StoreCustomerVendorConfigRequest) async throws {
         do {
-            _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request, safeToRepeat: .providerKey)
+            _ = try await APIClient.request(Endpoints.storeCustomerVendorConfig, method: .post, token: token, body: request, safeToRepeat: .providerKey, change: .ofKeys([.model(request.aiVendor)]))
         } catch let error as APIError {
             throw APIError(status: error.status, message: L("settingsPage.aiSettings.saveConfigFailed", ["vendor": request.aiVendor, "reason": error.statusText]))
         }
@@ -897,6 +899,7 @@ enum AccountService {
     /// Removes every key and credential the user stored; returns how many. The model lists
     /// those keys reached go with them.
     static func deleteAllCredentials(token: String, customerId: String?) async throws -> Int {
+        APIClient.transport.changes.beginRemovalOfAllKeys()
         let (data, _) = try await APIClient.request(Endpoints.deleteAllCredentials, method: .delete, token: token)
         if let customerId {
             CacheStore.shared.remove(StorageSuffix.customerKey(customerId, StorageSuffix.embeddingModels))

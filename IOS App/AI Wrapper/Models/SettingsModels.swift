@@ -186,6 +186,10 @@ struct StoreToolCredentialsRequest {
     var settings: [String: String]?
     /// Where a connector's key was typed for: it is sent to no other address.
     var addresses: [String]?
+
+    var sets: [ChangeOrder.Key] {
+        (credentials == nil ? [] : [.tool(toolType)]) + (settings == nil ? [] : [.toolSettings(toolType)])
+    }
 }
 
 /// `POST /api/v1/tool-credentials`, as sent.
