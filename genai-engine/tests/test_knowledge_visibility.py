@@ -1,14 +1,16 @@
 """The knowledge search only hands the model what the customer can still
 see: a conversation or note hit is dropped once its row is gone (deleted),
-archived or soft-deleted, a hit that can't be checked is dropped, and email
-passes through. Chunks outlive their source until a delete reaches the
+archived or soft-deleted, a hit that can't be checked is dropped, as is one
+of a type without a check. Chunks outlive their source until a delete reaches the
 customer's vector DB, so this check is what keeps them out of prompts."""
 import asyncio
 import unittest
 from unittest.mock import MagicMock, patch
 
 from graph import visibility
+from graph.nodes import retrieval
 from graph.visibility import visible_results
+from ports.cloud.vectors import KNOWN_TYPE_TOKENS
 
 
 class _FakeDynamo:
@@ -63,7 +65,7 @@ class VisibleResultsTests(unittest.TestCase):
         kept = visible_results("CU1", results, dynamodb=self.ddb)
 
         self.assertEqual(
-            [("conversation", "live"), ("notes", "note-live"), ("email", None)],
+            [("conversation", "live"), ("notes", "note-live")],
             [(r["source_collection"].split("_")[0], r["entity"].get("conversation_key") or r["entity"].get("note_key"))
              for r in kept],
         )
@@ -85,6 +87,16 @@ class VisibleResultsTests(unittest.TestCase):
 
         self.assertEqual([], kept)
 
+    def test_a_type_without_a_check_is_dropped_alone_or_among_others(self):
+        checked = {"conversation", "notes"}
+        unchecked = [_hit(f"{kind}_voyage_4_large", title="x", instruction_key="INS-1", part_key="PRT-1", memory_key="MEM#1")
+                     for kind in KNOWN_TYPE_TOKENS if kind not in checked] + [_hit("somebody_elses_collection", title="x")]
+        live = _hit("conversation_voyage_4_large", conversation_key="live")
+
+        self.assertEqual([], visible_results("CU1", unchecked, dynamodb=self.ddb))
+        self.assertEqual([live], visible_results("CU1", [*unchecked, live], dynamodb=self.ddb))
+        self.assertLessEqual(retrieval._KNOWLEDGE_TYPES, checked)
+
     def test_a_conversation_hit_carries_its_conversations_title_from_the_same_read(self):
         ddb = _FakeDynamo({
             ("Conversation", "CU1", "titled"): {"conversationId": "titled", "title": "Packing for Lisbon"},
@@ -93,20 +105,17 @@ class VisibleResultsTests(unittest.TestCase):
         results = [
             _hit("conversation_voyage_4_large", conversation_key="titled"),
             _hit("conversation_voyage_4_large", conversation_key="untitled"),
-            _hit("email_voyage_4_large", subject="Invoice"),
         ]
 
         kept = visible_results("CU1", results, dynamodb=ddb)
 
-        self.assertEqual(["Packing for Lisbon", None, None], [r.get("conversation_title") for r in kept])
+        self.assertEqual(["Packing for Lisbon", None], [r.get("conversation_title") for r in kept])
         self.assertEqual(1, len(ddb.requests))
         self.assertIn("#title", ddb.requests[0]["Conversation"]["ProjectionExpression"])
         self.assertNotIn("conversation_title", results[0])
 
-    def test_email_only_results_need_no_lookup(self):
-        results = [_hit("email_voyage_4_large", subject="Invoice")]
-
-        self.assertEqual(results, visible_results("CU1", results, dynamodb=self.ddb))
+    def test_results_without_a_check_need_no_lookup(self):
+        self.assertEqual([], visible_results("CU1", [_hit("email_voyage_4_large", subject="Invoice")], dynamodb=self.ddb))
         self.assertEqual([], self.ddb.requests)
 
     def test_unprocessed_keys_are_retried(self):

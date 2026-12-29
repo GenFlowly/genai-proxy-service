@@ -440,7 +440,8 @@ extension RepeatedChangesTests {
                 await type("one", in: draft) { draft.canTryAgain && StubServer.asked("/instructions") == 1 }
                 await settle { draft.canTryAgain }
                 #expect(draft.error == Self.notSaved)
-                await type("one two", in: draft) { false }
+                draft.update(Self.text("one two"))
+                await staysAway { server.calls.count > 1 || StubServer.asked("/instructions") > 1 }
                 #expect(server.calls == ["create one"])
                 #expect(StubServer.asked("/instructions") == 1, "looked for once")
 
@@ -508,8 +509,7 @@ extension RepeatedChangesTests {
                 await type("", in: draft) { server.calls.count == 2 && draft.status == .saved }
                 await type("two", in: draft) { server.calls.count == 3 && draft.status == .saved }
                 draft.leave()
-                await settle { !told.left.isEmpty }
-                #expect(told.left.isEmpty)
+                await staysAway { !told.left.isEmpty }
             }
             #expect(server.items["new1"]?.draft?.text == "two")
             #expect(server.calls == ["create one", "save ", "save two"])
@@ -534,7 +534,7 @@ extension RepeatedChangesTests {
                 let draft = await opened(version: 0)
                 draft.isKept = { $0 == "i" }
                 draft.leave()
-                await settle { !server.calls.isEmpty }
+                await staysAway { !server.calls.isEmpty }
             }
             #expect(server.items["i"] != nil)
         }
@@ -545,8 +545,7 @@ extension RepeatedChangesTests {
                 let told = Told(), draft = await opened(version: 0, told: told)
                 server.saveElsewhere("theirs")
                 draft.leave()
-                await settle { !told.left.isEmpty }
-                #expect(told.left.isEmpty)
+                await staysAway { !told.left.isEmpty }
             }
             #expect(server.items["i"]?.draft?.text == "theirs")
         }

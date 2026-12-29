@@ -188,7 +188,7 @@ class ContentReportService(
         when (entityType) {
             ReportedEntityType.CONVERSATION -> {
                 role = conversationService.getConversationRole(entityId, customerId)
-                ownerId = conversationRepository.getConversationById(entityId)?.customerId
+                ownerId = conversationRepository.getConversationById(entityId, customerId)?.customerId
             }
             ReportedEntityType.INSTRUCTION -> {
                 val latest = instructionRepository.getLatestInstructionVersion(entityId)

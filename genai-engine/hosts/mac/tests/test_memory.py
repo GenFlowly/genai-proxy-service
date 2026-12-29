@@ -6,7 +6,9 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
 import ports
 from hosts.mac import db, memory, search
@@ -107,6 +109,28 @@ class RowsTest(_Memory):
         rest = self.service.usage_page("local", made["memoryId"], 2, first["nextCursor"])
         self.assertEqual([i["messageId"] for i in rest["items"]], ["R0"])
         self.assertIsNone(rest["nextCursor"])
+
+    def test_a_load_that_began_before_a_deletion_does_not_bring_the_memory_back(self):
+        from graph.nodes import memory as node
+
+        made = self.service.create("local", {"text": "Lives in Lisbon", "kind": "CORE"})
+        node._memory_cache.clear()
+        read, deleted, stored = threading.Event(), threading.Event(), self.store.memories
+
+        def slow_memories(account_id):
+            rows = stored(account_id)
+            read.set()
+            deleted.wait(5)
+            return rows
+
+        with patch.object(self.store, "memories", slow_memories):
+            load = threading.Thread(target=node._get_cached_memories, args=("local",))
+            load.start()
+            self.assertTrue(read.wait(5))
+            self.service.delete("local", made["memoryId"])
+            deleted.set()
+            load.join(5)
+        self.assertEqual(node._get_cached_memories("local"), [])
 
     def test_the_memory_node_reads_the_rows_and_delete_all_empties_them(self):
         from graph.nodes import memory as node

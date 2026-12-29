@@ -46,7 +46,7 @@ class ConversationHistoryMergeTest {
     )
 
     private fun stubConversation(messages: List<Message>) {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null

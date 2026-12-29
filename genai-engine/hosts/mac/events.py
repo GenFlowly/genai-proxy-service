@@ -9,6 +9,8 @@ import json
 import logging
 import sqlite3
 
+from hosts.mac.threads import to_end
+
 logger = logging.getLogger(__name__)
 
 _PUBLISH_ATTEMPTS = 3
@@ -23,12 +25,17 @@ async def setup(conn) -> None:
     _lock = asyncio.Lock()
 
 
+async def _fetchall(sql: str, params: tuple) -> list:
+    async def call():
+        async with _lock, _conn.execute(sql, params) as cur:
+            return list(await cur.fetchall())
+
+    return await to_end(call())
+
+
 async def _fetchone(sql: str, params: tuple):
-    async with _lock:
-        cur = await _conn.execute(sql, params)
-        row = await cur.fetchone()
-        await cur.close()
-        return row
+    rows = await _fetchall(sql, params)
+    return rows[0] if rows else None
 
 
 async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
@@ -52,13 +59,10 @@ async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
 
 
 async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[dict]:
-    async with _lock:
-        cur = await _conn.execute(
-            "SELECT seq, event, terminal, created_at FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-            (run_id, from_seq, limit),
-        )
-        rows = await cur.fetchall()
-        await cur.close()
+    rows = await _fetchall(
+        "SELECT seq, event, terminal, created_at FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        (run_id, from_seq, limit),
+    )
     return [{"seq": r[0], "event": json.loads(r[1]), "terminal": bool(r[2]), "at": r[3] / 1000} for r in rows]
 
 
@@ -96,5 +100,4 @@ async def latest_seq(run_id: str) -> int:
 
 
 async def delete_run(run_id: str) -> None:
-    async with _lock:
-        await _conn.execute("DELETE FROM run_events WHERE run_id = ?", (run_id,))
+    await _fetchall("DELETE FROM run_events WHERE run_id = ?", (run_id,))

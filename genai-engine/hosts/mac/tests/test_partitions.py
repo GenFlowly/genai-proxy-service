@@ -1,6 +1,7 @@
 """A partition attached or removed through the sidecar (I-9 rule 20; review
 findings 4-6): nothing of a removed account remains, and neither operation
 runs while a run is pending."""
+import asyncio
 import json
 import os
 import sqlite3
@@ -10,12 +11,15 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from hosts.mac.tests.harness import IDENTITY
-from hosts.mac.tests.test_durability import PARK_GRAPH, SPAWN_GRAPH, _Durable, _graphs, _seed
+from hosts.mac.tests.harness import IDENTITY, stream_turn
+from hosts.mac.tests.test_durability import HELD, PARK_GRAPH, SPAWN_GRAPH, _Durable, _graphs, _seed
 
 CUST = json.dumps({"mode": "signedIn", "partition": "cust-1", "user": {"id": "u1"}})
 _ID_COLUMNS = ("workflow_uuid", "workflow_id", "thread_id", "run_id", "destination_uuid", "parent_workflow_id",
                "child_workflow_id")
+
+
+EXTRACTION = "Existing memories (JSON array"
 
 
 class StartingTest(unittest.TestCase):
@@ -65,6 +69,122 @@ class StartingTest(unittest.TestCase):
             said = TestClient(api.create_app(b"token", version="1").app).delete("/engine/partitions/cust-1")
         self.assertEqual((said.status_code, said.json()), (200, {"items": 1}))
         self.assertEqual(done, [("learning", "cust-1"), ("sync", "cust-1"), ("rows", "cust-1"), ("file", None)])
+
+
+class AttachTest(unittest.TestCase):
+    def attach(self, pending: list[int], saving=lambda: []) -> tuple:
+        """The answer, and what was done for it. `pending` is what counts as pending, one look after the other."""
+        from hosts.mac import api, memory, turns, use_mac_bindings
+
+        use_mac_bindings()
+        import durable_runtime
+        import ports
+
+        done = []
+
+        async def looked():
+            return pending.pop(0)
+
+        class Learner:
+            async def leave(self, account_id):
+                done.append(("learning", account_id))
+
+        class Store:
+            def attach_partition(self, source, target):
+                done.append(("rows", source, target))
+                return {"items": 1}
+
+        with patch.object(durable_runtime, "is_ready", return_value=True), patch.object(durable_runtime, "pending_runs", looked), \
+                patch.object(memory, "learner", Learner), patch.object(turns, "savers", saving), \
+                patch.object(api, "SAVED_WAIT_S", 0.05), patch.object(ports, "installed", lambda _name: Store()):
+            said = TestClient(api.create_app(b"token", version="1").app).post(
+                "/engine/partitions/attach", json={"from": "local", "to": "cust-1"})
+        return said.status_code, said.json(), done
+
+    def test_learning_ends_before_the_rows_move(self):
+        self.assertEqual(self.attach([0, 0]), (200, {"items": 1}, [("learning", "local"), ("rows", "local", "cust-1")]))
+
+    def test_nothing_moves_while_a_reply_cant_be_saved(self):
+        answer = self.attach([0, 0], saving=lambda: [asyncio.ensure_future(asyncio.sleep(60))])
+        self.assertEqual(answer, (409, {"code": "PARTITION_BUSY"}, []))
+
+    def test_nothing_moves_when_a_run_began_during_the_wait(self):
+        code, said, done = self.attach([0, 1])
+        self.assertEqual((code, said), (409, {"code": "PARTITION_BUSY"}))
+        self.assertNotIn(("rows", "local", "cust-1"), done)
+
+
+def _items(sidecar, account: str, table: str) -> list[dict]:
+    conn = sidecar.db()
+    try:
+        return [json.loads(body) for (body,) in
+                conn.execute("SELECT body FROM items WHERE account_id = ? AND tbl = ? ORDER BY pk", (account, table))]
+    finally:
+        conn.close()
+
+
+def _seen(what: str, test, timeout: float = 30.0):
+    deadline = time.time() + timeout
+    while not (found := test()):
+        if time.time() > deadline:
+            raise AssertionError(f"not in time: {what}")
+        time.sleep(0.05)
+    return found
+
+
+class AttachDuringAReplysEndTest(_Durable):
+    """What still writes for This Mac when its rows become an account's (UA-903)."""
+    env = {"MEMORY_FLUSH_DELAY_SEC": "0.1"}
+
+    def attach(self, target: str) -> None:
+        """Attaches This Mac to the account the moment the engine lets it."""
+        def attached():
+            said = self.sidecar.post("/engine/partitions/attach", json={"from": "local", "to": target})
+            self.assertIn(said.status_code, (200, 409), said.text)
+            return said.status_code == 200
+
+        deadline = time.time() + 60
+        while not attached():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.005)
+
+    def test_the_reply_goes_along(self):
+        for n in range(3):
+            with self.subTest(n):
+                self.script.answers["FINAL"] = f"the reply {n}"
+                run = self.turn(f"question {n}")
+                self.parked(run)
+                self.resume(run)
+                self.attach(f"cust-{n}")
+                replies = [m["text"] for m in _items(self.sidecar, f"cust-{n}", "Message") if m["role"] == "assistant"]
+                self.assertEqual(replies, [f"the reply {n}"], self.sidecar.logs()[-3000:])
+                self.assertEqual([c.get("pendingRuns") for c in _items(self.sidecar, f"cust-{n}", "Conversation")], [[]])
+                self.assertEqual(_items(self.sidecar, "local", "Message"), [])
+                _seed(self.sidecar)
+
+    def test_the_title_goes_along_and_what_is_learned_is_the_accounts(self):
+        self.script.answers.update({"I moved": "Welcome.", "Title for": "Moving to Porto", "And now": "Now you eat.",
+                                    EXTRACTION: json.dumps({"operations": [
+                                        {"op": "ADD", "text": "Lives in Porto.", "kind": "CORE", "messageIndex": 1}]})})
+        self.script.hold.update({"Title for": 1.0, EXTRACTION: HELD})
+        self.done(self.turn("I moved to Porto.", graph=None))
+        _seen("the learning", lambda: self.calls(EXTRACTION))
+        self.attach("cust-1")
+        [chat] = _items(self.sidecar, "cust-1", "Conversation")
+        self.assertEqual(chat["title"], "Moving to Porto")
+
+        def memories(account: str) -> list[str]:
+            return [m["text"] for m in _items(self.sidecar, account, "CustomerMemory") if m["memoryId"].startswith("MEM#")]
+
+        self.script.hold[EXTRACTION] = 0.0
+        body = {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "prompt": {"prompt": "And now?"},
+                "conversationId": chat["conversationId"], "client": "mac"}
+        _, frames = stream_turn(self.sidecar, body, identity=CUST)
+        self.assertEqual(frames[-1]["status"], "ok", frames)
+        _seen("the memory in the account", lambda: memories("cust-1"))
+        self.assertEqual((memories("cust-1"), memories("local")), (["Lives in Porto."], []))
+        learned = next(c for c in reversed(self.script.calls) if c["prompt"].startswith(EXTRACTION))
+        self.assertIn("I moved to Porto.", learned["prompt"], "the exchange whose learning the attach ended is in it")
 
 
 class PartitionTest(_Durable):
@@ -127,9 +247,10 @@ class PartitionTest(_Durable):
         self.done(parked)
         self.resume(local)
         self.done(local)
-        time.sleep(0.5)
-
         ids = self._ids_of([spawned, parked])
+        for run in (*ids, local):
+            self.wait_status(run, "SUCCESS")
+
         self.assertGreater(len(ids), 2)
         with self.sidecar.client() as c:
             removed = c.delete("/engine/partitions/cust-1")

@@ -319,6 +319,7 @@ jobs:
             | fly_import "genai-proxy-server-$STAGE"
 
       - name: Deploy Retrieval Server to Fly.io
+        timeout-minutes: 30
         working-directory: genai-engine
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
@@ -354,17 +355,13 @@ jobs:
           fi
 
           # Pin the prod config: the default fly.toml is dev-only (Flycast + auto_stop)
-          # --no-cache: an unpinned dependency (genflowly-encoding-library>=X)
-          # resolves differently over time on PyPI, but Fly's remote builder
-          # caches Docker layers by file content hash — a requirements.txt
-          # that hasn't changed text can silently reuse a pip-install layer
-          # resolved against a now-stale PyPI snapshot (2026-10-25 outage: a
-          # crash-looping image shipped with an old library wheel). Always
-          # rebuild from scratch so this class of staleness can't recur.
+          # --local-only: the image is built on this runner. Fly's shared builder
+          # froze on the proxy's Kotlin compile or dropped it, and it reuses
+          # layers of an older package index; the runner starts without a cache.
           # ENGINE_RELEASE pins DBOS's application_version to this commit, so
           # the new machines adopt the runs the old release left in flight
           # (genai-engine/development.md, "Releases, recovery and replay").
-          flyctl deploy --config fly.production.toml --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
+          flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then
@@ -391,6 +388,7 @@ jobs:
           exit 1
 
       - name: Deploy Proxy Server to Fly.io
+        timeout-minutes: 30
         id: deploy_proxy
         working-directory: ${{ env.SERVICE_APP_PATH }}
         env:
@@ -434,7 +432,7 @@ jobs:
             flyctl secrets set --app "$APP_NAME" --stage AUTH0_MGMT_DOMAIN="$AUTH0_MGMT_DOMAIN" AUTH0_MGMT_CLIENT_ID="$AUTH0_MGMT_CLIENT_ID" AUTH0_MGMT_CLIENT_SECRET="$AUTH0_MGMT_CLIENT_SECRET"
           fi
 
-          flyctl deploy --config fly.production.toml --app $APP_NAME --yes
+          flyctl deploy --config fly.production.toml --app $APP_NAME --local-only --yes
 
       # After the proxy deploy, even when a step above failed: the configured mode goes back on the
       # engine once the new proxy is live and signs, the replaced key comes off it once the proxy

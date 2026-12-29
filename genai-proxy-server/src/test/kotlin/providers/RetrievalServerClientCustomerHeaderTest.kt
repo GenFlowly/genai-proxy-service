@@ -63,7 +63,7 @@ class RetrievalServerClientCustomerHeaderTest {
             { client.voiceCallStatus("call_1", "CU-1") },
             { client.detachVoiceCall("call_1", "CU-1") },
             { client.deleteNoteVectors("CU-1", "NOTE-1") },
-            { client.search("CU-1", "q", topN = 3) },
+            { client.search("CU-1", "q", topN = 3, types = listOf("memory")) },
             { client.deleteInstructionVectors("CU-1", "INS-1") },
             { client.deletePartVectors("CU-1", "PRT-1") },
             { client.encodeMemoryVector("CU-1", "MEM-1", "v", "t", "2026-12-24T00:00:00Z", null, null) },

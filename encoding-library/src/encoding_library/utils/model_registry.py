@@ -11,6 +11,8 @@ import json
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from encoding_library.observability import describe_error
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL_TYPE = "sentence-transformer"
@@ -83,7 +85,7 @@ def get_chunking_params(
                 size = int(item.get("chunkSize", {}).get("N", size))
                 overlap = int(item.get("chunkOverlap", {}).get("N", overlap))
         except Exception as e:
-            logger.warning(f"Model registry lookup failed for {key}; using default chunking params: {e}")
+            logger.warning("Model registry lookup failed for %s; using default chunking params: %s", key, describe_error(e))
         _chunking_params_cache[key] = (size, overlap)
 
     registry_size, registry_overlap = _chunking_params_cache[key]

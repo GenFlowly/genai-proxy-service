@@ -76,9 +76,9 @@ class ConversationTitleRoutesTest {
     )
 
     init {
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
-        coEvery { conversations.getConversationById("conv-none") } returns null
-        coEvery { conversations.getConversationById(untitled) } returns Conversation(conversationId = untitled, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversations.getConversationById("conv-none", any()) } returns null
+        coEvery { conversations.getConversationById(untitled, any()) } returns Conversation(conversationId = untitled, customerId = owner, client = "REACT_APP")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Trip to Lisbon"
         coEvery { conversations.getConversationTitle(untitled, owner) } returns null
         coEvery { conversations.updateConversationTitle(any(), any(), any()) } answers { thirdArg() }

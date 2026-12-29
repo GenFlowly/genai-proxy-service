@@ -11,6 +11,7 @@ import os
 
 import websockets
 
+from content_logging import redact
 from graph import messages
 from graph.token_usage import EXTRA, from_vendor_usage
 from voice.adapters.base import VoiceAdapter
@@ -146,7 +147,7 @@ class OpenAIRealtimeAdapter(VoiceAdapter):
             await self._emit({"type": "transcript.done", "role": "user", "text": event.get("transcript", "")})
         elif etype == "conversation.item.input_audio_transcription.failed":
             message = (event.get("error") or {}).get("message", "unknown error")
-            logger.warning("User transcription failed (model=%s): %s", TRANSCRIBE_MODEL, message)
+            logger.warning("User transcription failed (model=%s): %s", TRANSCRIBE_MODEL, redact(message))
             await self._emit({"type": "error",
                               "message": f"User transcription failed: {messages.vendor_reason(message) or ''}"})
         elif etype == "input_audio_buffer.speech_started":
@@ -192,7 +193,7 @@ class OpenAIRealtimeAdapter(VoiceAdapter):
                     await self._handle_function_call(item)
         elif etype == "error":
             message = (event.get("error") or {}).get("message", "unknown error")
-            logger.warning("OpenAI Realtime error event: %s", message)
+            logger.warning("OpenAI Realtime error event: %s", redact(message))
             await self._emit({"type": "error", "message": messages.vendor_reason(message) or "unknown error"})
 
     async def _handle_function_call(self, item: dict) -> None:

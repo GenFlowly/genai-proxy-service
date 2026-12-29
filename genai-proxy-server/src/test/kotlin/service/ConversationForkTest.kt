@@ -84,7 +84,7 @@ class ConversationForkTest {
         space: Space = Space.CHAT
     ) {
         coEvery { conversationService.getConversationRole(conv, caller) } returns role
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conv, owner, "REACT_APP", space = space)
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conv, owner, "REACT_APP", space = space)
         coEvery { conversationRepo.getConversationAttributes(conv, owner) } returns attributes
         conversationRepo.stores(conv, messages)
         coEvery {

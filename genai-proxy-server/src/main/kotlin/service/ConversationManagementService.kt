@@ -152,7 +152,7 @@ class ConversationManagementService(
             return withTimeoutOrNull(TITLE_AWAIT_TIMEOUT_MS) { it.title.await() }
         }
         // Title lives on the OWNER's row (the caller may be a shared editor)
-        conversationRepository.getConversationById(conversationId)?.let { owner ->
+        conversationRepository.getConversationById(conversationId, customerId)?.let { owner ->
             if (owner.deleted) throw ConversationRefusedException.deleted()
             conversationRepository.getConversationTitle(conversationId, owner.customerId)
                 ?.takeIf { it.isNotBlank() }
@@ -216,7 +216,7 @@ class ConversationManagementService(
         // Title update must be authorized by role, then persisted against the true owner
         // (the underlying row is keyed by owner customerId).
         requireEditOrOwner(conversationId, customerId, ConversationMessage.CONVERSATION_RENAME_FORBIDDEN)
-        val owner = conversationRepository.getConversationById(conversationId) ?: return null
+        val owner = conversationRepository.getConversationById(conversationId, customerId) ?: return null
         return conversationRepository.updateConversationTitle(conversationId, owner.customerId, title)
     }
 
@@ -329,7 +329,7 @@ class ConversationManagementService(
     ): ForkConversationResponse {
         val role = conversationService.getConversationRole(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND_OR_ACCESS_DENIED)
-        val source = conversationRepository.getConversationById(conversationId)
+        val source = conversationRepository.getConversationById(conversationId, callerCustomerId)
             ?: throw ConversationAccessDeniedException(ConversationMessage.CONVERSATION_NOT_FOUND)
         if (source.deleted) throw ConversationRefusedException.deleted()
         val attributes = conversationRepository.getConversationAttributes(conversationId, source.customerId)
@@ -609,7 +609,7 @@ class ConversationManagementService(
         role: ShareRole
     ) {
         SharePolicy.requireGrantable(role)
-        val owner = conversationRepository.getConversationById(conversationId)
+        val owner = conversationRepository.getConversationById(conversationId, sharedByCustomerId)
             ?: throw forbidden(ConversationMessage.CONVERSATION_SHARE_FORBIDDEN, sharedByCustomerId, conversationId)
         val isOwner = owner.customerId == sharedByCustomerId
         if (!isOwner && !isCollaborator(conversationId, sharedByCustomerId)) {
@@ -676,7 +676,7 @@ class ConversationManagementService(
 
     /** Whether [customerId] owns [conversationId]: its own row says so, never a share. */
     private suspend fun isOwner(conversationId: String, customerId: String): Boolean =
-        conversationRepository.getConversationById(conversationId)?.customerId == customerId
+        conversationRepository.getConversationById(conversationId, customerId)?.customerId == customerId
 
     /** Whether [conversationId] is shared with [customerId] directly to edit: a public link makes no collaborator. */
     private suspend fun isCollaborator(conversationId: String, customerId: String): Boolean =

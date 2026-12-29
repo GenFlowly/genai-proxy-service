@@ -112,7 +112,7 @@ class DeletedConversationContractTest {
     )
 
     private fun auditOver(client: DynamoDbClient) =
-        CodingAuditRepository(client, logger, { conversations.getConversationById(it)?.customerId })
+        CodingAuditRepository(client, logger, { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId })
 
     private fun s(value: String): AttributeValue = AttributeValue.fromS(value)
 

@@ -47,11 +47,11 @@ class PublicConversationRoutesTest {
         }
         routing { registerGetConversationRoutes(mockk(relaxed = true), conversations) }
         coEvery { shareRepo.getConversationShare(any(), any()) } returns null
-        coEvery { conversationRepo.getConversationById(any()) } returns null
+        coEvery { conversationRepo.getConversationById(any(), any()) } returns null
     }
 
     private fun stubPublic(conv: String) {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         coEvery { shareRepo.getConversationShare(conv, "PUBLIC") } returns ShareRole.VIEW
         conversationRepo.opens(conv, listOf(
             Message(

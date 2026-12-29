@@ -329,7 +329,7 @@ def _forget_cached(account_id: str) -> None:
     try:
         from graph.nodes import memory as node
 
-        node._memory_cache.pop(account_id, None)
+        node.forget_cached_memories(account_id)
     except Exception:
         pass
 

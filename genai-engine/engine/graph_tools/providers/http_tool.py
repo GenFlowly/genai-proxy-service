@@ -29,6 +29,7 @@ import json
 import logging
 from urllib.parse import urlsplit, urlunsplit
 
+from content_logging import describe_error
 from graph_tools.messages import CodedMessage
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, render_headers, secret_values
@@ -327,6 +328,7 @@ class HttpTool(GraphTool):
             response = await safe_client.request(
                 prepared["method"],
                 prepared["url"],
+                customer_id=context.customer_id,
                 headers=prepared["headers"],
                 params=prepared["query"] or None,
                 json_body=prepared["body"] if self.body_type == "json" else None,
@@ -336,11 +338,8 @@ class HttpTool(GraphTool):
             logger.warning("HttpTool %s: refused — %s", self.name, e)
             return ToolResult(content=f"'{self.name}' could not be called: {e}")
         except Exception as e:
-            # An upstream error can quote the credential back at us.
-            logger.error(
-                "HttpTool %s: request failed — %s",
-                self.name, safe_client.redact(e, secret_values(credentials)),
-            )
+            # An upstream error can quote the credential, and what was sent, back at us.
+            logger.error("HttpTool %s: request failed — %s", self.name, describe_error(e))
             return ToolResult(content=(
                 f"'{self.name}' failed to reach {self.origin}. "
                 "Try again, or answer without it and say the call did not go through."

@@ -275,6 +275,8 @@ def _construct_dbos() -> None:
                 dbos_system_schema=DBOS_SYSTEM_SCHEMA,
                 run_migrations=True,
                 sys_db_pool_size=_DBOS_POOL_SIZE,
+                # A failed statement's error has its parameters otherwise: the text of a reply.
+                db_engine_kwargs={"hide_parameters": True},
                 scheduler_polling_interval_sec=_SCHEDULER_POLL_SEC,
                 application_version=ENGINE_RELEASE,
                 executor_id=_EXECUTOR_ID,

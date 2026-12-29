@@ -309,7 +309,8 @@ async def _run_agent_graph(run_id: str, run_input: dict) -> dict:
         await run_events.publish(run_id, {"run_began": True})
 
     (graph, node_type_map, node_name_map, node_configs, streaming_nodes,
-     max_iterations) = _resolve_durable_graph(req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
+     max_iterations) = await asyncio.to_thread(
+         _resolve_durable_graph, req.customer_id, req.graph_id, checkpointer, req.graph_snapshot)
     builtin_tools = _enabled_builtin_tools(node_type_map, node_configs)
     state = _build_state(req, node_configs, builtin_tools, _tools_step_tools(node_type_map, node_configs))
 
@@ -502,15 +503,15 @@ async def _request_agent_run(run_id: str, run_input: dict) -> dict:
     req = ExecuteAgentGraphRequest.model_validate(run_input)
     partition.set(req.customer_id)
 
-    graph_data = get_graph_and_nodes_by_id(req.graph_id)
+    graph_data = await asyncio.to_thread(get_graph_and_nodes_by_id, req.graph_id)
     if graph_data is None:
         raise ValueError(f"graph {req.graph_id} not found")
     graph_record, nodes = graph_data
     graph, max_iterations = get_or_build_durable_graph(
         f"graph#{req.graph_id}", graph_record, nodes, checkpointer
     )
-    node_configs, response_prompt = _prepare_agent_node_configs(
-        nodes, req.variables, req.customer_id, graph_record.get("customerId"))
+    node_configs, response_prompt = await asyncio.to_thread(
+        _prepare_agent_node_configs, nodes, req.variables, req.customer_id, graph_record.get("customerId"))
     state = _build_agent_graph_state(req, node_configs, response_prompt)
 
     logger.info(

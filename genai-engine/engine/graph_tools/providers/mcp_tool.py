@@ -36,11 +36,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from content_logging import describe_error
 from graph_tools.base import GraphTool, ToolContext, ToolResult
 from graph_tools.providers.keys import KeyRefusedError, key_address, render_headers, secret_values
 from graph_tools.providers.http_tool import ToolDefinitionError, as_dict, key_name
 from graph_tools.providers.safe_client import (
     UnsafeRequestError,
+    beside_the_loop,
     pinned_transport,
     redact,
     redact_all,
@@ -178,7 +180,7 @@ class McpTool(GraphTool):
         # Same destination rules as the HTTP tier: https, and never an address
         # on our own network.
         try:
-            validate_url(self.url)
+            await beside_the_loop(validate_url, self.url, customer_id=customer_id)
         except UnsafeRequestError as e:
             logger.warning("McpTool %s: refused — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
@@ -189,16 +191,13 @@ class McpTool(GraphTool):
         )
         secrets = secret_values(credentials)
         try:
-            result = await asyncio.wait_for(self._call(headers, args or {}), timeout=self.timeout)
+            result = await asyncio.wait_for(self._call(headers, args or {}, customer_id), timeout=self.timeout)
         except UnsafeRequestError as e:
             logger.warning("McpTool %s: refused at connect — %s", self.name, e)
             return McpCallOutcome(code="MCP_URL_REFUSED", text=str(e))
         except Exception as e:
-            # An upstream error can quote the credential back at us.
-            logger.error(
-                "McpTool %s: failed — %s",
-                self.name, redact(e, secrets),
-            )
+            # An upstream error can quote the credential, and what was sent, back at us.
+            logger.error("McpTool %s: failed — %s", self.name, describe_error(e))
             return McpCallOutcome(code="MCP_TIMEOUT" if _is_timeout(e) else "MCP_UNREACHABLE")
 
         text = redact(_flatten_content(getattr(result, "content", None)), secrets)
@@ -210,7 +209,7 @@ class McpTool(GraphTool):
                 text = json.dumps(redact_all(structured, secrets), indent=2, default=str)
         return McpCallOutcome(text=text)
 
-    async def _call(self, headers: dict, args: dict):
+    async def _call(self, headers: dict, args: dict, customer_id: str):
         """One request-scoped connection.
 
         A connection per call rather than a pooled session: the durable runtime
@@ -218,7 +217,7 @@ class McpTool(GraphTool):
         session worth keeping, and a long-lived connection per customer per
         server would be state this process must not own.
         """
-        async with mcp_session(self.url, headers, self.timeout) as client:
+        async with mcp_session(self.url, headers, self.timeout, customer_id=customer_id) as client:
             return await client.call_tool(self.remote_name, args)
 
 
@@ -242,14 +241,14 @@ def mcp_http_client(url: str, headers: dict | None):
 
 
 @asynccontextmanager
-async def mcp_session(url: str, headers: dict | None, read_timeout: float):
+async def mcp_session(url: str, headers: dict | None, read_timeout: float, *, customer_id: str):
     """A connected MCP Client for `url` over mcp_http_client. No sampling
     callback, no roots, no elicitation: the server gets no way to call back
     into us or to read anything it was not asked for."""
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
 
-    http_client = mcp_http_client(url, headers)
+    http_client = await beside_the_loop(mcp_http_client, url, headers, customer_id=customer_id)
     async with http_client:
         transport = streamable_http_client(url, http_client=http_client)
         async with Client(transport, read_timeout_seconds=read_timeout) as client:
