@@ -29,7 +29,8 @@ final class ChangeOrder {
     enum Key: Hashable {
         case provider(String)
         case embedding(String)
-        case vectorDb(String)
+        /// An account has one, however its vendor is spelled.
+        case vectorDb
         /// By the name that a tool or connector reads it under.
         case tool(String)
         /// Kept with a tool's key, but set without it.
@@ -58,8 +59,10 @@ final class ChangeOrder {
         fileprivate var stay = 0
     }
 
-    private let calls: ChangeCalls
+    let calls: ChangeCalls
     let keyVersions = KeyVersions()
+    /// The saves of preferences: how many are out, and how many have ended.
+    private(set) var preferenceSaves = (out: 0, ended: 0)
     /// Who is signed in.
     private(set) var author: Author
     /// Whom this app gave access to an item, by their customer id, until it is taken away again. The list of an item's
@@ -133,6 +136,12 @@ final class ChangeOrder {
         keyVersions.forget([all])
         calls.end(call, isDone: true)
         return (answer, calls.mayUndo(setting) ? .mayComeBack : .gone)
+    }
+
+    func savingPreferences<Answer>(_ save: () async throws -> Answer) async rethrows -> Answer {
+        preferenceSaves.out += 1
+        defer { preferenceSaves = (preferenceSaves.out - 1, preferenceSaves.ended + 1) }
+        return try await save()
     }
 
     /// Whether an older change of the account that is signed in may still undo what `access` sets.
@@ -225,8 +234,8 @@ struct Change {
     /// The key that the server has stored for it.
     @MainActor func isStored(_ status: some KeyStatus) { order.keyVersions.learn([status], of: author.account) }
 
-    /// The server has another key than the one that it was thought to have.
-    @MainActor func forgetKnownKey() { order.keyVersions.forget(things) }
+    /// The save has ended, and nobody knows which key is stored now.
+    @MainActor func leavesKeyUnknown() { order.keyVersions.isToBeAsked(things) }
 
     /// Begins a change of a person's access, for the call of the API that makes it.
     @MainActor static func ofAccess(_ item: SharedItem, _ customerId: String, role: String?) -> Change {

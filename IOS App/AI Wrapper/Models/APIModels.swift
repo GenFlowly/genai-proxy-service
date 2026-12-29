@@ -79,7 +79,7 @@ struct VectorDBConfigStatus: Codable, Equatable {
 
 extension VectorDBConfigStatus: KeyStatus {
     static let kind = ChangeOrder.Key.Kind.vectorDb
-    var key: ChangeOrder.Key { .vectorDb(vendor) }
+    var key: ChangeOrder.Key { .vectorDb }
     var isKeyStored: Bool { status != "NOT_SET" }
 }
 

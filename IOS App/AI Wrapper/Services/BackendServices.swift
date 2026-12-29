@@ -777,7 +777,9 @@ enum SaveAIConfigService {
         )
         let body = SaveAIConfigPreferencesRequest(aiConfigPreferences: context.map(preferences.with) ?? preferences)
         do {
-            _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body, safeToRepeat: .setting)
+            try await APIClient.transport.changes.savingPreferences {
+                _ = try await APIClient.request(Endpoints.saveAIConfig, method: .post, token: token, body: body, safeToRepeat: .setting)
+            }
         } catch let error as APIError {
             throw saveError(error)
         }
@@ -833,7 +835,7 @@ enum StoreConfigService {
 
     /// The endpoint and token are sealed on this device as one document for the account and vendor (UA-635).
     static func storeVectorDBConfig(token: String, customerId: String?, request: StoreCustomerVectorDBConfigRequest) async throws -> StoreCustomerVectorDBConfigResponse {
-        let change = Change.ofKeys([.vectorDb(request.vendor)])
+        let change = Change.ofKeys([.vectorDb])
         let document = try JSONEncoder().encode(["endpoint": request.endpoint, "token": request.token])
         let sealed = try await ToolsService.sealForAccount(text: String(decoding: document, as: UTF8.self), customerId: customerId, token: token) { CredentialSealing.vectorDbAad(customerId: $0, vendor: request.vendor) }
         do {

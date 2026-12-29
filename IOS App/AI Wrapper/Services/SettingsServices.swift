@@ -98,9 +98,9 @@ enum ToolsService {
     static func getCredentialStatuses(token: String) async throws -> [ToolCredentialStatus] {
         let changes = APIClient.transport.changes
         let account = changes.author.account
-        let statuses = try await APIClient.requestJSON(Endpoints.toolCredentials, token: token, as: GetToolCredentialStatusListResponse.self).toolCredentialStatuses
-        changes.keyVersions.learnAll(statuses, of: account)
-        return statuses
+        return try await changes.keyVersions.list(of: account) {
+            try await APIClient.requestJSON(Endpoints.toolCredentials, token: token, as: GetToolCredentialStatusListResponse.self).toolCredentialStatuses
+        }
     }
 
     /// Asked for once a session: it changes only when the cloud's key is rotated.
@@ -125,11 +125,16 @@ enum ToolsService {
         _ body: some SealedKeyBody, to url: URL, token: String, safeToRepeat: RepeatRule.SafeChange, change: Change, as type: Answer.Type
     ) async throws -> Answer {
         var repeated = body
-        if sealingKey?.takesKnownSavedAt == true { repeated.knownSavedAt = change.knownSavedAt }
+        let takesKnownSavedAt = sealingKey?.takesKnownSavedAt == true
+        if takesKnownSavedAt { repeated.knownSavedAt = change.knownSavedAt }
+        // Until `Change.isStored`, for an answer that says which one it is.
+        func leavesKeyUnknown() { if takesKnownSavedAt { change.leavesKeyUnknown() } }
         do {
-            return try await APIClient.requestJSON(url, method: .post, token: token, body: body, repeatBody: repeated, safeToRepeat: safeToRepeat, change: change, as: type)
+            let answer = try await APIClient.requestJSON(url, method: .post, token: token, body: body, repeatBody: repeated, safeToRepeat: safeToRepeat, change: change, as: type)
+            leavesKeyUnknown()
+            return answer
         } catch {
-            if error.isKeyChangedMeanwhile { change.forgetKnownKey() }
+            if !error.isReplaced { leavesKeyUnknown() }
             throw error
         }
     }
@@ -287,9 +292,9 @@ enum EmbeddingService {
     static func getKeys(token: String) async throws -> [EmbeddingKeyStatus] {
         let changes = APIClient.transport.changes
         let account = changes.author.account
-        let statuses = try await APIClient.requestJSON(Endpoints.getEmbeddingKeys, token: token, as: GetEmbeddingKeysResponse.self).statuses
-        changes.keyVersions.learnAll(statuses, of: account)
-        return statuses
+        return try await changes.keyVersions.list(of: account) {
+            try await APIClient.requestJSON(Endpoints.getEmbeddingKeys, token: token, as: GetEmbeddingKeysResponse.self).statuses
+        }
     }
 
     /// The key is sealed on this device for the account and vendor (UA-635): only the sealed value is sent.

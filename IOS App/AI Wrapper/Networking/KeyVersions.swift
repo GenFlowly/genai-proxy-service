@@ -27,6 +27,8 @@ final class KeyVersions {
 
     /// The lists that are here: a key that isn't in its list isn't stored.
     private var listed: Set<List> = []
+    /// The lists that a save left out of date without saying which key is stored now.
+    private var toBeAsked: Set<List> = []
     /// Grows with every change of a key: a list that was asked for before one may not show it.
     private(set) var changes = 0
 
@@ -38,6 +40,7 @@ final class KeyVersions {
 
     func learn(_ statuses: [some KeyStatus], of account: String?) {
         for status in statuses {
+            toBeAsked.remove(List(kind: type(of: status).kind, account: account))
             known[.key(status.key, account: account)] = .some(status.savedAt ?? (status.isKeyStored ? nil : Self.noKey))
         }
     }
@@ -47,7 +50,35 @@ final class KeyVersions {
         known = known.filter { if case .key(let key, account) = $0.key { key.kind != Status.kind } else { true } }
         learn(statuses, of: account)
         let list = List(kind: Status.kind, account: account)
+        toBeAsked.remove(list)
         if statuses.allSatisfy({ !$0.isKeyStored || $0.savedAt != nil }) { listed.insert(list) } else { listed.remove(list) }
+    }
+
+    /// Every stored key of one kind, as `ask` gives them. Asked for again when a key has changed meanwhile.
+    func list<Status: KeyStatus>(of account: String?, _ ask: () async throws -> [Status]) async throws -> [Status] {
+        while true {
+            let before = changes
+            let statuses = try await ask()
+            if changes == before {
+                learnAll(statuses, of: account)
+                return statuses
+            }
+        }
+    }
+
+    /// Nobody knows which of these is stored: their lists are to be asked for again.
+    func isToBeAsked(_ things: [ChangeOrder.Thing]) {
+        forget(things)
+        for case .key(let key, let account) in things {
+            if let kind = key.kind { toBeAsked.insert(List(kind: kind, account: account)) }
+        }
+    }
+
+    /// The kinds whose lists `account` has to ask for again. Each is given once.
+    func takeToBeAsked(by account: String?) -> Set<ChangeOrder.Key.Kind> {
+        let kinds = toBeAsked.filter { $0.account == account }
+        toBeAsked.subtract(kinds)
+        return Set(kinds.map(\.kind))
     }
 
     /// Nobody knows any more which key is stored.

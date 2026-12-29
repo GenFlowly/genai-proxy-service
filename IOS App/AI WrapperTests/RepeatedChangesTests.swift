@@ -28,6 +28,17 @@ final class StubServer: URLProtocol {
         Self.answer = answer
     }
 
+    /// Answers only the held calls that `isMeant` picks, by their method and path. The next ones still wait.
+    static func release(_ isMeant: (String) -> Bool) {
+        let meant = lock.withLock {
+            defer { held.removeAll { isMeant($0.call) } }
+            return held.filter { isMeant($0.call) }
+        }
+        meant.forEach { $0.respond() }
+    }
+
+    private var call: String { "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")" }
+
     static func release() {
         isHolding = false
         let waiting = lock.withLock { defer { held = [] }; return held }
@@ -39,7 +50,7 @@ final class StubServer: URLProtocol {
     override func stopLoading() {}
 
     override func startLoading() {
-        Self.lock.withLock { Self.requests.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
+        Self.lock.withLock { Self.requests.append(call) }
         if Self.isHolding, Self.heldMethod.map({ $0 == request.httpMethod }) ?? true { Self.lock.withLock { Self.held.append(self) } } else { respond() }
     }
 
@@ -74,6 +85,12 @@ func onServer<T>(
         online.count > 1 ? online.removeFirst() : online[0]
     }, changes: ChangeOrder(calls: calls, author: APIClient.transport.changes.author))
     return try await APIClient.$transport.withValue(transport) { try await body() }
+}
+
+/// Until so many changes of the server that is asked wait for an older one.
+@MainActor
+func changesWait(_ count: Int = 1, sourceLocation: SourceLocation = #_sourceLocation) async {
+    await settle(sourceLocation: sourceLocation) { APIClient.transport.changes.calls.waiting.count == count }
 }
 
 /// A server that knows nothing. Unlike `StubServer`, any number of tests can use it at a time.

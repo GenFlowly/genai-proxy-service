@@ -16,6 +16,8 @@ final class AuthStore: ObservableObject {
     @Published var aiVendorAPIKeyStatusList: [AIVendorAPIKeyStatus] = []
     @Published var vectorDBConfigStatusList: [VectorDBConfigStatus] = []
     @Published var aiConfigPreferences: AIConfigPreferences?
+    /// Grows with every change made here: a sync that began before one has the old ones.
+    private var preferenceChanges = 0
     /// The latest version of each instruction the account can see; its new ones that are only a
     /// draft as version 0.
     @Published var customerInstructions: [InstructionResponse] = []
@@ -165,7 +167,17 @@ final class AuthStore: ObservableObject {
         } catch {
             answer = .failure(error)
         }
-        return session == self.session ? answer : nil
+        guard session == self.session else { return nil }
+        askForUnknownKeys()
+        return answer
+    }
+
+    /// After a save that didn't tell which key is stored now. The next one names it when it is sent again.
+    private func askForUnknownKeys() {
+        let kinds = APIClient.transport.changes.keyVersions.takeToBeAsked(by: customerId)
+        if !kinds.isDisjoint(with: [.provider, .vectorDb]) { resyncAccount() }
+        if kinds.contains(.embedding) { Task { await ask { try await EmbeddingService.getKeys(token: $0) } } }
+        if kinds.contains(.tool) { Task { await ask { try await ToolsService.getCredentialStatuses(token: $0) } } }
     }
 
     /// The same for a caller that needs an answer: the end of the session is thrown.
@@ -257,7 +269,9 @@ final class AuthStore: ObservableObject {
     func onboard() async {
         guard isAuth0Authenticated, let auth0User = auth0.currentUser() else { return }
         isOnboarding = true
-        let keyVersions = APIClient.transport.changes.keyVersions, keyChanges = keyVersions.changes
+        let changes = APIClient.transport.changes
+        let keyVersions = changes.keyVersions, keyChanges = keyVersions.changes
+        let preferenceSaves = changes.preferenceSaves, preferenceChanges = preferenceChanges
         guard let answer = await ask({ try await OnboardUserService.onboardCustomer(user: auth0User, token: $0) }) else { return }
         defer { isOnboarding = false }
         do {
@@ -285,7 +299,8 @@ final class AuthStore: ObservableObject {
             }
             if let name = data.customerName { customerName = name }
             if let picture = data.customerPicture { customerPicture = picture }
-            if let prefs = data.aiConfigPreferences {
+            let showsLastPreferences = preferenceSaves.out == 0 && preferenceSaves == changes.preferenceSaves && preferenceChanges == self.preferenceChanges
+            if showsLastPreferences, let prefs = data.aiConfigPreferences {
                 aiConfigPreferences = prefs
                 writeCache(prefs, key: preferencesCacheKey)
             }
@@ -293,7 +308,8 @@ final class AuthStore: ObservableObject {
                 vectorDBConfigStatusList = vectorConfigs
                 keyVersions.learnAll(vectorConfigs, of: customerId)
             }
-            if !showsLastKeys { resyncAccount() }
+            // Not while a save is out: that would only give the same again.
+            if !showsLastKeys || (!showsLastPreferences && changes.preferenceSaves.out == 0) { resyncAccount() }
             if let customerId = data.customerId {
                 PaygoStore.shared.replace(customerId: customerId, accountClass: data.accountClass, tier: data.tier, usage: data.usage)
             }
@@ -487,6 +503,7 @@ final class AuthStore: ObservableObject {
         if let indexChats { prefs.indexChats = indexChats }
         if let embeddingModel { prefs.embeddingModel = embeddingModel }
         if let context { prefs = context.applied(to: prefs) }
+        preferenceChanges += 1
         aiConfigPreferences = prefs
         writeCache(prefs, key: preferencesCacheKey)
     }

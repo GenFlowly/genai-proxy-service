@@ -2145,6 +2145,7 @@
 "settingsPage.developerSettings.safeTitle" = "Keep them safe";
 "settingsPage.developerSettings.whatText" = "They let your own apps and scripts use this app as you.";
 "settingsPage.developerSettings.whatTitle" = "What these keys are";
+"settingsPage.embeddingKeys.loadFailed" = "Couldn't load which keys are saved. Open this page again to retry.";
 "settingsPage.embeddingKeys.hfText" = "Optional. Helps Voyage AI run faster and more reliably.";
 "settingsPage.embeddingKeys.hfTitle" = "Hugging Face token";
 "settingsPage.embeddingKeys.optionalHint" = "Optional";

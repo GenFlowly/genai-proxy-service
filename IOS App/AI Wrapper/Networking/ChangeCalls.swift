@@ -43,7 +43,8 @@ final class ChangeCalls {
     /// How long after it went out the server may still make a change that got no answer.
     private let timeAtWork: Duration
     private var calls: [Call] = []
-    private var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// The changes that wait for another one now.
+    private(set) var waiting: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     init(longestWait: Duration = .seconds(30), timeAtWork: Duration = .seconds(120)) {
         self.longestWait = longestWait
