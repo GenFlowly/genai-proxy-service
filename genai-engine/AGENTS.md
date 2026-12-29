@@ -73,6 +73,8 @@ python -m unittest tests.test_layout -v
 python -m unittest discover -s hosts/mac/tests -t .
 ```
 
-Tests are plain `unittest` (never pytest). A security fix comes with a test that fails without
-it: e.g. a request with no or a forged service identity gets 401, another customer's run id
-gets 404, a tool URL on a private address is refused.
+Tests are plain `unittest` (never pytest) and stay on this machine: every Python test package
+imports `tools/testing/offline.py` first, which takes the shell's AWS login away and fails a test
+that asks for another machine's address. Give the call a stand-in; never lift the guard. A
+security fix comes with a test that fails without it: e.g. a request with no or a forged service
+identity gets 401, another customer's run id gets 404, a tool URL on a private address is refused.

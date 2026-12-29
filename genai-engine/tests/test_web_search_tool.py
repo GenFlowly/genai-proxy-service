@@ -23,6 +23,13 @@ from graph_tools.base import UNAVAILABLE_TOOLS_KEY, ToolContext
 from graph_tools.tools.web_search import WebSearchTool
 
 
+def setUpModule():
+    """A search that isn't about its usage records none: that is a write to AWS."""
+    recorder = patch("encoding_library.utils.usage_tracking.record_web_search_usage")
+    recorder.start()
+    unittest.addModuleCleanup(recorder.stop)
+
+
 def _ctx(secrets: dict | None = None) -> ToolContext:
     # web_search never touches the artifact store, so a placeholder is fine.
     context = ToolContext(customer_id="cust-1", store=object(), key_template="{artifact_id}")
