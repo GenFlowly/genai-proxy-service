@@ -28,6 +28,12 @@ kill_timeout = 150
   APP_ENV = "development"
   # On here without it too; named as in fly.production.toml, which needs it (tests/test_deploys_agree.py).
   PDF_TOOL_ENABLED = "true"
+  # The unified index answers these uses once its text table has answered (development.md). Named as in fly.production.toml.
+  # The emergency brake: RAG_SEARCH_USES = "" here, and a deploy.
+  RAG_SEARCH_USES = "search,tool,recall"
+  RAG_TEXT_INDEX = "postgres"
+  RAG_VECTORS = "zilliz"
+  RAG_RECORDS = "dynamo"
   # glibc gives each thread its own heap, up to 8 on this 1-vCPU VM; two are
   # enough for one CPU and strand less freed memory across heaps.
   MALLOC_ARENA_MAX = "2"

@@ -29,7 +29,14 @@ A venv for the cloud suite: `pip install --require-hashes --no-deps -r requireme
 for the vectors, DynamoDB for what an item is now. The Lambdas write it (encoding-server); the engine only reads.
 encoding-library's README has the search itself, its settings and its `rag_*` metrics.
 
-It is off until a deployment names what it is for. Without the first two variables nothing of it is built or imported.
+Both stages name every use (`fly.toml`, `fly.production.toml`; `tests/test_deploys_agree.py` holds them to it). A process whose
+environment names none, a local one for example, builds and imports nothing of it.
+
+**The emergency brake** is `RAG_SEARCH_USES = ""` in the stage's file and a deploy: every use is then answered as it was before
+the unified index.
+
+What was last saved before the index took its text has a vector and no words there. In an account with an embedding key and a
+vector database it is found by its meaning, under every use; its words alone do not find it.
 
 | Env var | Default | Meaning |
 |---|---|---|
@@ -67,7 +74,8 @@ where a connection takes a place in the database only while a statement runs:
 Give the text index its own role: Supabase counts places by role and database. Its statements need no session: nothing
 is prepared, and every setting is made inside the transaction it is for.
 
-**Compare before you switch.** A comparison runs beside the answer, embeds nothing, and counts:
+**To compare, with the brake on:** name the uses in `RAG_COMPARE_USES`; one that `RAG_SEARCH_USES` names too is not compared.
+A comparison runs beside the answer, embeds nothing, and counts:
 
 | Metric | Labels | Says |
 |---|---|---|
