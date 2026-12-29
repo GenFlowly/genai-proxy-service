@@ -121,6 +121,8 @@ class SyncPagesTest {
     @Volatile private var unread = emptySet<String>()
     /** The table no read gets an answer from within its limit. */
     @Volatile private var silent: String? = null
+    /** The table every read by key fails from. */
+    @Volatile private var failing: String? = null
     /** While it is set, no number is taken. */
     @Volatile private var refusing = false
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
@@ -129,6 +131,7 @@ class SyncPagesTest {
         if (method.name == "queryPaginator") return@newProxyInstance QueryIterable(proxy as DynamoDbClient, args!!.first() as QueryRequest)
         if (refusing && (args?.firstOrNull() as? TransactWriteItemsRequest)?.takesNumber() == true) throw DynamoDbException.builder().message("unavailable").statusCode(503).build()
         if (silent != null && (args?.firstOrNull() as? GetItemRequest)?.tableName() == silent) throw ApiCallTimeoutException.create(15_000)
+        if (failing != null && (args?.firstOrNull() as? GetItemRequest)?.tableName() == failing) throw DynamoDbException.builder().message("internal").statusCode(500).build()
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         when (val request = args?.firstOrNull()) {
             is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
@@ -1065,6 +1068,27 @@ class SyncPagesTest {
 
         assertEquals(listOf("GRP-ok"), page.rows("agents").map { it.field("id") })
         assertEquals(0L, tight.inUse)
+    }
+
+    @Test
+    fun `an agent whose read fails stops the pull, and one that can never be read stays out of it`() = runBlocking<Unit> {
+        agent("GRP-ok", size = 10)
+        agent("GRP-broken", size = 10)
+        val cursor = page(null).field("cursor")
+        touchAgent("GRP-ok")
+        touchAgent("GRP-broken")
+
+        failing = CUSTOMER_GRAPHS_TABLE
+        assertFailsWith<DynamoDbException> { page(cursor) }
+        failing = null
+        assertEquals(setOf("GRP-ok", "GRP-broken"), page(cursor).rows("agents").map { it.field("id") }.toSet())
+
+        DynamoDbLocal.client.updateItem {
+            it.tableName(CUSTOMER_GRAPHS_TABLE)
+                .key(mapOf("graphId" to AttributeValue.fromS("GRP-broken"), "version" to AttributeValue.fromN("0")))
+                .updateExpression("SET nodeIds = :n").expressionAttributeValues(mapOf(":n" to AttributeValue.fromL(listOf(AttributeValue.fromS("NOD-GRP-broken"), AttributeValue.fromS("")))))
+        }
+        assertEquals(listOf("GRP-ok"), page(cursor).rows("agents").map { it.field("id") })
     }
 
     @Test

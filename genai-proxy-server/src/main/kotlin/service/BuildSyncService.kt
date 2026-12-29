@@ -65,6 +65,7 @@ import com.genflowly.models.api.LocalMcpTool
 import com.genflowly.models.api.McpConnectorTool
 import com.genflowly.models.api.McpServerRef
 import com.genflowly.models.api.SaveLocalMcpServerRequest
+import com.genflowly.observability.Metrics
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CacheVersionRepository
 import com.genflowly.repository.CodingAuditRepository
@@ -87,6 +88,7 @@ import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.repository.SyncPosition
 import com.genflowly.repository.UsageSyncRepository
 import com.genflowly.repository.dynamoNumber
+import com.genflowly.repository.isFailedDatabaseCall
 import com.genflowly.repository.isTooLargeForDynamoDb
 import com.genflowly.utils.SharedMessageView
 import com.genflowly.utils.StoredTextScrub
@@ -123,6 +125,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import mu.KotlinLogging
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 
 private val logger = KotlinLogging.logger {}
 
@@ -524,8 +527,16 @@ class BuildSyncService(
             context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to e.issues.joinToString(" ") { issueText(it) })
         } catch (e: IllegalArgumentException) {
             context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(e))
+        } catch (e: DynamoDbException) {
+            if (e.isFailedDatabaseCall() || e.isTooLargeForDynamoDb()) throw e
+            // The stored agent asks for a read DynamoDB never takes: thrown, it would fail every push from now on.
+            logger.warn { "Build sync: the Mac's agent $id is refused, the server's copy can't be read: ${e.javaClass.simpleName}" }
+            unreadable("push")
+            context.reject(AGENTS, id, SyncMessage.SYNC_AGENT_INVALID, "detail" to rejectionDetail(IllegalArgumentException()))
         }
     }
+
+    private fun unreadable(on: String) = Metrics.count("build_sync_agent_unreadable_total", 1.0, "on" to on)
 
     /** A row's `snapshot`: an object, or a string holding one; null otherwise. */
     private fun snapshotOf(row: JsonObject): JsonObject? = when (val value = row["snapshot"]) {
@@ -1640,7 +1651,8 @@ class BuildSyncService(
     /**
      * The agent as the account's Mac keeps it; null, and the Mac goes without it, when it can't be exported or
      * its texts take more than half of what one answer may: whatever page it comes to has room for the
-     * other half, so one agent never keeps a pull from ending.
+     * other half, so one agent never keeps a pull from ending. A database that doesn't answer fails the pull
+     * instead: one that went on would never come back to this agent.
      */
     private suspend fun specOf(customerId: String, graphId: String, gathering: ConversationReads.Gathering): JsonObject? {
         val spec = try {
@@ -1650,8 +1662,9 @@ class BuildSyncService(
         } catch (e: ConversationReads.OutOfRoom) {
             throw e
         } catch (e: Exception) {
-            if (e.refusal()?.retryAfterSeconds != null) throw e
+            if (e.refusal()?.retryAfterSeconds != null || e.isFailedDatabaseCall()) throw e
             logger.warn { "Build sync: agent $graphId goes to no Mac, its export failed: ${e.javaClass.simpleName}" }
+            unreadable("pull")
             return null
         }
         if (spec == null) logger.warn { "Build sync: agent $graphId goes to no Mac, it is too large" }

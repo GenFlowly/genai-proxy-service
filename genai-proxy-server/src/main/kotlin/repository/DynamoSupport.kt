@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import com.genflowly.models.AIConfig
+import software.amazon.awssdk.core.exception.SdkException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
@@ -190,6 +191,13 @@ internal fun Throwable.isTooLargeForDynamoDb(): Boolean = when (this) {
     is DynamoDbException -> awsErrorDetails()?.errorCode() == "ValidationException" && awsErrorDetails()?.errorMessage().saysTooLarge()
     else -> false
 }
+
+/**
+ * Whether this failure is a database call's that may go through another time. A request DynamoDB calls invalid is none:
+ * it is refused every time.
+ */
+internal fun Throwable.isFailedDatabaseCall(): Boolean = generateSequence(this) { it.cause }.take(8).firstOrNull { it is SdkException }
+    ?.let { (it as? DynamoDbException)?.awsErrorDetails()?.errorCode() != "ValidationException" } ?: false
 
 private val TOO_LARGE = Regex("""\bsize\b.*\b(exceed|exceeds|exceeded|limits?)\b|\bmust be under \d+ bytes""", RegexOption.IGNORE_CASE)
 
