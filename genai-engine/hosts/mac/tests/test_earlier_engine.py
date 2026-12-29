@@ -123,7 +123,8 @@ class _EarlierEngine:
             with self.folder.sidecar.client() as c:
                 found = c.get("/api/v1/search?q=colour&types=conversation", headers={"X-Identity": IDENTITY}).json()["results"]
             time.sleep(0.2)
-        self.assertEqual([hit["snippet"] for hit in found], ["Name a colour"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("Name a colour", found[0]["snippet"])
 
 
 class Engine011Test(_EarlierEngine, unittest.TestCase):

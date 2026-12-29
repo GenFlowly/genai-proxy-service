@@ -138,14 +138,17 @@ async def stored_async(partition: str) -> frozenset:
 
 
 def has(partition: str, namespace: str, vendor: str) -> bool:
-    return bool(held(partition, namespace, vendor))
+    return _is_in(stored(partition), namespace, vendor)
 
 
 def held(partition: str, namespace: str, vendor: str) -> Optional[bool]:
     """Like `has`; None when the vault gave no answer."""
     names = _listed(partition)
-    if names is None:
-        return None
+    return None if names is None else _is_in(names, namespace, vendor)
+
+
+def _is_in(names: frozenset, namespace: str, vendor: str) -> bool:
+    """An OpenAI chat key embeds too."""
     return (namespace, vendor) in names or (namespace, vendor) == ("embedding", "openai") and ("llm", "openai") in names
 
 

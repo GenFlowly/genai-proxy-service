@@ -3,8 +3,6 @@ and no key: Electron's gateway on the host socket."""
 import json
 from typing import Optional
 
-import httpx
-
 from encoding_library.adapters.openai import OpenAIVendor
 from encoding_library.adapters.voyage import VoyageVendor
 from encoding_library.core.embed.protocol import EmbeddingError
@@ -32,7 +30,7 @@ class GatewayTransport:
         try:
             with host.client(timeout=timeout, base_url=MacGateway(host).base_url(vendor), partition=partition) as client:
                 answer = client.request(method, path, headers=given, json=json, files=files, data=data)
-        except httpx.HTTPError as e:
+        except hostclient.NOT_REACHED as e:
             raise EmbeddingError("unavailable", f"{vendor}: {type(e).__name__}") from None
         if answer.status_code == 502 and _code(answer) in UNREACHABLE:
             # Not `retriable`: a search doesn't wait for a network that is away, and the pipeline comes back by itself.

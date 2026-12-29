@@ -81,6 +81,8 @@ class HostSocket:
             self._async = None
 
 
+# What a client of the host socket raises when a call got no answer.
+NOT_REACHED = httpx.HTTPError
 _host: HostSocket | None = None
 
 
