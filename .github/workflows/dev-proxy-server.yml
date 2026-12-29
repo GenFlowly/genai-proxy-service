@@ -145,16 +145,17 @@ jobs:
       # they are. The releases below take these two.
       - name: Build the Fly images
         id: images
-        timeout-minutes: 75
+        # Every try of both images, with the pauses between them.
+        timeout-minutes: 105
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           # The engine's from the repository's root: it installs encoding-library/ from there, and
           # .dockerignore there names what is sent. Its Dockerfile is the one beside the config.
-          # --no-cache: Fly's remote builder caches layers, and a release must never ship one built
-          # from anything but this commit (2026-10-25 outage: a crash-looping image from a stale layer).
-          engine=$(bash .github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" genai-engine/fly.toml --no-cache)
-          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.toml)
+          # --local-only: the images are built on this runner. Fly's shared builder froze on the
+          # proxy's Kotlin compile or dropped it, and it reuses layers; the runner starts without a cache.
+          engine=$(BUILD_MINUTES=20 bash .github/scripts/build_fly_image.sh "genai-retrieval-server-$STAGE" genai-engine/fly.toml --local-only)
+          proxy=$(cd genai-proxy-server && bash ../.github/scripts/build_fly_image.sh "genai-proxy-server-$STAGE" fly.toml --local-only)
           { echo "engine=$engine"; echo "proxy=$proxy"; } >> "$GITHUB_OUTPUT"
 
       # The stage's OIDC deploy role (GitHubOidcStack), named by the repository variable
