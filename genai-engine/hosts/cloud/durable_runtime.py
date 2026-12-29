@@ -28,6 +28,7 @@ defaults an idle process runs ~26 statements/s, enough to exhaust the free
 plan's egress; _quiet_idle_polling() brings that to about one.
 """
 import asyncio
+import itertools
 import logging
 import os
 import stat
@@ -165,7 +166,7 @@ _PUBLIC_TABLES = (
 # runs of its own application_version, and by default that is a hash of the
 # workflow source, so a deploy that changed it stranded every run in flight.
 # Set, it is the application_version, runs a different release left pending on
-# this machine are adopted at start-up (_adopt_earlier_releases), and each Fly
+# this machine are adopted at start-up (adopt_earlier_releases), and each Fly
 # machine recovers only its own runs. Unset, DBOS keeps its defaults.
 ENGINE_RELEASE = (os.getenv("ENGINE_RELEASE") or "").strip() or None
 # DBOS's default executor id, which every machine shared until ENGINE_RELEASE.
@@ -382,12 +383,20 @@ async def startup() -> None:
 
 
 def _own_executor_ids() -> list[str]:
-    """The executor ids whose pending runs are this process's to recover: its
-    own, plus the id every machine shared before ENGINE_RELEASE. A Fly machine
-    keeps its id across deploys, so a run it left pending is still its own."""
+    """The executor id whose pending runs are this process's to recover. A Fly
+    machine keeps its id across deploys, so a run it left pending is its own."""
     from dbos._utils import GlobalParams
 
-    return list(dict.fromkeys([GlobalParams.executor_id, _SHARED_EXECUTOR_ID]))
+    return [GlobalParams.executor_id]
+
+
+async def _adopt_shared_runs() -> None:
+    """Adopts what a release without ENGINE_RELEASE left pending. Its runs name
+    no machine, so at start-up one of them may still be live on a machine that
+    the deploy hasn't reached; one RUN_CLEANUP_INTERVAL_SEC later none is."""
+    if not ENGINE_RELEASE or _own_executor_ids() == [_SHARED_EXECUTOR_ID]:
+        return
+    await asyncio.to_thread(adopt_earlier_releases, ENGINE_RELEASE, [_SHARED_EXECUTOR_ID])
 
 
 def adopt_earlier_releases(release: str, executor_ids: list[str], workflow_names=_ADOPTED_WORKFLOWS) -> list[str]:
@@ -508,7 +517,12 @@ async def _cleanup_loop() -> None:
     Every delete is idempotent, so each process running its own loop is safe."""
     import run_cleanup
 
-    while True:
+    for look in itertools.count():
+        try:
+            if look == 1:
+                await _adopt_shared_runs()
+        except Exception:
+            logger.exception("Could not adopt the runs that name no machine")
         try:
             await run_cleanup.sweep(RUN_RETENTION_SEC, RUN_EVENT_CONTENT_RETENTION_SEC)
         except asyncio.CancelledError:

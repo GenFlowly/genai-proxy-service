@@ -357,7 +357,10 @@ jobs:
           # resolved against a now-stale PyPI snapshot (2026-10-25 outage: a
           # crash-looping image shipped with an old library wheel). Always
           # rebuild from scratch so this class of staleness can't recur.
-          flyctl deploy --config fly.production.toml --app $APP_NAME --no-cache --yes
+          # ENGINE_RELEASE pins DBOS's application_version to this commit, so
+          # the new machines adopt the runs the old release left in flight
+          # (genai-engine/development.md, "Releases, recovery and replay").
+          flyctl deploy --config fly.production.toml --app $APP_NAME --no-cache --yes --env ENGINE_RELEASE=${{ github.sha }}
 
       # A rolling deploy updates a crash-stopped machine without starting it and
       # still reports success (2026-10-10 outage): start anything stopped, then

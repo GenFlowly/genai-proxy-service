@@ -376,13 +376,31 @@ class ReleasePinTest(unittest.TestCase):
         self.assertIsNone(config["application_version"])
         self.assertIsNone(config["executor_id"])
 
-    def test_a_machine_recovers_its_own_runs_and_those_every_machine_shared(self):
+    def test_runs_that_name_no_machine_are_taken_over_once_and_only_when_the_deploy_has_reached_every_machine(self):
+        """At its start a machine adopts what it left itself: a run without a machine's name may be live on the other one."""
         from dbos._utils import GlobalParams
 
-        with patch.object(GlobalParams, "executor_id", "machine-1"):
-            self.assertEqual(durable_runtime._own_executor_ids(), ["machine-1", "local"])
-        with patch.object(GlobalParams, "executor_id", "local"):
-            self.assertEqual(durable_runtime._own_executor_ids(), ["local"])
+        def adopted(release, executor_id, looks):
+            seen, waits = [], []
+
+            async def sleep(seconds):
+                waits.append(seconds)
+                if len(waits) == looks:
+                    raise asyncio.CancelledError
+
+            with patch.object(GlobalParams, "executor_id", executor_id), patch.object(durable_runtime, "ENGINE_RELEASE", release), \
+                    patch.object(durable_runtime, "adopt_earlier_releases", lambda *a: seen.append((len(waits), *a))), \
+                    patch.object(run_cleanup, "sweep", AsyncMock()), patch.object(durable_runtime.asyncio, "sleep", sleep):
+                self.assertEqual(durable_runtime._own_executor_ids(), [executor_id])
+                asyncio.run(durable_runtime._cleanup_loop())
+            self.assertEqual(set(waits), {durable_runtime.RUN_CLEANUP_INTERVAL_SEC})
+            return seen
+
+        self.assertGreaterEqual(durable_runtime.RUN_CLEANUP_INTERVAL_SEC, 600)
+        self.assertEqual(adopted("abc123", "machine-1", 1), [])
+        self.assertEqual(adopted("abc123", "machine-1", 4), [(1, "abc123", ["local"])])
+        self.assertEqual(adopted("abc123", "local", 3), [], "a single machine has adopted them at its start")
+        self.assertEqual(adopted(None, "local", 3), [])
 
     def test_the_queue_poll_follows_its_setting(self):
         import importlib

@@ -430,13 +430,19 @@ pins it: the release identifier (the git sha in the cloud, set by the deploy; th
 the Mac, whose frozen build has no source to hash). With it set, each Fly machine uses its
 `FLY_MACHINE_ID` as its DBOS executor id (a machine keeps its id across deploys; before, every
 machine shared `local` and a booting machine re-ran its peer's live runs), and start-up adopts the
-runs a different release left pending on this machine or under `local`
+runs a different release left pending on this machine
 (`durable_runtime.adopt_earlier_releases`, `agent_run_adopted_total`): they move to the new release
-and recover like a crash. A replay that reaches a different step than the old release recorded ends
+and recover like a crash. The runs under `local`, which a release without the setting left, name no
+machine: they are adopted `RUN_CLEANUP_INTERVAL_SEC` after a machine's start, when the deploy has
+reached all of them and none can still be running one. A replay that reaches a different step than the old release recorded ends
 in `DBOSUnexpectedStepError` at once, which the client sees as a failed reply within seconds rather
-than after the window. Unset, DBOS keeps its defaults, which is how prod runs until its deploy sets
-the variable. Recovered runs wait for DBOS's internal queue, polled every
-`DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+than after the window. Unset, DBOS keeps its defaults. Recovered runs wait for DBOS's internal queue,
+polled every `DBOS_INTERNAL_QUEUE_POLL_SEC` (default 10; the Mac host sets 1).
+
+**Development and production are deployed alike.** `dev-proxy-server.yml` and `prod-proxy-server.yml`
+are written out separately, and so are `fly.toml` and `fly.production.toml`. A setting that only one
+of a pair has is one the other environment runs without, so `tests/test_deploys_agree.py`, which each
+deploy runs first, holds each pair to the same names.
 
 After a crash LangGraph runs the graph again from START (agent_run hands it its input again); only
 DBOS steps replay. LLM calls, tool calls (`tool_call:<name>`, at ids reserved in call order),
