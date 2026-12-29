@@ -9,6 +9,7 @@ import com.genflowly.messages.ConflictException
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.KeyMessage
 import com.genflowly.models.api.CustomerDevice
+import com.genflowly.models.api.GetDeviceKeysResponse
 import com.genflowly.models.api.SealedCredential
 import com.genflowly.models.api.ToolCredentialStatus
 import com.genflowly.providers.EngineKeysClient
@@ -22,6 +23,9 @@ import com.genflowly.repository.CustomerCredentialsRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.DeviceRecord
 import com.genflowly.repository.KeyAddressList
+import com.genflowly.repository.KeyPlace
+import com.genflowly.repository.KeySave
+import com.genflowly.repository.StoredKeys
 import com.genflowly.service.ConnectorKeyAddresses
 import com.genflowly.service.ConnectorsService
 import com.genflowly.service.CustomerCredentialsService
@@ -54,9 +58,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse
 
 /**
  * When a key was saved, on DynamoDB Local with the real services. The Macs take the later of two keys
@@ -297,6 +305,87 @@ class KeySavedAtContractTest {
         assertEquals(sealed("the Mac's"), stored())
     }
 
+    /** Stores a key as a server whose clock says [at] does, with [meanwhile] done between its read and its write. */
+    private suspend fun KeyPlace.save(value: String, at: Instant, known: String? = null, meanwhile: suspend () -> Unit = {}): KeySave {
+        var read = false
+        val server = object : DynamoDbClient by ddb {
+            override fun getItem(request: GetItemRequest): GetItemResponse = ddb.getItem(request)
+            override fun updateItem(request: UpdateItemRequest): UpdateItemResponse {
+                if (!read) runBlocking { meanwhile() }
+                read = true
+                return ddb.updateItem(request)
+            }
+        }
+        return StoredKeys(server) { at }.save(this, ME, if (sortKey == null) null else NAMES.getValue(this), key.map { "$value-$it" }, known, "website")
+    }
+
+    private fun KeyPlace.row(): Map<String, AttributeValue> = ddb.getItem {
+        it.tableName(table).key(mapOf("customerId" to s(ME)) + listOfNotNull(sortKey?.let { name -> name to s(NAMES.getValue(this)) })).consistentRead(true)
+    }.item()
+
+    private fun KeyPlace.version(save: KeySave): Instant = Instant.parse(savedAt((save as KeySave.Saved).row))
+
+    @Test
+    fun `a key's version never goes back, whatever the servers' clocks say and whichever write is last`() = runBlocking {
+        val noon = Instant.parse("2026-12-28T12:00:00Z")
+        for (place in KeyPlace.entries) for (start in listOf("no key", "a key")) {
+            setUp()
+            if (start == "a key") place.save("before", noon)
+            lateinit var first: KeySave
+            val second = place.save("second", noon.plusSeconds(1)) { first = place.save("first", noon.plusSeconds(2)) }
+            assertTrue(place.version(second) > place.version(first), "$place, $start")
+            assertEquals("second-${place.key.first()}", place.row().getValue(place.key.first()).s())
+            assertEquals(place.version(second).toString(), place.savedAt(place.row()))
+
+            // A server from before this moves the time of the key that is there.
+            val third = place.save("third", noon.plusSeconds(3)) {
+                ddb.updateItem {
+                    it.tableName(place.table).key(place.row().filterKeys { name -> name == "customerId" || name == place.sortKey })
+                        .updateExpression("SET updatedAt = :at").expressionAttributeValues(mapOf(":at" to s(noon.plusSeconds(60).toString())))
+                }
+            }
+            assertTrue(place.version(third) > noon.plusSeconds(60), "$place, $start")
+        }
+    }
+
+    @Test
+    fun `of keys sent at once without the field each is saved, and the last one written is the latest`() = runBlocking {
+        for (place in KeyPlace.entries) {
+            val saved = coroutineScope {
+                (1..8).map { sender -> async(Dispatchers.IO) { "sender $sender" to place.version(place.save("sender $sender", Instant.now().minusSeconds(sender.toLong()))) } }
+                    .awaitAll()
+            }
+            assertEquals(8, saved.map { it.second }.toSet().size, "$place")
+            val last = saved.maxBy { it.second }
+            assertEquals("${last.first}-${place.key.first()}" to last.second.toString(), place.row().getValue(place.key.first()).s() to place.savedAt(place.row()), "$place")
+        }
+    }
+
+    @Test
+    fun `a key that wasn't there yet when a Mac asked comes with its next ask, and not for ever`() = runBlocking {
+        for (place in KeyPlace.entries) for (behind in listOf(0L, 20L)) {
+            setUp()
+            lateinit var asked: GetDeviceKeysResponse
+            val saved = place.version(place.save("typed", Instant.now().minusSeconds(behind)) { asked = delivery.deliver(ME, mac, null) })
+            assertEquals(emptyList(), asked.keys, "$place")
+            val now = Instant.parse(asked.now)
+            assertTrue(saved <= now, "$place")
+            assertEquals(listOf(saved.toString()), delivery.deliver(ME, mac, now).keys.map { it.updatedAt }, "$place, $behind")
+            assertEquals(emptyList(), delivery.deliver(ME, mac, saved.plusSeconds(60)).keys, "$place, $behind")
+        }
+    }
+
+    @Test
+    fun `the keys for a Mac are read with every write before them`() = runBlocking {
+        val reads = mutableListOf<Pair<String, Boolean?>>()
+        val watched = spyk(ddb) {
+            every { getItem(any<GetItemRequest>()) } answers { firstArg<GetItemRequest>().let { reads += it.tableName() to it.consistentRead(); ddb.getItem(it) } }
+            every { query(any<QueryRequest>()) } answers { firstArg<QueryRequest>().let { reads += it.tableName() to it.consistentRead(); ddb.query(it) } }
+        }
+        DeviceKeyDeliveryService(CustomerCredentialsRepository(watched, logger), mockk(relaxed = true), engine, logger).deliver(ME, mac, null)
+        assertEquals(KeyPlace.entries.map { it.table to true }.toSet(), reads.toSet<Pair<String, Boolean?>>())
+    }
+
     @Test
     fun `an app without the field is treated as before`() = runBlocking {
         store("first", to = null)
@@ -421,6 +510,8 @@ class KeySavedAtContractTest {
         const val NONE = "none"
         const val CRM = "https://crm.example.com"
         const val BILLING = "https://billing.example.com"
+        /** One of the keys a Mac is given, in each place that names them. */
+        val NAMES = mapOf(KeyPlace.VENDOR to "CLAUDE", KeyPlace.TOOL to "WEB_SEARCH")
         const val OLD = "2026-01-05T10:00:00Z"
         const val LATER = "2026-03-05T10:00:00Z"
     }

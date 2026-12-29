@@ -18,6 +18,7 @@ import com.genflowly.repository.DeviceRecord
 import com.genflowly.repository.KeyPlace
 import mu.KLogger
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import java.time.Duration
 import java.time.Instant
 
 /** The engine couldn't re-wrap the keys: it was unreachable or refused the call. */
@@ -39,14 +40,16 @@ class DeviceKeyDeliveryService(
     private val clock: () -> Instant = Instant::now,
 ) {
     /**
-     * The keys set after [since] and those [again] names ("<kind>/<vendor>"): ones the Mac was told of but couldn't be given.
+     * The keys set after [since] and those [again] names ("<kind>/<vendor>"): ones the Mac was told of but couldn't be given. Those set
+     * up to [SAVE_VISIBLE_WITHIN] before [since] come again: a Mac keeps the key it has when it is given the same one.
      * @throws KeyDeliveryUnavailableException when the engine didn't answer.
      */
     suspend fun deliver(customerId: String, device: DeviceRecord, since: Instant?, again: Set<String> = emptySet()): GetDeviceKeysResponse {
-        // The clock is read before the rows, so a key set during this call is pulled again next time.
+        // The clock is read before the rows, so a key set during this call is pulled again next time. A key's time is taken before
+        // its write, by the clock of the server that stored it, so one from before `since` may not have been there to be read then.
         val now = clock()
         val rows = (vendorRows(customerId) + vectorDbRow(customerId) + searchRow(customerId))
-            .filter { since == null || it.updatedAt.isAfter(since) || "${it.key.kind}/${it.key.vendor}" in again }
+            .filter { since == null || it.updatedAt.plus(SAVE_VISIBLE_WITHIN).isAfter(since) || "${it.key.kind}/${it.key.vendor}" in again }
         if (rows.isEmpty()) return GetDeviceKeysResponse(emptyList(), emptyList(), now.toString())
         val wrapped = engine.rewrap(customerId, device.device.id, device.publicKey, rows.map { it.key })
             ?: throw KeyDeliveryUnavailableException()
@@ -97,6 +100,9 @@ class DeviceKeyDeliveryService(
     companion object {
         /** Rows in CustomerVendorApiKeys that are embedding keys, not chat keys: an OPENAI key serves both and is "llm". */
         private val EMBEDDING_ONLY_VENDORS = EmbeddingVendor.entries.filter { it != EmbeddingVendor.OPENAI }.map { it.name }.toSet()
+
+        /** Longer than a write takes whose first try, of 30 seconds, got no answer. */
+        val SAVE_VISIBLE_WITHIN: Duration = Duration.ofMinutes(1)
         private const val DEFAULT_VECTOR_DB_VENDOR = "Zilliz"
     }
 }

@@ -202,7 +202,9 @@ class CustomerCredentialsService(
      * with the vendor by id (UA-507): the proxy never decrypts. A valid key is
      * promoted to the vendor's row; a refused one, or one whose check could
      * not run, is removed again, so nothing ever serves a key the vendor has
-     * not taken. A key whose place another save took meanwhile was not checked.
+     * not taken. A key whose place another save took meanwhile was not checked,
+     * unless it is the stored one by now: an app that lost the answer sends the
+     * same sealed key again, and the first of the two checks stored it.
      * The verdict, and when the key was saved if it was.
      */
     private suspend fun stageAndValidate(
@@ -217,11 +219,14 @@ class CustomerCredentialsService(
             customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor, encrypted)
             throw e
         }
-        val notChecked = KeyValidationResult(valid = false, unavailable = true) to null
-        if (!result.valid) {
-            return if (customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor, encrypted)) result to null else notChecked
+        suspend fun overtaken(): Pair<KeyValidationResult, String?> {
+            val savedAt = customerCredentialsRepository.savedAtOfApiKey(customerId, storedVendor, encrypted)
+            return KeyValidationResult(valid = savedAt != null, unavailable = savedAt == null) to savedAt
         }
-        val saved = customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor, encrypted, setOn, knownSavedAt) ?: return notChecked
+        if (!result.valid) {
+            return if (customerCredentialsRepository.deleteStagedApiKey(customerId, storedVendor, encrypted)) result to null else overtaken()
+        }
+        val saved = customerCredentialsRepository.promoteStagedApiKey(customerId, storedVendor, encrypted, setOn, knownSavedAt) ?: return overtaken()
         return result to KeyPlace.VENDOR.savedAt(savedRow(saved, storedVendor))
     }
 

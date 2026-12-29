@@ -33,6 +33,7 @@ class CustomerCredentialsEntitlementsTest {
         coEvery { credsRepo.saveCustomerToolCredentials(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
         coEvery { credsRepo.saveCustomerVectorDBConfig(any(), any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
         coEvery { credsRepo.promoteStagedApiKey(any(), any(), any(), any()) } returns KeySave.Saved(emptyMap())
+        coEvery { credsRepo.deleteStagedApiKey(any(), any(), any()) } returns true
     }
 
     @Test

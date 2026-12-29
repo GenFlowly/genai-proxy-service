@@ -120,6 +120,7 @@ class CustomerCredentialsRepository(
                 .keyConditionExpression("#cid = :cid")
                 .expressionAttributeNames(mapOf("#cid" to CUSTOMER_ID_KEY))
                 .expressionAttributeValues(mapOf(":cid" to AttributeValue.builder().s(customerId).build()))
+                .consistentRead(true)
                 .build()
             // A key under validation sits in its staging item; it is no vendor row yet.
             dynamoDbClient.queryAll(request).filterNot { it[AI_VENDOR_KEY]?.s().orEmpty().endsWith(STAGED_SUFFIX) }
@@ -157,6 +158,10 @@ class CustomerCredentialsRepository(
         customerId: String, aiVendor: String, encryptedKey: String, setOn: String = KEY_SET_ON_WEBSITE, known: String? = null,
     ): KeySave? =
         if (deleteStagedApiKey(customerId, aiVendor, encryptedKey)) saveCustomerApiKey(customerId, aiVendor, encryptedKey, setOn, known) else null
+
+    /** When the vendor's key was saved ([KeyPlace.savedAt]) if it is [encryptedKey]; null when another one is stored, or none. */
+    suspend fun savedAtOfApiKey(customerId: String, aiVendor: String, encryptedKey: String): String? =
+        storedKeys.savedAt(KeyPlace.VENDOR, customerId, aiVendor, listOf(encryptedKey))
 
     /** Removes the vendor's staging item while it holds [encryptedKey]: one DeleteItem by the table key. Whether it did. */
     suspend fun deleteStagedApiKey(customerId: String, aiVendor: String, encryptedKey: String): Boolean = withContext(Dispatchers.IO) {
@@ -394,6 +399,7 @@ class CustomerCredentialsRepository(
             GetItemRequest.builder()
                 .tableName(CUSTOMER_VECTOR_DB_CONFIG_TABLE)
                 .key(mapOf(CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build()))
+                .consistentRead(true)
                 .build()
         ).item()
         item?.takeIf { !it[VECTOR_DB_ENDPOINT]?.s().isNullOrBlank() }
@@ -579,6 +585,7 @@ class CustomerCredentialsRepository(
                     CUSTOMER_ID_KEY to AttributeValue.builder().s(customerId).build(),
                     DynamoDBConstants.TOOL_TYPE_KEY to AttributeValue.builder().s(toolType).build(),
                 ))
+                .consistentRead(true)
                 .build()
         )
         response.item()?.takeIf { it.isNotEmpty() }

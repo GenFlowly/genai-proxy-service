@@ -59,7 +59,8 @@ sealed interface KeySave {
 }
 
 /**
- * Stores a customer's key, of whatever kind. No other code writes one, so what a key may replace is decided once, in [verdict].
+ * Stores a customer's key, of whatever kind. Nothing else puts one there, so what a key may replace is decided once, in [verdict].
+ * (encoding-server/scripts/bind_kms_encryption_context.py encrypts the stored one anew: that is the same key, of the same version.)
  *
  * A key's version ([KeyPlace.savedAt]) moves only when another key takes its place, and always to a later one, whatever this server's
  * clock says. What is stored beside a key never moves it, and gives the row no time of its own: every time on it is a key's.
@@ -83,18 +84,15 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
 
     /**
      * Stores [key], the values of [KeyPlace.key], in the row [name] of [customerId], and [beside] it whatever belongs to it (null
-     * removes it): one UpdateItem by the table key, on condition that the row still holds the key the verdict was about. With
-     * [unlessListed] it replaces no key that has a list of addresses.
+     * removes it): one UpdateItem by the table key, on condition that the row still holds the key the verdict was about, of the version
+     * the new one has to come after. With [unlessListed] it replaces no key that has a list of addresses.
      */
     suspend fun save(
         place: KeyPlace, customerId: String, name: String?, key: List<String?>, known: String?, setOn: String,
         beside: Map<String, AttributeValue?> = emptyMap(), unlessListed: Boolean = false,
     ): KeySave = withContext(Dispatchers.IO) {
-        val id = buildMap {
-            put(CUSTOMER_ID_KEY, s(customerId))
-            place.sortKey?.let { put(it, s(checkNotNull(name))) }
-        }
-        var row = dynamoDbClient.getItem(GetItemRequest.builder().tableName(place.table).key(id).consistentRead(true).build()).item().orEmpty()
+        val id = idOf(place, customerId, name)
+        var row = read(place, id)
         repeat(TRIES) {
             val verdict = verdict(place, row, key, known)
             if (verdict == Verdict.ANOTHER) return@withContext KeySave.AnotherKey
@@ -103,11 +101,7 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
             val version: Map<String, AttributeValue?> =
                 if (verdict == Verdict.THE_SAME) emptyMap() else mapOf(KEY_SAVED_AT to s(later(place.savedAt(row))), KEY_SET_ON to s(setOn))
             val written = place.key.zip(key.map { it?.let(::s) }).toMap() + beside + version
-            val asRead = buildList {
-                // A sender that replaces any key has nothing to compare.
-                if (verdict == Verdict.THE_SAME || known != null) addAll(place.key)
-                if (unlessListed) add(TOOL_KEY_ADDRESSES_KEY)
-            }
+            val asRead = place.key + KEY_SAVED_AT + listOfNotNull(TOOL_KEY_ADDRESSES_KEY.takeIf { unlessListed })
             try {
                 return@withContext KeySave.Saved(dynamoDbClient.updateItem(update(place, id, written, asRead.associateWith { row[it] })).attributes())
             } catch (e: ConditionalCheckFailedException) {
@@ -117,6 +111,21 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
         // Every try was overtaken by a write of somebody else's.
         KeySave.AnotherKey
     }
+
+    /** The version of [key], the values of [KeyPlace.key], if that is the key stored in the row [name] of [customerId]; null otherwise. */
+    suspend fun savedAt(place: KeyPlace, customerId: String, name: String?, key: List<String?>): String? = withContext(Dispatchers.IO) {
+        val row = read(place, idOf(place, customerId, name))
+        if (verdict(place, row, key, known = null) == Verdict.THE_SAME) place.savedAt(row) else null
+    }
+
+    private fun idOf(place: KeyPlace, customerId: String, name: String?): Map<String, AttributeValue> = buildMap {
+        put(CUSTOMER_ID_KEY, s(customerId))
+        place.sortKey?.let { put(it, s(checkNotNull(name))) }
+    }
+
+    /** One GetItem by the table key, which sees every write before it. */
+    private fun read(place: KeyPlace, id: Map<String, AttributeValue>): Map<String, AttributeValue> =
+        dynamoDbClient.getItem(GetItemRequest.builder().tableName(place.table).key(id).consistentRead(true).build()).item().orEmpty()
 
     private fun later(replaced: String?): String {
         val now = clock()
@@ -135,26 +144,24 @@ class StoredKeys(private val dynamoDbClient: DynamoDbClient, private val clock: 
         val sets = written.mapNotNull { (attribute, value) -> value?.let { "${names[attribute]} = ${bind("new_", attribute, it)}" } } +
             listOfNotNull(written[KEY_SAVED_AT]?.let { "createdAt = if_not_exists(createdAt, ${bind("new_", KEY_SAVED_AT, it)})" })
         val removes = written.filterValues { it == null }.keys.map { names.getValue(it) }
-        val request = UpdateItemRequest.builder().tableName(place.table).key(id)
+        return UpdateItemRequest.builder().tableName(place.table).key(id)
             .updateExpression(
                 "SET " + sets.joinToString(", ") +
                     if (removes.isEmpty()) "" else " REMOVE " + removes.joinToString(", ")
             )
-            .returnValues(ReturnValue.ALL_NEW)
-        if (asRead.isNotEmpty()) {
-            request.returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD).conditionExpression(
+            .conditionExpression(
                 asRead.entries.joinToString(" AND ") { (attribute, value) ->
                     if (value == null) "attribute_not_exists(${names[attribute]})" else "${names[attribute]} = ${bind("read_", attribute, value)}"
                 }
             )
-        }
-        return request.expressionAttributeNames(names.entries.associate { (attribute, name) -> name to attribute })
+            .returnValues(ReturnValue.ALL_NEW).returnValuesOnConditionCheckFailure(ReturnValuesOnConditionCheckFailure.ALL_OLD)
+            .expressionAttributeNames(names.entries.associate { (attribute, name) -> name to attribute })
             .expressionAttributeValues(values).build()
     }
 
     private fun s(value: String): AttributeValue = AttributeValue.builder().s(value).build()
 
     private companion object {
-        const val TRIES = 5
+        const val TRIES = 10
     }
 }

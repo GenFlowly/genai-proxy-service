@@ -12,6 +12,7 @@ import com.genflowly.models.StoreCustomerVectorDBConfigRequest
 import com.genflowly.models.StoreCustomerVendorApiKeyRequest
 import com.genflowly.models.api.CustomerDevice
 import com.genflowly.models.api.SealedCredential
+import com.genflowly.models.api.SealingKeyResponse
 import com.genflowly.models.api.StoreToolCredentialsRequest
 import com.genflowly.providers.EngineKeysClient
 import com.genflowly.providers.KMSProvider
@@ -51,6 +52,7 @@ import java.io.File
 import java.net.InetAddress
 import java.time.Instant
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -59,12 +61,23 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.PolymorphicKind
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.StructureKind
+import kotlinx.serialization.descriptors.elementDescriptors
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -74,6 +87,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.serializerOrNull
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
@@ -81,7 +95,8 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 /**
  * The one rule of which of two keys is the newer, for every kind of key a customer has, through its own
  * route and on DynamoDB Local. A key has a version (`savedAt`) that only another key moves, and a key
- * whose sender names the version it knew replaces no other one. A new kind has to be in [kinds].
+ * whose sender names the version it knew replaces no other one. Every type of the API whose JSON has a
+ * field for a sealed key, however deep, has to be in [kinds].
  */
 @Tag("contract")
 class EveryKeyKindContractTest {
@@ -273,10 +288,37 @@ class EveryKeyKindContractTest {
         val requests = classes.walkTopDown().filter { it.extension == "class" }
             .map { it.relativeTo(classes).path.removeSuffix(".class").replace(File.separatorChar, '.') }
             .mapNotNull { name -> runCatching { Class.forName(name, false, SealedCredential::class.java.classLoader) }.getOrNull() }
-            .filter { type -> type.isAnnotationPresent(Serializable::class.java) && type.declaredFields.any { it.type == SealedCredential::class.java } }
+            .filter { type -> type != SealedCredential::class.java && type.isAnnotationPresent(Serializable::class.java) }
+            .filter { type -> serializerOrNull(type)?.let { hasSealedKey(it.descriptor) } ?: false }
             .toSet()
         assertEquals(kinds.map { it.request }.toSet(), requests)
         assertEquals(KeyPlace.entries.toSet(), kinds.map { it.place }.toSet())
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    @Test
+    fun `a sealed key is found however deep it is in a type`() {
+        val key = SealedCredential.serializer()
+        for (type in listOf(key.nullable, ListSerializer(key), MapSerializer(String.serializer(), ListSerializer(key.nullable)), Kept.serializer())) {
+            assertTrue(hasSealedKey(type.descriptor), type.descriptor.serialName)
+        }
+        assertFalse(hasSealedKey(SealingKeyResponse.serializer().descriptor))
+    }
+
+    @Serializable
+    private data class Kept(val again: Kept? = null, val keys: List<Named>) {
+        @Serializable
+        data class Named(val name: String, val sealed: SealedCredential? = null)
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun hasSealedKey(type: SerialDescriptor, seen: MutableSet<String> = mutableSetOf()): Boolean {
+        val name = type.serialName.removeSuffix("?")
+        if (name == SealedCredential.serializer().descriptor.serialName) return true
+        // Every list has one name, whatever is in it.
+        val isClass = type.kind is StructureKind.CLASS || type.kind is PolymorphicKind
+        if (isClass && !seen.add(name)) return false
+        return type.elementDescriptors.any { hasSealedKey(it, seen) }
     }
 
     @Test
@@ -435,6 +477,42 @@ class EveryKeyKindContractTest {
                 assertVersion(kind, before, "$verdict")
                 assertTrue(keys.deleteStagedApiKey(ME, kind.name, "of a save that began meanwhile"), "the other save's key is left to it")
                 save(kind, "sent again")
+            }
+        }
+    }
+
+    @Test
+    fun `the same key sent again while it is checked is saved for both, once`() = withRoutes {
+        forEveryKind(kinds.filter { it.name in setOf("CLAUDE", "VOYAGE") }) { kind ->
+            // What the second check says: the first may have taken the key out of its place before it ran.
+            for (second in listOf(KeyValidationResult(valid = true), KeyValidationResult(valid = false, unavailable = true))) {
+                val known = save(kind, "stored before, $second")
+                val checking = CompletableDeferred<Unit>()
+                val firstIsSaved = CompletableDeferred<Unit>()
+                val checks = AtomicInteger()
+                coEvery { vendors.validateStoredKey(any(), any(), any(), true, null) } coAnswers {
+                    if (checks.getAndIncrement() == 0) {
+                        checking.await()
+                        KeyValidationResult(valid = true)
+                    } else {
+                        checking.complete(Unit)
+                        firstIsSaved.await()
+                        second
+                    }
+                }
+                val value = "typed on the phone, $second"
+                val answers = coroutineScope {
+                    val first = async { send(kind, value, known).also { firstIsSaved.complete(Unit) } }
+                    while (checks.get() == 0) delay(5)
+                    listOf(first, async { send(kind, value, known) }).awaitAll()
+                }
+                assertEquals(listOf(null, null), answers.map { it.code }, "$kind, $second")
+                assertNotNull(answers[0].savedAt, "$kind")
+                assertEquals(answers[0].savedAt, answers[1].savedAt, "$kind, $second")
+                assertVersion(kind, answers[0].savedAt, "$second")
+                assertEquals(sealed(value), stored(kind), "$kind")
+                assertTrue(row(kind).isNotEmpty() && !keys.deleteStagedApiKey(ME, kind.name, "anything"), "nothing waits to be checked")
+                coEvery { vendors.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = true)
             }
         }
     }

@@ -190,7 +190,7 @@ fun Route.registerDeviceRoutes(
             description = "Mac app only. The Mac proves it holds its device key: $DEVICE_CHALLENGE_HEADER and " +
                 "$DEVICE_SIGNATURE_HEADER from POST /devices/{deviceId}/challenge (403 DEVICE_PROOF_INVALID for a signature " +
                 "that doesn't verify or a challenge used or expired; 403 DEVICE_PROOF_REQUIRED without them once the proof " +
-                "is required). ?since=<instant> narrows to keys set after it, and those &again=<kind>/<vendor>,... names (a key that was " +
+                "is required). ?since=<instant> narrows to keys set after it (or up to a minute before, which the Mac may have already), and those &again=<kind>/<vendor>,... names (a key that was " +
                 "undelivered before). { keys[{ kind, vendor, updatedAt, setOn, blob }], " +
                 "undelivered[{ kind, vendor, updatedAt }], now }: " +
                 "each key encrypted for this Mac's device key by the engine (the proxy can't open it), one audit delivery per key; " +
