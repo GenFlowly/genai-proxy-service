@@ -331,7 +331,9 @@ struct PagedChatSendingTests {
     }
 
     /// Makes the reply to a turn again. `text` of it streams, as part of `run` when it has one, and the connection breaks.
-    private func makeAgain(_ turn: Int = 60, streaming text: String, of run: String? = nil, in chat: PagedChat, _ stream: TestStream) async throws -> Message {
+    private func makeAgain(
+        _ turn: Int = 60, streaming text: String, of run: String? = nil, until end: Error = URLError(.networkConnectionLost), in chat: PagedChat, _ stream: TestStream
+    ) async throws -> Message {
         let block = try #require(chat.store.blocks.first { $0.turnId == "a-p\(turn)" }?.conversationBlockId)
         let before = stream.sent.count
         try await onEmptyServer {
@@ -342,7 +344,7 @@ struct PagedChatSendingTests {
             sent.onMetadata(StreamMetadata(conversationId: "a", messageId: "a-p\(turn)", responseMessageId: "a-r\(turn)"))
             if let run { sent.callbacks.onRun(run, nil) }
             if !text.isEmpty { sent.callbacks.onDelta(text) }
-            sent.end.resume(throwing: URLError(.networkConnectionLost))
+            sent.end.resume(throwing: end)
             await again.value
         }
         return try #require(chat.store.blocks.first { $0.conversationBlockId == block }?.responseMessages.first)
@@ -424,6 +426,31 @@ struct PagedChatSendingTests {
         }
         let reply = try await makeAgain(streaming: "Half", of: run, in: chat, stream)
         #expect(reply.text == "Half of it" && reply.error == "The model broke off." && !reply.isLoading)
+    }
+
+    // MARK: A reply that may not be saved
+
+    /// All of it is there. Under its id, the server has the one before.
+    @Test(arguments: [nil, "run"]) func aReplyThatMayNotBeSavedSaysSoAndIsNotLookedFor(run: String?) async throws {
+        let (chat, stream) = await opened(["a": 60])
+        let asked = chat.server.asked.count
+        chat.store.reattachRun = { _, _, _, _, callbacks in try NotSaved.follow(NotSaved.rest, callbacks) }
+        let reply = try await makeAgain(
+            streaming: run == nil ? "A new answer" : "A new", of: run, until: run == nil ? NotSaved.error(NotSaved.end) : URLError(.networkConnectionLost), in: chat, stream
+        )
+        #expect(reply.text == "A new answer" && reply.error == NotSaved.words && !reply.isLoading)
+        #expect(chat.server.asked.count == asked && chat.waits.isEmpty)
+    }
+
+    /// Its run was over when the app came back, and the rest of it never comes: "Copy it" would be said of a part. A save that
+    /// was only late has all of it.
+    @Test(arguments: [true, false]) func aPartOfAReplyThatMayNotBeSavedIsNotShownAsAllOfIt(isLate: Bool) async throws {
+        let (chat, stream) = await opened(["a": 60])
+        saves([("Answer 60", nil)] + (isLate ? [("A new answer", nil)] : []), in: chat)
+        chat.store.reattachRun = { _, _, _, _, callbacks in try NotSaved.follow([NotSaved.end], callbacks) }
+        let reply = try await makeAgain(streaming: "A new", of: "run", in: chat, stream)
+        #expect(reply.text == (isLate ? "A new answer" : "A new") && !reply.isLoading)
+        #expect(reply.error == (isLate ? nil : L("errors.ai.generateTextStreamFailed")))
     }
 
     // MARK: The end of a look for a saved reply
@@ -743,5 +770,69 @@ struct PagedChatSendingTests {
         #expect(chat.store.conversationTitle == "b from 0")
         #expect(chat.turnIds == chat.names("b", 1...10))
         #expect(chat.store.streamTasks.isEmpty)
+    }
+}
+
+/// What the server sends of a run whose reply may not be saved (UA-853): `rest` while it still follows the run, `end` alone
+/// once the run is over (RunActivity.kt).
+private enum NotSaved {
+    static let end = #"{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED"}"#
+    static let rest = [
+        #"{"t":"run","v":"run","s":3}"#, #"{"t":"c","v":" answer","s":4}"#, #"{"t":"done","status":"error","m":"x","c":"TURN_REPLY_NOT_SAVED","s":4}"#,
+    ]
+    static let words = "This response may not be saved. Copy it if you want to keep it: it might not be here the next time you open this chat."
+
+    @MainActor static func follow(_ lines: [String], _ callbacks: StreamCallbacks) throws -> Bool {
+        for line in lines { _ = try GenerateTextStreamService.processLine(line, callbacks) }
+        return true
+    }
+
+    @MainActor static func error(_ line: String) -> Error {
+        do { _ = try follow([line], StreamCallbacks(onDelta: { _ in })) } catch { return error }
+        return CancellationError()
+    }
+}
+
+extension RepeatedChangesTests {
+    /// The chat is opened while a run still writes its last reply.
+    @Suite("A reply that may not be saved, followed by a chat that opens")
+    @MainActor
+    struct NotSavedWhenOpened {
+        /// `saved`: what the server has under the id of the reply.
+        private func open(saved: String, _ lines: [String]) async throws -> (reply: Message, usageAsked: Int) {
+            let chat = PagedChat(["a": 60])
+            chat.signIn()
+            chat.store.fetchPage = { [server = chat.server] token, id, cursor in
+                var page = try await server.page(id, cursor, token: token)
+                page.pendingRuns = [PendingRunRef(messageId: "a-r60", runId: "run")]
+                page.blocks[page.blocks.count - 1].responseMessages[0].text = saved
+                return page
+            }
+            chat.store.reattachRun = { _, _, _, _, callbacks in try NotSaved.follow(lines, callbacks) }
+            return try await onServer({ _ in .status(404) }) {
+                await chat.store.loadConversation("a")
+                await settle { chat.store.generationIds.isEmpty }
+                let block = try #require(chat.store.blocks.first { $0.turnId == "a-p60" })
+                #expect(!block.isLoading)
+                return (try #require(block.responseMessages.first), StubServer.asked.count)
+            }
+        }
+
+        /// The usage under its id is of the reply before.
+        @Test func allOfItIsThereAndSaysSo() async throws {
+            let (reply, usageAsked) = try await open(saved: "Answer 60", NotSaved.rest)
+            #expect(reply.text == " answer" && reply.error == NotSaved.words && !reply.isLoading)
+            #expect(usageAsked == 0)
+        }
+
+        @Test func theOneBeforeIsThereAgainOnceTheRunIsOver() async throws {
+            let (reply, _) = try await open(saved: "Answer 60", [NotSaved.end])
+            #expect(reply.text == "Answer 60" && reply.error == nil && !reply.isLoading)
+        }
+
+        @Test func aCardWithNothingOnItSaysThatItFailed() async throws {
+            let (reply, _) = try await open(saved: "", [NotSaved.end])
+            #expect(reply.text.isEmpty && reply.error == L("errors.ai.generateTextStreamFailed") && !reply.isLoading)
+        }
     }
 }

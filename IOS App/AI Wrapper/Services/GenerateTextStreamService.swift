@@ -12,6 +12,10 @@ struct StreamGenerationError: Error {
 
     let message: String
     var serverMessage: ServerMessage? = nil
+    /// The last event of the run that came before it; nil when none of the run did.
+    var seq: Int? = nil
+
+    var isNotSaved: Bool { serverMessage?.code == Self.replyNotSaved }
 }
 
 /// The stream ended without a `{"t":"done"}` terminal frame — the connection
@@ -205,7 +209,7 @@ enum GenerateTextStreamService {
         case "done":
             if (msg["status"] as? String) == "cancelled" { cb.onStopReason(StopReasonNote.cancelled) }
             if (msg["status"] as? String) == "error" {
-                throw streamError(ServerMessage(frame: msg, textField: "m"))
+                throw streamError(ServerMessage(frame: msg, textField: "m"), seq: seq)
             }
             if let seq { cb.onSeq(seq) }
             return true
@@ -217,10 +221,11 @@ enum GenerateTextStreamService {
     }
 
     /// The error an error frame ends the stream with, in the app's wording of its code.
-    private static func streamError(_ message: ServerMessage) -> StreamGenerationError {
+    private static func streamError(_ message: ServerMessage, seq: Int? = nil) -> StreamGenerationError {
         StreamGenerationError(
             message: serverMessageText(message, fallback: L("conversation.response.generationFailedDefault")),
-            serverMessage: message
+            serverMessage: message,
+            seq: seq
         )
     }
 
