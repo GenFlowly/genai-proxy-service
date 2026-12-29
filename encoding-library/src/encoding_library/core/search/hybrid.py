@@ -61,7 +61,10 @@ another model is found by its words only.
 The vector leg never fails a search. A partition with no target, a model that
 cannot embed now, a vendor or vector-store error: those partitions are
 answered by words, and `mode` says what the answer was made from. What fails
-in a granting partition takes nothing from the searcher's own.
+in a granting partition takes nothing from the searcher's own. Every error of
+a vendor or of the vector store sets `part_failed` (SearchResult), whatever
+was found without it. An error of the text index or of the record store is
+raised: what a searcher may see is not known without them.
 """
 import logging
 from collections import deque
@@ -89,6 +92,7 @@ LEG_TOTAL = "total"
 ADAPTER = "search"
 WIDER = "vector_search_wider"
 TEXTS = "vector_texts"
+KEY_MISSING = "key_missing"  # EmbeddingError.code
 # How many times `candidates` the second search of a store that left a filter out asks for.
 WIDER_TIMES = 20
 
@@ -207,7 +211,21 @@ def _worth_widening(ask: _Ask, reach: _Reach, sieve: "_Sieve") -> set[tuple[str,
     return {of for of in ask.cut_short if any(said.get(of, (True,)))}
 
 
-def _wider(rag, ask: _Ask, more_of: Collection[tuple[str, str]], reach: _Reach) -> list[VectorHit]:
+class _Failures:
+    """The parts of one search that failed. A missing key is none."""
+
+    def __init__(self):
+        self.any = False
+
+    def add(self, operation: str, error: Exception) -> None:
+        code = error.code if isinstance(error, EmbeddingError) else type(error).__name__
+        logger.warning("search.vector_leg_failed operation=%s code=%s", operation, code)
+        metrics.count(metrics.ADAPTER_ERRORS, adapter=ADAPTER, operation=operation, code=code)
+        if code != KEY_MISSING:
+            self.any = True
+
+
+def _wider(rag, ask: _Ask, more_of: Collection[tuple[str, str]], reach: _Reach, failures: _Failures) -> list[VectorHit]:
     """The hits of the search asked again for WIDER_TIMES as many, in the
     partitions and kinds of `more_of`, or as it was asked without any. The
     search stands without them when the store fails."""
@@ -218,7 +236,7 @@ def _wider(rag, ask: _Ask, more_of: Collection[tuple[str, str]], reach: _Reach) 
     try:
         found = rag.vectors.search(partitions, ask.spec, ask.vector, top_k=rag.config.candidates * WIDER_TIMES, **filters)
     except Exception as e:
-        _failed(WIDER, e)
+        failures.add(WIDER, e)
         return []
     metrics.count(metrics.ADAPTER_CALLS, adapter=ADAPTER, operation=WIDER)
     return [hit for hit in found
@@ -268,13 +286,7 @@ def _own_targets(partitions: Sequence[str], grants: Optional[Grants],
     return given
 
 
-def _failed(operation: str, error: Exception) -> None:
-    code = error.code if isinstance(error, EmbeddingError) else type(error).__name__
-    logger.warning("search.vector_leg_failed operation=%s code=%s", operation, code)
-    metrics.count(metrics.ADAPTER_ERRORS, adapter=ADAPTER, operation=operation, code=code)
-
-
-def _group_asks(rag, group: _Group, query: str, reach: _Reach, policy: Policy) -> Optional[list[_Ask]]:
+def _group_asks(rag, group: _Group, query: str, reach: _Reach, policy: Policy, failures: _Failures) -> Optional[list[_Ask]]:
     """The searches of one group; None when it could not be searched by meaning.
     Each granting partition is asked by itself: another customer's store that
     does not answer fails its own part."""
@@ -299,13 +311,13 @@ def _group_asks(rag, group: _Group, query: str, reach: _Reach, policy: Policy) -
         floor = policy.floor_for(rag.config, spec)
         ask(group.own)
     except Exception as e:
-        _failed(operation, e)
+        failures.add(operation, e)
         return None
     for partition in group.granting:
         try:
             ask([partition])
         except Exception as e:
-            _failed("vector_search", e)
+            failures.add("vector_search", e)
     if under:
         metrics.count(metrics.VECTOR_FLOOR_DROPPED, under)
     return asks or None
@@ -453,11 +465,11 @@ class _Sieve:
 
 
 def _vector_leg(rag, query: str, reach: _Reach, policy: Policy, targets: Mapping[str, EmbedTarget],
-                sieve: _Sieve, top_n: int) -> tuple[bool, dict[ChunkRef, ModelSpec]]:
+                sieve: _Sieve, top_n: int, failures: _Failures) -> tuple[bool, dict[ChunkRef, ModelSpec]]:
     """Puts the leg's hits through the sieve. Whether any group was searched,
     and the model each hit was found in."""
     answered = [asks for group in _groups(reach, targets)
-                if (asks := _group_asks(rag, group, query, reach, policy)) is not None]
+                if (asks := _group_asks(rag, group, query, reach, policy, failures)) is not None]
     asks = [ask for group in answered for ask in group]
     hits = _merged(*(ask.hits for ask in asks))
     models: dict[ChunkRef, ModelSpec] = {}
@@ -471,7 +483,7 @@ def _vector_leg(rag, query: str, reach: _Reach, policy: Policy, targets: Mapping
     if not again and any(ask.full for ask in asks) and sieve.refused_below(min(top_n, rag.config.candidates)):
         again = [(ask, ()) for ask in asks if ask.full and not ask.cut_short]
     if again:
-        wider = [(ask, _wider(rag, ask, more_of, reach)) for ask, more_of in again]
+        wider = [(ask, _wider(rag, ask, more_of, reach, failures)) for ask, more_of in again]
         more = [hit for hit in _merged(*(found for _, found in wider)) if hit.ref not in models]
         for ask, found in wider:
             for hit in found:
@@ -532,7 +544,7 @@ def _shown(rag, reach: _Reach, hits: Sequence[Hit], sieve: _Sieve, older: Collec
 
 
 def _with_texts(rag, pairs: list[tuple[Item, Hit]], older: Collection[ChunkRef],
-                models: Mapping[ChunkRef, ModelSpec]) -> list[tuple[Item, Hit]]:
+                models: Mapping[ChunkRef, ModelSpec], failures: _Failures) -> list[tuple[Item, Hit]]:
     """The results, those of older items with their text from the vector store.
     One it has no text of, or cannot be asked about now, stays without."""
     by_model: dict[str, list[ChunkRef]] = {}
@@ -544,7 +556,7 @@ def _with_texts(rag, pairs: list[tuple[Item, Hit]], older: Collection[ChunkRef],
         try:
             texts.update(rag.vectors.texts(refs, models[refs[0]]))
         except Exception as e:
-            _failed(TEXTS, e)
+            failures.add(TEXTS, e)
     return [(item, replace(hit, text=texts.get(hit.ref, "")) if hit.ref in older else hit) for item, hit in pairs]
 
 
@@ -585,10 +597,11 @@ def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
         with metrics.timed(metrics.SEARCH_LATENCY, leg=LEG_KEYWORD):
             text_hits = _keyword_leg(rag, terms, words, reach, policy)
 
+    failures = _Failures()
     with metrics.timed(metrics.SEARCH_LATENCY, leg=LEG_VECTOR):
         stored = {hit.chunk.ref: hit.chunk for hit in text_hits}
         sieve = _Sieve(rag, reach, stored)
-        searched, models = _vector_leg(rag, query, reach, policy, targets, sieve, top_n)
+        searched, models = _vector_leg(rag, query, reach, policy, targets, sieve, top_n, failures)
         vector_hits = sieve.standing()
     older = {hit.ref for hit in vector_hits if hit.ref not in stored}
 
@@ -629,10 +642,10 @@ def _search(rag, reach: _Reach, query: str, top_n: int, policy: Policy,
     else:
         pairs = [(Item(hit.ref.partition, hit.ref.kind, hit.ref.key, created_at=hit.created_at, meta=dict(hit.meta)), hit)
                  for hit in hits]
-    pairs = _with_texts(rag, pairs[:top_n], older, models)
+    pairs = _with_texts(rag, pairs[:top_n], older, models, failures)
     shown_by = search_terms.snippet_words(wording)
     items = [replace(item, snippet=item.snippet or search_terms.snippet_of(hit.text, shown_by), score=hit.cosine,
                      match=hit.match) for item, hit in pairs]
     metrics.observe(metrics.FUSED_RESULTS, len(items))
     mode = MODE_KEYWORD_ONLY if not searched else (MODE_HYBRID if terms or words else MODE_SEMANTIC_ONLY)
-    return SearchResult(items, [hit for _, hit in pairs], mode)
+    return SearchResult(items, [hit for _, hit in pairs], mode, part_failed=failures.any)

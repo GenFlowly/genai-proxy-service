@@ -149,9 +149,14 @@ class Item:
 
 @dataclass(frozen=True)
 class SearchResult:
+    """`part_failed`: a vendor or the vector store failed for some of what was
+    searched, so something may be missing. With no `items` the caller treats
+    that as an error, not as "nothing found". It is not set for a partition
+    without a key, nor for items that wait to be embedded."""
     items: Sequence[Item]
     hits: Sequence[Hit]
     mode: str
+    part_failed: bool = False
 
 
 @dataclass(frozen=True)

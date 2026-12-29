@@ -138,7 +138,8 @@ both lists ─▶ fuse by rank ─▶ record store: add titles, drop hidden item
 - An item saved before the text index existed has vectors only. It is found by its meaning when the record store
   still shows it. Its text comes from the vector store.
 - The part by meaning never fails a search. If the key, the vendor or the vector store does not
-  answer, the search goes on by words. `result.mode` says what happened.
+  answer, the search goes on by words. `result.mode` says what the answer was made from, and
+  `result.part_failed` that a part of it is missing.
 
 ### The Mac path
 
@@ -456,6 +457,20 @@ for policy in (tool_policy(rag.config), recall_policy(rag.config)):
 - **The floor** is the first of these that is set: the policy's, the model's, `RAG_FLOOR`. For example,
   `search_policy(rag.config, floor=0.5)`.
 - **`mode`** is `hybrid`, `keyword_only`, or `semantic_only` (the query holds no usable word).
+- **`part_failed`** is true when a vendor or the vector store failed for any part of the search: one model of
+  several, one partition that shared an item, a second look for more. `mode` can be `hybrid` all the same. It is
+  one flag without a reason; the log and `rag_adapter_errors_total{adapter="search"}` have the code. Every host
+  follows this rule:
+
+  | Found | `part_failed` | The host |
+  | -- | -- | -- |
+  | something | either | returns it |
+  | nothing | `False` | says that nothing was found |
+  | nothing | `True` | answers with an error, never with "nothing found" |
+
+  A partition without a target or a key, a model that cannot be asked here (`can_embed` is `False`), and items
+  that still wait to be embedded are no failure. An error of the text index or of the record store is raised, also
+  when the search by meaning would have found something: without them it is not known what the searcher may see.
 - **A very long query** is read from its start: `RAG_QUERY_MAX_CHARS` characters of it are embedded, and
   `RAG_QUERY_MAX_WORDS` words of those are looked at for the words to search for.
 
@@ -1189,6 +1204,7 @@ here, in the same commit.
 | `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
 | `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
 | `get_embedding_model`, `get_embedding_model_for_customer` | They take `timeout_seconds`: the time a request to the vendor has, with its tries in `create_embeddings`. Without it nothing changes. |
+| `rag.search` | `SearchResult.part_failed` is new. Nothing found with it set is an error and not "nothing found" (§4). |
 | `observability` | `ErrorWithoutText` stands in a log record for an exception whose text must reach no handler. `describe_error` and `JsonFormatter` then tell the class and code of the exception it stands for. |
 | the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
 | `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |
