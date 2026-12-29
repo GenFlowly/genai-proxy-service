@@ -132,4 +132,16 @@ class RetrievalServerClientSearchErrorTest {
         assertEquals(listOf("N-1"), hits.map { it.key })
         assertEquals(2, hits.single().matchedChunks)
     }
+
+    @Test
+    fun `a hit that only its words found has no score and is returned with the others`() = runTest {
+        val hits = client(
+            HttpStatusCode.OK,
+            """{"results":[{"type":"conversation","key":"C-1","score":0.8,"snippet":"s","title":"t","match":"semantic"},""" +
+                """{"type":"conversation","key":"C-2","score":null,"snippet":"s","title":"t","match":"keyword"},""" +
+                """{"type":"parts","key":"P-1","snippet":"s","title":"t","match":"keyword"}]}"""
+        ).search()
+        assertEquals(listOf("C-1" to 0.8, "C-2" to null, "P-1" to null), hits.map { it.key to it.score })
+        assertEquals(listOf("semantic", "keyword", "keyword"), hits.map { it.match })
+    }
 }

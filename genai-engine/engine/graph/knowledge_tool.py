@@ -17,6 +17,7 @@ so adding this tool can never make an existing pipeline graph retrieve twice.
 No credential_ref: the vector store is reached by customer_id through the same
 server-held connection the RETRIEVAL node uses, not a caller credential.
 """
+import asyncio
 import logging
 
 from content_logging import redact
@@ -180,7 +181,8 @@ class SearchKnowledgeBaseTool(GraphTool):
             if this_conversation:
                 from graph.visibility import conversation_lineage
 
-                conversation_keys = conversation_lineage(context.customer_id, window["conversation_id"])
+                conversation_keys = await asyncio.to_thread(
+                    conversation_lineage, context.customer_id, window["conversation_id"])
             results = await search_knowledge(
                 customer_id=context.customer_id,
                 query=query,

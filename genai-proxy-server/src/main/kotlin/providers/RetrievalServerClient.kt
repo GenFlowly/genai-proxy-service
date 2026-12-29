@@ -1519,7 +1519,7 @@ private data class SearchPayload(
 private data class SearchWireHit(
     val type: String,
     val key: String,
-    val score: Double,
+    val score: Double? = null,
     val snippet: String = "",
     val title: String = "",
     val created_at: String = "",
@@ -1615,13 +1615,13 @@ internal fun searchRefusalOf(errorBody: String, retryAfter: String?, now: Instan
 /**
  * An item-level search hit (one per conversation/memory/...), decoupled from the wire format. The engine's
  * search is hybrid (UA-637): [match] is "semantic" for an item its vectors found (then [score] is the cosine)
- * and "keyword" for one only its words found.
+ * and "keyword" for one only its words found, which has no [score].
  */
 data class SearchVectorHit(
     val type: String,
     val key: String,
     val title: String,
-    val score: Double,
+    val score: Double?,
     val snippet: String,
     val matchedChunks: Int,
     val createdAt: String,
