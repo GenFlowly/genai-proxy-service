@@ -34,7 +34,7 @@ struct CredentialSealingTests {
     }
 
     /// A throwaway RSA-4096 pair, the size of the cloud's key, and its public half as base64 SPKI.
-    private func keyPair() throws -> (privateKey: SecKey, spki: String, pkcs1: Data) {
+    func keyPair() throws -> (privateKey: SecKey, spki: String, pkcs1: Data) {
         let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 4096]
         var error: Unmanaged<CFError>?
         let privateKey = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, &error))
@@ -48,7 +48,7 @@ struct CredentialSealingTests {
         try open(sealed, with: privateKey, aad: CredentialSealing.aad(customerId: customerId, toolType: toolType))
     }
 
-    private func open(_ sealed: SealedCredential, with privateKey: SecKey, aad: Data) throws -> Data {
+    func open(_ sealed: SealedCredential, with privateKey: SecKey, aad: Data) throws -> Data {
         var error: Unmanaged<CFError>?
         let wrapped = try #require(Data(base64Encoded: sealed.wrappedKey))
         let rawKey = try #require(SecKeyCreateDecryptedData(privateKey, .rsaEncryptionOAEPSHA256, wrapped as CFData, &error) as Data?)

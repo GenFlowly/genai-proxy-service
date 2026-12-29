@@ -70,12 +70,14 @@ enum APIClient {
     }()
 
     /// `safeToRepeat` names a change's entry on the list of those that may be sent again after any failure. Nothing is sent
-    /// over a newer change of what `change` names: a `ChangeReplaced`. One of somebody's access waits for the older ones.
+    /// over a newer change of what `change` names: a `ChangeReplaced`. One of somebody's access or of a key waits for the
+    /// older ones. `repeatBody` is sent instead of `body` from the second try on.
     static func request(
         _ url: URL,
         method: HttpMethod = .get,
         token: String? = nil,
         body: (some Encodable)? = Optional<Int>.none,
+        repeatBody: (some Encodable)? = Optional<Int>.none,
         retries: Int = defaultRetries,
         safeToRepeat: RepeatRule.SafeChange? = nil,
         change: Change? = nil
@@ -92,11 +94,13 @@ enum APIClient {
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
         }
+        let repeatBody = try repeatBody.map { try JSONEncoder().encode($0) }
 
         let mayRepeat = method == .get || safeToRepeat != nil
         var attempt = 0
         var followsUnknown = false
         while true {
+            if attempt > 0, let repeatBody { request.httpBody = repeatBody }
             let call = try await change?.goesOut()
             let wasOnline = transport.isOnline()
             do {
@@ -106,7 +110,7 @@ enum APIClient {
                 }
                 if (200..<300).contains(http.statusCode) {
                     change?.end(call, isDone: true)
-                    try change?.isMade()
+                    try await change?.isMade()
                     return (data, http)
                 }
                 let refusal = ServerMessage(body: data)
@@ -173,10 +177,12 @@ enum APIClient {
         method: HttpMethod = .get,
         token: String? = nil,
         body: (some Encodable)? = Optional<Int>.none,
+        repeatBody: (some Encodable)? = Optional<Int>.none,
         safeToRepeat: RepeatRule.SafeChange? = nil,
+        change: Change? = nil,
         as type: T.Type
     ) async throws -> T {
-        let (data, _) = try await request(url, method: method, token: token, body: body, safeToRepeat: safeToRepeat)
+        let (data, _) = try await request(url, method: method, token: token, body: body, repeatBody: repeatBody, safeToRepeat: safeToRepeat, change: change)
         return try JSONDecoder().decode(T.self, from: data)
     }
 }

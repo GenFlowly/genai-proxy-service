@@ -8,6 +8,8 @@ struct VendorKeyRowData: Identifiable, Equatable {
     /// Brand names render 18/500, plain labels the card's 18/600.
     var labelWeight: CGFloat = 500
     let keySet: Bool
+    /// Whether that is known yet.
+    var isKnown = true
     var savedThinkingLevel: String = ""
     var savedModel: String?
     var savedPriority: Int?
@@ -49,7 +51,7 @@ struct VendorApiKeysManager: View {
     var removeKeyLabel: String?
     var keyRemovedMessage: String?
     let onSaveKey: (String, String) async throws -> VendorKeySaveResult
-    var onDeleteKey: ((String) async throws -> Void)?
+    var onDeleteKey: ((String) async throws -> KeyRemoval)?
     var onSaveConfig: ((String, String, Int, String) async throws -> Void)?
 
     private struct RowState {
@@ -101,10 +103,12 @@ struct VendorApiKeysManager: View {
     private func card(_ row: VendorKeyRowData) -> some View {
         let current = state(row.vendor)
         return CredentialCard(title: row.label, hint: row.hint, message: current.message, messageKind: current.messageKind) {
-            CredentialStatusPill(
-                kind: row.keySet ? .ok : .unset,
-                text: row.keySet ? L("settingsPage.aiSettings.keySetPill") : L("settingsPage.aiSettings.keyNotSetPill")
-            )
+            if row.isKnown {
+                CredentialStatusPill(
+                    kind: row.keySet ? .ok : .unset,
+                    text: row.keySet ? L("settingsPage.aiSettings.keySetPill") : L("settingsPage.aiSettings.keyNotSetPill")
+                )
+            }
             if row.keySet, let priority = row.savedPriority {
                 CredentialStatusPill(kind: .neutral, text: priorityPill(priority))
             }
@@ -242,10 +246,10 @@ struct VendorApiKeysManager: View {
             $0.messageKind = nil
         }
         do {
-            try await onDeleteKey(vendor)
+            let removal = try await onDeleteKey(vendor)
             update(vendor) {
                 $0.busy = false
-                $0.message = keyRemovedMessage ?? L("library.vendorApiKeys.keyRemoved")
+                $0.message = removal.notice ?? keyRemovedMessage ?? L("library.vendorApiKeys.keyRemoved")
                 $0.messageKind = .success
                 $0.selectedModel = ""
                 $0.priority = ""
@@ -377,6 +381,8 @@ struct AISettingsView: View {
             ]
         )
         .task {
+            // A key can have been saved elsewhere since the last sync.
+            auth.resyncAccount()
             await catalog.load(auth: auth)
             await ai.fetchModels(vendors: Self.liveModelVendors)
         }
@@ -433,10 +439,14 @@ struct EmbeddingKeysSettingsView: View {
     @ObservedObject private var catalog = ProviderCatalog.shared
 
     @State private var statuses: [EmbeddingKeyStatus] = []
+    @State private var loadFailed = false
 
     private func isSet(_ vendor: String) -> Bool {
         statuses.first { $0.vendor == vendor }?.isSet == true
     }
+
+    /// The cloud lists each vendor, with or without a key.
+    private func isKnown(_ vendor: String) -> Bool { statuses.contains { $0.vendor == vendor } }
 
     private func setStatus(_ status: EmbeddingKeyStatus) {
         statuses = statuses.filter { $0.vendor != status.vendor } + [status]
@@ -454,16 +464,23 @@ struct EmbeddingKeysSettingsView: View {
         let chosenVendor = EmbeddingModelChoice.vendor(EmbeddingModelChoice.chosen(auth.aiConfigPreferences))
         let usedPill = { (vendor: String) in chosenVendor == vendor ? L("settingsPage.embeddingKeys.usedPill") : nil }
         let rows = [
-            VendorKeyRowData(vendor: EmbeddingVendor.openAI, label: catalog.displayName(for: EmbeddingVendor.openAI), keySet: isSet(EmbeddingVendor.openAI), extraPill: usedPill(EmbeddingVendor.openAI), hint: L("settingsPage.embeddingKeys.sharedHint")),
-            VendorKeyRowData(vendor: EmbeddingVendor.voyage, label: L("settingsPage.embeddingKeysSettings.voyageLabel"), keySet: isSet(EmbeddingVendor.voyage), extraPill: usedPill(EmbeddingVendor.voyage), keyPlaceholder: "pa-…")
+            VendorKeyRowData(vendor: EmbeddingVendor.openAI, label: catalog.displayName(for: EmbeddingVendor.openAI), keySet: isSet(EmbeddingVendor.openAI), isKnown: isKnown(EmbeddingVendor.openAI), extraPill: usedPill(EmbeddingVendor.openAI), hint: L("settingsPage.embeddingKeys.sharedHint")),
+            VendorKeyRowData(vendor: EmbeddingVendor.voyage, label: L("settingsPage.embeddingKeysSettings.voyageLabel"), keySet: isSet(EmbeddingVendor.voyage), isKnown: isKnown(EmbeddingVendor.voyage), extraPill: usedPill(EmbeddingVendor.voyage), keyPlaceholder: "pa-…")
         ]
         let setCount = rows.filter(\.keySet).count
         VStack(alignment: .leading, spacing: 12) {
+            if loadFailed {
+                Text(L("settingsPage.embeddingKeys.loadFailed"))
+                    .webText(13)
+                    .foregroundStyle(AppTheme.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("embedding-keys-load-failed")
+            }
             VendorApiKeysManager(rows: rows, keyPlaceholder: L("settingsPage.llmKeys.enterKey"), onSaveKey: saveKey)
 
             VendorApiKeysManager(
                 rows: [
-                    VendorKeyRowData(vendor: EmbeddingVendor.huggingFace, label: L("settingsPage.embeddingKeysSettings.huggingFaceLabel"), keySet: isSet(EmbeddingVendor.huggingFace), hint: L("settingsPage.embeddingKeys.optionalHint"))
+                    VendorKeyRowData(vendor: EmbeddingVendor.huggingFace, label: L("settingsPage.embeddingKeysSettings.huggingFaceLabel"), keySet: isSet(EmbeddingVendor.huggingFace), isKnown: isKnown(EmbeddingVendor.huggingFace), hint: L("settingsPage.embeddingKeys.optionalHint"))
                 ],
                 keyPlaceholder: "hf_…",
                 keyHint: L("settingsPage.embeddingKeys.tokenHint"),
@@ -484,15 +501,25 @@ struct EmbeddingKeysSettingsView: View {
             }
         }
         .settingsPage(
-            status: L("settingsPage.llmKeys.setCount", ["count": setCount]),
+            status: rows.allSatisfy(\.isKnown) ? L("settingsPage.llmKeys.setCount", ["count": setCount]) : nil,
             knowledge: [
                 KnowledgeItem(title: L("settingsPage.embeddingKeys.whatTitle"), text: L("settingsPage.embeddingKeys.whatText")),
                 KnowledgeItem(title: L("settingsPage.embeddingKeys.hfTitle"), text: L("settingsPage.embeddingKeys.hfText"))
             ]
         )
         .task {
-            guard let token = try? await auth.getAccessTokenSilently() else { return }
-            if let loaded = try? await EmbeddingService.getKeys(token: token) { statuses = loaded }
+            // Its OpenAI key is the one of the LLM page.
+            auth.resyncAccount()
+            await load()
+        }
+    }
+
+    private func load() async {
+        do {
+            statuses = try await EmbeddingService.getKeys(token: try await auth.getAccessTokenSilently())
+            loadFailed = false
+        } catch {
+            loadFailed = !(error is CancellationError)
         }
     }
 
@@ -520,10 +547,11 @@ struct EmbeddingKeysSettingsView: View {
         return VendorKeySaveResult(success: success, code: status.code, params: status.params, status: status.status)
     }
 
-    private func deleteKey(_ vendor: String) async throws {
-        let token = try await auth.getAccessTokenSilently()
-        try await EmbeddingService.deleteKey(token: token, vendor: vendor)
+    private func deleteKey(_ vendor: String) async throws -> KeyRemoval {
+        let removal = try await auth.askOrThrow { try await EmbeddingService.deleteKey(token: $0, vendor: vendor) }
         setStatus(EmbeddingKeyStatus(vendor: vendor, isAPIKeyValid: false, status: APIKeyStatus.notSet))
+        if removal == .mayComeBack { await load() }
+        return removal
     }
 }
 
@@ -590,6 +618,8 @@ struct VectorDBSettingsView: View {
                 KnowledgeItem(title: L("settingsPage.vectorDb.changeTitle"), text: L("settingsPage.vectorDb.changeText"))
             ]
         )
+        // It can have been changed elsewhere since the last sync.
+        .task { auth.resyncAccount() }
     }
 
     private func save() async {
@@ -624,7 +654,7 @@ struct VectorDBSettingsView: View {
             token = ""
             toasts.showToast(L("dbSettings.databaseConnectionsSettingsWidget.zillizSavedSuccessfully"))
         } catch {
-            toasts.showToast((error as? APIError)?.message ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
+            toasts.showToast((error as? APIError)?.message ?? (error as? ChangeReplaced)?.errorDescription ?? (error as? UserFacingError)?.message ?? L("dbSettings.databaseConnectionsSettingsWidget.errorSavingZilliz"))
         }
     }
 }

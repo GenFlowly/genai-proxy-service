@@ -61,6 +61,8 @@ final class Auth0Service: NSObject {
     // MARK: - Public API
 
     var hasSession: Bool { vault.get(Self.refreshTokenKey) != nil }
+    /// Whether there is a session can't be told yet: `hasSession` is false then too.
+    var isSessionLocked: Bool { vault.isLocked(Self.refreshTokenKey) }
 
     /// Interactive login via Auth0 Universal Login.
     @MainActor

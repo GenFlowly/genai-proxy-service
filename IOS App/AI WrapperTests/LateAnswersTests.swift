@@ -427,5 +427,14 @@ extension RepeatedChangesTests {
             let unguarded = try Self.functions(in: "Views") { try $0.contains("getAccessTokenSilently(") && $0.firstMatch(of: writes) != nil }
             #expect(unguarded.isEmpty)
         }
+
+        /// A key is sealed for the account whose token it is sent with, and is nobody else's once that person has left.
+        @Test func aPageThatChangesAKeyAsksThroughItToo() throws {
+            let changes = try Regex(#"Service\.(?:store\w+|delete(?:Key|\w*Credentials))\("#)
+            let pages = try Self.functions(in: "Views") { try $0.firstMatch(of: changes) != nil }
+            #expect(pages.isSuperset(of: ["ConnectorsSettings.saveKey", "ToolsSettings.saveCredential", "WebSearchKeySettings.store", "AIKeysSettings.saveKey", "OnboardingWizard.save"]))
+            let unguarded = try Self.functions(in: "Views") { try $0.contains("getAccessTokenSilently(") && $0.firstMatch(of: changes) != nil }
+            #expect(unguarded.isEmpty)
+        }
     }
 }
