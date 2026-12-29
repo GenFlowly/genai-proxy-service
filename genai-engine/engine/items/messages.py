@@ -35,7 +35,7 @@ def children(messages: Iterable[dict], message_id: Optional[str]) -> list[dict]:
 class Parents:
     """What each message of one chat follows: the message it names or, when that isn't stored, the prompt that it
     answered, as a reply that couldn't be saved. The newest message before it when that isn't found either, or the
-    id isn't of this chat. The proxy has the same rule (NewestBefore); tests/fixtures/chat_parents.json holds both to it."""
+    id isn't of this chat. The proxy has the same rule (MissingParent); tests/fixtures/chat_parents.json holds both to it."""
 
     def __init__(self, messages: Iterable[dict]):
         self.by_id = {m["messageId"]: m for m in messages}
