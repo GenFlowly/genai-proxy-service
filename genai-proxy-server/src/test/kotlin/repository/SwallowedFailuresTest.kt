@@ -21,6 +21,7 @@ class SwallowedFailuresTest {
         val times = KEPT.mapValues { it.value.times }
 
         assertEquals(emptyMap(), found.filter { (method, count) -> method !in UNDUE && count > (times[method] ?: 0) }, "let the failure through, or give the reason in KEPT")
+        assertEquals(emptySet(), UNDUE - found.keys, "no longer in the code: take it out of UNDUE")
         assertEquals(emptyMap(), times.filter { (method, count) -> count > (found[method] ?: 0) }, "no longer in the code: take it out of KEPT")
     }
 
@@ -39,15 +40,43 @@ class SwallowedFailuresTest {
         assertEquals(listOf("read"), of("runCatching {", "    db.get(id)", "}.onFailure { logger.warn(\"no\") }"))
         assertEquals(listOf("read"), swallowing(listOf("class R {", "    fun read(id: String): Row? = try {", "        db.get(id)", "    } catch (e: Exception) {", "        null", "    }", "}")))
 
+        assertEquals(listOf("read"), of("try {", "    db.get(id)", "} catch (", "    e: Exception", ") {", "    null", "}"))
+        assertEquals(listOf("read"), of("try {", "    db.get(id)", "} catch (e: Exception)", "{", "    null", "}"))
+
         assertEquals(emptyList(), of("try {", "    db.get(id)", "} catch (e: Exception) {", "    logger.error(\"no\", e)", "    throw e", "}"))
+        assertEquals(emptyList(), of("try {", "    db.get(id)", "} catch (e: Exception) {", "    notFound(NONE)", "}"))
         assertEquals(emptyList(), of("try {", "    db.get(id)", "} catch (e: ConditionalCheckFailedException) {", "    null", "}"))
         assertEquals(emptyList(), of("return text?.let { runCatching { Instant.parse(it) }.getOrNull() }"))
         assertEquals(emptyList(), of("// runCatching { db.get(id) } catch (e: Exception) { null }"))
     }
 
+    /** A batch call answers with what DynamoDB had no capacity for, instead of failing. What is left must be asked for again, and fail in the end. */
+    @Test
+    fun `every batch call is one that deals with what is left over`() {
+        val found = sources.flatMap { file ->
+            val code = codeOf(file.readLines())
+            code.indices.filter { BATCH_CALL.containsMatchIn(code[it]) }.map { "${file.nameWithoutExtension}.${methodAt(code, it)}" }
+        }.toSet()
+
+        assertEquals(BATCHES, found, "use batchGetWithRetry or batchWriteWithRetry, or deal with what is left over and name the method in BATCHES")
+    }
+
+    /** [lines] without comments, a catch or runCatching that is spread over lines put on its first. */
+    private fun codeOf(lines: List<String>): List<String> {
+        val code = lines.map { line -> if (line.trimStart().let { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") }) "" else line }.toMutableList()
+        for (at in code.indices.filter { OPEN_CATCH.containsMatchIn(code[it]) }) {
+            var next = at + 1
+            while (next < code.size && next <= at + 4 && !code[at].trimEnd().endsWith("{")) {
+                code[at] = code[at].trimEnd() + (if (code[at].trimEnd().endsWith("(") || code[next].trimStart().startsWith(")")) "" else " ") + code[next].trim()
+                code[next++] = ""
+            }
+        }
+        return code
+    }
+
     /** The methods of [lines] that catch every failure, or every one of the database's, and don't throw it again; one more time for each such place. */
     private fun swallowing(lines: List<String>): List<String> {
-        val code = lines.map { line -> if (line.trimStart().let { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") }) "" else line }
+        val code = codeOf(lines)
         return code.indices.flatMap { at ->
             CATCH.findAll(code[at]).filter { !rethrows(blockAt(code, at, it.range.last + 1)) }.map { methodAt(code, at) }.toList() +
                 RUN_CATCHING.findAll(code[at]).filter { !PARSES.containsMatchIn(blockAt(code, at, it.range.last + 1).joinToString("\n")) }.map { methodAt(code, at) }.toList()
@@ -78,9 +107,18 @@ class SwallowedFailuresTest {
         val RUN_CATCHING = Regex("""\brunCatching \{""")
         /** Reading a stored text, which no database call is part of. */
         val PARSES = Regex("""^\s*(?:Instant\.parse|\w+\.valueOf|[\w.]*[jJ]son\.(?:decodeFromString|parseToJsonElement)|String\(Base64)""")
-        val THROWS = Regex("""^(?:throw |invalidInput\()""")
+        val THROWS = Regex("""^(?:throw |(?:invalidInput|notFound|conflict)\()""")
         /** Of a class's own methods, or less: a function within one has its name. */
         const val MEMBER = 4
+        /** A catch or runCatching whose block opens on a later line. */
+        val OPEN_CATCH = Regex("""\b(?:catch\s*(?:\([^{]*)?|runCatching)$""")
+        val BATCH_CALL = Regex("""\.?\bbatch(?:Get|Write)Item\(""")
+        val BATCHES = setOf(
+            "DynamoSupport.batchGetWithRetry", "DynamoSupport.batchWriteWithRetry",
+            "CodingAuditRepository.deleteKeys", "ConversationRepository.rowsById", "ConversationRepository.writeMessages",
+            "CustomerBlockRepository.isBlockedEitherWay", "EntityVersionRepository.deleteKeys", "PartFollowerRepository.deleteKeys",
+            "PartRepository.delete", "ProviderStatsRepository.putRun", "PurgeRepository.deleteKeys",
+        )
         val RETURN = Regex("""\breturn\b""")
         val FUN = Regex("""\bfun (?:<[^>]*> )?(?:[\w.<>?]+\.)?(\w+)\(""")
 

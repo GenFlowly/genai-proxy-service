@@ -1633,17 +1633,26 @@ class BuildSyncService(
 
     /**
      * The rows of those of [graphIds] that are the customer's agents, in that order, each with whether it
-     * is a live Code agent. Nothing of their steps is read but the types.
+     * is a live Code agent. Nothing of their steps is read but the types. A live agent with a step whose type
+     * isn't known, and none that makes it a Code agent, is left out: the Mac would delete its copy of an agent
+     * that is said to be none.
      */
     private fun agentRows(customerId: String, graphIds: List<String>): Flow<Pair<Map<String, AttributeValue>, Boolean>> = flow {
         for (ids in graphIds.chunked(AGENTS_AT_ONCE)) {
             val rows = graphRepository.graphHeads(customerId, ids).associateBy { it[GRAPH_ID_KEY]?.s() }
-            fun nodeIdsOf(row: Map<String, AttributeValue>) = row[GRAPH_NODE_IDS_KEY]?.l()?.mapNotNull { it.s() }.orEmpty()
+            fun nodeIdsOf(row: Map<String, AttributeValue>) = row[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s().orEmpty() }.orEmpty()
             val live = rows.values.filterNot { it.containsKey(DELETED_AT_KEY) }
             val typeById = graphRepository.nodeTypes(live.flatMap(::nodeIdsOf)).associate { it[NODE_ID_KEY]?.s() to it[NODE_TYPE_KEY]?.s() }
             for (row in ids.mapNotNull { rows[it] }) {
-                val category = row[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name
-                emit(row to (!row.containsKey(DELETED_AT_KEY) && AgentCategory.of(nodeIdsOf(row).map { typeById[it] }, category) == AgentCategory.CODE.name))
+                val isLive = !row.containsKey(DELETED_AT_KEY)
+                val types = nodeIdsOf(row).map { typeById[it] }
+                val isCode = isLive && AgentCategory.of(types, row[GRAPH_CATEGORY_KEY]?.s() ?: AgentCategory.CONVERSATION.name) == AgentCategory.CODE.name
+                if (isLive && !isCode && (types.isEmpty() || null in types)) {
+                    logger.warn { "Build sync: agent ${row[GRAPH_ID_KEY]?.s()} goes to no Mac, it has a step without a type" }
+                    unreadable("pull")
+                    continue
+                }
+                emit(row to isCode)
             }
         }
     }

@@ -22,6 +22,7 @@ import com.genflowly.config.ConversationLimits
 import com.genflowly.config.ConversationReads
 import com.genflowly.contract.DynamoDbLocal
 import com.genflowly.messages.ConversationRefusedException
+import com.genflowly.messages.DatabaseBusyException
 import com.genflowly.messages.GeneralMessage
 import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.SyncMessage
@@ -93,6 +94,8 @@ import software.amazon.awssdk.core.exception.ApiCallTimeoutException
 import software.amazon.awssdk.core.exception.SdkClientException
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.BatchGetItemResponse
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
@@ -123,6 +126,8 @@ class SyncPagesTest {
     @Volatile private var silent: String? = null
     /** The table every read by key fails from. */
     @Volatile private var failing: String? = null
+    /** The key no batch read has the capacity for. */
+    @Volatile private var putOff: String? = null
     /** While it is set, no number is taken. */
     @Volatile private var refusing = false
     private val queries = ConcurrentLinkedQueue<QueryRequest>()
@@ -132,6 +137,7 @@ class SyncPagesTest {
         if (refusing && (args?.firstOrNull() as? TransactWriteItemsRequest)?.takesNumber() == true) throw DynamoDbException.builder().message("unavailable").statusCode(503).build()
         if (silent != null && (args?.firstOrNull() as? GetItemRequest)?.tableName() == silent) throw ApiCallTimeoutException.create(15_000)
         if (failing != null && (args?.firstOrNull() as? GetItemRequest)?.tableName() == failing) throw DynamoDbException.builder().message("internal").statusCode(500).build()
+        (args?.firstOrNull() as? BatchGetItemRequest)?.let { batch -> putOff?.let { return@newProxyInstance partial(batch, without = it) } }
         val answer = try { method.invoke(DynamoDbLocal.client, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
         when (val request = args?.firstOrNull()) {
             is GetItemRequest -> if (request.tableName() == CUSTOMER_PREFERENCES_TABLE) afterCounter?.let { write -> afterCounter = null; runBlocking { write() } }
@@ -150,6 +156,14 @@ class SyncPagesTest {
         }
         answer
     } as DynamoDbClient
+
+    private fun partial(batch: BatchGetItemRequest, without: String): BatchGetItemResponse {
+        val (table, asked) = batch.requestItems().entries.single()
+        val (left, read) = asked.keys().partition { key -> key.values.any { it.s() == without } }
+        val answer = if (read.isEmpty()) BatchGetItemResponse.builder().responses(emptyMap())
+            else DynamoDbLocal.client.batchGetItem(batch.toBuilder().requestItems(mapOf(table to asked.toBuilder().keys(read).build())).build()).toBuilder()
+        return answer.unprocessedKeys(if (left.isEmpty()) emptyMap() else mapOf(table to asked.toBuilder().keys(left).build())).build()
+    }
 
     private fun TransactWriteItemsRequest.takesNumber() = transactItems().any { it.update()?.tableName() == CUSTOMER_PREFERENCES_TABLE }
     private fun TransactWriteItemsRequest.storesMessage() = transactItems().any { it.put()?.tableName() == MESSAGE_TABLE }
@@ -1089,6 +1103,34 @@ class SyncPagesTest {
                 .updateExpression("SET nodeIds = :n").expressionAttributeValues(mapOf(":n" to AttributeValue.fromL(listOf(AttributeValue.fromS("NOD-GRP-broken"), AttributeValue.fromS("")))))
         }
         assertEquals(listOf("GRP-ok"), page(cursor).rows("agents").map { it.field("id") })
+    }
+
+    @Test
+    fun `a live agent whose steps aren't all known is never said to be deleted`() = runBlocking<Unit> {
+        agent("GRP-1", size = 10)
+        val cursor = page(null).field("cursor")
+        touchAgent("GRP-1")
+
+        putOff = "NOD-GRP-1"
+        assertFailsWith<DatabaseBusyException> { page(cursor) }
+        assertFailsWith<DatabaseBusyException> { page(null) }
+        putOff = "GRP-1"
+        assertFailsWith<DatabaseBusyException> { page(cursor) }
+        putOff = null
+        assertEquals(listOf("GRP-1"), page(cursor).rows("agents").map { it.field("id") })
+
+        for (steps in listOf(listOf("NOD-gone"), listOf(""), listOf("x".repeat(3_000)), emptyList())) {
+            DynamoDbLocal.client.updateItem {
+                it.tableName(CUSTOMER_GRAPHS_TABLE)
+                    .key(mapOf("graphId" to AttributeValue.fromS("GRP-1"), "version" to AttributeValue.fromN("0")))
+                    .updateExpression("SET nodeIds = :n").expressionAttributeValues(mapOf(":n" to AttributeValue.fromL(steps.map { AttributeValue.fromS(it) })))
+            }
+            val answer = page(cursor)
+            assertEquals(emptyList(), answer.rows("agents") + answer.rows("tombstones"), "$steps".take(40))
+        }
+
+        graphs.deleteCustomerGraph("GRP-1")
+        assertEquals(listOf("GRP-1"), page(cursor).rows("tombstones").map { it.field("id") })
     }
 
     @Test
