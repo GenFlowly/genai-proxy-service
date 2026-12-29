@@ -169,7 +169,7 @@ fun appModule(): Module = module {
         com.genflowly.service.DesktopReleaseService(releasesBucket?.let { S3Provider(get(), get(), get(), it) }, get())
     }
     single { RetrievalServerClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
-    single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
+    single { RunsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl, record = get()) }
     single { com.genflowly.providers.CodingJobsClient(get(), get(), get(), get<AppConfig>().retrievalServerUrl) }
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
     single {

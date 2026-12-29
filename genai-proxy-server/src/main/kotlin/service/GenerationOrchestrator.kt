@@ -26,6 +26,7 @@ import com.genflowly.models.retrieval.toPayloadTools
 import com.genflowly.models.retrieval.toResultsJson
 import com.genflowly.config.AppConfig
 import com.genflowly.providers.ContextWindowPayload
+import com.genflowly.providers.EngineAnswerLostException
 import com.genflowly.providers.MemoryContext
 import com.genflowly.providers.RetrievalServerClient
 import com.genflowly.providers.RunsClient
@@ -1097,9 +1098,9 @@ class GenerationOrchestrator(
                     // run and reattaches to its event stream. Credentials are NOT sent —
                     // the retrieval-server resolves them from DynamoDB by customer_id, so
                     // no secret is checkpointed (DURABLE_AGENTS_DBOS_PLAN §5.5); a run on
-                    // a platform key carries only its id. A start failure (including a
-                    // retrieval-server without DATABASE_URL, which answers 503) degrades
-                    // to the stateless stream so a chat is never lost.
+                    // a platform key carries only its id. A run that the engine doesn't have
+                    // (including a retrieval-server without DATABASE_URL, which answers 503)
+                    // degrades to the stateless stream so a chat is never lost.
                     val generationFlow: Flow<StreamChunk> =
                         if (agentic) {
                             val startedRunId = runsClient.startRun(
@@ -1200,7 +1201,7 @@ class GenerationOrchestrator(
             } catch (e: Exception) {
                 // The failure's text stays in the log: the client and the saved reply get the code.
                 logger.error("Error during streaming", e.redactedForLog())
-                val failure = StreamChunk.Error.of(TurnMessage.TURN_FAILED, "exception")
+                val failure = StreamChunk.Error.of(if (e is EngineAnswerLostException) TurnMessage.TURN_CONNECTION_LOST else TurnMessage.TURN_FAILED, "exception")
                 capturedErrorMessage = capturedErrorMessage ?: failure.message
                 capturedErrorType = capturedErrorType ?: "exception"
                 capturedError = capturedError ?: failure

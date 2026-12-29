@@ -20,6 +20,7 @@ the proxy's existing SSE→client mapping is unchanged.
 import asyncio
 import json
 import logging
+import re
 import threading
 import uuid
 from collections import OrderedDict
@@ -66,8 +67,18 @@ _SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connect
 _OWNER_CACHE_SIZE = 10_000
 _owners: OrderedDict[str, str] = OrderedDict()
 _owners_lock = threading.Lock()
-# The only run id a caller may choose (the proxy's TestRuns); the engine names every other run.
-_CALLER_RUN_PREFIX = "test_"
+
+
+def names_run_of(customer_id: str, run_id: str, kind: str) -> bool:
+    """Whether `run_id` is "<kind>_<customer>_<32 hex digits>": whose the run is stands in the id."""
+    owner, _, unique = run_id.rpartition("_")
+    return owner == f"{kind}_{customer_id}" and re.fullmatch("[0-9a-f]{32}", unique) is not None
+
+
+def caller_may_name(customer_id: str, run_id: str) -> bool:
+    """What the proxy may name a run it starts here: a test run's id (its TestRuns) names its customer. A chat's is
+    "run_<32 hex digits>" and names nobody, for whoever reads the chat sees it: the run's row says whose it is."""
+    return names_run_of(customer_id, run_id, "test") or re.fullmatch("run_[0-9a-f]{32}", run_id) is not None
 
 
 def _require_ready() -> None:
@@ -76,6 +87,15 @@ def _require_ready() -> None:
 
 
 async def _owner(run_id: str):
+    """owner_of, and None when it can't be read."""
+    try:
+        return await owner_of(run_id)
+    except Exception:
+        logger.warning("Run %s: could not read its owner", run_id, exc_info=True)
+        return None
+
+
+async def owner_of(run_id: str):
     """The customer a run was started for, from its workflow input; None when
     the run is unknown or its input names nobody."""
     with _owners_lock:
@@ -84,11 +104,7 @@ async def _owner(run_id: str):
             return _owners[run_id]
     from dbos import DBOS
 
-    try:
-        found = await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=True, load_output=False)
-    except Exception:
-        logger.warning("Run %s: could not read its owner", run_id, exc_info=True)
-        return None
+    found = await DBOS.list_workflows_async(workflow_ids=[run_id], load_input=True, load_output=False)
     # A run the previous release stored was pickled; DBOS hands its input back unread, as text.
     inputs = found[0].input if found else None
     if not isinstance(inputs, dict):
@@ -132,7 +148,7 @@ async def start_run(req: RunRequest, request: Request):
     the background (surviving crashes/redeploys) and is consumed via /stream."""
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     attachment_keys.refuse_unowned(req.customer_id, *attachment_keys.request_keys(req))
-    if req.run_id and not req.run_id.startswith(f"{_CALLER_RUN_PREFIX}{req.customer_id}_"):
+    if req.run_id and not caller_may_name(req.customer_id, req.run_id):
         raise HTTPException(status_code=400, detail={"code": "RUN_ID_NOT_ALLOWED"})
     _require_ready()
     run_id = req.run_id or f"run_{uuid.uuid4().hex}"
@@ -140,8 +156,8 @@ async def start_run(req: RunRequest, request: Request):
     try:
         await runs_module.start_run(run_id, run_input)
     except runs_module.RunIdTaken as e:
-        # The id names its customer, so a run that has it already is theirs: the same start, asked for again.
-        if e.withdrawn:
+        # The customer's own run is this start, asked for again.
+        if e.withdrawn or await _owner(run_id) != req.customer_id:
             raise HTTPException(status_code=409, detail={"code": "GENERATION_RUN_ID_TAKEN"})
     except Exception:
         logger.exception("Failed to start run %s", run_id)

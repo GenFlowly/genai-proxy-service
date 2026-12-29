@@ -377,7 +377,9 @@ before a model is called. When an answer doesn't say whether the turn was taken,
 then no run starts under that id any more. That is DBOS's own rule that an id is given once: a
 withdrawal starts a workflow that does nothing under it (`runs.withdraw`), so of a start and a
 withdrawal that meet, one gets the id and the other hears so (409 `GENERATION_RUN_ID_TAKEN`). Another
-customer's run answers as one that doesn't exist. The row also names the reply (`Turn.record`: ids, no
+customer's run answers as one that doesn't exist. The run that the proxy starts for a turn of its own
+path (`POST /runs`) has its id from the proxy too, and the same question answers for it; its id names
+no customer, so the row's input says whose it is. The row also names the reply (`Turn.record`: ids, no
 text), the machine that saves it, and whether that is `due`, `saved` or `lost`.
 
 **A reply outlives the machine that waits for it.** `replies_due.py` looks at the runs' rows at start-up

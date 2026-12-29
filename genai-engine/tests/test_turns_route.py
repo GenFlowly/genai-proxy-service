@@ -129,12 +129,15 @@ class TurnsRouteTest(unittest.TestCase):
         hexes = "0123456789abcdef" * 2
         withdraw = AsyncMock(return_value=None)
         with patch.object(route, "_ready", return_value=True), patch.object(runs, "withdraw", withdraw):
-            for run_id in (f"eng_cust-2_{hexes}", "eng_cust-1_abc", f"eng_cust-1_x_{hexes}", f"test_cust-1_{hexes}", f"eng_cust-1_{hexes}0"):
+            for run_id in (f"eng_cust-2_{hexes}", f"test_cust-2_{hexes}", "eng_cust-1_abc", f"eng_cust-1_x_{hexes}", "run_abc", f"x_cust-1_{hexes}",
+                           f"eng_cust-1_{hexes}0"):
                 for answered in (client().get(f"/turns/runs/{run_id}/stream", headers={"X-Customer-Id": "cust-1"}),
                                  client().post(f"/turns/runs/{run_id}/withdraw", headers={"X-Customer-Id": "cust-1"})):
                     self.assertEqual((answered.status_code, answered.json()), (404, {"code": "GENERATION_RUN_NOT_FOUND"}), run_id)
             withdraw.assert_not_called()
-            self.assertEqual(client().post(f"/turns/runs/eng_cust-1_{hexes}/withdraw", headers={"X-Customer-Id": "cust-1"}).status_code, 204)
+            for run_id in (f"eng_cust-1_{hexes}", f"run_{hexes}", f"test_cust-1_{hexes}"):
+                self.assertEqual(client().post(f"/turns/runs/{run_id}/withdraw", headers={"X-Customer-Id": "cust-1"}).status_code, 204)
+                withdraw.assert_awaited_with(run_id)
 
     def test_a_turn_runs_under_the_id_the_proxy_gives_and_under_a_new_one_for_a_proxy_that_gives_none(self):
         """A proxy older than the id sends none; one that gives an id that isn't its customer's is refused before anything is saved."""

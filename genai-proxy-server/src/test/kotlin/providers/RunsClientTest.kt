@@ -8,6 +8,7 @@ import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
+import io.ktor.client.plugins.HttpRequestRetry
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
@@ -20,7 +21,10 @@ import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeStringUtf8
 import io.mockk.mockk
 import io.mockk.verify
+import java.io.IOException
+import java.net.ConnectException
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -31,6 +35,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mu.KLogger
@@ -55,6 +60,7 @@ class RunsClientTest {
     private fun TestScope.client(
         reconnectWindowMillis: Long = 180_000L,
         log: KLogger = logger,
+        repeats: Boolean = false,
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData
     ): Pair<RunsClient, MutableList<HttpRequestData>> {
         val captured = mutableListOf<HttpRequestData>()
@@ -66,7 +72,10 @@ class RunsClientTest {
                 handler(req)
             }
         })
-        val http = HttpClient(engine) { install(HttpTimeout) }
+        val http = HttpClient(engine) {
+            if (repeats) install(HttpRequestRetry) { retryServerErrorsButEngineRefusals(maxRetries = 3) }
+            install(HttpTimeout)
+        }
         return RunsClient(log, json, http, "http://retrieval-server:5001", reconnectWindowMillis,
             testScheduler.timeSource, dispatcher) { 1L } to captured
     }
@@ -189,14 +198,88 @@ class RunsClientTest {
         assertTrue(!(captured[1].body as TextContent).text.contains("coding_preference\":{"))
     }
 
+    private suspend fun RunsClient.start(runId: String? = null) =
+        startRun(customerId = "c", client = "x", query = "q", llmProvider = "openai", llmModel = "gpt-4o", runId = runId)
+
+    private val HttpRequestData.namedRun: String?
+        get() = json.parseToJsonElement((body as TextContent).text).jsonObject["run_id"]?.jsonPrimitive?.contentOrNull
+    private val List<HttpRequestData>.starts get() = filter { it.url.encodedPath == "/runs" }
+    private val List<HttpRequestData>.questions get() = filter { it.url.encodedPath.endsWith("/withdraw") }
+
+    private val unclear: List<suspend MockRequestHandleScope.() -> HttpResponseData> = listOf(
+        { respondError(HttpStatusCode.InternalServerError) },
+        { respondError(HttpStatusCode.BadGateway) },
+        { respondError(HttpStatusCode.Conflict) },
+        { respond("cut off", HttpStatusCode.OK) },
+        { throw IOException("connection reset") },
+        { delay(31_000); respond("""{"run_id":"late"}""", HttpStatusCode.OK) },
+    )
+
     @Test
-    fun `startRun returns null on server error`() = runTest {
-        val (runs, _) = client { respondError(HttpStatusCode.ServiceUnavailable) }
-        val runId = runs.startRun(
-            customerId = "c", client = "x", query = "q",
-            llmProvider = "openai", llmModel = "gpt-4o"
-        )
-        assertNull(runId)
+    fun `an engine that refuses a run or isn't up leaves the turn to the caller`() = runTest {
+        for (answer in listOf<suspend MockRequestHandleScope.() -> HttpResponseData>(
+            { respondError(HttpStatusCode.ServiceUnavailable) }, { respondError(HttpStatusCode.Forbidden) }, { throw ConnectException("Connection refused") },
+        )) {
+            val (runs, captured) = client { answer() }
+            assertNull(runs.start())
+            assertEquals(1, captured.size)
+        }
+    }
+
+    @Test
+    fun `an engine that isn't up yet is asked again under the same id`() = runTest {
+        var up = 0
+        val (runs, captured) = client(repeats = true) {
+            if (++up < 3) respondError(HttpStatusCode.ServiceUnavailable) else respond("""{"run_id":"r"}""", HttpStatusCode.OK)
+        }
+        assertEquals("r", runs.start())
+        assertEquals(3, captured.size)
+        assertEquals(1, captured.map { it.namedRun }.toSet().size)
+    }
+
+    @Test
+    fun `a run whose start isn't answered is the caller's only when the engine doesn't have it, and is asked for once`() = runTest {
+        for (answer in unclear) for ((said, hasIt) in listOf(HttpStatusCode.NoContent to false, HttpStatusCode.OK to true)) {
+            val (runs, captured) = client(repeats = true) { request -> if (request.url.encodedPath == "/runs") answer() else respond("", said) }
+            val runId = runs.start()
+            val named = captured.starts.single().namedRun!!
+            assertTrue(Regex("run_[0-9a-f]{32}").matches(named), named)
+            assertEquals(if (hasIt) named else null, runId)
+            assertEquals("/turns/runs/$named/withdraw", captured.questions.single().url.encodedPath)
+            assertEquals("c", captured.questions.single().headers["X-Customer-Id"])
+        }
+    }
+
+    @Test
+    fun `a run that nobody can say anything of is not run again`() = runTest {
+        val (runs, captured) = client { throw IOException("connection reset") }
+        assertFailsWith<EngineAnswerLostException> { runs.start() }
+        assertEquals(1, captured.starts.size)
+    }
+
+    @Test
+    fun `a test run keeps its own id, and each other run gets a new one`() = runTest {
+        val (runs, captured) = client { respond("""{"run_id":"r"}""", HttpStatusCode.OK) }
+        runs.start("test_c_1")
+        repeat(2) { runs.start() }
+        assertEquals("test_c_1", captured.first().namedRun)
+        assertEquals(3, captured.map { it.namedRun }.toSet().size)
+    }
+
+    @Test
+    fun `an engine that names every run itself is asked as before`() = runTest {
+        for (fails in listOf(false, true)) {
+            val (runs, captured) = client { request ->
+                when {
+                    request.namedRun != null -> respond("""{"detail":{"code":"RUN_ID_NOT_ALLOWED"}}""", HttpStatusCode.BadRequest)
+                    fails -> respondError(HttpStatusCode.InternalServerError)
+                    else -> respond("""{"run_id":"run_own"}""", HttpStatusCode.OK)
+                }
+            }
+            assertEquals(if (fails) null else "run_own", runs.start())
+            assertEquals(2, captured.size)
+            assertEquals(null, captured.last().namedRun)
+        }
     }
 
     @Test

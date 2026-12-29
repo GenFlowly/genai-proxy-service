@@ -38,6 +38,7 @@ import run_events  # noqa: E402
 import runs  # noqa: E402
 import replies_due  # noqa: E402
 from dbos import DBOS  # noqa: E402
+from routes import runs as runs_route  # noqa: E402
 from routes import turns as route  # noqa: E402
 from tests.service_auth_support import Signer, guarded_app, httpx  # noqa: E402
 from turn_semantics import turn as turns  # noqa: E402
@@ -145,7 +146,7 @@ def run_id_of(number: int, customer: str = "cust-1") -> str:
 
 
 def client(customer: str = "cust-1"):
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=guarded_app(route.router), raise_app_exceptions=False),
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=guarded_app(route.router, runs_route.router), raise_app_exceptions=False),
                              base_url="http://engine", auth=Signer(), headers={"X-Customer-Id": customer}, timeout=60)
 
 
@@ -198,6 +199,20 @@ async def claims() -> dict:
 
             started, taken_back = await asyncio.gather(ask(proxy, run_id_of(i)), after_a_pause())
             return [started["status"], taken_back["status"], noted("model").count(run_id_of(i))]
+
+        async def of_the_server(run_id):
+            answer = await proxy.post("/runs", json={
+                "customer_id": "cust-1", "client": "REACT_APP", "data_type": "text", "raw_data": {"query_data": "hi"},
+                "llm_provider": "openai", "llm_model": "gpt-5.4-nano", "run_id": run_id})
+            return answer.status_code
+
+        mine, back = (run_id_of(n).replace("eng_cust-1_", "run_") for n in (1, 2))
+        out["server's"] = [await of_the_server(mine), await of_the_server(mine), (await take_back(proxy, mine))["status"],
+                           (await take_back(proxy, back))["status"], await of_the_server(back)]
+        out["another's"] = [await take_back(other, run_id) for run_id in (mine, back)]
+        out["server's"].append((await take_back(proxy, mine))["status"])
+        await (await DBOS.retrieve_workflow_async(mine)).get_result()
+        out["server's models"] = [noted("model").count(run_id) for run_id in (mine, back)]
 
         # The withdrawal comes earlier or later until both have won, and a while beyond.
         out["meets"], pause = [], 0.03

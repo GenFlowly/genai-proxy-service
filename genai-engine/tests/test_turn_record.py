@@ -96,6 +96,12 @@ class WhoHasTheTurnTest(RecordCase):
     def test_a_turn_that_was_taken_back_never_starts(self):
         self.assertEqual([self.seen[k]["status"] for k in ("asked before", "started after", "asked twice")], [204, 409, 204])
 
+    def test_a_run_that_the_server_starts_for_a_turn_of_its_own_is_one_run_under_its_id_too(self):
+        """Asked for twice it starts once; taken back it never starts; another account's answers as one that nobody ran, and stays as it is."""
+        self.assertEqual(self.seen["server's"], [200, 200, 200, 204, 409, 200])
+        self.assertEqual(self.seen["another's"], [{"status": 204, "ids": {}, "text": ""}] * 2)
+        self.assertEqual(self.seen["server's models"], [1, 0])
+
     def test_of_a_start_and_a_withdrawal_that_meet_one_gets_the_turn(self):
         self.assertEqual({tuple(m) for m in self.seen["meets"]}, {(200, 200, 1), (409, 204, 0)})
 

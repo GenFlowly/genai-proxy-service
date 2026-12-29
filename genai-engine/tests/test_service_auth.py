@@ -590,24 +590,30 @@ class RunScopingTest(unittest.TestCase):
                 "llm_provider": "openai", "llm_model": "m"}
         with patch.object(self.runs_route.runs_module, "start_run", AsyncMock()) as start:
             mismatch = self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-2"})
-            squatted = self.client.post("/runs", json={**body, "run_id": "test_CU-2_abc"})
-            engine_named = self.client.post("/runs", json={**body, "run_id": "eng_CU-1_abc"})
-            mine = self.client.post("/runs", json={**body, "run_id": "test_CU-1_abc"})
+            unique = "0123456789abcdef" * 2
+            for run_id in (f"test_CU-2_{unique}", f"test_CU-1_2_{unique}", f"eng_CU-1_{unique}", "test_CU-1_abc", "run_abc", f"run_CU-1_{unique}"):
+                refused = self.client.post("/runs", json={**body, "run_id": run_id})
+                self.assertEqual((refused.status_code, refused.json()), (400, {"detail": {"code": "RUN_ID_NOT_ALLOWED"}}), run_id)
+            start.assert_not_awaited()
+            for run_id in (f"test_CU-1_{unique}", f"run_{unique}"):
+                mine = self.client.post("/runs", json={**body, "run_id": run_id})
+                self.assertEqual((mine.status_code, mine.json()), (200, {"run_id": run_id}))
+            named = self.client.post("/runs", json=body).json()["run_id"]
         self.assertEqual(mismatch.status_code, 403)
-        self.assertEqual((squatted.status_code, squatted.json()), (400, {"detail": {"code": "RUN_ID_NOT_ALLOWED"}}))
-        self.assertEqual(engine_named.status_code, 400)
-        self.assertEqual((mine.status_code, mine.json()), (200, {"run_id": "test_CU-1_abc"}))
-        self.assertEqual(start.await_count, 1)
-        self.assertEqual(start.await_args.args[1]["customer_id"], "CU-1")
+        self.assertEqual([c.args[0] for c in start.await_args_list], [f"test_CU-1_{unique}", f"run_{unique}", named])
+        self.assertRegex(named, "^run_[0-9a-f]{32}$", "a proxy that gives no id gets the run's from the engine")
+        self.assertEqual({c.args[1]["customer_id"] for c in start.await_args_list}, {"CU-1"})
 
-    def test_a_start_that_is_asked_for_again_names_the_run_it_started_and_one_that_was_withdrawn_none(self):
+    def test_a_start_that_is_asked_for_again_names_the_run_it_started_and_any_other_that_has_the_id_none(self):
         body = {"customer_id": "CU-1", "client": "web", "data_type": "text", "raw_data": {"query_data": "hi"},
-                "llm_provider": "openai", "llm_model": "m", "run_id": "test_CU-1_abc"}
-        taken = [self.runs_route.runs_module.RunIdTaken("test_CU-1_abc", withdrawn) for withdrawn in (False, True)]
-        with patch.object(self.runs_route.runs_module, "start_run", AsyncMock(side_effect=taken)):
-            again, withdrawn = (self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-1"}) for _ in taken)
-        self.assertEqual((again.status_code, again.json()), (200, {"run_id": "test_CU-1_abc"}))
-        self.assertEqual((withdrawn.status_code, withdrawn.json()), (409, {"detail": {"code": "GENERATION_RUN_ID_TAKEN"}}))
+                "llm_provider": "openai", "llm_model": "m", "run_id": "run_" + "a" * 32}
+        taken = [self.runs_route.runs_module.RunIdTaken(body["run_id"], withdrawn) for withdrawn in (False, True, False)]
+        owners = AsyncMock(side_effect=["CU-1", "CU-2"])
+        with patch.object(self.runs_route.runs_module, "start_run", AsyncMock(side_effect=taken)), patch.object(self.runs_route, "_owner", owners):
+            again, withdrawn, anothers = (self.client.post("/runs", json=body, headers={"X-Customer-Id": "CU-1"}) for _ in taken)
+        self.assertEqual((again.status_code, again.json()), (200, {"run_id": body["run_id"]}))
+        for refused in (withdrawn, anothers):
+            self.assertEqual((refused.status_code, refused.json()), (409, {"detail": {"code": "GENERATION_RUN_ID_TAKEN"}}))
 
 
 class RunOwnerTest(unittest.IsolatedAsyncioTestCase):

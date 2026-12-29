@@ -11,7 +11,8 @@ Fly's private network, like /runs.
 
 Whose a turn is stands in one place, the row of its run (runs.start_run). The proxy names the run
 (?runId=) and asks withdraw about it when a turn's answer doesn't come: either the engine has the
-turn, or no run starts under that id any more and the proxy runs the turn itself.
+turn, or no run starts under that id any more and the proxy runs the turn itself. It answers the same
+for the runs that the proxy starts for a turn of its own (POST /runs).
 """
 import asyncio
 import json
@@ -26,12 +27,14 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 import service_auth
 from routes import attachment_keys
+from routes.runs import caller_may_name, names_run_of, owner_of
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/turns")
 
-ENGINE_RUN_PREFIX = "eng_"
+_ENGINE_RUN = "eng"
+ENGINE_RUN_PREFIX = f"{_ENGINE_RUN}_"
 # The run's id for the proxy, which cancels by it and never passes it on.
 RUN_ID_HEADER = "X-Engine-Run-Id"
 # The answer to a start whose run id a run has already, or whose turn the proxy has taken back.
@@ -61,8 +64,7 @@ def engine_run_id(customer_id: str) -> str:
 
 
 def _is_run_of(ident, run_id: str) -> bool:
-    prefix = f"{ENGINE_RUN_PREFIX}{ident.account_id}_"
-    return run_id.startswith(prefix) and re.fullmatch("[0-9a-f]{32}", run_id[len(prefix):]) is not None
+    return names_run_of(ident.account_id, run_id, _ENGINE_RUN)
 
 
 def _identity(request: Request):
@@ -200,17 +202,17 @@ async def reattach(run_id: str, request: Request, fromSeq: int = 0):
 @router.post("/runs/{run_id}/withdraw")
 async def withdraw(run_id: str, request: Request):
     """Who has the turn of this run: 200 with its headers when the engine does, 204 when nobody ran it and the
-    engine never will."""
+    engine never will. The run of another customer, by an id that names none, answers 204 too, as one nobody ran."""
     import runs
     from turn_semantics.turn import Turn
 
     ident = _identity(request)
-    if ident is None or not _is_run_of(ident, run_id):
+    if ident is None or not (_is_run_of(ident, run_id) or caller_may_name(ident.account_id, run_id)):
         return _refused(404, "GENERATION_RUN_NOT_FOUND")
     if not _ready():
         return _refused(503, "ENGINE_STARTING")
     record = await runs.withdraw(run_id)
-    if record is None:
+    if record is None or await owner_of(run_id) != ident.account_id:
         return Response(status_code=204)
     turn = Turn.of_record(run_id, record)
     return Response(status_code=200, headers={**(turn.headers() if turn else {}), RUN_ID_HEADER: run_id})
