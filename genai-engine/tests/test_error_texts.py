@@ -1,6 +1,7 @@
 """An exception's text quotes what a vendor or a database was sent, so no log line of the cloud host
 has it: content_logging.guard_error_texts, and the lines that build their text themselves."""
 import contextlib
+import importlib.util
 import io
 import json
 import logging
@@ -17,7 +18,9 @@ import warnings
 from pathlib import Path
 from unittest import mock
 
-from content_logging import describe_error, guard_error_texts, without_error_texts
+import content_logging
+from content_logging import ErrorWithoutText, describe_error, guard_error_texts, without_error_texts
+from encoding_library import observability
 from encoding_library.observability import JsonFormatter
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -86,7 +89,36 @@ class GuardTest(unittest.TestCase):
                                                               "failed: ValueError", "a plain line of text", "without args"])
         self.assertEqual(told[5]["cause"], "Refused (code 1100)")
         for line in told[3:5]:
-            self.assertTrue(line["exc_info"].endswith("ErrorWithoutText: ValueError"), line)
+            self.assertTrue(line["exc_info"].endswith("\nValueError"), line)
+
+    def test_an_exception_with_a_code_is_told_with_it_also_when_another_led_to_it(self):
+        def log(logger):
+            try:
+                try:
+                    fail(ValueError(f"about {WORD}"))
+                except ValueError as cause:
+                    raise Refused(f"about {WORD}") from cause
+            except Refused:
+                logger.exception("failed")
+
+        told = lines(log)[0]
+        self.assertNotIn(WORD, json.dumps(told))
+        self.assertTrue(told["exc_info"].endswith("\nRefused (code 1100)"), told)
+
+    def test_the_library_decides_what_a_line_says(self):
+        """With a library that doesn't know the stand-in, the rule here says the same."""
+        self.assertIs(describe_error, observability.describe_error)
+        with mock.patch.dict(sys.modules), mock.patch.object(observability, "ErrorWithoutText", create=True):
+            del observability.ErrorWithoutText
+            source = importlib.util.spec_from_file_location("older_content_logging", content_logging.__file__)
+            older = importlib.util.module_from_spec(source)
+            source.loader.exec_module(older)
+        self.assertIsNot(older.describe_error, describe_error)
+        for code in (1100, "invalid_api_key", "ENOENT", "CU-20418", None, "a1B2" * 8):
+            error = Refused(WORD)
+            error.code = code
+            with self.subTest(code=code):
+                self.assertEqual(older.describe_error(error), describe_error(error))
 
     def test_the_frames_stay_readable(self):
         def log(logger):
@@ -188,7 +220,7 @@ class GuardTest(unittest.TestCase):
             record = without_error_texts(logging.LogRecord("x", logging.ERROR, "f", 1, "failed: %s", (error,), (ValueError, error, None)), keep)
             with self.subTest(keep=keep):
                 self.assertEqual(record.exc_info[1] is error, keep)
-                self.assertEqual(logging.Formatter().format(record), "failed: ValueError\ncontent_logging.ErrorWithoutText: ValueError")
+                self.assertEqual(logging.Formatter().format(record), f"failed: ValueError\n{ErrorWithoutText.__module__}.ErrorWithoutText: ValueError")
 
     CLOUD = f"""
 import asyncio, logging, os, runpy, sys, threading, uvicorn, warnings
