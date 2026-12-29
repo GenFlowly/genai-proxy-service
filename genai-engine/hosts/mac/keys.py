@@ -309,18 +309,17 @@ async def remove(partition: str, namespace: str, vendor: str) -> None:
         marked_before.update({field: row.get(field) for field in cloud_keys.NOT_REMOVED})
         return cloud_keys.being_removed(row)
 
-    with at_work.writing(partition):
-        async with cloud_keys.value_and_row():
-            await asyncio.to_thread(change_row, partition, namespace, vendor, mark)
+    async with cloud_keys.value_and_row():
+        await asyncio.to_thread(change_row, partition, namespace, vendor, mark)
+        try:
             try:
-                try:
-                    await vault_delete(partition, namespace, vendor)
-                except hostclient.NoAnswer:
-                    await vault_delete(partition, namespace, vendor)
-            except hostclient.Refused:
-                await asyncio.to_thread(change_row, partition, namespace, vendor, lambda _row: marked_before)
-                raise
-            await asyncio.to_thread(change_row, partition, namespace, vendor, cloud_keys.gone)
+                await vault_delete(partition, namespace, vendor)
+            except hostclient.NoAnswer:
+                await vault_delete(partition, namespace, vendor)
+        except hostclient.Refused:
+            await asyncio.to_thread(change_row, partition, namespace, vendor, lambda _row: marked_before)
+            raise
+        await asyncio.to_thread(change_row, partition, namespace, vendor, cloud_keys.gone)
 
 
 def device_name() -> str:
@@ -331,37 +330,33 @@ def device_name() -> str:
 
 
 async def keep(partition: str, namespace: str, vendor: str, value: str, *, check: bool = True,
-               then: Callable[[], object] = lambda: None, **fields) -> str:
+               **fields) -> str:
     """Stages the value, checks it with the vendor when `check`, and promotes
     it: "valid", "rejected" or "unavailable". A refused key leaves the key in
-    use as it was. `then` writes what goes with a key that is kept."""
+    use as it was."""
     from hosts.mac import hostclient, models
     from hosts.mac.sync import keys as cloud_keys
 
-    with at_work.call(partition) as call:
-        await vault_put(partition, namespace, vendor, value, staged=True)
+    await vault_put(partition, namespace, vendor, value, staged=True)
+    try:
+        verdict = await models.check_key(partition, namespace, vendor, staged=True) if check else "valid"
+    except at_work.TurnedAway:
+        await vault_delete(partition, namespace, vendor, staged=True)
+        raise
+    except Exception as e:
+        logger.warning("The %s key could not be checked (%s)", vendor, type(e).__name__)
+        verdict = "unavailable"
+    if verdict != "valid":
+        await vault_delete(partition, namespace, vendor, staged=True)
+        return verdict
+    async with cloud_keys.value_and_row():
+        put_back = await asyncio.to_thread(_being_set, partition, namespace, vendor)
         try:
-            verdict = await models.check_key(partition, namespace, vendor, staged=True) if check else "valid"
-        except Exception as e:
-            logger.warning("The %s key could not be checked (%s)", vendor, type(e).__name__)
-            verdict = "unavailable"
-        if verdict != "valid":
-            await vault_delete(partition, namespace, vendor, staged=True)
-            return verdict
-        try:
-            call.writes()
-        except at_work.TurnedAway:
-            await vault_delete(partition, namespace, vendor, staged=True)
+            await _put_in_place(partition, namespace, vendor)
+        except hostclient.Refused:
+            await asyncio.to_thread(put_back)
             raise
-        async with cloud_keys.value_and_row():
-            put_back = await asyncio.to_thread(_being_set, partition, namespace, vendor)
-            try:
-                await _put_in_place(partition, namespace, vendor)
-            except hostclient.Refused:
-                await asyncio.to_thread(put_back)
-                raise
-            await asyncio.to_thread(_set_here, partition, namespace, vendor, **fields)
-        await asyncio.to_thread(then)
+        await asyncio.to_thread(_set_here, partition, namespace, vendor, **fields)
     _embedding_key_changed(partition, namespace, vendor)
     return verdict
 
@@ -480,12 +475,12 @@ async def store_api_key(request: Request):
     value = _clean_key(body.get("apiKey"))
     if value is None:
         return message(400, "INVALID_REQUEST_FORMAT")
-    verdict = await keep(ident.partition, "llm", vendor, value, aiVendor=ai_vendor,
-                         then=lambda: select_on_first_key(ident.partition, vendor, ai_vendor))
+    verdict = await keep(ident.partition, "llm", vendor, value, aiVendor=ai_vendor)
     logger.info("Key for %s on this Mac: %s", vendor, verdict)
     if verdict != "valid":
         return {"apiKeyStatus": {"aiVendor": ai_vendor, "isAPIKeyValid": False, "status": _STATUS_INVALID,
                                  "updateSuccessful": False, "code": _refusal(verdict)}}
+    await asyncio.to_thread(select_on_first_key, ident.partition, vendor, ai_vendor)
     names = await stored_async(ident.partition)
     status = await asyncio.to_thread(api_key_status, ident.partition, vendor, names, ai_vendor)
     return {"apiKeyStatus": {**status, "updateSuccessful": True}}
@@ -514,16 +509,15 @@ async def store_vendor_config(request: Request):
     thinking = body.get("thinkingLevel") or None
     if thinking is not None and thinking not in _THINKING_LEVELS:
         return message(400, "KEY_THINKING_LEVEL_INVALID")
+    if not await asyncio.to_thread(has, ident.partition, "llm", vendor):
+        return message(409, "KEY_VENDOR_KEY_MISSING", vendor=ai_vendor)
 
     def save():
         change_row(ident.partition, "llm", vendor, lambda _row: {
             "aiVendor": ai_vendor, "selectedModel": model.strip(), "priority": priority, "thinkingLevel": thinking})
         onboard.mirror_preferred_model(ident.partition, ai_vendor, model.strip(), thinking)
 
-    with at_work.writing(ident.partition):
-        if not await asyncio.to_thread(has, ident.partition, "llm", vendor):
-            return message(409, "KEY_VENDOR_KEY_MISSING", vendor=ai_vendor)
-        await asyncio.to_thread(save)
+    await asyncio.to_thread(save)
     return {"status": "success"}
 
 
@@ -620,10 +614,9 @@ async def store_web_search(partition: str, body: dict) -> JSONResponse | dict:
         await keep(partition, "search", WEB_SEARCH_VENDOR, value, check=False, authType=auth_type,
                    **({"settings": settings} if settings is not None else {}))
     else:
-        with at_work.writing(partition):
-            if ("search", WEB_SEARCH_VENDOR) not in await stored_async(partition):
-                return message(409, "KEY_VENDOR_KEY_MISSING", vendor=WEB_SEARCH_TOOL_TYPE)
-            await asyncio.to_thread(_settings_set_here, partition, settings)
+        if ("search", WEB_SEARCH_VENDOR) not in await stored_async(partition):
+            return message(409, "KEY_VENDOR_KEY_MISSING", vendor=WEB_SEARCH_TOOL_TYPE)
+        await asyncio.to_thread(_settings_set_here, partition, settings)
     return {"toolCredentialStatus": await asyncio.to_thread(web_search_status, partition)}
 
 

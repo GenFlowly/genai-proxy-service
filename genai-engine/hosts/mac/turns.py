@@ -78,21 +78,18 @@ def _awake_after(run_id: str) -> None:
 async def start_turn(ident, body: dict, ai_config: dict, beside=None):
     """The engine's turn (turn_semantics.turn) on This Mac's partition, recorded
     in the runs table so cancel, reattach and a restart find it."""
-    from turn_semantics.turn import TurnRefused
+    import asyncio
 
-    try:
-        with at_work.call(ident.partition) as call:
-            return await _start_turn(call, ident, body, ai_config, beside)
-    except at_work.TurnedAway:
-        raise TurnRefused(409, NOT_SIGNED_IN)
-
-
-async def _start_turn(call, ident, body: dict, ai_config: dict, beside):
     from turn_semantics import turn as turns
 
     from hosts.mac import chat
 
-    await _check_attachments(body, ident.partition)
+    call = at_work.current()
+    try:
+        with call.waiting():
+            await _check_attachments(body, ident.partition)
+    except at_work.TurnedAway:
+        raise turns.TurnRefused(409, NOT_SIGNED_IN)
     ai_config = ai_config if isinstance(ai_config, dict) else {}
     try:
         await asyncio.to_thread(chat.preflight, ident.partition, body, ai_config)
@@ -101,8 +98,11 @@ async def _start_turn(call, ident, body: dict, ai_config: dict, beside):
     if ident.mode == "signedIn" and isinstance(body.get("conversationId"), str) and body["conversationId"]:
         from hosts.mac import sync
 
-        await sync.pull_before_turn(ident.partition, body["conversationId"])
-    call.writes()
+        try:
+            with call.waiting():
+                await sync.pull_before_turn(ident.partition, body["conversationId"])
+        except at_work.TurnedAway:
+            raise turns.TurnRefused(409, NOT_SIGNED_IN)
     run_id = f"run_{uuid.uuid4().hex}"
     started = await turns.start(_store(), turns.Identity(ident.partition, runner_id=RUNNER_ID), body,
                                 ai_config, run_id=run_id, beside=beside)
@@ -258,7 +258,20 @@ async def generate_text(request: Request):
         first = await start_turn(ident, body, configs[0])
     except turns.TurnRefused as e:
         return JSONResponse(e.body(), status_code=e.status)
-    return {"results": await results.answers(_store(), first, body, configs[1:], lambda *model: start_turn(ident, *model))}
+    call = at_work.current()
+
+    async def start_next(*model):
+        try:
+            call.writes()
+        except at_work.TurnedAway:
+            raise turns.TurnRefused(409, NOT_SIGNED_IN)
+        try:
+            return await start_turn(ident, *model)
+        finally:
+            call.waits()
+
+    call.waits()
+    return {"results": await results.answers(_store(), first, body, configs[1:], start_next)}
 
 
 def _run_row(account_id: str, run_id: str):

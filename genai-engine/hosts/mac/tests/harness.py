@@ -63,8 +63,8 @@ class Script:
         # A key the fake vendors take: one that starts with this.
         self.good_key_prefix = "sk-good"
         self.key_checks: list[dict] = []
-        # The next check of an OpenAI key waits: set once it is here, and to be set to go on.
-        self.held_check: tuple[threading.Event, threading.Event] | None = None
+        # The next "check" of an OpenAI key, or "delete" of a key, waits: set once it is here, and to be set to go on.
+        self.held: dict[str, tuple[threading.Event, threading.Event]] = {}
         # Keys the cloud re-wrapped for this Mac, as the sidecar handed them over (UA-634), and what the app answers.
         self.wrapped_keys: list[dict] = []
         self.wrapped_answer = lambda items: {"accepted": [{"kind": i["kind"], "vendor": i["vendor"]} for i in items], "kept": []}
@@ -292,6 +292,13 @@ def build_fake_host(token: bytes, script: Script):
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
+    async def _held(what: str) -> None:
+        if what in script.held:
+            arrived, go_on = script.held.pop(what)
+            arrived.set()
+            while not go_on.is_set():
+                await asyncio.sleep(0.005)
+
     @app.get("/host/keys")
     async def key_names(request: Request):
         return {"keys": script.key_names(request.headers.get("x-engine-partition"))}
@@ -334,6 +341,7 @@ def build_fake_host(token: bytes, script: Script):
 
     @app.delete("/host/keys/{namespace}/{vendor}")
     async def drop_key(namespace: str, vendor: str, request: Request):
+        await _held("delete")
         name = vendor + ("#staged" if request.query_params.get("staged") == "1" else "")
         script.vault.pop((request.headers.get("x-engine-partition"), namespace, name), None)
         return {"deleted": True}
@@ -360,11 +368,7 @@ def build_fake_host(token: bytes, script: Script):
 
     @app.get("/vendor/openai/v1/models")
     async def openai_models(request: Request):
-        if script.held_check is not None:
-            (arrived, go_on), script.held_check = script.held_check, None
-            arrived.set()
-            while not go_on.is_set():
-                await asyncio.sleep(0.005)
+        await _held("check")
         return _checked("openai", "llm", request)
 
     @app.get("/vendor/anthropic/v1/models")
