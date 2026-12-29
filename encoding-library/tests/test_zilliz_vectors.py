@@ -318,12 +318,12 @@ class _ExistingCollections:
             with self.subTest(kind=kind):
                 self._seed(kind)
                 self.assertEqual(self.index.count(P1, self.spec, kind), 4)
-                hits = self.index.search([P1], self.spec, [1.0, 0.1, 0.0, 0.0], kinds=[kind])
+                hits = self.index.search(P1, self.spec, [1.0, 0.1, 0.0, 0.0], kinds=[kind])
                 self.assertEqual({(h.ref.partition, h.ref.kind, h.ref.key, h.ref.n) for h in hits},
                                  {(P1, kind, key, n) for key in ("item_1", "item_2") for n in (0, 1)})
                 self.assertEqual((hits[0].ref.key, hits[0].ref.n), ("item_1", 0))
                 self.assertAlmostEqual(hits[0].cosine, 1.0, places=4)
-                self.assertEqual(self.index.texts([h.ref for h in hits], self.spec),
+                self.assertEqual(self.index.texts(P1, [h.ref for h in hits], self.spec),
                                  {h.ref: ("chunk zero", "chunk one")[h.ref.n] for h in hits})
                 self.assertEqual(hits[0].parent, "conv-1" if shape.parent_field else None)
                 self.assertEqual((hits[0].meta["title"], hits[0].meta["client"], hits[0].meta["created_at"]),
@@ -362,7 +362,7 @@ class _ExistingCollections:
             with self.subTest(kind=kind):
                 self.index.upsert(P1, kind, self.spec, [_row(kind, "mine", 0, "t", [1.0, 0.0, 0.0, 0.0])])
                 _lambda_write(self.client, kind, "theirs", [("t", [0.5, 0.5, 0.0, 0.0])], model=self.model, customer_id=P1)
-                hits = self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], kinds=[kind])
+                hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=[kind])
                 self.assertEqual([h.ref.key for h in hits], ["mine", "theirs"])
 
     @unittest.skipUnless(ENGINE_VECTORS.is_file(), "the engine is not beside the library")
@@ -379,9 +379,9 @@ class _ExistingCollections:
                          "vector": [0.0, 0.0, 1.0, float(n)], "metadata": {"title": "T", "parent": "conv-1", "version": 2}}
                         for n in range(3)]
                 self.client.insert(collection_name=name, data=[engine.record_for(shape.token, r, P1) for r in rows])
-                hits = self.index.search([P1], self.spec, [0.0, 0.0, 1.0, 0.0], kinds=[kind])
+                hits = self.index.search(P1, self.spec, [0.0, 0.0, 1.0, 0.0], kinds=[kind])
                 self.assertEqual([(h.ref.key, h.ref.n) for h in hits], [(key, 0), (key, 1), (key, 2)])
-                self.assertEqual(self.index.texts([h.ref for h in hits[1:]], self.spec),
+                self.assertEqual(self.index.texts(P1, [h.ref for h in hits[1:]], self.spec),
                                  {h.ref: f"chunk {h.ref.n}" for h in hits[1:]})
                 self.assertEqual(self.index.upsert(P1, kind, self.spec, [_row(kind, key, 0, "t", [0.0, 0.0, 1.0, 0.0])]), 1)
                 self.assertEqual([r["id"] for r in self._rows(name, P1, kind)], [self._id(kind, key, 0)])
@@ -396,10 +396,10 @@ class _ExistingCollections:
                 self.client.insert(collection_name=name, data=[{**r, "id": f"{pushed}MEM#1b9d_4#{n}"}
                                                                for n, r in enumerate(records)])
                 refs = [ChunkRef(P1, kind, "MEM#1b9d_4", n) for n in range(3)]
-                hits = self.index.search([P1], self.spec, [0.0, 0.0, 1.0, 0.0], kinds=[kind], keys=["MEM#1b9d_4"])
+                hits = self.index.search(P1, self.spec, [0.0, 0.0, 1.0, 0.0], kinds=[kind], keys=["MEM#1b9d_4"])
                 self.assertEqual([h.ref for h in hits], refs)
-                self.assertEqual(self.index.texts(refs, self.spec), {ref: f"chunk {ref.n}" for ref in refs})
-                self.assertEqual(self.index.texts([replace(ref, partition=P2) for ref in refs], self.spec), {})
+                self.assertEqual(self.index.texts(P1, refs, self.spec), {ref: f"chunk {ref.n}" for ref in refs})
+                self.assertEqual(self.index.texts(P1, [replace(ref, partition=P2) for ref in refs], self.spec), {})
 
     def test_a_chunk_stored_in_both_forms_is_answered_once_and_the_next_upsert_leaves_one(self):
         near, nearer, far = [1.0, 0.4, 0.0, 0.0], [1.0, 0.1, 0.0, 0.0], [0.0, 1.0, 1.0, 0.0]
@@ -412,11 +412,11 @@ class _ExistingCollections:
                 name = _lambda_write(self.client, kind, "both", [("theirs", nearer), ("theirs", far)], model=self.model,
                                      customer_id=P1)
                 self.assertEqual(self.index.count(P1, self.spec, kind), 6)
-                hits = self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], kinds=[kind])
+                hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=[kind])
                 self.assertEqual([(h.ref.key, h.ref.n) for h in hits],
                                  [("both", 0), ("alone0", 0), ("alone1", 0), ("both", 1)])
                 self.assertAlmostEqual(hits[0].cosine, 0.995, places=3)
-                self.assertEqual(set(self.index.texts([hits[0].ref], self.spec).values()), {"ours"})
+                self.assertEqual(set(self.index.texts(P1, [hits[0].ref], self.spec).values()), {"ours"})
                 self.index.upsert(P1, kind, self.spec, [_row(kind, "both", 0, "again", near)])
                 self.assertEqual({r["id"] for r in self._rows(name, P1, kind)},
                                  {self._id(kind, key, 0) for key in ("both", "alone0", "alone1")})
@@ -441,12 +441,12 @@ class _ExistingCollections:
                         write(each)
                     self.assertEqual([n for n in self.client.list_collections() if n.endswith(self.model.replace("-", "_"))],
                                      [zilliz.collection_name(DEFAULT_KINDS[other], self.model)])
-                    hits = self.index.search([P1], self.spec, query, kinds=[kind], top_k=2)
+                    hits = self.index.search(P1, self.spec, query, kinds=[kind], top_k=2)
                     self.assertEqual({h.ref for h in hits}, {ChunkRef(P1, kind, "same", n) for n in range(2)})
-                    self.assertEqual(self.index.texts([h.ref for h in hits], self.spec),
+                    self.assertEqual(self.index.texts(P1, [h.ref for h in hits], self.spec),
                                      {h.ref: f"{kind} {h.ref.n}" for h in hits})
-                    self.assertEqual({h.ref.kind for h in self.index.search([P1], self.spec, query)}, set(kinds))
-                    self.assertEqual(self.index.search([P1], self.spec, query, kinds=[kind], keys=[""]), [])
+                    self.assertEqual({h.ref.kind for h in self.index.search(P1, self.spec, query)}, set(kinds))
+                    self.assertEqual(self.index.search(P1, self.spec, query, kinds=[kind], keys=[""]), [])
                     self.assertEqual((self.index.count(P1, self.spec, kind), self.index.count(P1, self.spec)), (2, 4))
                     self.assertEqual(self.index.versions(P1, self.spec, kind, ["same"]), {"same": {"part": 3}.get(kind, 7)})
                     self.assertEqual(self.index.keys(P1, kind), {"same": None})
@@ -475,10 +475,10 @@ class _ExistingCollections:
                 for key, stored in (("saved again", "saved again_0"), ("pushed", "part:pushed#0"), ("kept", "kept_0"))]
         self.client.insert(collection_name=earlier, data=rows)
 
-        self.assertEqual({h.ref.key for h in self.index.search([P1], self.spec, query, kinds=["part"])},
+        self.assertEqual({h.ref.key for h in self.index.search(P1, self.spec, query, kinds=["part"])},
                          {"new", "saved again", "pushed", "kept"})
         refs = [ChunkRef(P1, "part", key, 0) for key in ("new", "pushed", "kept")]
-        self.assertEqual(list(self.index.texts(refs, self.spec).values()), ["new", "old", "old"])
+        self.assertEqual(list(self.index.texts(P1, refs, self.spec).values()), ["new", "old", "old"])
         self.assertEqual(self.index.versions(P1, self.spec, "part", ["new", "kept", "gone"]), {"new": 3, "kept": 3})
         self.assertEqual(set(self.index.keys(P1, "part")), {"new", "saved again", "pushed", "kept"})
         self.assertEqual((self.index.count(P1, self.spec, "part"), self.index.count(P1, self.spec, "instruction")), (4, 0))
@@ -550,7 +550,7 @@ class _OneKeyOfManyCustomers:
         self.index.delete(self.CUSTOMERS[1])
         self.assertEqual(self.without_vectors(), set(self.CUSTOMERS[:2]))
         for customer in self.CUSTOMERS[2:]:
-            self.assertEqual([h.ref.key for h in self.index.search([customer], self.spec, [1.0, 0.0, 0.0, 0.0])], ["one-key"])
+            self.assertEqual([h.ref.key for h in self.index.search(customer, self.spec, [1.0, 0.0, 0.0, 0.0])], ["one-key"])
 
     def test_no_filter_spares_another_customers_old_row(self):
         """Why the old rows stay in danger: were this to fail, deleting them could be made safe."""
@@ -653,7 +653,7 @@ class RequestTest(unittest.TestCase):
     def test_a_search_asks_for_cosine_the_fields_and_the_tenant(self):
         self._write(kind="conversation")
         self.client.calls.clear()
-        self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], parents=["conv-1", 'c"2'], top_k=7)
+        self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], parents=["conv-1", 'c"2'], top_k=7)
         (_, sent), = self._calls("search")
         self.assertEqual(sent["collection_name"], "conversation_voyage_4_large")
         self.assertEqual(sent["filter"], f'customer_id == "{P1}" and (conversation_key in ["conv-1", "c\\"2"])')
@@ -665,7 +665,7 @@ class RequestTest(unittest.TestCase):
     def test_search_params_are_the_hosts_and_the_metric_is_not(self):
         index = ZillizVectors(lambda partition: self.client, search_params={"metric_type": "L2", "params": {"level": 3}})
         self._write()
-        index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0])
+        index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0])
         self.assertEqual(self._calls("search")[0][1]["search_params"], {"metric_type": "COSINE", "params": {"level": 3}})
 
     def test_every_filter_sent_is_scoped_and_passes_the_platform_guard(self):
@@ -674,11 +674,11 @@ class RequestTest(unittest.TestCase):
         index = ZillizVectors(lambda partition: TenantGuardedClient(self.client, partition, "cluster-test"))
         for kind in DEFAULT_KINDS:
             index.upsert(P1, kind, self.spec, [_row(kind, key or "k", 0, "t", [1.0, 0.0, 0.0, 0.0]) for key in AWKWARD])
-        index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0])
-        index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], parents=AWKWARD)
+        index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0])
+        index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], parents=AWKWARD)
         index.count(P1, self.spec)
         index.models(P1)
-        index.texts([ChunkRef(P1, kind, key, n) for kind in DEFAULT_KINDS for key in AWKWARD if key for n in (0, 1)],
+        index.texts(P1, [ChunkRef(P1, kind, key, n) for kind in DEFAULT_KINDS for key in AWKWARD if key for n in (0, 1)],
                     self.spec)
         index.delete(P1, "memory", keys=AWKWARD)
         index.delete(P1)
@@ -692,9 +692,9 @@ class RequestTest(unittest.TestCase):
 
         self._write()
         index = ZillizVectors(lambda partition: TenantGuardedClient(self.client, P2, "cluster-test"))
-        for call in (lambda: index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0]), lambda: index.count(P1, self.spec),
+        for call in (lambda: index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0]), lambda: index.count(P1, self.spec),
                      lambda: index.models(P1),
-                     lambda: index.texts([ChunkRef(P1, "memory", "a", 0)], self.spec),
+                     lambda: index.texts(P1, [ChunkRef(P1, "memory", "a", 0)], self.spec),
                      lambda: index.delete(P1), lambda: index.delete(P1, "memory", keys=["a"]),
                      lambda: index.upsert(P1, "memory", self.spec, [_row("memory", "a", 0, "t", [1.0, 0.0, 0.0, 0.0])])):
             with self.assertRaises(TenantIsolationError):
@@ -762,10 +762,10 @@ class RequestTest(unittest.TestCase):
         whole.upsert(P1, "conversation", self.spec, rows)
         asked = {"parents": [f"c-{n}" for n in range(16)], "scopes": ["s-0", "s-1", "s-2", "s-3"], "top_k": 9,
                  "keys": [f"m-{n:02d}" for n in range(1, 19)]}
-        expected = whole.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], **asked)
+        expected = whole.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], **asked)
         self.assertEqual(len(expected), 9)
         self.client.calls.clear()
-        self.assertEqual(cut.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], **asked), expected)
+        self.assertEqual(cut.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], **asked), expected)
         sent = [kwargs["filter"] for _, kwargs in self._calls("search")]
         self.assertGreater(len(sent), 8)
         self.assertEqual(len(sent), len(set(sent)))
@@ -777,7 +777,7 @@ class RequestTest(unittest.TestCase):
         index.upsert(P1, "conversation", self.spec, [_row("conversation", "m", 0, "t", [1.0, 0.0, 0.0, 0.0])])
         self.client.calls.clear()
         keys = [str(uuid.UUID(int=n)) for n in range(5000)]
-        index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], keys=keys, parents=["conv-1"])
+        index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], keys=keys, parents=["conv-1"])
         sent = [kwargs["filter"] for _, kwargs in self._calls("search")]
         self.assertEqual(len(sent), 4)
         asked = []
@@ -792,27 +792,24 @@ class RequestTest(unittest.TestCase):
         self._write(keys=("a", 'b"c'))
         self.client.calls.clear()
         refs = [ChunkRef(P1, "memory", 'b"c', 0)]
-        self.assertEqual(self.index.texts(refs, self.spec), {refs[0]: "text"})
+        self.assertEqual(self.index.texts(P1, refs, self.spec), {refs[0]: "text"})
         (_, sent), = self._calls("query")
         self.assertEqual(sent["filter"], f'customer_id == "{P1}" and (id in ["{zilliz.chunk_id(P1, "b", 0)[:-3]}b\\"c_0",'
                                          ' "b\\"c_0", "b\\"c#0", "memory:b\\"c#0", "b\\"c"])')
         self.assertEqual(sent["output_fields"], ["id", "memory_key", "note_value"])
-        for partition in ("", None, "x" * 65):
-            with self.assertRaises(ValueError):
-                self.index.texts([ChunkRef(partition, "memory", "a", 0)], self.spec)
 
     def test_a_row_the_filter_let_through_for_another_chunk_is_not_answered(self):
         self._write(keys=("a", "b"))
         self.client.query = lambda **kwargs: [dict(row) for row in self.client.collections["memory_voyage_4_large"].rows]
         ref = ChunkRef(P1, "memory", "a", 0)
-        self.assertEqual(self.index.texts([ref], self.spec), {ref: "text"})
+        self.assertEqual(self.index.texts(P1, [ref], self.spec), {ref: "text"})
 
     def test_a_chunk_stored_twice_takes_one_place_of_top_k(self):
         self.index.upsert(P1, "instruction", self.spec, [_row("instruction", "twice", n, "t", [1.0, n / 10, 0.0, 0.0]) for n in range(2)])
         _lambda_write(self.client, "instruction", "twice", [("t", [1.0, n / 10, 0.0, 0.0]) for n in range(2)])
         self.index.upsert(P1, "memory", self.spec, [_row("memory", f"m{n}", 0, "t", [1.0, 0.5 + n, 0.0, 0.0])
                                                     for n in range(3)])
-        hits = self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], top_k=4)
+        hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], top_k=4)
         self.assertEqual([(h.ref.key, h.ref.n) for h in hits], [("twice", 0), ("twice", 1), ("m0", 0), ("m1", 0)])
 
     def test_rows_are_inserted_in_batches(self):
@@ -889,43 +886,30 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(self._calls("insert"), [])
 
     # --- partitions --------------------------------------------------------------
-    def test_two_partitions_on_two_clusters_are_searched_each_on_its_own_and_merged_by_cosine(self):
-        clients = {P1: FakeMilvus(), P2: FakeMilvus()}
-        asked = []
+    def test_only_the_cluster_of_the_partition_asked_is_ever_opened(self):
+        clients, asked = {P1: FakeMilvus(), P2: FakeMilvus()}, []
 
         def client_for(partition):
             asked.append(partition)
             return clients[partition]
 
         index = ZillizVectors(client_for)
-        index.upsert(P1, "memory", self.spec, [_row("memory", "mine-near", 0, "t", [1.0, 0.1, 0.0, 0.0]),
-                                             _row("memory", "mine-far", 0, "t", [0.0, 1.0, 0.0, 0.0])])
-        index.upsert(P2, "memory", self.spec, [_row("memory", "theirs-best", 0, "t", [1.0, 0.0, 0.0, 0.0]),
-                                             _row("memory", "theirs-mid", 0, "t", [1.0, 1.0, 0.0, 0.0])])
-        asked.clear()
-        hits = index.search([P1, P2], self.spec, [1.0, 0.0, 0.0, 0.0])
-        self.assertEqual(asked, [P1, P2])
-        self.assertEqual([(h.ref.partition, h.ref.key) for h in hits],
-                         [(P2, "theirs-best"), (P1, "mine-near"), (P2, "theirs-mid"), (P1, "mine-far")])
-        self.assertEqual([h.ref.key for h in index.search([P1, P2], self.spec, [1.0, 0.0, 0.0, 0.0], top_k=2)],
-                         ["theirs-best", "mine-near"])
-        for partition, client in clients.items():
-            self.assertEqual({row["customer_id"] for c in client.collections.values() for row in c.rows}, {partition})
-            sent = [kwargs["filter"] for name, kwargs in client.calls if name == "search"]
-            self.assertEqual(set(sent), {f'customer_id == "{partition}"'})
-
-    def test_a_partition_without_the_collection_answers_nothing_and_the_other_still_does(self):
-        clients = {P1: FakeMilvus(), P2: FakeMilvus()}
-        index = ZillizVectors(clients.__getitem__)
+        index.upsert(P1, "memory", self.spec, [_row("memory", "mine", 0, "t", [1.0, 0.1, 0.0, 0.0])])
         index.upsert(P2, "memory", self.spec, [_row("memory", "theirs", 0, "t", [1.0, 0.0, 0.0, 0.0])])
-        self.assertEqual([h.ref.key for h in index.search([P1, P2], self.spec, [1.0, 0.0, 0.0, 0.0])], ["theirs"])
+        asked.clear()
+        clients[P2].calls.clear()
+        theirs = ChunkRef(P2, "memory", "theirs", 0)
+        self.assertEqual([h.ref.key for h in index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], keys=["mine", "theirs"])], ["mine"])
+        self.assertEqual(index.texts(P1, [theirs, ChunkRef(P1, "memory", "mine", 0)], self.spec), {ChunkRef(P1, "memory", "mine", 0): "t"})
+        self.assertEqual(index.texts(P1, [theirs], self.spec), {})
+        self.assertEqual((set(asked), clients[P2].calls), ({P1}, []))
 
     def test_a_call_without_a_usable_partition_never_reaches_a_cluster(self):
         self._write()
         self.client.calls.clear()
         for partition in ("", "   ", None, "x" * 65, "é" * 40):
-            for call in (lambda p: self.index.search([p], self.spec, [1.0, 0.0, 0.0, 0.0]),
-                         lambda p: self.index.search([P1, p], self.spec, [1.0, 0.0, 0.0, 0.0]),
+            for call in (lambda p: self.index.search(p, self.spec, [1.0, 0.0, 0.0, 0.0]),
+                         lambda p: self.index.texts(p, [ChunkRef(P1, "memory", "a", 0)], self.spec),
                          lambda p: self.index.count(p, self.spec), lambda p: self.index.delete(p),
                          lambda p: self.index.delete(p, "memory", keys=["a"]),
                          lambda p: self.index.describe("memory", self.spec, partition=p),
@@ -944,7 +928,7 @@ class RequestTest(unittest.TestCase):
     def test_a_filter_the_kind_does_not_record_is_left_out_and_more_candidates_answered(self):
         self._exchanges(30)
         self.assertNotIn("scope", self.client.collections["conversation_voyage_4_large"].rows[0])
-        hits = self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], scopes=["chat"], top_k=5)
+        hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], scopes=["chat"], top_k=5)
         self.assertEqual([h.ref.key for h in hits], [f"m-{n:03d}" for n in range(5 * zilliz.UNRECORDED_OVERFETCH)])
         self.assertEqual({h.scope for h in hits}, {None})
         (_, sent), = self._calls("search")
@@ -954,7 +938,7 @@ class RequestTest(unittest.TestCase):
         self._exchanges(30)
         self.index.upsert(P2, "conversation", self.spec, [_row("conversation", "m-001", 0, "t", [1.0, 0.0, 0.0, 0.0])])
         self.client.calls.clear()
-        hits = self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], scopes=["build"],
+        hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], kinds=["conversation"], scopes=["build"],
                                  parents=["c-1"], keys=["m-001", "m-002", "m-003"])
         self.assertEqual([(h.ref.partition, h.ref.key, h.parent, h.scope) for h in hits],
                          [(P1, "m-001", "c-1", None), (P1, "m-003", "c-1", None)])
@@ -966,7 +950,7 @@ class RequestTest(unittest.TestCase):
         self._exchanges(30)
         self.index.upsert(P1, "memory", self.spec, [_row("memory", f"n-{n:03d}", 0, "t", [1.0, n / 100, 0.0, 0.0])
                                                   for n in range(30)])
-        hits = self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], parents=["c-0"], top_k=3)
+        hits = self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], parents=["c-0"], top_k=3)
         kinds = [h.ref.kind for h in hits]
         self.assertEqual((kinds.count("conversation"), kinds.count("memory")), (3, 3 * zilliz.UNRECORDED_OVERFETCH))
         self.assertEqual({h.parent for h in hits if h.ref.kind == "conversation"}, {"c-0"})
@@ -975,12 +959,12 @@ class RequestTest(unittest.TestCase):
     def test_an_empty_filter_matches_nothing_whether_or_not_it_is_recorded(self):
         self._exchanges(3)
         for empty in ({"scopes": []}, {"parents": []}, {"kinds": []}, {"keys": []}):
-            self.assertEqual(self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], **empty), [])
+            self.assertEqual(self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], **empty), [])
         self.assertEqual(self._calls("search"), [])
 
     def test_the_wider_search_stays_within_milvuss_own_ceiling(self):
         self._exchanges(3)
-        self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0], scopes=["chat"], top_k=zilliz.MAX_TOP_K)
+        self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0], scopes=["chat"], top_k=zilliz.MAX_TOP_K)
         self.assertEqual(self._calls("search")[0][1]["limit"], zilliz.MAX_TOP_K)
 
     def test_a_kind_nobody_registered_is_refused_on_write_and_empty_on_read(self):
@@ -1007,7 +991,7 @@ class RequestTest(unittest.TestCase):
         for partition, spec in ((P1, self.spec), (P1, others), (P2, self.spec)):
             notes.upsert(partition, "note", spec, [VectorRow("n1", 0, [1.0, 0.0, 0.0, 0.0], text="an old note")])
         self._write()
-        self.assertEqual([h.ref.kind for h in self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0])], ["memory"])
+        self.assertEqual([h.ref.kind for h in self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0])], ["memory"])
         self.assertEqual(self.index.count(P1, self.spec), 1)
         self.assertEqual((self.index.delete(P1, "memory"), notes.count(P1, self.spec)), (1, 1))
         self.assertEqual((self.index.delete(P1, model=others.id), notes.count(P1, self.spec)), (1, 1))
@@ -1027,8 +1011,8 @@ class RequestTest(unittest.TestCase):
     def test_the_longest_key_the_field_takes_is_stored_and_a_longer_one_refused_whole(self):
         long = ["k" * 256, "日" * 85, "k" * 255 + "j"]
         self.assertEqual(self._write(keys=long), 3)
-        self.assertEqual({h.ref.key for h in self.index.search([P1], self.spec, [1.0, 0.0, 0.0, 0.0])}, set(long))
-        self.assertEqual(self.index.texts([ChunkRef(P1, "memory", key, 0) for key in long], self.spec),
+        self.assertEqual({h.ref.key for h in self.index.search(P1, self.spec, [1.0, 0.0, 0.0, 0.0])}, set(long))
+        self.assertEqual(self.index.texts(P1, [ChunkRef(P1, "memory", key, 0) for key in long], self.spec),
                          {ChunkRef(P1, "memory", key, 0): "text" for key in long})
         self.assertEqual(self.index.delete(P1, "memory", keys=long[:1]), 1)
         self.client.calls.clear()

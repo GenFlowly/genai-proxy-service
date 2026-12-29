@@ -48,7 +48,7 @@ class Counting:
             return real
 
         def call(*args, **kwargs):
-            sized = args[1] if method == "hydrate" else args[0] if args else ()
+            sized = args[1] if method in ("hydrate", "texts") else args[0] if args else ()
             self._calls.append((f"{self._name}.{method}", len(sized) if hasattr(sized, "__len__") else 1))
             return real(*args, **kwargs)
 
@@ -194,30 +194,20 @@ class _OlderItems(_Older):
         self.text.put(Doc(ME, "instruction", "n1", "the pressure plan"), [Chunk(0, "the pressure plan")])
         self.assertEqual(self.keys(rag), ["n1"])
 
-    def test_a_granted_item_is_found_and_nothing_beside_it(self):
+    def test_a_granted_item_without_words_is_not_found_and_with_them_it_is(self):
+        """Its owner's vectors are never searched, so there is nothing to find it by before the text index has it."""
         chunk = "the pressure plan"
         for key in ("shared", "private", "shared-deleted"):
             self.instruction(key, chunk, customer=OTHER, deleted=key == "shared-deleted")
         self.instruction("mine", chunk)
-        self.assertEqual(self.keys(), ["mine"])
         grants = {OTHER: [("instruction", "shared"), ("instruction", "shared-deleted")]}
+        self.assertEqual({(i.partition, i.key) for i in self.search(grants=grants).items}, {(ME, "mine")})
+        for key in ("shared", "private", "shared-deleted"):
+            self.text.put(Doc(OTHER, "instruction", key, chunk), [Chunk(0, chunk)])
         for policy in (search_policy, tool_policy, recall_policy):
-            result = self.search(grants=grants, policy=policy(self.rag.config))
+            result = self.search(query="pressure plan", grants=grants, policy=policy(self.rag.config))
             self.assertEqual({(i.partition, i.key) for i in result.items}, {(ME, "mine"), (OTHER, "shared")})
             self.assertEqual({h.text for h in result.hits}, {chunk})
-
-    def test_a_granted_item_of_another_model_is_not_found_before_it_has_words(self):
-        """Its vectors are all there is of it, and the searcher's model has none of them."""
-        name = f"theirs-{uuid.uuid4().hex[:10]}"
-        theirs = ModelSpec(id=f"hash/{name}", vendor="hash", name=name, dims=DIMS, max_tokens=512, floor=0.1)
-        mine, self.spec = self.spec, theirs
-        self.addCleanup(self._drop)
-        try:
-            self.instruction("shared", "the pressure plan", customer=OTHER)
-        finally:
-            self.spec = mine
-        self.assertEqual(self.vectors.count(OTHER, theirs, "instruction"), 1)
-        self.assertEqual(self.search(grants={OTHER: [("instruction", "shared")]}).items, [])
 
     def test_a_scope_is_the_records_and_sixty_nearer_builds_do_not_hide_a_chat(self):
         self.exchanges(("chat", "c-chat", None, ["pressure cooker"]),
@@ -303,7 +293,7 @@ class OlderItemsFakeTest(_OlderItems, unittest.TestCase):
     def test_a_text_that_cannot_be_read_leaves_the_result_without_a_snippet(self):
         self.instruction("n1", "the pressure plan", title="Heart")
 
-        def failing(refs, spec):
+        def failing(partition, refs, spec):
             raise RuntimeError("private words")
 
         self.vectors.texts = failing
@@ -410,15 +400,15 @@ class CostTest(unittest.TestCase):
     def test_records_asked_before_the_cut_are_not_asked_again(self):
         for n in range(50):
             self.write(f"mine{n:02d}", f"blood pressure plan {n}", text=False)
-        theirs = Doc(OTHER, "memory", "theirs", "blood pressure plan")
+        theirs = Doc(OTHER, "memory", "theirs", "blood pressure zebra")
         self.records.put(theirs, "Theirs")
-        self.vectors.upsert(OTHER, "memory", self.SPEC, [VectorRow("theirs", 0, hash_vector("blood pressure plan", DIMS))])
+        self.text.put(theirs, [Chunk(0, theirs.text)])
         self.calls.clear()
-        targets = {ME: EmbedTarget(self.SPEC.id), OTHER: EmbedTarget(self.SPEC.id)}
-        result = self.rag.search([ME, OTHER], QUERY, targets=targets, top_n=100)
-        self.assertEqual((len(result.items), result.items[0].key), (50, "theirs"))
-        self.assertEqual(self.reads(), [("text.get", 50), ("records.hydrate", 50), ("vectors.texts", 50)])
-        self.assertEqual({h.ref: h.text for h in result.hits}[ChunkRef(OTHER, "memory", "theirs", 0)], "")
+        result = self.rag.search([ME], QUERY + " zebra", grants={OTHER: [("memory", "theirs")]},
+                                 targets={ME: EmbedTarget(self.SPEC.id)}, top_n=100, policy=tool_policy(self.rag.config))
+        self.assertEqual(len(result.items), 51)
+        self.assertEqual(self.reads(), [("text.get", 50), ("records.hydrate", 50), ("records.hydrate", 1), ("vectors.texts", 50)])
+        self.assertEqual({h.ref: h.text for h in result.hits}[ChunkRef(OTHER, "memory", "theirs", 0)], theirs.text)
 
     def searches(self):
         return sum(1 for name, _ in self.calls if name == "vectors.search")

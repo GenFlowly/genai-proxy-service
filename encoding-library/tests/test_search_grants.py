@@ -5,7 +5,8 @@ import unittest
 from encoding_library.adapters.memory import HashVendor, MemoryRecords, MemoryText, MemoryVectors
 from encoding_library.core import Doc, EmbedTarget, ModelSpec, Rag, RagConfig, StaticRegistry, VectorRow, embed_everything
 from encoding_library.core import metrics
-from encoding_library.core.types import MATCH_KEYWORD, MATCH_SEMANTIC, MODE_HYBRID, MODE_KEYWORD_ONLY, Chunk
+from encoding_library.core.search.policy import tool_policy
+from encoding_library.core.types import MATCH_BOTH, MATCH_KEYWORD, MATCH_SEMANTIC, MODE_HYBRID, MODE_KEYWORD_ONLY, Chunk
 
 ME, OTHER, THIRD = "me", "other", "third"
 SPEC = ModelSpec(id="hash/small", vendor="hash", name="small", dims=64, max_tokens=512, floor=0.1)
@@ -34,8 +35,36 @@ class LeakyText(MemoryText):
 
 
 class LeakyVectors(MemoryVectors):
-    def search(self, partitions, spec, vector, *, keys=None, **kw):
-        return super().search(partitions, spec, vector, **kw)
+    """Ignores `keys`, and answers with another partition's chunks too."""
+
+    def search(self, partition, spec, vector, *, keys=None, **kw):
+        return [hit for of in (partition, OTHER, THIRD) for hit in super(LeakyVectors, self).search(of, spec, vector, **kw)]
+
+
+class OneSearcher(MemoryVectors):
+    """No partition but the searcher's may be asked for anything."""
+
+    def __init__(self):
+        super().__init__()
+        self.writing, self.asked = True, []
+
+    def _hold(self, partition):
+        if not self.writing:
+            self.asked.append(partition)
+            if partition != ME:
+                raise AssertionError("another customer's vectors were asked for")
+
+    def search(self, partition, *args, **kw):
+        self._hold(partition)
+        return super().search(partition, *args, **kw)
+
+    def texts(self, partition, *args, **kw):
+        self._hold(partition)
+        return super().texts(partition, *args, **kw)
+
+    def models(self, partition, **kw):
+        self._hold(partition)
+        return super().models(partition, **kw)
 
 
 class GrantsTest(unittest.TestCase):
@@ -47,7 +76,7 @@ class GrantsTest(unittest.TestCase):
 
     def build(self, text=None, vectors=None, records=None, model_of=None):
         self.vendor, self.usage = KeysSeen(), []
-        self.text, self.vectors = text or MemoryText(), vectors or MemoryVectors()
+        self.text, self.vectors = text or MemoryText(), vectors or OneSearcher()
         self.rag = Rag(RagConfig(), text=self.text, vectors=self.vectors, records=records,
                        vendors={"hash": self.vendor}, registry=StaticRegistry([SPEC, OTHERS]),
                        may_embed=embed_everything, on_usage=lambda *a: self.usage.append(a))
@@ -67,6 +96,7 @@ class GrantsTest(unittest.TestCase):
                 records.put(doc, f"title of {key}")
         self.vendor.calls.clear()
         self.vendor.asked.clear()
+        self.vectors.writing = False
 
     def found(self, grants, targets=None, **kw):
         result = self.rag.search([ME], QUERY, grants=grants, targets=targets, **kw)
@@ -117,7 +147,7 @@ class GrantsTest(unittest.TestCase):
 
     # --- whose key asks ----------------------------------------------------------
     GRANT = {OTHER: [("instruction", "shared")]}
-    # Shares one word with the shared item: found by its meaning only.
+    # Shares one word with every item: near enough by meaning, and one word is not enough by words.
     MEANING = "pressure valve settings"
 
     def matches(self, query, *, partitions=(ME,), grants=None, targets=None):
@@ -126,10 +156,22 @@ class GrantsTest(unittest.TestCase):
         return {(item.partition, item.key): item.match for item in result.items}
 
     def test_the_question_goes_out_with_the_searcher_s_key_and_on_their_bill(self):
-        found = self.matches(self.MEANING, targets=self.MY_TARGET)
-        self.assertEqual(found[(OTHER, "shared")], MATCH_SEMANTIC)
+        self.assertEqual(self.matches(self.MEANING, targets=self.MY_TARGET), {(ME, "mine"): MATCH_SEMANTIC})
         self.assertEqual(self.vendor.asked, [("my-key", SPEC.id, [self.MEANING])])
         self.assertEqual(self.usage, [(ME, SPEC, 3, 1, "query")])
+
+    def test_a_granted_item_is_found_by_its_words_and_never_by_its_meaning(self):
+        self.assertEqual(self.matches(QUERY, targets=self.MY_TARGET), {(ME, "mine"): MATCH_BOTH, (OTHER, "shared"): MATCH_KEYWORD})
+        self.assertNotIn((OTHER, "shared"), self.matches(self.MEANING, targets=self.MY_TARGET))
+        earlier = self.rag.search([ME], QUERY, grants=self.GRANT, targets=self.MY_TARGET,
+                                  earlier=lambda partition, spec: EmbedTarget(spec.id, "my-earlier-key"))
+        self.assertEqual({i.key for i in earlier.items}, {"mine", "shared"})
+        self.assertEqual(set(self.vectors.asked), {ME})
+
+    def test_one_word_finds_a_granted_item_whatever_the_policy_asks_for(self):
+        """The searcher's own item may be found by meaning; for a granted one the words are all there is."""
+        found = self.rag.search([ME], "clinics", grants=self.GRANT, targets=self.MY_TARGET, policy=tool_policy(self.rag.config))
+        self.assertEqual([(i.partition, i.key, i.match) for i in found.items], [(OTHER, "shared", MATCH_KEYWORD)])
 
     def test_the_target_of_a_partition_that_granted_an_item_is_refused(self):
         owners = EmbedTarget(SPEC.id, "the-owner's-key")
@@ -144,13 +186,6 @@ class GrantsTest(unittest.TestCase):
                 self.assertNotIn("owner's-key", str(raised.exception))
         self.assertEqual((self.vendor.asked, self.usage), ([], []))
 
-    def test_an_item_of_another_model_is_found_by_its_words_only(self):
-        self.build(model_of={OTHER: OTHERS})
-        self.assertNotIn((OTHER, "shared"), self.matches(self.MEANING, targets=self.MY_TARGET))
-        self.assertEqual(self.matches(QUERY, targets=self.MY_TARGET)[(OTHER, "shared")], MATCH_KEYWORD)
-        self.assertEqual(self.mode, MODE_HYBRID)
-        self.assertEqual({(key, model) for key, model, _ in self.vendor.asked}, {("my-key", SPEC.id)})
-
     def test_a_searcher_without_a_target_finds_it_by_its_words_only(self):
         for targets in ({}, None, {ME: None}):
             with self.subTest(targets=targets):
@@ -158,21 +193,20 @@ class GrantsTest(unittest.TestCase):
                 self.assertEqual(self.mode, MODE_KEYWORD_ONLY)
         self.assertEqual((self.vendor.asked, self.usage), ([], []))
 
-    def test_granted_items_alone_are_searched_with_the_one_target_of_whoever_searches(self):
-        found = self.matches(self.MEANING, partitions=(), targets=self.MY_TARGET)
-        self.assertEqual(found, {(OTHER, "shared"): MATCH_SEMANTIC})
-        self.assertEqual([key for key, _, _ in self.vendor.asked], ["my-key"])
-        self.assertEqual([usage[0] for usage in self.usage], [ME])
+    def test_granted_items_alone_embed_nothing(self):
+        self.assertEqual(self.matches(QUERY, partitions=(), targets=self.MY_TARGET), {(OTHER, "shared"): MATCH_KEYWORD})
+        self.assertEqual((self.mode, self.vendor.asked, self.usage, self.vectors.asked), (MODE_KEYWORD_ONLY, [], [], []))
 
     def test_a_searcher_may_be_limited_to_some_of_their_own_items(self):
         doc = Doc(ME, "instruction", "not asked for", "another blood pressure plan of mine")
         self.text.put(doc, [Chunk(0, doc.text)])
-        self.vectors.upsert(ME, "instruction", SPEC, [VectorRow(doc.key, 0, self.vendor.embed([doc.text], spec=SPEC, key=None).vectors[0])])
+        self.vectors.upsert(ME, "instruction", SPEC,
+                            [VectorRow(doc.key, 0, self.vendor.embed([doc.text], spec=SPEC, key=None).vectors[0])])
         self.vendor.asked.clear()
         grants = {ME: [("instruction", "mine")], **self.GRANT}
         result = self.rag.search([], self.MEANING, grants=grants, targets=self.MY_TARGET, searcher=ME)
         self.assertEqual({(i.partition, i.key, i.match) for i in result.items},
-                         {(ME, "mine", MATCH_SEMANTIC), (OTHER, "shared", MATCH_SEMANTIC)})
+                         {(ME, "mine", MATCH_SEMANTIC)})
         self.assertEqual([key for key, _, _ in self.vendor.asked], ["my-key"])
         self.assertEqual([usage[0] for usage in self.usage], [ME])
 
@@ -185,42 +219,11 @@ class GrantsTest(unittest.TestCase):
             self.rag.search([], QUERY, grants={ME: [("instruction", "mine")]}, targets=self.MY_TARGET)
         self.assertEqual((self.vendor.asked, self.usage), ([], []))
 
-    def test_a_searcher_with_two_models_asks_a_granting_partition_once_in_each(self):
-        self.build(model_of={OTHER: OTHERS})
-        mine = {ME: TARGET, "me-too": EmbedTarget(OTHERS.id, "my-other-key"),
-                "me-three": EmbedTarget(SPEC.id, "my-third-key")}
-        asked = []
-        real = self.vectors.search
-
-        def search(partitions, spec, vector, **kw):
-            asked.append((list(partitions), spec.id))
-            return real(partitions, spec, vector, **kw)
-
-        self.vectors.search = search
-        found = self.matches(self.MEANING, partitions=mine, targets=mine)
-        self.assertEqual(found[(OTHER, "shared")], MATCH_SEMANTIC)
-        self.assertEqual(asked, [([ME], SPEC.id), ([OTHER], SPEC.id), (["me-too"], OTHERS.id), ([OTHER], OTHERS.id),
-                                 (["me-three"], SPEC.id)])
-        self.assertEqual([usage[0] for usage in self.usage], [ME, "me-too", "me-three"])
-
-    def test_another_customer_s_store_that_fails_takes_nothing_from_the_rest(self):
-        class Down(MemoryVectors):
-            def search(self, partitions, spec, vector, **kw):
-                if OTHER in partitions:
-                    raise ConnectionError("the owner's cluster at secret.example is gone")
-                return super().search(partitions, spec, vector, **kw)
-
-        self.build(vectors=Down())
-        with self.assertLogs("encoding_library.core.search.hybrid", level="WARNING") as logs:
-            found = self.matches("pressure valve", grants={**self.GRANT, THIRD: [("part", "piece")]}, targets=self.MY_TARGET)
-        self.assertEqual(found, {(ME, "mine"): MATCH_SEMANTIC, (THIRD, "piece"): MATCH_SEMANTIC})
-        self.assertEqual(self.mode, MODE_HYBRID)
-        self.assertNotIn("secret.example", "".join(logs.output))
-        self.assertEqual(self.sink.total(metrics.ADAPTER_ERRORS, adapter="search", operation="vector_search"), 1)
-        for query, found in (("pressure valve", ["mine"]), ("zebra", [])):
-            with self.subTest(query=query), self.assertLogs("encoding_library.core.search.hybrid", level="WARNING"):
-                result = self.rag.search([ME], query, grants=self.GRANT, targets=self.MY_TARGET)
-                self.assertEqual(([i.key for i in result.items], result.mode, result.part_failed), (found, MODE_HYBRID, True))
+    def test_a_search_takes_one_searcher(self):
+        mine = {ME: TARGET, "me-too": EmbedTarget(OTHERS.id, "my-other-key")}
+        with self.assertRaises(ValueError):
+            self.rag.search(list(mine), QUERY, targets=mine)
+        self.assertEqual((self.vendor.asked, self.usage, self.vectors.asked), ([], [], []))
 
     def test_the_record_store_is_asked_about_the_granting_partition(self):
         self.build(records=MemoryRecords())

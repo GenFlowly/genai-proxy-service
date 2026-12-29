@@ -137,13 +137,13 @@ class MemoryVectors:
                 and _allowed(k[3], None if keys is None else set(keys)) and _allowed(k[0], None if model is None else {model})]
         return sum(len(self._rows.pop(k)) for k in gone)
 
-    def search(self, partitions, spec: ModelSpec, vector, *, kinds=None, scopes=None, parents=None, top_k=50, keys=None):
+    def search(self, partition, spec: ModelSpec, vector, *, kinds=None, scopes=None, parents=None, top_k=50, keys=None):
         query = _unit(vector)
         if not any(query):
             return []
         hits = []
-        for (model, partition, kind, key), rows in self._rows.items():
-            if (model != spec.id or partition not in set(partitions) or not _allowed(kind, kinds)
+        for (model, owner, kind, key), rows in self._rows.items():
+            if (model != spec.id or owner != partition or not _allowed(kind, kinds)
                     or not _allowed(key, keys)):
                 continue
             for row in rows:
@@ -154,10 +154,10 @@ class MemoryVectors:
         hits.sort(key=lambda h: (-h.cosine, h.ref.key, h.ref.n))
         return hits[:top_k]
 
-    def texts(self, refs, spec: ModelSpec) -> dict[ChunkRef, str]:
+    def texts(self, partition, refs, spec: ModelSpec) -> dict[ChunkRef, str]:
         found = {}
         for ref in refs:
-            for row in self._rows.get((spec.id, *ref.item), ()):
+            for row in self._rows.get((spec.id, *ref.item), ()) if ref.partition == partition else ():
                 if row.n == ref.n and row.text:
                     found[ref] = row.text
         return found

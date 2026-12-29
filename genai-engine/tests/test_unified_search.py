@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
+from encoding_library.adapters.zilliz import ZillizVectors
 from encoding_library.core import EmbedTarget, RagConfig
 from encoding_library.core.embed.protocol import EmbeddingError
 from encoding_library.utils.embedding_utils import EmbeddingLimitReached, EmbeddingNoPlatformKey
@@ -18,7 +19,7 @@ from encoding_library.utils.vector_db import VectorDBNotConfigured
 from encoding_library.utils.vendor_keys import EmbeddingKey
 from ports.cloud import rag as unified_search
 from ports.cloud.rag import COMPARES, RECALL, SEARCH, TOOL, ANSWERS, Before
-from tests.unified_index import LARGE, SMALL, FailingText, Index
+from tests.unified_index import LARGE, SMALL, FailingText, Index, at
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ME, THEM = "CU1", "CU2"
@@ -257,30 +258,87 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.keys(query="marble"), [])
         self.assertEqual(self.keys(query=" "), [])
 
-    def test_an_earlier_model_or_a_sharers_cluster_that_fails_is_an_error_when_nothing_is_found(self):
+    def test_an_earlier_model_that_fails_is_an_error_when_nothing_is_found(self):
         self.index.add(ME, "memory", "MEM#old", "marble lantern", cosine=0.8, spec=SMALL)
-        self.index.add(THEM, "instruction", "INS-CU2", "marble lantern", cosine=0.9)
         ask = self.index.vectors.search
-        for failing in (lambda partitions, spec: spec.id == SMALL.id, lambda partitions, spec: THEM in partitions):
-            def search(partitions, spec, vector, **kw):
-                if failing(partitions, spec):
-                    raise ConnectionError("a cluster is away")
-                return [] if spec.id != SMALL.id else ask(partitions, spec, vector, **kw)
 
-            shared = {THEM: [("instruction", "INS-CU2")]}
-            with self.subTest(), patch.object(self.index.vectors, "search", search), \
-                    self.assertLogs("encoding_library", "WARNING"):
-                if failing([ME], SMALL):
-                    with self.assertRaises(unified_search.SearchFailed):
-                        self.find(shared=shared)
-                else:
-                    self.assertEqual(self.keys(shared=shared), ["MEM#old"])
+        def search(partition, spec, vector, **kw):
+            if spec.id == SMALL.id:
+                raise ConnectionError("a cluster is away")
+            return ask(partition, spec, vector, **kw)
+
+        with patch.object(self.index.vectors, "search", search), self.assertLogs("encoding_library", "WARNING"), \
+                self.assertRaises(unified_search.SearchFailed):
+            self.find()
 
     def test_a_text_index_that_fails_is_an_error(self):
         Index(text=FailingText()).installed(self, answers="search")
         with self.assertRaises(unified_search.SearchFailed) as failed:
             self.find()
         self.assertEqual(str(failed.exception), "ConnectionError")
+
+
+class _Cluster:
+    """A cluster with the collections of the items and no rows; it keeps whose it is and what it was asked."""
+
+    def __init__(self, customer, asked):
+        self._customer, self._asked = customer, asked
+
+    def __getattr__(self, name):
+        answers = {"list_collections": ["parts_voyage_4_large", "instructions_voyage_4_large"], "search": [[]], "query": [],
+                   "describe_collection": {"description": ""}, "has_collection": True}
+
+        def call(*args, **kwargs):
+            self._asked.append((self._customer, name))
+            return answers[name]
+
+        return call
+
+
+class SharersClustersTest(unittest.TestCase):
+    """Items others shared are found by words: no cluster but the searcher's is opened, whatever state it is in."""
+    SHARERS = [f"CU-SHARER-{n}" for n in range(150)]
+
+    def setUp(self):
+        self.index, self.opened, self.asked = Index(), [], []
+        self.index.key_for(ME)
+        self.index.rag.vectors = ZillizVectors(self.cluster_of, undescribed_model=unified_search.UNDESCRIBED_MODEL)
+        self.shared = {customer: [("part", f"PRT-{customer}")] for customer in self.SHARERS}
+        for customer in (ME, *self.SHARERS):
+            self.index.add(customer, "part", f"PRT-{customer}", "blood pressure plan")
+
+    def cluster_of(self, customer):
+        """A sharer's would hang, and has no database; it is enough that nobody asks for it."""
+        self.opened.append(customer)
+        if customer != ME:
+            raise VectorDBNotConfigured(customer)
+        return _Cluster(customer, self.asked)
+
+    def test_search_tool_and_recall_open_the_searchers_only(self):
+        self.index.installed(self, answers="search,tool,recall")
+        for use in unified_search.USES:
+            for asked in ({"shared": self.shared}, {"only": {**self.shared, ME: [("part", f"PRT-{ME}")]}}):
+                with self.subTest(use=use, asked=sorted(asked)):
+                    self.opened.clear()
+                    answer = unified_search.search(ME, "blood pressure plan", use=use, kinds=["part"], top_n=20, **asked)
+                    self.assertEqual((len(answer.found), {f.match for f in answer.found}, answer.part_failed), (20, {"keyword"}, False))
+                    self.assertGreater(len({f.owner for f in answer.found}), 1)
+                    nothing = unified_search.search(ME, "marble", use=use, kinds=["part"], top_n=20, **asked)
+                    self.assertEqual((nothing.found, nothing.part_failed), ([], False))
+                    self.assertEqual(set(self.opened), {ME})
+        self.assertEqual({customer for customer, _ in self.asked}, {ME})
+        self.assertEqual({key for _, key in self.index.vendor.asked}, {f"{ME}-key"})
+
+    def test_the_comparison_opens_the_searchers_only(self):
+        self.index.installed(self, compares="search,tool,recall")
+        counts = _Counts(self)
+        for use in unified_search.USES:
+            unified_search.compare(ME, "blood pressure plan", [], use=use, embedded={LARGE.id: at(1.0)}, kinds=["part"], top_n=20,
+                                   shared=self.shared)
+            unified_search._comparing.pool.shutdown(wait=True)
+            unified_search._comparing = None
+        self.assertEqual([labels["result"] for _, labels in counts.of("rag_compare_total")], ["ok"] * 3)
+        self.assertEqual((set(self.opened), self.index.vendor.asked), ({ME}, []))
 
 
 class CompareTest(unittest.TestCase):
