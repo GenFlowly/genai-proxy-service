@@ -45,6 +45,7 @@ refused names; it cannot remove any.
 """
 import asyncio
 import base64
+import contextlib
 import html
 import ipaddress
 import json
@@ -52,6 +53,8 @@ import logging
 import os
 import re
 import socket
+import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
@@ -289,19 +292,58 @@ def validate_url(url: str) -> tuple[str, int]:
     return destination.host, destination.port
 
 
-# Whoever names a host chooses how slowly its DNS answers, so the lookups have threads of their own.
+# Whoever names a host chooses how slowly its DNS answers, so the lookups have threads of their own, and one customer
+# holds at most LOOKUPS_PER_CUSTOMER of them. A lookup can't be stopped: it keeps its thread until the name is answered.
 _LOOKUPS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="resolve-address")
+LOOKUPS_PER_CUSTOMER = 2
 _LOOKUP_SECONDS = 10.0
+_lookup_slots: "weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Semaphore]" = weakref.WeakValueDictionary()
+_looking_up: set[asyncio.Task] = set()
 
 
-async def beside_the_loop(check: Callable, url: str, *args):
+def _looked_up(task: asyncio.Task) -> None:
+    _looking_up.discard(task)
+    if not task.cancelled():
+        task.exception()  # nobody else reads it when the lookup was given up
+
+
+async def beside_the_loop(check: Callable, url: str, *args, customer_id: str | None):
     """`check(url, *args)`, one of the checks above or a call that makes one, without stopping the event loop while
-    the name is looked up. A name that isn't found in time is refused."""
-    found = asyncio.get_running_loop().run_in_executor(_LOOKUPS, check, url, *args)
+    the name is looked up. A name that isn't found in time is refused, and so, with a code of its own, is one that no
+    thread was free for. `customer_id` is who chose the address; None for one of ours."""
+    loop = asyncio.get_running_loop()
+    slot = contextlib.nullcontext()
+    if customer_id is not None:
+        slot = _lookup_slots.get((loop, customer_id))
+        if slot is None:
+            slot = _lookup_slots[(loop, customer_id)] = asyncio.Semaphore(LOOKUPS_PER_CUSTOMER)
+    begun: list[float] = []
+    given_up = False
+
+    def look_up():
+        if given_up:
+            return None
+        begun.append(time.monotonic())
+        return check(url, *args)
+
+    async def in_a_slot():
+        async with slot:
+            return await loop.run_in_executor(_LOOKUPS, look_up)
+
+    task = asyncio.create_task(in_a_slot())
+    _looking_up.add(task)
+    task.add_done_callback(_looked_up)
     try:
-        return await asyncio.wait_for(found, _LOOKUP_SECONDS)
-    except asyncio.TimeoutError:
-        raise UnsafeRequestError("UNSAFE_REQUEST_HOST_UNRESOLVED", host=urlsplit(url).hostname or "") from None
+        done, _ = await asyncio.wait({task}, timeout=_LOOKUP_SECONDS)
+        if not done and begun:
+            done, _ = await asyncio.wait({task}, timeout=max(0.0, begun[0] + _LOOKUP_SECONDS - time.monotonic()))
+    finally:
+        given_up = True
+    if done:
+        return task.result()
+    if not begun:
+        raise UnsafeRequestError("UNSAFE_REQUEST_LOOKUPS_BUSY")
+    raise UnsafeRequestError("UNSAFE_REQUEST_HOST_UNRESOLVED", host=urlsplit(url).hostname or "")
 
 
 class _PinnedBackend:
@@ -484,6 +526,7 @@ async def request(
     method: str,
     url: str,
     *,
+    customer_id: str | None,
     headers: dict | None = None,
     params: dict | None = None,
     json_body=None,
@@ -492,14 +535,15 @@ async def request(
     max_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
 ) -> HttpResponse:
     """Perform one validated request. Raises UnsafeRequestError before any
-    network activity when the destination is not allowed."""
+    network activity when the destination is not allowed. `customer_id` is who
+    chose the address; None for one of ours."""
     import httpx
 
     upper = (method or "").upper()
     if upper not in ALLOWED_METHODS:
         raise UnsafeRequestError("UNSAFE_REQUEST_METHOD_NOT_ALLOWED", method=method)
 
-    destination = await beside_the_loop(validated_destination, url)
+    destination = await beside_the_loop(validated_destination, url, customer_id=customer_id)
     safe_headers = sanitize_headers(headers or {})
 
     kwargs = {}

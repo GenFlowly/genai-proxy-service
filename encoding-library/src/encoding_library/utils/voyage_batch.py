@@ -75,7 +75,7 @@ def upload_batch_file(jsonl_content: str, api_key: str) -> str:
     response.raise_for_status()
     file_id = response.json().get("id")
     if not file_id:
-        raise ValueError(f"Voyage file upload returned no id: {response.text[:500]}")
+        raise ValueError(f"Voyage file upload returned no id (status {response.status_code})")
     return file_id
 
 
@@ -104,7 +104,7 @@ def create_batch(input_file_id: str, model_name: str, api_key: str,
     response.raise_for_status()
     batch = response.json()
     if not batch.get("id"):
-        raise ValueError(f"Voyage batch creation returned no id: {response.text[:500]}")
+        raise ValueError(f"Voyage batch creation returned no id (status {response.status_code})")
     logger.info(f"Created Voyage batch {batch['id']} (model={model_name})")
     return batch
 

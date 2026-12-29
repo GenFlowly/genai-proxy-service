@@ -7,8 +7,11 @@ import threading
 from collections import OrderedDict
 
 import boto3
+from botocore.config import Config
 from typing import List, Optional, Tuple
 
+from encoding_library.core.config import RagConfig
+from encoding_library.core.net.time_limit import seconds_left
 from encoding_library.observability import count
 from encoding_library.utils import sealed_keys
 from encoding_library.utils.retry import RetryingProxy, retry_call
@@ -17,8 +20,13 @@ from encoding_library.utils.secrets_cache import kms_decrypt
 logger = logging.getLogger(__name__)
 
 region_name = os.environ.get('AWS_REGION', 'us-east-1')
-dynamodb = boto3.resource('dynamodb', region_name=region_name)
-kms_client = boto3.client('kms', region_name=region_name)
+# A customer's cluster is not reached before both have answered: a host that is stopped at a limit cannot wait
+# the driver's 60 seconds for each try. The tries are for a short throttle, which not every caller tries again after.
+AWS_SECONDS = RagConfig.aws_timeout_from_env()
+AWS_CONFIG = Config(connect_timeout=AWS_SECONDS, read_timeout=AWS_SECONDS,
+                    retries={"mode": "standard", "total_max_attempts": 4})
+dynamodb = boto3.resource('dynamodb', region_name=region_name, config=AWS_CONFIG)
+kms_client = boto3.client('kms', region_name=region_name, config=AWS_CONFIG)
 
 VECTOR_DB_TABLE_NAME = os.environ.get('CUSTOMER_VECTOR_DB_CONFIG_TABLE', 'CustomerVectorDBConfig')
 vector_db_table = dynamodb.Table(VECTOR_DB_TABLE_NAME)
@@ -55,6 +63,18 @@ class NoPlatformVectorDB(VectorDBNotConfigured):
         self.args = ("No platform vector database is available for this account right now.",)
 
 
+class VectorDBUnusable(Exception):
+    """The customer's row names a cluster of their own, and no client can be
+    made of it. That is no VectorDBNotConfigured: the cluster may hold their
+    vectors, so whoever deletes them has not deleted them yet."""
+
+    code = "vector_db_unusable"
+
+    def __init__(self, customer_id: str):
+        self.customer_id = customer_id
+        super().__init__(self.code)
+
+
 class TenantIsolationError(Exception):
     """A call on a platform cluster that isn't scoped to the customer the
     client was issued to. Raised before anything reaches Milvus."""
@@ -67,6 +87,13 @@ def _config_item(customer_id: str) -> dict:
     return response.get('Item') or {}
 
 
+def _has_connection(item: dict) -> bool:
+    """Whether a CustomerVectorDBConfig row holds a whole connection: one
+    sealed on the device is under `endpoint` alone, without a `token`."""
+    endpoint = item.get('endpoint')
+    return sealed_keys.is_sealed(endpoint) or bool(endpoint and item.get('token'))
+
+
 def _own_credentials(customer_id: str, item: dict) -> Tuple[str, str]:
     endpoint = item.get('endpoint')
     if sealed_keys.is_sealed(endpoint):
@@ -77,7 +104,7 @@ def _own_credentials(customer_id: str, item: dict) -> Tuple[str, str]:
             {"customerId": customer_id, "vectorDb": item.get('vendor') or ''},
         ))
         return document['endpoint'], document['token']
-    if not endpoint or not item.get('token'):
+    if not _has_connection(item):
         cluster_id = item.get(PLATFORM_CLUSTER_ATTRIBUTE) or None
         if cluster_id is None:
             count("vector_db_not_configured_total")
@@ -131,6 +158,8 @@ def _record_vector_db_op(customer_id: str, op_name: str, success: bool) -> None:
 _MILVUS_CACHE_MAX = 64
 _milvus_cache: "OrderedDict[tuple, object]" = OrderedDict()
 _milvus_cache_lock = threading.Lock()
+# One try to connect; all of them end within core.net.time_limit, where a caller has set one.
+CONNECT_SECONDS = 10.0
 
 
 def _cached_milvus_client(endpoint: str, token: str):
@@ -142,15 +171,13 @@ def _cached_milvus_client(endpoint: str, token: str):
             return client
 
     from pymilvus import MilvusClient
-    client = retry_call(
-        MilvusClient,
-        uri=endpoint,
-        token=token,
-        timeout=10.0,
-        secure=endpoint.startswith("https://"),
-        operation="milvus.connect",
-    )
-    logger.info("MilvusClient connected for %s", endpoint)
+
+    def connect():
+        return MilvusClient(uri=endpoint, token=token, timeout=min(CONNECT_SECONDS, seconds_left()),
+                            secure=endpoint.startswith("https://"))
+
+    client = retry_call(connect, operation="milvus.connect", time_left=seconds_left)
+    logger.info("MilvusClient connected")
 
     evicted = []
     with _milvus_cache_lock:
@@ -259,27 +286,58 @@ def get_milvus_client(customer_id: str, record_usage: bool = True, assign: bool 
     return _platform_client(customer_id, cluster, record_usage)
 
 
+class _OpenedOnUse:
+    """A client that is made when something is first asked of it. What keeps
+    it from being made is raised then, and every time again."""
+
+    __slots__ = ("_open", "_client")
+
+    def __init__(self, open_client):
+        self._open = open_client
+        self._client = None
+
+    def __getattr__(self, name: str):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if self._client is None:
+            self._client = self._open()
+        return getattr(self._client, name)
+
+
 def get_milvus_clients_for_delete(customer_id: str) -> list:
     """
-    Every cluster that may hold the customer's vectors, for deleting them:
-    their own (endpoint and token on their row) and the platform cluster
-    their row is assigned to, which keeps the vectors they wrote while on
-    PAYGO after they connect their own. One GetItem on their row; never
-    assigns a cluster. Raises VectorDBNotConfigured when there is neither,
-    platform_vector_db.PlatformClusterUnavailable (not a
-    VectorDBNotConfigured) when the assigned cluster can't be reached, so a
-    purge fails and retries instead of leaving the vectors behind.
+    Every cluster that may hold the customer's vectors, for deleting them one
+    after the other: the platform cluster their row is assigned to, which
+    keeps the vectors they wrote while on PAYGO after they connect their own,
+    then their own (the connection on their row, sealed on the device or not).
+    One GetItem on their row; never assigns a cluster.
+
+    Theirs behind ours is opened by the first call made on it; alone, it is
+    opened here. What keeps it from being opened is raised then:
+    VectorDBUnusable when the row's connection is not whole, else the failure
+    itself. So a cluster of theirs that is gone keeps no vectors on ours, and
+    a purge that missed it fails and is tried again.
+
+    Raises VectorDBNotConfigured, nothing to delete, only when there is
+    neither, and platform_vector_db.PlatformClusterUnavailable (not a
+    VectorDBNotConfigured) when the assigned cluster can't be used.
     """
     from encoding_library.utils import platform_vector_db
 
     item = _config_item(customer_id)
+
+    def own():
+        endpoint, token = _own_credentials(customer_id, item) if _has_connection(item) else (None, None)
+        if not endpoint or not token:
+            raise VectorDBUnusable(customer_id)
+        return _own_client(customer_id, endpoint, token, record_usage=True)
+
     clients = []
-    if item.get('endpoint') and item.get('token'):
-        endpoint, token = _own_credentials(customer_id, item)
-        clients.append(_own_client(customer_id, endpoint, token, record_usage=True))
     cluster = platform_vector_db.deletable_cluster(customer_id, item.get(PLATFORM_CLUSTER_ATTRIBUTE))
     if cluster is not None:
         clients.append(_platform_client(customer_id, cluster, record_usage=True))
+    if item.get('endpoint'):
+        clients.append(_OpenedOnUse(own) if clients else own())
     if not clients:
         raise VectorDBNotConfigured(customer_id)
     return clients
@@ -457,9 +515,8 @@ class TenantGuardedClient:
         return self._inner.insert(collection_name=collection_name, data=rows, **kwargs)
 
     def upsert(self, collection_name, data, **kwargs):
-        self._check_kwargs("upsert", kwargs)
-        rows = self._check_rows("upsert", data)
-        return self._inner.upsert(collection_name=collection_name, data=rows, **kwargs)
+        # Milvus deletes an upsert's row ids in every partition, whoever owns the row there.
+        self._refuse("upsert", "it would remove other customers' rows with the same id")
 
     def create_collection(self, collection_name, *args, schema=None, **kwargs):
         if args:

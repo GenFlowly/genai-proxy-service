@@ -6,6 +6,7 @@ them: hosts/cloud/ (Postgres) and hosts/mac/bind/ (SQLite, one file).
 """
 import importlib
 import logging
+import os
 
 # The format of a durable run's recorded steps and checkpoints. An engine
 # adopts a parked or interrupted run of an earlier engine version when this
@@ -13,8 +14,17 @@ import logging
 # makes earlier runs unrecoverable.
 RUNS_FORMAT = 1
 
+# How long a run waits for a person's answer, silent, before it gives up.
+RESUME_TIMEOUT_SEC = int(os.getenv("RUN_RESUME_TIMEOUT_SEC", "3600"))
+
+# How often a run is run again after an engine broke down under it: a run that brings its engine down
+# takes everybody's replies on it along. engine/runs.py counts them for an agent's run.
+RECOVERY_ATTEMPTS = int(os.getenv("RUN_RECOVERY_ATTEMPTS", "3"))
+# How often DBOS runs a run without events (a title, a helper) again. It counts every restart, a deploy's too.
+RESTARTS = 10
+
 # The workflows a new engine takes over from an earlier one.
-ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run")
+ADOPTED_WORKFLOWS = ("agent_run", "request_agent_run", "subagent_run", "withdrawn_run")
 
 MODULES = {
     "durable_runtime": (

@@ -4,10 +4,15 @@ import logging
 import math
 import sys
 import threading
+import time
 from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+# Loaded with this module, not in create_chunks: a host takes the text splitters'
+# import when it starts, never in its first request.
+from encoding_library.chunkers.enums import ChunkingType, RecursiveTechnique
+from encoding_library.chunkers.factory import ChunkerFactory
 from encoding_library.utils.paygo import LimitReached, NoPlatformKey
 from encoding_library.utils.platform_keys import REJECTED, classify_exception
 from encoding_library.utils.platform_keys import report_failure as report_platform_key_failure
@@ -78,6 +83,22 @@ class EmbeddingNoPlatformKey(EmbeddingKeyMissing, NoPlatformKey):
         self.provider = provider
 
 
+def _with_retries(ask: Callable[[Optional[float]], Any], seconds: Optional[float], **retrying: Any) -> Any:
+    """ask(time) again until it answers. `seconds` is for all its tries together:
+    each gets what the ones before it left. Without it, ask(None)."""
+    from encoding_library.utils.retry import retry_call
+
+    if seconds is None:
+        return retry_call(ask, None, **retrying)
+    end = time.monotonic() + seconds
+
+    def left() -> float:
+        return end - time.monotonic()
+
+    # A vendor's client takes 0 for "no limit" or refuses it.
+    return retry_call(lambda: ask(max(left(), 0.001)), time_left=left, **retrying)
+
+
 class VoyageContextualizedEmbeddings:
     """
     Encoder for Voyage contextualized chunk embedding models (voyage-context-*),
@@ -92,31 +113,32 @@ class VoyageContextualizedEmbeddings:
 
     ENDPOINT = "https://api.voyageai.com/v1/contextualizedembeddings"
 
-    def __init__(self, model: str, api_key: str):
+    def __init__(self, model: str, api_key: str, timeout_seconds: Optional[float] = None):
         if not api_key:
             raise EmbeddingKeyMissing("voyage")
         self.model = model
         self.api_key = api_key
+        self.timeout_seconds = timeout_seconds
 
     def _call_with_usage(
         self, inputs: List[List[str]], input_type: str
     ) -> Tuple[List[List[List[float]]], Optional[int]]:
         import requests
-        from encoding_library.utils.retry import is_transient_http_error, retry_call
+        from encoding_library.utils.retry import is_transient_http_error
         api_key = self.api_key
-        def _post():
+        def _post(seconds):
             # raise_for_status inside the retried call so 429/5xx retry too,
             # not just connection errors.
             r = requests.post(
                 self.ENDPOINT,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json={"model": self.model, "inputs": inputs, "input_type": input_type},
-                timeout=300,
+                timeout=300 if seconds is None else seconds,
             )
             r.raise_for_status()
             return r
 
-        response = retry_call(_post, operation="voyage", retry_if=is_transient_http_error)
+        response = _with_retries(_post, self.timeout_seconds, operation="voyage", retry_if=is_transient_http_error)
         body = response.json()
         docs = sorted(body["data"], key=lambda d: d["index"])
         vectors = [
@@ -234,6 +256,7 @@ def get_embedding_model(
     api_key: Optional[str] = None,
     hf_token: Optional[str] = None,
     platform_key_id: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
 ) -> Any:
     """
     Returns the appropriate Langchain embedding model, cached per
@@ -248,6 +271,11 @@ def get_embedding_model(
     Hub. Local sentence-transformer models ignore all three and are not
     cached here — consumers cache those per model, they are keyless so
     cross-customer reuse is safe.
+
+    timeout_seconds limits a request to the vendor, as its client counts
+    time. Its tries in create_embeddings share it; the encoder's own
+    embed_query and embed_documents make one try, but a contextualized
+    model's share it too. None keeps the clients' own limits and tries.
     """
     from encoding_library.utils.model_registry import resolve_model, is_contextualized_model
     model_type, model_name = resolve_model(model_type_str, model_name_str)
@@ -260,21 +288,31 @@ def get_embedding_model(
     if not api_key:
         raise EmbeddingKeyMissing(model_type)
 
-    cache_key = (model_type, model_name, _sha256(api_key), _sha256(hf_token), platform_key_id)
+    cache_key = (model_type, model_name, _sha256(api_key), _sha256(hf_token), platform_key_id, timeout_seconds)
 
     if model_type == "openai":
         from langchain_openai import OpenAIEmbeddings
+        # The SDK's own retries would each take the whole limit.
+        limits = {} if timeout_seconds is None else {"timeout": timeout_seconds, "max_retries": 0}
         return _cached_client(
-            cache_key, lambda: OpenAIEmbeddings(model=model_name, api_key=api_key), platform_key_id
+            cache_key, lambda: OpenAIEmbeddings(model=model_name, api_key=api_key, **limits), platform_key_id
         )
     if is_contextualized_model(model_name):
         return _cached_client(
-            cache_key, lambda: VoyageContextualizedEmbeddings(model=model_name, api_key=api_key), platform_key_id
+            cache_key,
+            lambda: VoyageContextualizedEmbeddings(model=model_name, api_key=api_key, timeout_seconds=timeout_seconds),
+            platform_key_id,
         )
     from langchain_voyageai import VoyageAIEmbeddings
 
     def _build_voyage() -> Any:
         client = VoyageAIEmbeddings(model=model_name, api_key=api_key)
+        if timeout_seconds is not None:
+            import voyageai
+            limits = {"api_key": api_key, "timeout": timeout_seconds, "base_url": client.base_url}
+            client._client = voyageai.Client(**limits)
+            client._aclient = voyageai.AsyncClient(**limits)
+            client._client.timeout_seconds = timeout_seconds
         _attach_voyage_tokenizer(client, model_name, hf_token)
         return client
 
@@ -285,6 +323,7 @@ def get_embedding_model_for_customer(
     customer_id: str,
     model_type_str: Optional[str] = None,
     model_name_str: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
 ) -> Any:
     """
     get_embedding_model with credentials resolved per call
@@ -311,6 +350,7 @@ def get_embedding_model_for_customer(
         api_key=key.api_key if key else None,
         hf_token=hf_token,
         platform_key_id=key.platform_key_id if key else None,
+        timeout_seconds=timeout_seconds,
     )
 
 def create_chunks(
@@ -326,9 +366,6 @@ def create_chunks(
     chunk_size/chunk_overlap (tokens) apply to recursive chunking only;
     semantic chunking derives boundaries from the embeddings instead.
     """
-    from encoding_library.chunkers.factory import ChunkerFactory
-    from encoding_library.chunkers.enums import ChunkingType, RecursiveTechnique
-
     resolved_type = chunking_type or ChunkingType.RECURSIVE.value
     size_kwargs = {}
     if resolved_type == ChunkingType.RECURSIVE.value:
@@ -394,6 +431,14 @@ def _guarded_encoder(encoder: Any) -> Any:
     return _Guarded()
 
 
+def _voyage_client(encoder: Any, seconds: Optional[float]) -> Any:
+    """The encoder's client, or one like it whose request may take `seconds`."""
+    if seconds is None:
+        return encoder._client
+    import voyageai
+    return voyageai.Client(api_key=encoder._client.api_key, timeout=seconds, base_url=encoder.base_url)
+
+
 def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List[float]], Optional[int], int]:
     """
     Embeds via the raw voyageai client instead of the langchain_voyageai
@@ -406,8 +451,9 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
     swap of which call extracts the result from each batch. Returns the
     vectors, the tokens and the number of API calls made.
     """
-    from encoding_library.utils.retry import is_retriable_vendor_error, retry_call
+    from encoding_library.utils.retry import is_retriable_vendor_error
 
+    limit = getattr(encoder._client, "timeout_seconds", None)
     vectors: List[List[float]] = []
     total_tokens = 0
     saw_tokens = False
@@ -423,19 +469,21 @@ def _embed_voyage_with_usage(encoder: Any, chunks: List[str]) -> Tuple[List[List
                 chunk_size=32_000,
                 enable_auto_chunking=True,
             )
-            response = retry_call(
-                encoder._client.contextualized_embed, operation="embedding",
-                retry_if=is_retriable_vendor_error, **kwargs
+            response = _with_retries(
+                lambda seconds: _voyage_client(encoder, seconds).contextualized_embed(**kwargs), limit,
+                operation="embedding", retry_if=is_retriable_vendor_error,
             )
             vectors.extend(emb for result in response.results for emb in result.embeddings)
         else:
-            response = retry_call(
-                encoder._client.embed,
-                batch,
-                model=encoder.model,
-                input_type="document",
-                truncation=encoder.truncation,
-                output_dimension=encoder.output_dimension,
+            response = _with_retries(
+                lambda seconds: _voyage_client(encoder, seconds).embed(
+                    batch,
+                    model=encoder.model,
+                    input_type="document",
+                    truncation=encoder.truncation,
+                    output_dimension=encoder.output_dimension,
+                ),
+                limit,
                 operation="embedding",
                 retry_if=is_retriable_vendor_error,
             )
@@ -612,8 +660,9 @@ def create_embeddings(
             embeddings = embeddings[0]
         elif openai_class is not None and isinstance(encoder, openai_class):
             vendor, model = "OPENAI", encoder.model
-            embeddings = retry_call(
-                encoder.embed_documents, chunks, operation="embedding", retry_if=is_retriable_vendor_error
+            embeddings = _with_retries(
+                lambda seconds: encoder.embed_documents(chunks, **({} if seconds is None else {"timeout": seconds})),
+                getattr(encoder, "request_timeout", None), operation="embedding", retry_if=is_retriable_vendor_error,
             )
             count_usage = functools.partial(_openai_embedding_usage, encoder, list(chunks))
         else:

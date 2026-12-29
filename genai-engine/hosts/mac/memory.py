@@ -329,7 +329,7 @@ def _forget_cached(account_id: str) -> None:
     try:
         from graph.nodes import memory as node
 
-        node._memory_cache.pop(account_id, None)
+        node.forget_cached_memories(account_id)
     except Exception:
         pass
 
@@ -761,14 +761,9 @@ class Learner:
                                  return_exceptions=True)
 
     def _thread(self, account_id: str, conversation_id: str, head: str) -> list[dict]:
-        messages = {m["messageId"]: m for m in self.storage.conversation_messages(account_id, conversation_id)}
-        thread, current, seen = [], head, set()
-        while current and current in messages and current not in seen:
-            seen.add(current)
-            thread.append(messages[current])
-            current = messages[current].get("previousMessageId") or None
-        thread.reverse()
-        return thread
+        from items import messages
+
+        return messages.thread(self.storage.conversation_messages(account_id, conversation_id), head)
 
     async def _settle(self, account_id: str, reply_id: str, facts: list[dict]) -> None:
         # Off the loop thread: a write that waits for the file would otherwise hold the loop the checkpointer needs to commit.

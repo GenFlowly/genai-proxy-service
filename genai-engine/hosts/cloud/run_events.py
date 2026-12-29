@@ -75,13 +75,13 @@ async def publish(run_id: str, event: dict, terminal: bool = False) -> int:
 
 
 async def read_since(run_id: str, from_seq: int = 0, limit: int = 500) -> list[dict]:
-    """Rows with seq > from_seq, oldest first. Each row: {seq, event, terminal}.
+    """Rows with seq > from_seq, oldest first. Each row: {seq, event, terminal, at}, `at` in seconds since 1970.
     The SSE endpoint calls this in a loop, advancing from_seq, so `limit` just
     paginates a fast catch-up — it never drops events."""
     async with _pool.connection() as conn:
         cur = await conn.execute(
             f"""
-            SELECT seq, event, terminal FROM {TABLE}
+            SELECT seq, event, terminal, EXTRACT(EPOCH FROM created_at)::float8 AS at FROM {TABLE}
             WHERE run_id = %s AND seq > %s
             ORDER BY seq
             LIMIT %s
