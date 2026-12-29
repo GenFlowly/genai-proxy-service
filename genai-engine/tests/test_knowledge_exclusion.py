@@ -56,12 +56,6 @@ class SearchKnowledgeExclusionTests(unittest.TestCase):
         self.assertEqual(2 + 4, client.search.call_args.kwargs["limit"])
         self.assertIn("message_key", client.search.call_args.kwargs["output_fields"])
 
-    def test_emails_are_never_excluded_and_ask_for_no_more(self):
-        hits = [{"id": "e1", "distance": 0.9, "entity": {"note_value": "email", "message_key": "a9"}}]
-        results, client = self._search(hits, ["email_voyage_4_large"], exclude_message_ids={"a9"})
-        self.assertEqual(["e1"], [r["id"] for r in results])
-        self.assertEqual(2, client.search.call_args.kwargs["limit"])
-
     def test_this_conversation_searches_its_own_exchanges_only(self):
         results, client = self._search(
             [_hit("a2_0", "folded", 0.9, message_key="a2")],
@@ -82,7 +76,7 @@ class SearchKnowledgeExclusionTests(unittest.TestCase):
         client.search.assert_not_called()
 
 
-class NotesLeftInAVectorDbTests(unittest.TestCase):
+class NotesAndEmailsLeftInAVectorDbTests(unittest.TestCase):
     def _search(self, *collections):
         from graph.nodes import retrieval
 
@@ -103,19 +97,19 @@ class NotesLeftInAVectorDbTests(unittest.TestCase):
 
     def test_they_are_never_searched(self):
         found, searched, _ = self._search("notes_voyage_4_large", "conversation_voyage_4_large", "email_voyage_4_large")
-        self.assertEqual(["conversation_voyage_4_large", "email_voyage_4_large"], found)
-        self.assertNotIn("notes_voyage_4_large", searched)
+        self.assertEqual(["conversation_voyage_4_large"], found)
+        self.assertEqual(["conversation_voyage_4_large"], searched)
 
-    def test_notes_alone_are_an_empty_answer_that_costs_no_embedding(self):
-        found, searched, embed = self._search("notes_voyage_4_large")
+    def test_alone_they_are_an_empty_answer_that_costs_no_embedding(self):
+        found, searched, embed = self._search("notes_voyage_4_large", "email_voyage_4_large")
         self.assertEqual(([], []), (found, searched))
         embed.assert_not_called()
 
-    def test_the_model_is_not_told_of_notes(self):
+    def test_the_model_is_not_told_of_them(self):
         from voice.graph_tool import KNOWLEDGE_TOOL
 
         for words in (SearchKnowledgeBaseTool.description, KNOWLEDGE_TOOL["description"]):
-            self.assertNotRegex(words, r"(?i)\bnotes?\b")
+            self.assertNotRegex(words, r"(?i)\b(notes?|e-?mails?)\b")
 
 
 class UniqueTextsTests(unittest.TestCase):

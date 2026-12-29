@@ -144,6 +144,12 @@ async def write_title(partition: str, conversation_id: str, fallback: str, promp
     return title if await asyncio.to_thread(keep) else None
 
 
+async def titled(timeout: float) -> None:
+    """Waits for the titles being written, `timeout` seconds at most."""
+    if _title_tasks:
+        await asyncio.wait(set(_title_tasks), timeout=timeout)
+
+
 def title_after(finalizer: Optional[asyncio.Task], partition: str, conversation_id: str, prompt: str,
                 turn_vendor: Optional[str], turn_model: str) -> None:
     """Once the first reply is written: the model's title, with a key. Best

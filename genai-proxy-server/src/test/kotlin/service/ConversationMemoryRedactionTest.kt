@@ -80,7 +80,7 @@ class ConversationMemoryRedactionTest {
     )
 
     private fun stubConversation(messages: List<Message>) {
-        coEvery { conversationRepo.getConversationById(conv) } returns
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns
             Conversation(conversationId = conv, customerId = owner, client = "REACT_APP")
         conversationRepo.opens(conv, messages)
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns "My chat"

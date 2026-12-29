@@ -547,6 +547,7 @@ class Sidecar:
         self.env = {**os.environ, "LITELLM_LOCAL_MODEL_COST_MAP": "True", "TMPDIR": str(base / "data" / "tmp"),
                     "PYTHONPYCACHEPREFIX": str(base / "data" / "pycache"), **(env or {})}
         self.proc: subprocess.Popen | None = None
+        self._reapers: list[subprocess.Popen] = []
         self.starts = 0
         self.version = (root / "hosts/mac/VERSION").read_text().strip()
 
@@ -564,7 +565,11 @@ class Sidecar:
         self.starts += 1
         log = open(self.base / f"sidecar-{self.starts}.log", "w")
         proc = subprocess.Popen(self.command(), cwd=str(self.root), env=self.env,
-                                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, process_group=0)
+        # Ends the sidecar's process group once this process is gone, however it went: only it holds the pipe's other
+        # end. As a member it keeps the group's id from being given to anything else.
+        self._reapers.append(subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; read _; kill -9 0"], stdin=subprocess.PIPE,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, process_group=proc.pid))
         proc.stdin.write((line or self.launch_line()).encode())
         proc.stdin.close()
         self.proc = proc
@@ -613,13 +618,16 @@ class Sidecar:
         self.proc.wait()
 
     def stop(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
-            return
-        os.killpg(self.proc.pid, signal.SIGTERM)
-        try:
-            self.proc.wait(15)
-        except subprocess.TimeoutExpired:
-            self.kill9()
+        if self.proc is not None and self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(15)
+            except subprocess.TimeoutExpired:
+                self.kill9()
+        while self._reapers:
+            reaper = self._reapers.pop()
+            reaper.stdin.close()
+            reaper.wait()
 
     def logs(self) -> str:
         return "\n".join((self.base / f"sidecar-{i}.log").read_text() for i in range(1, self.starts + 1)
@@ -649,10 +657,10 @@ def frames_of(text: str) -> list[dict]:
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0) -> tuple[httpx.Response, list[dict]]:
+def stream_turn(sidecar: Sidecar, body: dict, timeout: float = 60.0, identity: str = IDENTITY) -> tuple[httpx.Response, list[dict]]:
     with sidecar.client(timeout=timeout) as c:
         with c.stream("POST", "/api/v1/generate-text-stream", json=body,
-                      headers={"X-Identity": IDENTITY}) as response:
+                      headers={"X-Identity": identity}) as response:
             text = "".join(response.iter_text())
     if response.status_code >= 500:
         raise AssertionError(f"the turn answered {response.status_code}: {text[:500]}\n{sidecar.logs()[-4000:]}")

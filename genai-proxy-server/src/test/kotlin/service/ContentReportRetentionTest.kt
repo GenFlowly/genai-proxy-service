@@ -64,7 +64,7 @@ class ContentReportRetentionTest {
     @BeforeTest
     fun setUp() {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns ShareRole.VIEW
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Diagnosis for J. Doe"
         coEvery { conversations.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("m3"))
         coEvery { conversations.getNewestMessages(conv, listOf("m3")) } returns

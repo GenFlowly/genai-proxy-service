@@ -612,6 +612,12 @@ class PartService(
         return Access(role, visibility)
     }
 
+    /** The latest version of each of [partIds] that [customerId] can see, without its text, by id. */
+    suspend fun seenBy(customerId: String, partIds: Collection<String>): Map<String, ItemHead> {
+        val reader = readerFor(customerId).also { it.load(partIds) }
+        return partIds.distinct().mapNotNull { reader.latest(it) }.filter { reader.access(it) != null }.associateBy { it.id }
+    }
+
     /** One reader's view of parts within a request (see [Reader]). */
     fun readerFor(readerId: String) = Reader(readerId)
 

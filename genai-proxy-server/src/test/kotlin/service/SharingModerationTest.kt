@@ -51,7 +51,7 @@ class SharingModerationTest {
 
 
     private fun stubConversation(title: String = "Plan", texts: List<String> = listOf("all fine")) {
-        coEvery { conversationRepo.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversationRepo.isConversationArchived(conv, owner) } returns false
         coEvery { conversationRepo.getConversationTitle(conv, owner) } returns title
         coEvery { conversationRepo.forEachText(conv, owner, any()) } answers { texts.forEach(thirdArg<(String) -> Unit>()) }

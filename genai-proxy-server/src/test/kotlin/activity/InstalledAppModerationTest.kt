@@ -124,8 +124,8 @@ class InstalledAppModerationTest {
     ) { Instant.parse("2026-12-25T10:00:00Z") }
 
     init {
-        coEvery { conversations.getConversationById(publicConv) } returns Conversation(conversationId = publicConv, customerId = owner, client = "web")
-        coEvery { conversations.getConversationById(privateConv) } returns Conversation(conversationId = privateConv, customerId = owner, client = "web")
+        coEvery { conversations.getConversationById(publicConv, any()) } returns Conversation(conversationId = publicConv, customerId = owner, client = "web")
+        coEvery { conversations.getConversationById(privateConv, any()) } returns Conversation(conversationId = privateConv, customerId = owner, client = "web")
         coEvery { conversationService.getConversationRole(any(), any()) } returns null
         coEvery { conversationService.getConversationRole(publicConv, reader) } returns ShareRole.VIEW
         coEvery { conversationService.getConversationRole(publicConv, other) } returns ShareRole.VIEW

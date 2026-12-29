@@ -70,8 +70,8 @@ class BlockServiceTest {
             ReceivedShare("conv-ownedByA", c),
             ReceivedShare("conv-unrelated", c)
         )
-        coEvery { conversations.getConversationById("conv-ownedByA") } returns Conversation(conversationId = "conv-ownedByA", customerId = a, client = "web")
-        coEvery { conversations.getConversationById("conv-unrelated") } returns Conversation(conversationId = "conv-unrelated", customerId = c, client = "web")
+        coEvery { conversations.getConversationById("conv-ownedByA", any()) } returns Conversation(conversationId = "conv-ownedByA", customerId = a, client = "web")
+        coEvery { conversations.getConversationById("conv-unrelated", any()) } returns Conversation(conversationId = "conv-unrelated", customerId = c, client = "web")
         coEvery { shares.conversationSharesWith(a) } returns listOf(ReceivedShare("conv-fromB", b))
         coEvery { shares.entitySharesWith(b) } returns listOf(ReceivedShare("INS-ownedByA", c), ReceivedShare("INS-unrelated", c))
         coEvery { shares.entitySharesWith(a) } returns listOf(ReceivedShare("INS-fromB", b))

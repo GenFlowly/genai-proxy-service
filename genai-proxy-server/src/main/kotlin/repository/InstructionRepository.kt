@@ -94,14 +94,14 @@ class InstructionRepository(
     /** The Mac's own id of [instructionId], kept on its first version. */
     suspend fun syncClientIdOf(instructionId: String): String? = versions.syncClientIdOf(instructionId)
 
-    /** An instruction's name, and who made it: whoever shows the name checks that its reader may see it. */
-    data class Named(val name: String, val creator: String)
+    /** An instruction's name, null where its row has none, and who made it: whoever shows the name checks that its reader may see it. */
+    data class Named(val name: String?, val creator: String)
 
     /** What [version] of [instructionId], or its newest, is called; its text isn't read. */
     suspend fun nameOf(instructionId: String, version: Int?): Named? {
         version?.let { instructionCache["$instructionId#$it"] }?.let { return Named(it.name, it.creator) }
         val row = versions.attributesOf(instructionId, version, listOf(INSTRUCTION_NAME_KEY, INSTRUCTION_CREATOR_KEY))
-        return Named(row[INSTRUCTION_NAME_KEY] ?: return null, row[INSTRUCTION_CREATOR_KEY] ?: return null)
+        return Named(row[INSTRUCTION_NAME_KEY], row[INSTRUCTION_CREATOR_KEY] ?: return null)
     }
 
     suspend fun getInstruction(instructionId: String, version: Int, consistent: Boolean = false): com.genflowly.models.Instruction? =
