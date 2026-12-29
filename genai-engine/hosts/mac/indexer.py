@@ -9,20 +9,20 @@ import time
 from typing import Iterable, Optional
 
 from encoding_library.core.config import MODE_BATCH
-from encoding_library.core.registry import UnknownModel
-from encoding_library.core.types import ChunkRef
+from encoding_library.core.types import ChunkRef, EmbedTarget
 
 from hosts.mac import legacy_index
 from hosts.mac.db import index_due
-from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS, GRANITE
+from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS
 from hosts.mac.threads import in_thread
 
 logger = logging.getLogger(__name__)
 
 PAUSE_REASONS = ("battery", "job", "user")
-# Chunks of one step of the background pass, and the seconds after which it asks for no more of them.
+# Chunks of one step of the background pass, and the seconds after which it asks for no more of them. A vendor's call is
+# not begun with less than 15 s left (encoding_library.adapters._hosted, LEAST_SECONDS_LONG).
 STEP_CHUNKS = 16
-STEP_SECONDS = 10.0
+STEP_SECONDS = 30.0
 IDLE_WAIT_SECONDS = 30
 RUN_WAIT_SECONDS = 2
 FAILED_WAIT_SECONDS = 5
@@ -221,46 +221,86 @@ class Indexer:
         """Standing still: a pause reason, or a run working right now (it gets the CPU)."""
         return bool(self.paused) or self._runs_active()
 
-    def _queue_missing(self) -> None:
-        """Items whose vectors were lost, or that were indexed by another model."""
-        for partition in [*self.index.accounts(), AGENT_DATA]:
-            target = self.index.target(partition)
-            for kind in AGENT_DATA_KINDS if partition == AGENT_DATA else ACCOUNT_KINDS:
-                after = None
-                while not self._stopped:
-                    after = self.rag.queue_missing(partition, kind, target, after=after, limit=PAGE).next
-                    if after is None:
-                        break
-        self._looked_for_missing = True
+    def look_for_missing(self) -> None:
+        self._looked_for_missing = False
+        self.poke()
+
+    def _queue_missing(self, partition: str) -> int:
+        """Queues the items without vectors of the partition's model: they were lost, or another model made them."""
+        model = self.index.models.of(partition)
+        if self.index.models.spec(model) is None:
+            return 0
+        queued = 0
+        for kind in AGENT_DATA_KINDS if partition == AGENT_DATA else ACCOUNT_KINDS:
+            after = None
+            while not self._stopped:
+                page = self.rag.queue_missing(partition, kind, EmbedTarget(model), after=after, limit=PAGE)
+                queued += page.queued
+                if (after := page.next) is None:
+                    break
+        return queued
+
+    def _partitions(self) -> list[str]:
+        return [*self.index.accounts(), AGENT_DATA]
+
+    def _drop_earlier(self) -> None:
+        """The vectors of a partition's earlier models, once its own model has embedded every item. An item it could not
+        embed keeps them: they are what finds it by its meaning."""
+        for partition in self._partitions():
+            earlier = self.index.earlier_models(partition)
+            if not earlier or self._stopped or self.index.unfinished(partition) or self._queue_missing(partition):
+                continue
+            model = self.index.models.of(partition)
+            if self.index.models.spec(model) is None or self.index.earlier_models(partition) != earlier:
+                continue
+            for old in earlier:
+                self.rag.vectors.delete(partition, model=old)
+            logger.info("The vectors of %d earlier model(s) were dropped", len(earlier))
 
     def embed_step(self) -> int:
-        """The items one step embeds. It ends early for the time it takes; what it began, the next one goes on with."""
+        """How much one step did, 0 when another one now would do no more. It ends early for the time it takes; what it
+        began, the next one goes on with."""
         started = time.monotonic()
         done = self.rag.embed_pending(targets=self.index.target, mode=MODE_BATCH, limit=STEP_CHUNKS,
                                       deadline=time.time() + STEP_SECONDS)
+        took = time.monotonic() - started
         if done.items:
-            self._embed_seconds += time.monotonic() - started
+            self._embed_seconds += took
             self._items_embedded += done.items
             if self.progress is not None:
                 self.progress["done"] += done.items
-        return done.items + done.dropped + done.not_allowed + (1 if done.stopped else 0)
+        return done.items + done.dropped + done.not_allowed + (1 if done.stopped and took > STEP_SECONDS / 2 else 0)
 
     def _embed_some(self) -> None:
         """Embeds until nothing is due, something else is to be done, or the Mac is to stand still."""
-        if not self._looked_for_missing:
-            self._queue_missing()
+        embedded = 0
         while not (self._stopped or self.held() or self._queue or self._compare_all):
+            if not self._looked_for_missing:
+                # Before the look: a model that changes meanwhile is looked for again.
+                self._looked_for_missing = True
+                try:
+                    for partition in self._partitions():
+                        self._queue_missing(partition)
+                except Exception:
+                    self._looked_for_missing = False
+                    raise
             waiting = self.index.waiting_in_all()
             if waiting and self.progress is None:
                 self.phase, self.progress = "embedding", {"done": 0, "total": waiting}
-            if not waiting or not self.embed_step():
-                if self.progress is not None:
-                    self.progress, self.last_indexed_at = None, _now_iso()
+            done = self.embed_step() if waiting else 0
+            embedded += done
+            if not done:
+                self.progress = None
+                if embedded:
+                    self.last_indexed_at = _now_iso()
+                if self._looked_for_missing:
+                    self._drop_earlier()
                 return
 
     def work(self) -> None:
         """Everything there is to do now."""
-        ready = self.index.ready or self.index.warm()
+        if not self.index.ready:
+            self.index.warm()
         if self._compare_all or self._queue:
             self.phase = "indexing"
         if self._compare_all:
@@ -271,8 +311,7 @@ class Indexer:
                 self._compare_all = True
                 raise
         self._apply_queued()
-        if ready:
-            self._embed_some()
+        self._embed_some()
         self.phase = "paused" if self.held() and self.index.waiting_in_all() else "idle"
 
     def _compare_everything(self) -> None:
@@ -329,10 +368,10 @@ class Indexer:
             "progress": progress,
             "lastIndexedAt": self.last_indexed_at,
             "lastError": self.last_error,
+            "semantic": self.index.semantic(),
+            "offline": self.index.models.offline,
         }
 
     def _model(self) -> Optional[dict]:
-        try:
-            return {"id": GRANITE, "dims": self.rag.spec(GRANITE).dims, "ready": self.index.ready}
-        except UnknownModel:
-            return None
+        spec = self.index.models.spec(self.index.models.local())
+        return {"id": spec.id, "dims": spec.dims, "ready": self.index.ready} if spec else None

@@ -71,7 +71,9 @@ class AnswersTest(SearchCase):
                     self.assertLessEqual(len(found), 2, "a question nothing here answers: what the floor is for")
 
     def test_the_floor_hides_no_item_a_question_means(self):
-        """hosts.mac.rag.FLOORS: among the fixture's questions, the lowest cosine of a right item leaves some room."""
+        """hosts.mac.rag.FLOORS. Measured with granite int8 on the 37 questions with a right item: right items lie at
+        0.727 to 0.98, wrong ones reach 0.832, so no floor parts them. 0.70 hides no right item and leaves 282 of 526
+        wrong hits."""
         lowest = min(cosine for query, where, wanted in fx.QUESTIONS for item, _, cosine in self.answers(query, where)
                      if item in wanted and cosine is not None)
         self.assertGreater(lowest - rag.FLOORS[rag.GRANITE], 0.02)

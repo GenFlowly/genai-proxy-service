@@ -14,7 +14,8 @@ module says when. Documents come from two places:
 
 The vectors are made in the background, newest first, a few chunks at a time,
 and stand still while Electron says the Mac is on battery or a run works. Until
-an item has them it is found by its words.
+an item has them it is found by its words, and by the vectors another model
+made of it before: those go when the new model's are complete.
 """
 import logging
 import time
@@ -29,8 +30,9 @@ from encoding_library.core.types import ChunkRef, Doc, EmbedTarget, Hit
 
 from hosts.mac import legacy_index
 from hosts.mac.db import INDEX_DUE
+from hosts.mac.embedding import Models
 from hosts.mac.indexer import PAGE, Indexer, error_code
-from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS, GRANITE, KINDS
+from hosts.mac.rag import ACCOUNT_KINDS, AGENT_DATA, AGENT_DATA_KINDS, KINDS
 
 logger = logging.getLogger(__name__)
 
@@ -45,27 +47,51 @@ class Index:
     def __init__(self, rag, database):
         self.rag = rag
         self.db = database
-        # The model answers: until then nothing is embedded, and a search goes by words.
-        self.ready = False
+        self.models = Models(database, rag)
+        # The local models that answered: until one has, it embeds nothing, and a search goes by words.
+        self._answered: set[str] = set()
         self._not_ready: Optional[str] = None
 
     # --- the model -------------------------------------------------------------
-    def model_of(self, partition: str) -> str:
-        return GRANITE
+    @property
+    def ready(self) -> bool:
+        return self.models.local() in self._answered
 
     def target(self, partition: str) -> Optional[EmbedTarget]:
-        return EmbedTarget(self.model_of(partition)) if self.ready else None
+        model = self.models.of(partition)
+        return None if self.models.is_local(model) and model not in self._answered else self.models.target(partition, model)
+
+    def earlier_models(self, partition: str) -> list[str]:
+        """The models that embedded items of the partition before, but for those whose vectors its own model finds."""
+        current = self.models.spec(self.models.of(partition))
+        return [model for model in self.rag.vectors.models(partition, besides=[self.models.of(partition)])
+                if current is None or (spec := self.models.spec(model)) is None or spec.space != current.space]
+
+    def _asks_with(self, partition: str) -> Optional[EmbedTarget]:
+        """What a question is embedded with: the partition's model, or while that can't be asked an earlier one."""
+        if target := self.target(partition):
+            return target
+        found = (self.models.target(partition, model) for model in self.earlier_models(partition) if self.models.spec(model))
+        return next(filter(None, found), None)
+
+    def semantic(self) -> str:
+        """`paused_offline`: a vendor's model can't be reached. `rebuilding`: an earlier model's vectors still answer."""
+        partitions = [*self.accounts(), AGENT_DATA]
+        if self.models.offline and not all(self.models.is_local(self.models.of(partition)) for partition in partitions):
+            return "paused_offline"
+        return "rebuilding" if any(map(self.earlier_models, partitions)) else "ready"
 
     def warm(self) -> bool:
-        """Loads the model, so that no search waits for it. False while it isn't on this Mac."""
+        """Loads the local model, so that no search waits for it. False while it isn't on this Mac."""
+        model = self.models.local()
         try:
-            self.rag.embed_query(AGENT_DATA, EmbedTarget(GRANITE), "ready")
+            self.rag.embed_query(AGENT_DATA, EmbedTarget(model), "ready")
         except (UnknownModel, EmbeddingError) as e:
             if self._not_ready != (code := error_code(e)):
                 self._not_ready = code
                 logger.info("Search goes by words: the model is not ready code=%s", code)
             return False
-        self.ready = True
+        self._answered.add(model)
         return True
 
     # --- one item --------------------------------------------------------------
@@ -73,7 +99,7 @@ class Index:
         most = self.rag.config.max_document_chars
         if len(doc.text) > most:
             doc = replace(doc, text=doc.text[:most])
-        self.rag.ingest(doc, target=EmbedTarget(self.model_of(doc.partition)))
+        self.rag.ingest(doc, target=EmbedTarget(self.models.of(doc.partition)))
 
     def sync_item(self, partition: str, kind: str, key: str) -> bool:
         """The item in the index as its record is now. True when that changed something."""
@@ -127,8 +153,9 @@ class Index:
         """The best chunks of one partition, and the library's mode. `among`: only these items of the one kind."""
         config = self.rag.config
         policy = policy or search_policy(config, granularity=GRANULARITY_CHUNK)
-        target = self.target(partition)
-        asked = dict(top_n=top_n, policy=policy, targets={partition: target} if target else {})
+        target = self._asks_with(partition)
+        asked = dict(top_n=top_n, policy=policy, targets={partition: target} if target else {},
+                     earlier=lambda partition, spec: self.models.target(partition, spec.id))
         if among is not None:
             (kind,) = kinds
             found = self.rag.search([], query, kinds=kinds, grants={partition: [(kind, key) for key in among]},
@@ -144,7 +171,7 @@ class Index:
     def floor(self, partition: str, least: float) -> float:
         """The caller's floor, or the model's own where that is higher: each model's cosines lie elsewhere."""
         try:
-            return max(least, self.rag.spec(self.model_of(partition)).floor or 0.0)
+            return max(least, self.rag.spec(self.models.of(partition)).floor or 0.0)
         except UnknownModel:
             return least
 
@@ -152,7 +179,14 @@ class Index:
     def drop_partition(self, partition: str) -> None:
         """Everything of a partition whose rows went, or went to another one (storage marks it in the same transaction)."""
         self.rag.delete_partition(partition)
+        self.models.forget(partition)
         self.db.conn().execute("DELETE FROM engine_meta WHERE key = ?", (INDEX_DUE + partition,))
+
+    def try_vendors_again(self) -> None:
+        """Ends the waits that the failures of a vendor out of reach left."""
+        for partition in self.accounts():
+            if not self.models.is_local(self.models.of(partition)) and self.rag.pending.held(partition):
+                self.rag.pending.hold(partition, None)
 
     def accounts(self) -> list[str]:
         return [r[0] for r in self.db.conn().execute("SELECT DISTINCT account_id FROM items").fetchall()]
@@ -160,6 +194,9 @@ class Index:
     def waiting(self, partition: str, kind: str) -> int:
         """The items of a kind whose vectors are still to be made; one that was given up on is found by its words."""
         return sum(row.state != STATE_FAILED for row in self.rag.pending.of_kind(partition, kind))
+
+    def unfinished(self, partition: str) -> bool:
+        return any(self.rag.pending.of_kind(partition, kind) for kind in KINDS)
 
     def waiting_in_all(self) -> int:
         return sum(count for (_, state), count in self.rag.pending.counts().items() if state != STATE_FAILED)
@@ -178,10 +215,10 @@ class Index:
         return out
 
     def _embedded(self, partition: str, kind: str) -> int:
-        try:
-            return self.rag.vectors.count(partition, self.rag.spec(self.model_of(partition)), kind)
-        except UnknownModel:
-            return 0
+        spec = self.models.spec(self.models.of(partition))
+        same = [spec, *(other for model in self.rag.vectors.models(partition, kinds=[kind], besides=[spec.id])
+                        if (other := self.models.spec(model)) and other.space == spec.space)] if spec else []
+        return sum(self.rag.vectors.count(partition, each, kind) for each in same)
 
 
 class LocalSearchPort:
@@ -275,6 +312,19 @@ def indexer() -> Indexer:
 
 def model_ready() -> bool:
     return _index is not None and _index.ready
+
+
+def models_changed() -> None:
+    """Another model embeds a partition: the indexer makes what its vectors lack, and drops the earlier ones after that."""
+    if _indexer is not None:
+        _indexer.look_for_missing()
+
+
+def set_offline(offline: bool) -> None:
+    index().models.offline = offline
+    if not offline:
+        index().try_vendors_again()
+        indexer().poke()
 
 
 def item_changed(account_id: str, table: str, pk: str) -> None:

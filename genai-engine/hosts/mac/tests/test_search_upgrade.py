@@ -9,18 +9,25 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hosts.mac import db, legacy_index, search
+from encoding_library.adapters.dynamo_registry import HOSTED_MODELS, hosted_spec
+from hosts.mac import db, hostclient, legacy_index, search
+from hosts.mac.embed_gateway import account_vendors
 from hosts.mac.rag import AGENT_DATA, AGENT_DATA_KINDS, GRANITE
 from hosts.mac.routes import search as routes
 from hosts.mac.storage import SqliteStorage
 from hosts.mac.tests import search_fixture as fx
-from hosts.mac.tests.search_case import SearchCase, no_network
+from hosts.mac.tests.search_case import MODEL, SearchCase, no_network
 
 INDEX = Path(__file__).parent / "fixtures" / "search_index_0.1.2.sql"
 VENDOR_MODEL = "voyage/voyage-4-large"
 
 
 class UpgradeTest(SearchCase):
+    SPECS = [MODEL, *map(hosted_spec, HOSTED_MODELS)]
+
+    def vendors(self):
+        return {**super().vendors(), **account_vendors()}
+
     def prepare(self):
         with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS[:8]), mock.patch.object(db, "SCHEMA_VERSION", 8):
             db.migrate(self.path)
@@ -136,10 +143,12 @@ class UpgradeTest(SearchCase):
     def test_an_account_whose_vectors_a_vendor_made_starts_on_the_local_model_and_calls_no_vendor(self):
         [model] = self.database.conn().execute("SELECT model FROM vector_collections WHERE model != ?", (GRANITE,)).fetchone()
         self.assertEqual(model, VENDOR_MODEL)
-        with no_network(), mock.patch("httpx.Client.send", side_effect=AssertionError("a call")):
+        host = mock.Mock()
+        with no_network(), mock.patch.object(hostclient, "_host", host), mock.patch("httpx.Client.send") as sent:
             self.settle()
+        self.assertEqual((host.mock_calls, sent.mock_calls), ([], []))
         spec = self.rag.spec(GRANITE)
-        self.assertEqual((self.index.model_of(fx.OTHER), self.index.waiting_in_all()), (GRANITE, 0))
+        self.assertEqual((self.index.models.of(fx.OTHER), self.index.waiting_in_all()), (GRANITE, 0))
         self.assertEqual(self.rag.vectors.count(fx.OTHER, spec), 1)
         self.assertEqual({r[0] for r in self.database.conn().execute("SELECT model FROM rag_vector_stamps")}, {GRANITE})
 

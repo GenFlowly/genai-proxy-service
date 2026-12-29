@@ -9,11 +9,12 @@ Electron spawns `<engine>/bin/python3.11 -m hosts.mac` with the working director
 ```json
 {"token": "<base64 of 32 random bytes>", "apiSocket": "<path>", "hostSocket": "<path>",
  "dataDir": "<path>", "modelsDir": "<path>", "engineVersion": "<the version Electron expects>",
- "crashReports": true, "wokeFromSleep": false}
+ "crashReports": true, "wokeFromSleep": false, "downloadedModelsDir": "<path>"}
 ```
 
 * `crashReports` is the person's "Send crash reports" setting at launch (Settings › Privacy). Absent counts as off.
 * `wokeFromSleep` is true on the launch that follows a sleep which parked the sidecar mid-run (see Sleep). Absent counts as false.
+* `downloadedModelsDir` holds the embedding models the person downloaded. Absent means none.
 * Paths are absolute. Socket paths are at most 103 bytes. Electron creates both sockets' folder with mode 0700.
 * The sidecar compares `engineVersion` with its own version, which is `hosts/mac/VERSION` (the package build writes it). If they differ, the sidecar exits with code 65 before it opens anything.
 * A push to main that changes `hosts/mac/VERSION` publishes that version, and a published version is never replaced. So `VERSION` goes up only when main has both halves of the rule that a deleted conversation keeps no message on the Mac: `PortTurnStore.put_message` (`engine/turn_semantics/turn.py`) looks for the conversation again after it stored a message, and `apply_page` (`hosts/mac/sync/rows.py`) writes a pulled deletion, the conversation and its messages, in one `storage.db.write`. With one of them alone, a reply that ends while the deletion is pulled can stay without its conversation.
@@ -94,11 +95,14 @@ X-Identity: {"mode": "local" | "cached" | "signedIn", "partition": "local" | "<c
 | `POST /api/v1/generations/cancel?responseMessageId=<id>` | the X-Response-Message-Id or the client `generationId`; `{"cancelled": bool}` |
 | `GET /api/v1/runs/{id}/stream?conversationId=&fromSeq=` | the run's frames from `fromSeq` |
 | `POST /api/v1/runs/{id}/resume?conversationId=` | the raw reply body; `{"resumed": true}` |
-| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build) and memories, grouped by item, best first. The agent-data notes answer only `/engine/search/query`; an older app's `types=notes` finds nothing |
-| `GET /api/v1/instructions/search?q=` | `{"instructions": [...]}`: the latest version of each, best first, at most 25; a blank `q` lists them all |
-| `GET /api/v1/parts/search?q=&scope=&limit=` | `{"parts": [...]}` of `scope` mine (default) or all; shared and library are the cloud's and answer empty |
-| `GET /engine/search/status` | the indexer: `{"phase", "pausedBy", "chunks": {"indexed", "total", "byKind"}, "model", "progress", "lastIndexedAt", "lastError"}` |
-| `POST /engine/search/pause` | `{"reasons": ["battery" \| "job" \| "user", ...]}`, the whole set; the status |
+| `GET /api/v1/search?q=&types=&space=&limit=` | the proxy's `SearchResponse`: conversations of `space` (chat by default, or build) and memories, grouped by item, best first. The agent-data notes answer only `/engine/search/query`; an older app's `types=notes` finds nothing. `mode`, here and in the next two: `hybrid`, `keyword_only` when it went by words alone, null when nothing was searched |
+| `GET /api/v1/instructions/search?q=` | `{"instructions": [...], "mode"}`: the latest version of each, best first, at most 25; a blank `q` lists them all |
+| `GET /api/v1/parts/search?q=&scope=&limit=` | `{"parts": [...], "mode"}` of `scope` mine (default) or all; shared and library are the cloud's and answer empty |
+| `GET /engine/search/status` | the indexer: `{"phase", "pausedBy", "chunks": {"indexed", "total", "byKind"}, "model", "progress", "lastIndexedAt", "lastError", "offline", "semantic"}`; `semantic`: `ready`, `rebuilding` while a model takes over from another, `paused_offline` when an account's vendor can't be asked |
+| `POST /engine/search/pause` | `{"reasons": ["battery" \| "job" \| "user", ...], "offline"?}`, the whole set, and whether there is no internet; the status |
+| `PUT /engine/search/model` | `{"id"}`: the local model that embeds from now on, one that is on this Mac; the status. 409 `EMBEDDING_MODEL_NOT_INSTALLED`, or `EMBEDDING_MODEL_CHUNKS_DIFFER` for one that needs other chunks |
+| `GET /engine/partitions/{accountId}/embedding` | `{"useAccountKey", "hasKey"}`: whether the account's texts are embedded with its own key, and whether this Mac has one that could |
+| `PUT /engine/partitions/{accountId}/embedding` | `{"useAccountKey"}`; the same answer. 409 `ACCOUNT_REQUIRED` for This Mac's own partition |
 | `POST /engine/search/reindex` | every row of the store checked against the index; `{"changed", "removed"}` |
 | `GET /engine/search/revs?kind=turn\|note` | `{"revs": {"<kind>:<id>": "<rev>"}}`: the agent-data documents held, with the rev Electron sent |
 | `POST /engine/search/documents` | `{"kind", "documents": [{"rev", "text", "workspaceId", "vendor", "createdAt", "title"?, "conversationId" + "seq" (turn) \| "path" (note)}]}`; `{"changed", "skipped", "refused"}` |
@@ -299,6 +303,9 @@ Search (`rag.py`, `search.py`, `indexer.py`; I-9 rules 29 to 31, UA-777):
 
 * Everything is `encoding_library`'s (its README is the source of truth): it cuts, embeds, stores and finds, over the engine's one `Database`. `rag.py` puts it together: the SQLite adapters, granite from the models folder, the token table of the package. `search.py` is what the engine asks; `indexer.py` says when something is indexed.
 * The partitions are the accounts, with the kinds `conversation` (an exchange: a question with its reply, under the reply's id), `memory`, `instruction` and `part`; and `agent-data`, the agents' own folder, with its `turn`s and `note`s, which Electron sends (`/engine/search/documents`). That one is never attached, removed or synced with an account, and always on the local model.
+* `embedding.py` says which model embeds a partition: the local one (granite, or another in the app's folders that the person chose), or, for an account whose switch is on, the account's own through the gateway (`embed_gateway.py`). The switch is off by default. `sync/embedding.py` asks the cloud which model that is and the vault whether it has the vendor's key; without an answer nothing changes.
+* A partition whose model changes is embedded again in the background, from the chunks in the word index, unless the two models are of one family. Until it is done a search asks both models' vectors, and then the earlier ones go. An item that the new model can't embed keeps them.
+* Without internet a vendor's model embeds nothing and is not asked: the search goes by words and by the local vectors that are still there. What waits is embedded when Electron says the internet is back.
 * A question without a reply is found under its own id until the reply is there. An exchange of a few characters is found by its words and has no vectors.
 * A row written or deleted through the storage port reaches the indexer (`SqliteStorage.add_listener`; `search.item_changed(account_id, table, pk)` for a write around the port). At start every row is compared with the index, so what a crash left out is put right.
 * An item is found by its words as soon as it is saved. Its vectors are made in the background, newest first, 16 chunks at a time, and stand still while a run of the sidecar is working, or Electron says the Mac is on battery, a coding job runs or the person paused it.
@@ -314,7 +321,7 @@ Memory (`memory.py`, I-9 rule 32):
 * After a Chat or Build reply is written (`turn_semantics.turn.turn_finished`), the conversation is learned from with the turn's own model through the gateway, or, for a coding turn, the model of the account's newest answered LLM reply: the first exchange, then every two more, and a turn below that after `MEMORY_FLUSH_DELAY_SEC` (30 s). The prompts are the proxy's (`prompts/`, a test keeps them equal). No key, a failed call or learning switched off: nothing is learned and the reply's learned facts say so (empty).
 * Other modules plug in with `register_settings`, `register_consent`, `register_projects` and `register_model_picker`; unset, the switches are on, consent is taken as given, every project exists and the turn's model is used.
 
-Embeddings: granite is read from `<modelsDir>/granite-embedding-small-english-r2/` (its `manifest.json`), at batch 1: the int8 model quantizes per batch, so batch 1 keeps a text's vector the same everywhere (`tests/test_embedding.py` holds the recorded ones).
+Embeddings: a local model is read from `<modelsDir>/<id>/` or `<downloadedModelsDir>/<id>/` (its `manifest.json`), at batch 1: the int8 model quantizes per batch, so batch 1 keeps a text's vector the same everywhere (`tests/test_embedding.py` holds the recorded ones).
 
 ## Layout
 

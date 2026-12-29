@@ -48,16 +48,18 @@ class SearchCase(unittest.TestCase):
         self.database = db.Database(self.path)
         self.addCleanup(self.database.close)
         self.store = SqliteStorage(self.database)
-        if self.MODELS_DIR:
-            self.rag = rag.open_rag(self.database, self.MODELS_DIR)
-        else:
-            self.rag = rag.open_rag(self.database, None, vendors=self.vendors(), registry=StaticRegistry(self.SPECS))
+        self.rag = self.make_rag()
         self.index = search.install(self.database, self.rag, self.store)
         self.indexer = search.indexer()
         self.addCleanup(search.reset)
         ports.install("storage", self.store)
         self.addCleanup(ports.uninstall, "storage")
         self.port = search.LocalSearchPort(self.index, self.store)
+
+    def make_rag(self):
+        if self.MODELS_DIR:
+            return rag.open_rag(self.database, self.MODELS_DIR)
+        return rag.open_rag(self.database, None, vendors=self.vendors(), registry=StaticRegistry(self.SPECS))
 
     def restart(self):
         """The engine again, on the file as it is."""

@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse
 from encoding_library.core.search.terms import snippet
 from encoding_library.core.types import MODE_KEYWORD_ONLY
 
-from hosts.mac import search
-from hosts.mac.identity import identity_of
+from hosts.mac import keys, search
+from hosts.mac.embed_gateway import ACCOUNT_VENDORS
+from hosts.mac.embedding import ModelRefused
+from hosts.mac.identity import PARTITION, identity_of
 from hosts.mac.indexer import PAUSE_REASONS
 from hosts.mac.rag import AGENT_DATA, AGENT_DATA_KINDS
 from hosts.mac.threads import in_thread
@@ -104,13 +106,13 @@ def _id_of(kind: str, entry: dict) -> Optional[str]:
     return entry.get("instructionId" if kind == "instruction" else "partId") or entry.get("id")
 
 
-def _ranked(kind: str, account_id: str, query: str, limit: int) -> list[dict]:
-    """The latest items matching the query, best first; a blank query lists them all."""
+def _ranked(kind: str, account_id: str, query: str, limit: int) -> tuple[list[dict], Optional[str]]:
+    """The latest items matching the query, best first, and the library's mode; a blank query lists them all."""
     listed = _list(kind, account_id)
     if not query.strip():
-        return listed[:limit]
+        return listed[:limit], None
     by_id = {_id_of(kind, entry): entry for entry in listed}
-    hits, _ = search.index().find(query, account_id, kinds=[kind], top_n=limit * 4)
+    hits, mode = search.index().find(query, account_id, kinds=[kind], top_n=limit * 4)
     out, seen = [], set()
     for hit in hits:
         item_id = hit.ref.key
@@ -120,16 +122,16 @@ def _ranked(kind: str, account_id: str, query: str, limit: int) -> list[dict]:
         out.append(by_id[item_id])
         if len(out) >= limit:
             break
-    return out
+    return out, mode
 
 
 @router.get("/api/v1/instructions/search")
 async def search_instructions(request: Request):
     ident = identity_of(request)
     query = request.query_params.get("q") or ""
-    found = await in_thread(_ranked, "instruction", ident.partition, query,
+    found, mode = await in_thread(_ranked, "instruction", ident.partition, query,
                                     INSTRUCTION_TOP_N if query.strip() else 10_000)
-    return {"instructions": found}
+    return {"instructions": found, "mode": mode}
 
 
 @router.get("/api/v1/parts/search")
@@ -142,8 +144,8 @@ async def search_parts(request: Request):
     if scope in _SERVER_ONLY_PART_SCOPES:
         return {"parts": []}
     limit = _limit(request.query_params.get("limit"), PART_DEFAULT_LIMIT, PART_MAX_LIMIT)
-    found = await in_thread(_ranked, "part", ident.partition, request.query_params.get("q") or "", limit)
-    return {"parts": found}
+    found, mode = await in_thread(_ranked, "part", ident.partition, request.query_params.get("q") or "", limit)
+    return {"parts": found, "mode": mode}
 
 
 # --- /search: conversations and memories -----------------------------------------
@@ -157,15 +159,15 @@ def _conversation_visible(store, account_id: str, conversation_id: str, space: s
     return row
 
 
-def unified(account_id: str, query: str, types: list[str], space: str, limit: int) -> list[dict]:
+def unified(account_id: str, query: str, types: list[str], space: str, limit: int) -> tuple[list[dict], Optional[str]]:
     kinds = []
     if "conversation" in types:
         kinds.append("conversation")
     if "memory" in types:
         kinds.append("memory")
     if not kinds:
-        return []
-    hits, _ = search.index().find(query, account_id, kinds=kinds, scopes=[space, None], top_n=CHUNK_CANDIDATES)
+        return [], None
+    hits, mode = search.index().find(query, account_id, kinds=kinds, scopes=[space, None], top_n=CHUNK_CANDIDATES)
     store = _store()
     groups: dict[tuple[str, str], dict] = {}
     for hit in hits:
@@ -195,7 +197,7 @@ def unified(account_id: str, query: str, types: list[str], space: str, limit: in
         results.append(result)
         if len(results) >= limit:
             break
-    return results
+    return results, mode
 
 
 @router.get("/api/v1/search")
@@ -211,8 +213,8 @@ async def unified_search(request: Request):
     raw_types = request.query_params.get("types")
     types = [t.strip().lower() for t in (raw_types or "").split(",") if t.strip()] or list(SEARCH_TYPES)
     limit = _limit(request.query_params.get("limit"), DEFAULT_LIMIT, MAX_LIMIT)
-    results = await in_thread(unified, ident.partition, query, types, space, limit)
-    return {"results": results}
+    results, mode = await in_thread(unified, ident.partition, query, types, space, limit)
+    return {"results": results, "mode": mode}
 
 
 # --- /engine/search: Electron's side ---------------------------------------------
@@ -328,12 +330,60 @@ async def index_status():
 
 @router.post("/engine/search/pause")
 async def index_pause(request: Request):
+    """`offline`: without the internet only the partitions that a vendor's model embeds stand still."""
     body = await _json(request) or {}
-    reasons = body.get("reasons")
-    if not isinstance(reasons, list) or any(r not in PAUSE_REASONS for r in reasons):
+    reasons, offline = body.get("reasons"), body.get("offline", search.index().models.offline)
+    if not isinstance(reasons, list) or any(r not in PAUSE_REASONS for r in reasons) or not isinstance(offline, bool):
         return message(400, "INVALID_BODY")
     search.indexer().pause(reasons)
+    if offline != search.index().models.offline:
+        await in_thread(search.set_offline, offline)
     return await in_thread(search.indexer().status)
+
+
+@router.put("/engine/search/model")
+async def choose_model(request: Request):
+    """The local model, by the id of one that is on this Mac."""
+    model_id = (await _json(request) or {}).get("id")
+    if not isinstance(model_id, str):
+        return message(400, "INVALID_BODY")
+    try:
+        await in_thread(search.index().models.choose, model_id)
+    except ModelRefused as e:
+        return message(409, e.code)
+    search.models_changed()
+    return await in_thread(search.indexer().status)
+
+
+def _embedding_setting(partition: str) -> dict:
+    return {"useAccountKey": search.index().models.uses_account_key(partition),
+            "hasKey": any(keys.has(partition, "embedding", vendor) for vendor in ACCOUNT_VENDORS)}
+
+
+@router.get("/engine/partitions/{account_id}/embedding")
+async def embedding_setting(account_id: str):
+    if not PARTITION.match(account_id):
+        return message(400, "INVALID_BODY")
+    return await in_thread(_embedding_setting, account_id)
+
+
+@router.put("/engine/partitions/{account_id}/embedding")
+async def set_embedding_setting(account_id: str, request: Request):
+    """The account's "Use my embedding key on this Mac". Which account it is comes from Electron, in the signed path."""
+    from hosts.mac.sync import embedding as account_embedding
+
+    on = (await _json(request) or {}).get("useAccountKey")
+    if not PARTITION.match(account_id) or not isinstance(on, bool):
+        return message(400, "INVALID_BODY")
+    try:
+        await in_thread(search.index().models.use_account_key, account_id, on)
+    except ModelRefused as e:
+        return message(409, e.code)
+    if on:
+        await account_embedding.account_model().settle(account_id)
+    else:
+        search.models_changed()
+    return await in_thread(_embedding_setting, account_id)
 
 
 @router.post("/engine/search/reindex")

@@ -133,10 +133,13 @@ class LaunchLineTest(unittest.TestCase):
         self.assertEqual(len(base64.b64decode(launch.token)), 32)
         self.assertEqual(launch.db_path, "/tmp/d/engine.sqlite")
         self.assertNotIn("token", repr(launch))
+        self.assertIsNone(launch.downloaded_models_dir)
+        self.assertEqual(config.parse(self.line(downloadedModelsDir="/tmp/more"), "1.2.3").downloaded_models_dir, "/tmp/more")
 
     def test_refusals(self):
         for line in (self.line(engineVersion="9"), self.line(token="!!"), self.line(token=base64.b64encode(b"x").decode()),
                      self.line(apiSocket="rel.sock"), self.line(apiSocket="/" + "a" * 110), self.line(dataDir=""),
+                     self.line(downloadedModelsDir="more"),
                      "[]", "nope"):
             with self.assertRaises(config.LaunchError):
                 config.parse(line, "1.2.3")

@@ -46,7 +46,7 @@ _THINKING_LEVELS = {"none", "low", "medium", "high"}
 _CACHE_SEC = 2.0
 _MAX_KEY = 16 * 1024
 # fn(partition) after an embedding key is stored or removed on this Mac (the OpenAI chat key counts):
-# the account's embedding model may have changed with it (hosts/mac/sync/vectors.py).
+# the account's embedding model may have changed with it (hosts/mac/sync/embedding.py).
 embedding_key_listeners: list = []
 
 
@@ -109,6 +109,11 @@ def _names(body) -> frozenset:
 def stored(partition: str) -> frozenset:
     """(namespace, vendor) of every key the vault holds for the partition. A
     blocking call, for steps that run in a thread; a failed call is no keys."""
+    return _listed(partition) or frozenset()
+
+
+def _listed(partition: str) -> Optional[frozenset]:
+    """None when the vault gave no answer."""
     with _cache_lock:
         hit = _cache.get(partition)
         if hit and time.monotonic() - hit[0] < _CACHE_SEC:
@@ -122,7 +127,7 @@ def stored(partition: str) -> frozenset:
             names = _names(response.json())
     except Exception as e:
         logger.warning("Could not list this Mac's keys (%s)", type(e).__name__)
-        return frozenset()
+        return None
     with _cache_lock:
         _cache[partition] = (time.monotonic(), names)
     return names
@@ -133,10 +138,15 @@ async def stored_async(partition: str) -> frozenset:
 
 
 def has(partition: str, namespace: str, vendor: str) -> bool:
-    names = stored(partition)
-    if (namespace, vendor) in names:
-        return True
-    return namespace == "embedding" and vendor == "openai" and ("llm", "openai") in names
+    return bool(held(partition, namespace, vendor))
+
+
+def held(partition: str, namespace: str, vendor: str) -> Optional[bool]:
+    """Like `has`; None when the vault gave no answer."""
+    names = _listed(partition)
+    if names is None:
+        return None
+    return (namespace, vendor) in names or (namespace, vendor) == ("embedding", "openai") and ("llm", "openai") in names
 
 
 def has_provider_key(partition: str, provider: str) -> bool:

@@ -12,7 +12,7 @@ from typing import Optional
 from fastapi import HTTPException, Request
 
 MODES = ("local", "cached", "signedIn")
-_PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+PARTITION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ def parse(header: Optional[str]) -> Identity:
     if not isinstance(raw, dict) or raw.get("mode") not in MODES:
         raise ValueError("X-Identity has no valid mode")
     partition = raw.get("partition")
-    if not isinstance(partition, str) or not _PARTITION.match(partition):
+    if not isinstance(partition, str) or not PARTITION.match(partition):
         raise ValueError("X-Identity has no valid partition")
     if raw["mode"] == "local" and partition != "local":
         raise ValueError("This Mac's identity is partition local")

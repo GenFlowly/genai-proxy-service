@@ -87,7 +87,7 @@ class IndexTest(SearchCase):
                          ["R2"])
         self.assertEqual(self.port.memories("cust-2", "secret plan", top_k=5, min_score=0, among={"MEM#1"}), [],
                          "the id of another account's memory finds nothing")
-        self.assertEqual(routes.unified("cust-3", "secret plan", ["conversation", "memory"], "chat", 5), [])
+        self.assertEqual(routes.unified("cust-3", "secret plan", ["conversation", "memory"], "chat", 5)[0], [])
 
     def test_without_the_model_search_goes_by_words_and_the_vectors_are_made_once_it_is_there(self):
         self.vendor.online = False
@@ -310,13 +310,13 @@ class RoutesTest(SearchCase):
         self.exchange("local", "C1", 2, "when does it leave", "the train leaves at nine")
         self.exchange("local", "C2", 3, "what is wrong here", "the train of thought in the parser")
         self.settle()
-        chat = routes.unified("local", "train", ["conversation"], "chat", 10)
+        chat = routes.unified("local", "train", ["conversation"], "chat", 10)[0]
         self.assertEqual([(r["type"], r["key"], r["title"], r["matchedChunks"]) for r in chat], [("conversation", "C1", "Trip", 2)])
         self.assertIn("train", chat[0]["snippet"])
-        build = routes.unified("local", "train", ["conversation"], "build", 10)
+        build = routes.unified("local", "train", ["conversation"], "build", 10)[0]
         self.assertEqual([r["key"] for r in build], ["C2"])
         # As close as its own words.
-        best = routes.unified("local", "book the train I found a train to Lisbon", ["conversation"], "chat", 10)[0]
+        best = routes.unified("local", "book the train I found a train to Lisbon", ["conversation"], "chat", 10)[0][0]
         self.assertEqual((best["match"], best["score"] > 0.6), ("semantic", True))
 
     def test_unified_search_covers_memories_and_never_a_folders_notes(self):
@@ -325,10 +325,10 @@ class RoutesTest(SearchCase):
         self.note("global/memory/seats.md", "window seats on trains")
         self.settle()
         for types in (["memory"], ["memory", "notes"], list(routes.SEARCH_TYPES)):
-            results = routes.unified("local", "window seats", types, "chat", 10)
+            results = routes.unified("local", "window seats", types, "chat", 10)[0]
             self.assertEqual([(r["type"], r["title"], r["snippet"]) for r in results],
                              [("memory", "Prefers window seats", "travel")])
-        self.assertEqual(routes.unified("local", "window seats", ["notes"], "chat", 10), [])
+        self.assertEqual(routes.unified("local", "window seats", ["notes"], "chat", 10)[0], [])
         self.assertEqual(self.found("window seats", AGENT_DATA, ["note"]), ["global/memory/seats.md"])
 
     def test_instruction_search_answers_list_rows_best_first_and_blank_lists_all(self):
@@ -336,9 +336,9 @@ class RoutesTest(SearchCase):
             self.store.put_item("local", "Instructions", {"instructionKey": f"{iid}#1", "instructionId": iid,
                                                            "version": 1, "name": name, "instructions": text})
         self.settle()
-        found = routes._ranked("instruction", "local", "haiku", 10)
+        found = routes._ranked("instruction", "local", "haiku", 10)[0]
         self.assertEqual(found[0]["instructionId"], "I2")
-        self.assertEqual(len(routes._ranked("instruction", "local", "", 10)), 2)
+        self.assertEqual(len(routes._ranked("instruction", "local", "", 10)[0]), 2)
 
     def test_a_registered_lister_shapes_the_answer(self):
         self.store.put_item("local", "Instructions", {"instructionKey": "I1#1", "instructionId": "I1", "version": 1,
@@ -346,7 +346,7 @@ class RoutesTest(SearchCase):
         self.settle()
         routes.register_lister("instruction", lambda account: [{"id": "I1", "name": "Pirate", "shaped": True}])
         self.addCleanup(routes._listers.pop, "instruction", None)
-        self.assertEqual(routes._ranked("instruction", "local", "pirate", 10), [{"id": "I1", "name": "Pirate", "shaped": True}])
+        self.assertEqual(routes._ranked("instruction", "local", "pirate", 10)[0], [{"id": "I1", "name": "Pirate", "shaped": True}])
 
     def test_part_search_by_meaning_and_words(self):
         from items.parts import row_key
@@ -354,7 +354,7 @@ class RoutesTest(SearchCase):
         self.store.put_item("local", "Parts", {"partKey": row_key("P1", 1), "partId": "P1", "version": 1, "name": "Tone",
                                                "text": "Be warm and brief"})
         self.settle()
-        self.assertEqual([p["partId"] for p in routes._ranked("part", "local", "warm", 10)], ["P1"])
+        self.assertEqual([p["partId"] for p in routes._ranked("part", "local", "warm", 10)[0]], ["P1"])
 
 
 class PortTest(SearchCase):

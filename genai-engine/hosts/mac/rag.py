@@ -16,6 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+from encoding_library.adapters.dynamo_registry import HOSTED_MODELS, hosted_spec
 from encoding_library.adapters.onnx_vendor import OnnxVendor
 from encoding_library.adapters.sqlite_pending import SqliteJobs, SqlitePending
 from encoding_library.adapters.sqlite_records import SqliteRecords
@@ -23,9 +24,10 @@ from encoding_library.adapters.sqlite_text import SqliteText
 from encoding_library.adapters.sqlite_vectors import SqliteVectors
 from encoding_library.core.config import MODE_BATCH, RagConfig
 from encoding_library.core.rag import Rag, embed_everything
-from encoding_library.core.registry import ManifestRegistry, ModelSpec
+from encoding_library.core.registry import ChainRegistry, ManifestRegistry, ModelSpec, StaticRegistry
 
 from hosts.mac.config import env_int
+from hosts.mac.embed_gateway import account_vendors
 
 AGENT_DATA = "agent-data"
 ACCOUNT_KINDS = ("conversation", "memory", "instruction", "part")
@@ -59,7 +61,7 @@ def settings(models_dir: Optional[str]) -> RagConfig:
 
 
 class InstalledModels(ManifestRegistry):
-    """The models in the app's folder; one that was downloaded since is found when it is asked for."""
+    """The models in the app's folders; one that was downloaded since is found when it is asked for."""
 
     def spec(self, model_id: str) -> ModelSpec:
         if model_id not in self._load():
@@ -68,16 +70,19 @@ class InstalledModels(ManifestRegistry):
         return spec if spec.floor is not None else replace(spec, floor=FLOORS.get(spec.id))
 
 
-def open_rag(database, models_dir: Optional[str], *, vendors=None, registry=None) -> Rag:
+def open_rag(database, models_dir: Optional[str], downloaded_models_dir: Optional[str] = None, *, vendors=None,
+             registry=None) -> Rag:
     config = settings(models_dir)
     if vendors is None:
         vendors = {OnnxVendor.name: OnnxVendor(
             local_batch=config.local_batch, threads=env_int("EMBED_THREADS", 0) or None,
-            max_inputs=CHUNKS_PER_CALL, max_input_tokens=config.local_max_input_tokens)}
+            max_inputs=CHUNKS_PER_CALL, max_input_tokens=config.local_max_input_tokens), **account_vendors()}
     rag = Rag(config, text=SqliteText(database), vectors=SqliteVectors(database),
               records=SqliteRecords(database, kinds=ACCOUNT_KINDS, passthrough_kinds=AGENT_DATA_KINDS, unanswered=True),
               pending=SqlitePending(database), jobs=SqliteJobs(database), vendors=vendors,
-              registry=registry or InstalledModels([models_dir]), may_embed=embed_everything)
+              registry=registry or ChainRegistry(
+                  InstalledModels([models_dir, downloaded_models_dir]), StaticRegistry(map(hosted_spec, HOSTED_MODELS))),
+              may_embed=embed_everything)
     for kind in KINDS:
         rag.register_kind(kind)
     rag.validate()

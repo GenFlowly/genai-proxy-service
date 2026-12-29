@@ -43,7 +43,12 @@ def prepare(launch, version: str):
     blob_sync.install(sync.client())
     from hosts.mac import rag, search
 
-    ports.install("search", search.LocalSearchPort(search.install(database, rag.open_rag(database, launch.models_dir), store), store))
+    library = rag.open_rag(database, launch.models_dir, launch.downloaded_models_dir)
+    index = search.install(database, library, store)
+    ports.install("search", search.LocalSearchPort(index, store))
+    from hosts.mac.sync import embedding as account_embedding
+
+    account_embedding.register(sync.client(), index.models, search.models_changed)
     from hosts.mac import memory
 
     memory.install(store)
