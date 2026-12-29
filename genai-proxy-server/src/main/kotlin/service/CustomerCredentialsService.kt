@@ -513,13 +513,14 @@ class CustomerCredentialsService(
      * tokens (HUGGINGFACE): the OPENAI row doubles as the LLM key, and VOYAGE
      * removal would strand stored embedding-model preferences and collections.
      */
-    suspend fun deleteEmbeddingKey(customerId: String, vendor: com.genflowly.models.EmbeddingVendor) {
+    suspend fun deleteEmbeddingKey(customerId: String, vendor: com.genflowly.models.EmbeddingVendor, knownSavedAt: String? = null) {
         requireInput(
             !vendor.embeds,
             KeyMessage.KEY_EMBEDDING_KEY_NOT_DELETABLE,
             "vendor" to com.genflowly.models.EmbeddingVendor.HUGGINGFACE.name
         )
-        customerCredentialsRepository.deleteCustomerApiKey(customerId, vendor.name)
+        if (knownSavedAt == null) customerCredentialsRepository.deleteCustomerApiKey(customerId, vendor.name)
+        else removeKnownKey(KeyPlace.VENDOR, customerId, vendor.name, knownSavedAt)
         customerEntitlementService.refresh(customerId)
     }
 
@@ -614,6 +615,7 @@ class CustomerCredentialsService(
         addresses: List<String>? = null,
         fromMac: Boolean = false,
         knownSavedAt: String? = null,
+        setOn: String = KEY_SET_ON_WEBSITE,
     ): StoreToolCredentialsResponse {
         requireInput(!credentials.isNullOrEmpty() || sealed != null || settings != null, KeyMessage.KEY_TOOL_CREDENTIALS_EMPTY)
         requireInput(sealed == null || credentials.isNullOrEmpty(), KeyMessage.KEY_SEALED_INVALID, "field" to "credentials")
@@ -633,7 +635,7 @@ class CustomerCredentialsService(
         val settingsJson = settings?.let { Json.encodeToString(it) }
         val unlisted = hasKey && addresses == null && toolType !in BUILT_IN_TOOL_TYPES
         val saved = customerCredentialsRepository.saveCustomerToolCredentials(
-            customerId, toolType, authType, encrypted, settingsJson, addresses = addresses?.distinct(), unlessListed = unlisted && fromMac,
+            customerId, toolType, authType, encrypted, settingsJson, setOn, addresses = addresses?.distinct(), unlessListed = unlisted && fromMac,
             knownSavedAt = knownSavedAt,
         )
         if (unlisted) countUnlisted(refused = saved !is KeySave.Saved)
@@ -733,9 +735,15 @@ class CustomerCredentialsService(
         return GetToolCredentialStatusListResponse(toolCredentialStatuses = statuses)
     }
 
-    suspend fun removeToolCredentials(customerId: String, toolType: String) {
-        customerCredentialsRepository.deleteCustomerToolCredentials(customerId, toolType)
+    suspend fun removeToolCredentials(customerId: String, toolType: String, knownSavedAt: String? = null) {
+        if (knownSavedAt == null) customerCredentialsRepository.deleteCustomerToolCredentials(customerId, toolType)
+        else removeKnownKey(KeyPlace.TOOL, customerId, toolType, knownSavedAt)
         customerEntitlementService.refresh(customerId)
+    }
+
+    /** @throws com.genflowly.messages.ConflictException KEY_CHANGED_MEANWHILE, and nothing removed, when another key is stored than the one [known] names. */
+    private suspend fun removeKnownKey(place: KeyPlace, customerId: String, name: String, known: String) {
+        if (!customerCredentialsRepository.removeKnownKey(place, customerId, name, known)) conflict(KeyMessage.KEY_CHANGED_MEANWHILE, "name" to name)
     }
 
     /**

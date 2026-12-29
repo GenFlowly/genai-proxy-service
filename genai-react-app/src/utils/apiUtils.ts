@@ -89,6 +89,14 @@ export function retryAfterMs(response: Response, message: ServerMessage | null):
     return Math.min(Math.max(wait, 0), MAX_ENGINE_WAIT_MS)
 }
 
+/** Waits for the next try, or until a newer change has taken the place of one that gives way at once. */
+async function pause(ms: number, changes?: Change): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, ms) })
+    await (changes?.givesWayAtOnce ? Promise.race([waited, changes.whenReplaced]) : waited)
+    clearTimeout(timer)
+}
+
 /**
  * fetch, sent again after a failure that a moment may mend, with exponential backoff: a read, a change named in
  * [FetchRetryOptions.safeToRepeat], and any change the server did nothing of (repeatRule). Another change with no
@@ -152,7 +160,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
 
     while (attempt <= retries) {
         if (access && changes?.isNewest()) await olderAccessCalls(token, access);
-        if (changes && !changes.isNewest()) throw new ChangeReplacedError();
+        if (changes && !changes.isNewest()) throw new ChangeReplacedError(unknownEnd);
         if (!stays() || (hasLeftPage(token) && (attempt > 0 || waitedForEngine))) {
             if (!fetchOptions.signal?.aborted) tell(unknownEnd ? LOST : null, true);
             throw leftThePage();
@@ -182,7 +190,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             if (!cutOff && isHostRefusal(message)) {
                 if (message?.code === 'ENGINE_STARTING' && retries > 0 && !waitedForEngine && !fetchOptions.signal?.aborted) {
                     waitedForEngine = true;
-                    await new Promise(resolve => setTimeout(resolve, retryAfterMs(response, message)));
+                    await pause(retryAfterMs(response, message), changes);
                     continue;
                 }
                 if (message?.code === 'ENGINE_STOPPED') {
@@ -201,7 +209,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
                 if (attempt < retries && !isPaygoRefusalResponse(response, message)) {
                     const delay = backoff * Math.pow(2, attempt);
                     console.warn(`Request failed with status ${response.status}. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`);
-                    await new Promise(resolve => setTimeout(resolve, delay));
+                    await pause(delay, changes);
                     attempt++;
                     continue;
                 }
@@ -229,7 +237,7 @@ export async function fetchWithRetry(url: string, options: FetchRetryOptions = {
             if (attempt < retries) {
                 const delay = backoff * Math.pow(2, attempt);
                 console.warn(`Request failed with network error. Retrying in ${delay}ms (Attempt ${attempt + 1}/${retries})...`, error);
-                await new Promise(resolve => setTimeout(resolve, delay));
+                await pause(delay, changes);
                 attempt++;
                 continue;
             }

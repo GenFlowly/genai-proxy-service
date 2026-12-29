@@ -128,6 +128,9 @@ fun Route.registerEmbeddingKeyRoutes(
                 pathParameter<String>("vendor") {
                     description = "Credential vendor to delete (HUGGINGFACE)"
                 }
+                queryParameter<String>("knownSavedAt") {
+                    description = "As in DELETE tool-credentials/{toolType}"
+                }
             }
             response {
                 code(HttpStatusCode.NoContent) {
@@ -135,6 +138,10 @@ fun Route.registerEmbeddingKeyRoutes(
                 }
                 code(HttpStatusCode.BadRequest) {
                     description = "Unknown or non-deletable vendor"
+                    body<ErrorResponse>()
+                }
+                code(HttpStatusCode.Conflict) {
+                    description = "KEY_CHANGED_MEANWHILE: another key than the one knownSavedAt names is stored, and stays"
                     body<ErrorResponse>()
                 }
             }
@@ -151,7 +158,11 @@ fun Route.registerEmbeddingKeyRoutes(
                 )
             }
             logger.info("Deleting {} credential for customerId {}", vendor, customerId)
-            customerCredentialsService.deleteEmbeddingKey(customerId, vendor)
+            try {
+                customerCredentialsService.deleteEmbeddingKey(customerId, vendor, call.request.queryParameters["knownSavedAt"])
+            } catch (e: ConflictException) {
+                return@delete call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_CHANGED_MEANWHILE)
+            }
             call.respond(HttpStatusCode.NoContent)
         }
     }

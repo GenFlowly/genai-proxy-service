@@ -328,6 +328,7 @@
     "common": {
         "accountLeft": "This account isn't open here any more.",
         "changeReplaced": "A newer change took the place of this one.",
+        "keyChangedElsewhere": "The key for {{name}} was changed on another device in the meantime, so nothing was replaced. To change it anyway, try again.",
         "breadcrumbs": {
             "ariaLabel": "Breadcrumbs"
         },

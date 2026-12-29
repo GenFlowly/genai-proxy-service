@@ -24,6 +24,7 @@ import com.genflowly.providers.SealingKey
 import com.genflowly.providers.SealingKeyProvider
 import com.genflowly.providers.WrappedKey
 import com.genflowly.repository.CustomerCredentialsRepository
+import com.genflowly.repository.CustomerDeviceRepository
 import com.genflowly.repository.CustomerToolsRepository
 import com.genflowly.repository.DeviceRecord
 import com.genflowly.repository.KeyPlace
@@ -33,10 +34,14 @@ import com.genflowly.service.DeviceKeyDeliveryService
 import com.genflowly.service.VendorAllowlistService
 import com.genflowly.utils.HostResolver
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
@@ -90,7 +95,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.serializerOrNull
 import mu.KotlinLogging
 import org.junit.jupiter.api.Tag
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemResponse
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse
 
 /**
  * The one rule of which of two keys is the newer, for every kind of key a customer has, through its own
@@ -110,10 +120,15 @@ class EveryKeyKindContractTest {
     private val vendors = mockk<RetrievalServerClient>().also {
         coEvery { it.validateStoredKey(any(), any(), any(), true, null) } returns KeyValidationResult(valid = true)
     }
+    private val mac = DeviceRecord(CustomerDevice("7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "Studio", "0.4.0", OLD, OLD, null), "public-key", "P-256")
+    private val devices = mockk<CustomerDeviceRepository>().also {
+        coEvery { it.get(any(), any()) } returns null
+        coEvery { it.get(ME, mac.device.id) } returns mac
+    }
     private val service = CustomerCredentialsService(
         mockk<KMSProvider>(), keys, mockk(relaxed = true), mockk(relaxed = true), vendors,
         mockk<VendorAllowlistService> { coEvery { isAllowed(any()) } returns true }, appScope, mockk(relaxed = true), mockk(relaxed = true),
-        sealingKeys = sealingKeys, keyAddresses = addresses,
+        sealingKeys = sealingKeys, keyAddresses = addresses, devices = devices,
         hostResolver = HostResolver { listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
     )
     private val engine = mockk<EngineKeysClient>().also {
@@ -122,7 +137,6 @@ class EveryKeyKindContractTest {
         }
     }
     private val delivery = DeviceKeyDeliveryService(keys, mockk(relaxed = true), engine, logger)
-    private val mac = DeviceRecord(CustomerDevice("7f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f", "Studio", "0.4.0", OLD, OLD, null), "public-key", "P-256")
 
     private class Kind(
         /** What the request that stores one is, and where it goes. */
@@ -225,11 +239,14 @@ class EveryKeyKindContractTest {
     /** What became of a save: [savedAt] of a key that was stored, the [code] of one that wasn't. */
     private data class Answer(val http: HttpStatusCode, val savedAt: String?, val code: String?, val body: String)
 
-    private suspend fun ApplicationTestBuilder.send(kind: Kind, value: String, known: String? = null, customerId: String = ME): Answer {
+    private suspend fun ApplicationTestBuilder.send(
+        kind: Kind, value: String, known: String? = null, customerId: String = ME, userAgent: String? = null,
+    ): Answer {
         val fields = kind.named + ("sealed" to Json.encodeToJsonElement(sealed(value))) + (known?.let { mapOf("knownSavedAt" to text(it)) } ?: emptyMap())
         val response = client.post(kind.route) {
             bearerAuth(customerId)
             contentType(ContentType.Application.Json)
+            userAgent?.let { header(HttpHeaders.UserAgent, it) }
             setBody(JsonObject(fields).toString())
         }
         val body = response.bodyAsText()
@@ -397,6 +414,67 @@ class EveryKeyKindContractTest {
             assertVersion(kind, null, "no key is stored")
             save(kind, "typed later", known)
             assertEquals(sealed("typed later"), stored(kind), "$kind")
+        }
+    }
+
+    private suspend fun ApplicationTestBuilder.remove(kind: Kind, known: String? = null, customerId: String = ME): Pair<HttpStatusCode, String?> {
+        val route = if (kind.place == KeyPlace.TOOL) kind.route else "/api/v1/embedding-keys"
+        val response = client.delete("$route/${kind.name}") {
+            bearerAuth(customerId)
+            known?.let { parameter("knownSavedAt", it) }
+        }
+        val code = response.bodyAsText().takeIf { it.isNotEmpty() }?.let { Json.parseToJsonElement(it).jsonObject["code"]?.jsonPrimitive?.content }
+        return response.status to code
+    }
+
+    @Test
+    fun `a removal takes the key its sender knew, and none that came after it`() = withRoutes {
+        val refused = HttpStatusCode.Conflict to "KEY_CHANGED_MEANWHILE"
+        val gone = HttpStatusCode.NoContent to null
+        forEveryKind(kinds.filter { it.name in setOf("WEB_SEARCH", "CRM", "HUGGINGFACE") }) { kind ->
+            val theirs = save(kind, "theirs", customerId = OTHER)
+            val first = save(kind, "first")
+            val second = save(kind, "second")
+            val before = row(kind)
+            for (known in listOf(first, NONE, theirs, "not a time")) assertEquals(refused, remove(kind, known), "$kind, $known")
+            assertEquals(before, row(kind), "$kind")
+
+            assertEquals(gone, remove(kind, second), "$kind")
+            assertVersion(kind, null, "it is removed")
+            for (known in listOf(second, NONE)) assertEquals(gone, remove(kind, known), "$kind, sent again")
+
+            save(kind, "third")
+            assertEquals(gone, remove(kind), "$kind, an app without the field")
+            assertVersion(kind, null, "it is removed")
+            assertVersion(kind, theirs, "another account's stays", OTHER)
+        }
+    }
+
+    @Test
+    fun `a removal leaves a key that comes while it is made`() = runBlocking {
+        put("first")
+        val known = checkNotNull(KeyPlace.TOOL.savedAt(checkNotNull(keys.getCustomerToolCredentials(ME, "CRM"))))
+        val meanwhile = object : DynamoDbClient by ddb {
+            override fun getItem(request: GetItemRequest): GetItemResponse = ddb.getItem(request)
+            override fun deleteItem(request: DeleteItemRequest): DeleteItemResponse {
+                runBlocking { put("second") }
+                return ddb.deleteItem(request)
+            }
+        }
+        assertFalse(CustomerCredentialsRepository(meanwhile, logger).removeKnownKey(KeyPlace.TOOL, ME, "CRM", known))
+        assertEquals("second", keys.getCustomerToolCredentials(ME, "CRM")?.get("credentials")?.s())
+    }
+
+    private suspend fun put(value: String) = keys.saveCustomerToolCredentials(ME, "CRM", "api_key", value)
+
+    @Test
+    fun `a key remembers the Mac it was set from, and any other was set on the website`() = withRoutes {
+        forEveryKind { kind ->
+            fun from(runnerId: String) = "GenflowlyDesktop/0.4.0 runner/$runnerId"
+            for ((userAgent, place) in listOf(from(mac.device.id) to "Studio", null to "website", from("00000000-4a5b-4c6d-8e9f-0a1b2c3d4e5f") to "website")) {
+                assertEquals(HttpStatusCode.OK, send(kind, "set on $userAgent", userAgent = userAgent).http, "$kind")
+                assertEquals(place, row(kind).getValue("setOn").s(), "$kind, $userAgent")
+            }
         }
     }
 

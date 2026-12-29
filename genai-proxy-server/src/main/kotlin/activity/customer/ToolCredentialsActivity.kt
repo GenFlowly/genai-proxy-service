@@ -77,6 +77,7 @@ fun Route.registerToolCredentialsRoutes(
                     addresses = request.addresses,
                     fromMac = desktopRunnerId(call.request.headers[HttpHeaders.UserAgent]) != null,
                     knownSavedAt = request.knownSavedAt,
+                    setOn = customerCredentialsService.setOnFor(customerId, call.request.headers[HttpHeaders.UserAgent]),
                 )
             } catch (e: IllegalArgumentException) {
                 return@post call.respondError(HttpStatusCode.BadRequest, e, GeneralMessage.INVALID_REQUEST)
@@ -141,6 +142,9 @@ fun Route.registerToolCredentialsRoutes(
                 pathParameter<String>("toolType") {
                     description = "Tool type whose credentials are removed"
                 }
+                queryParameter<String>("knownSavedAt") {
+                    description = "The savedAt of the key that is to go, or \"none\". Without it, whichever key is stored is removed."
+                }
             }
             response {
                 code(HttpStatusCode.NoContent) {
@@ -150,12 +154,20 @@ fun Route.registerToolCredentialsRoutes(
                     description = "Missing toolType"
                     body<ErrorResponse>()
                 }
+                code(HttpStatusCode.Conflict) {
+                    description = "KEY_CHANGED_MEANWHILE: another key than the one knownSavedAt names is stored, and stays"
+                    body<ErrorResponse>()
+                }
             }
         }) {
             val customerId = call.requireAuthenticatedCustomerId(customerProfileService)
             val toolType = call.parameters["toolType"]
                 ?: return@delete call.respondMessage(HttpStatusCode.BadRequest, GeneralMessage.MISSING_PARAMETER, "name" to "toolType")
-            customerCredentialsService.removeToolCredentials(customerId, toolType)
+            try {
+                customerCredentialsService.removeToolCredentials(customerId, toolType, call.request.queryParameters["knownSavedAt"])
+            } catch (e: ConflictException) {
+                return@delete call.respondError(HttpStatusCode.Conflict, e, KeyMessage.KEY_CHANGED_MEANWHILE)
+            }
             call.respond(HttpStatusCode.NoContent)
         }
     }

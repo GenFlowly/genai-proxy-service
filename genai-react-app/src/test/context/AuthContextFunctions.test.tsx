@@ -53,6 +53,8 @@ const TestComponent = () => {
 
             <button onClick={() => auth.updateVectorDBConfigStatus({ vendor: 'PINECONE', isConfigValid: true } as any)} data-testid="upd-vdb-new">Add VDB</button>
             <button onClick={() => auth.updateVectorDBConfigStatus({ vendor: 'PINECONE', isConfigValid: false } as any)} data-testid="upd-vdb-upd">Update VDB</button>
+            <div data-testid="syncing">{String(auth.isOnboarding)}</div>
+            <button onClick={() => void auth.reloadKeys()} data-testid="reload-keys">Reload keys</button>
             <button onClick={() => auth.resyncAccount()} data-testid="resync">Resync</button>
         </div>
     );
@@ -178,6 +180,33 @@ describe('AuthContext Functions', () => {
 
         await waitFor(() => expect((onboardCustomer as jest.Mock).mock.calls.length).toBe(callsBefore + 1));
         await waitFor(() => expect(screen.getByTestId('vendor-count')).toHaveTextContent('1'));
+    }, 15000);
+
+    test('reloadKeys shows the keys that are stored now, without a sync the page can see, and a failure changes nothing', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        render(
+            <MemoryRouter>
+                <LayoutProvider>
+                    <AuthProvider>
+                        <TestComponent />
+                    </AuthProvider>
+                </LayoutProvider>
+            </MemoryRouter>
+        );
+        await waitFor(() => expect(screen.getByTestId('syncing')).toHaveTextContent('false'), { timeout: 5000 });
+        let answer = (_account: object) => {};
+        (onboardCustomer as jest.Mock).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+        await act(async () => { screen.getByTestId('reload-keys').click(); });
+        expect(screen.getByTestId('syncing')).toHaveTextContent('false');
+        await act(async () => {
+            answer({ customerId: 'c1', aiVendorAPIKeyStatusList: [{ aiVendor: 'OPENAI' }], vectorDBConfigStatusList: [{ vendor: 'Zilliz' }] });
+        });
+        expect(screen.getByTestId('vendor-count')).toHaveTextContent('1');
+        expect(screen.getByTestId('vdb-count')).toHaveTextContent('1');
+
+        (onboardCustomer as jest.Mock).mockRejectedValueOnce(new Error('down'));
+        await act(async () => { screen.getByTestId('reload-keys').click(); });
+        expect(screen.getByTestId('vendor-count')).toHaveTextContent('1');
     }, 15000);
 
 });

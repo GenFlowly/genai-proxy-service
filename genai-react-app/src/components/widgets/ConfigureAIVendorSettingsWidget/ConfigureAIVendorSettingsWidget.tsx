@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../../../context/AuthContext'
-import { AIVendor } from '../../../constants/vendors'
+import { AIVendor, fallbackVendorDisplayName } from '../../../constants/vendors'
 import { storeCustomerVendorApiKey } from '../../../services/storeCustomerVendorApiKeysService'
+import { keyChangeErrorText } from '../../../services/keyChanges'
 import { PillButton } from '@genflowly/component-library'
 import { ICONS } from '../../../constants/icons'
 import { VendorBrandName } from '../../common/BrandName/BrandName'
@@ -13,7 +14,7 @@ import styles from './ConfigureAIVendorSettingsWidget.module.scss'
 
 export default function ConfigureAIVendorSettingsWidget(): React.ReactElement {
     const { t } = useTranslation()
-    const { customerId, getAccessTokenSilently, isAuthenticated, updateVendorApiKeyStatus } = useAuth()
+    const { customerId, getAccessTokenSilently, isAuthenticated, updateVendorApiKeyStatus, reloadKeys } = useAuth()
     const { showToast } = useToast()
 
     const vendors = Object.values(AIVendor) as AIVendor[]
@@ -59,9 +60,10 @@ export default function ConfigureAIVendorSettingsWidget(): React.ReactElement {
             }
             setApiKeys(prev => ({ ...prev, [vendor]: '' }))
             showToast(response.apiKeyStatus.status)
-        } catch (error: any) {
+        } catch (error) {
             console.error(error)
-            showToast(error.message || t('vendorSettings.configureAIVendorSettingsWidget.errorSavingApiKey'))
+            void reloadKeys()
+            showToast(keyChangeErrorText(error, fallbackVendorDisplayName(vendor), t('vendorSettings.configureAIVendorSettingsWidget.errorSavingApiKey')))
         } finally {
             setLoading(prev => ({ ...prev, [vendor]: false }))
         }

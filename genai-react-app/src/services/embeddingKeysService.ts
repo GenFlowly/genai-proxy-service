@@ -5,8 +5,8 @@ import { APIKeyStatus } from '../models/storeCustomerVendorAPIKeys.models'
 import { queryClient } from '../queryClient'
 import { EMBEDDING_MODELS_QUERY_KEY } from '../hooks/queries/queryKeys'
 import { serverMessageErrorFrom } from '../utils/serverMessage'
-import { startChange } from '../utils/changeOrder'
 import { vendorKeyAad } from '../utils/credentialSealing'
+import { changeKey, KEEPS_KEY, learnEmbeddingKeys, listKeys, NO_KEY, vendorKey } from './keyChanges'
 import { forgetSealingKey, sealForAccount } from './keySealing'
 
 // The probed embedding-model catalog is derived from which keys exist — any
@@ -39,6 +39,8 @@ export interface EmbeddingKeyStatus {
     /** Why the key was refused or can't be used, as a server message code */
     code?: string | null
     params?: Record<string, string> | null
+    /** The version of the stored key; none without one, and from an older server */
+    savedAt?: string | null
 }
 
 export interface GetEmbeddingKeysResponse {
@@ -60,19 +62,21 @@ export interface GetEmbeddingModelsResponse {
 
 /** Key status for every embedding provider. */
 export async function getEmbeddingKeys(token: string): Promise<GetEmbeddingKeysResponse> {
-    const response = await fetchWithRetry(endpoints.getEmbeddingKeys, {
-        method: HttpMethod.GET,
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-    })
+    return listKeys(async () => {
+        const response = await fetchWithRetry(endpoints.getEmbeddingKeys, {
+            method: HttpMethod.GET,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+        })
 
-    if (!response.ok) {
-        throw await serverMessageErrorFrom(response, 'Get embedding keys failed')
-    }
+        if (!response.ok) {
+            throw await serverMessageErrorFrom(response, 'Get embedding keys failed')
+        }
 
-    return (await response.json()) as GetEmbeddingKeysResponse
+        return (await response.json()) as GetEmbeddingKeysResponse
+    }, ({ statuses }) => learnEmbeddingKeys(statuses ?? []))
 }
 
 /**
@@ -105,26 +109,29 @@ export async function storeEmbeddingKey(
     vendor: EmbeddingVendor,
     apiKey: string
 ): Promise<StoreEmbeddingKeyResponse> {
-    const changes = startChange(`embedding-key:${vendor}`)
-    const sealed = await sealForAccount(token, apiKey, customerId => vendorKeyAad(customerId, vendor), 'keys')
-    const response = await fetchWithRetry(endpoints.storeEmbeddingKey, {
-        method: HttpMethod.POST,
-        safeToRepeat: 'provider-key',
-        changes,
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(sealed ? { vendor, sealed } : { vendor, apiKey }),
-    })
+    const row = vendorKey(vendor)
+    const result = await changeKey(token, row, [row], async ({ changes, replaces }) => {
+        const sealed = await sealForAccount(token, apiKey, customerId => vendorKeyAad(customerId, vendor), 'keys')
+        const response = await fetchWithRetry(endpoints.storeEmbeddingKey, {
+            method: HttpMethod.POST,
+            safeToRepeat: 'provider-key',
+            changes,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ vendor, ...(sealed ? { sealed } : { apiKey }), ...await replaces() }),
+        })
 
-    if (!response.ok) {
-        forgetSealingKey()
-        throw await serverMessageErrorFrom(response, 'Store embedding key failed')
-    }
+        if (!response.ok) {
+            forgetSealingKey()
+            throw await serverMessageErrorFrom(response, 'Store embedding key failed')
+        }
 
+        return (await response.json()) as StoreEmbeddingKeyResponse
+    }, ({ keyStatus }) => keyStatus?.updateSuccessful ? keyStatus.savedAt ?? null : KEEPS_KEY)
     invalidateEmbeddingModelsQuery()
-    return (await response.json()) as StoreEmbeddingKeyResponse
+    return result
 }
 
 /**
@@ -132,19 +139,22 @@ export async function storeEmbeddingKey(
  * HUGGINGFACE — the OpenAI/Voyage keys are not deletable.
  */
 export async function deleteEmbeddingKey(token: string, vendor: EmbeddingVendor): Promise<void> {
-    const response = await fetchWithRetry(endpoints.deleteEmbeddingKey(vendor), {
-        method: HttpMethod.DELETE,
-        safeToRepeat: 'provider-key',
-        changes: startChange(`embedding-key:${vendor}`),
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-        },
-    })
+    const row = vendorKey(vendor)
+    await changeKey(token, row, [row], async ({ changes, replaces }) => {
+        const response = await fetchWithRetry(endpoints.deleteEmbeddingKey(vendor, await replaces()), {
+            method: HttpMethod.DELETE,
+            safeToRepeat: 'provider-key',
+            changes,
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+            },
+        })
 
-    if (!response.ok) {
-        throw await serverMessageErrorFrom(response, 'Delete embedding key failed')
-    }
+        if (!response.ok) {
+            throw await serverMessageErrorFrom(response, 'Delete embedding key failed')
+        }
+    }, () => NO_KEY)
 
     invalidateEmbeddingModelsQuery()
 }

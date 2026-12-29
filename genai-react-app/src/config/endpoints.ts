@@ -3,6 +3,11 @@ import { config } from './env';
 const BASE = config.backend.baseUrl;
 const API_PREFIX = '/api/v1';
 
+/** The version of the key that a removal takes away; without one, whichever key is stored. */
+type KnownKey = { knownSavedAt?: string };
+
+const queryOf = ({ knownSavedAt }: KnownKey) => knownSavedAt === undefined ? '' : `?knownSavedAt=${encodeURIComponent(knownSavedAt)}`;
+
 export const endpoints = {
     onboardCustomer: `${BASE}${API_PREFIX}/onboard`,
     // 302 to the latest Mac app DMG; answers 404 until a release has been published.
@@ -10,7 +15,7 @@ export const endpoints = {
     storeCustomerVendorApiKey: `${BASE}${API_PREFIX}/store-api-key`,
     storeCustomerVendorConfig: `${BASE}${API_PREFIX}/store-vendor-config`,
     getEmbeddingKeys: `${BASE}${API_PREFIX}/embedding-keys`,
-    deleteEmbeddingKey: (vendor: string) => `${BASE}${API_PREFIX}/embedding-keys/${encodeURIComponent(vendor)}`,
+    deleteEmbeddingKey: (vendor: string, known: KnownKey = {}) => `${BASE}${API_PREFIX}/embedding-keys/${encodeURIComponent(vendor)}${queryOf(known)}`,
     storeEmbeddingKey: `${BASE}${API_PREFIX}/store-embedding-key`,
     getEmbeddingModels: `${BASE}${API_PREFIX}/embedding-models`,
     storeCustomerVectorDBConfig: `${BASE}${API_PREFIX}/store-vector-db-config`,
@@ -110,7 +115,7 @@ export const endpoints = {
     customerToolDryRun: (name: string) => `${BASE}${API_PREFIX}/tools/${encodeURIComponent(name)}/dry-run`,
     toolCredentials: `${BASE}${API_PREFIX}/tool-credentials`,
     toolCredentialSealingKey: `${BASE}${API_PREFIX}/tool-credentials/sealing-key`,
-    toolCredential: (toolType: string) => `${BASE}${API_PREFIX}/tool-credentials/${encodeURIComponent(toolType)}`,
+    toolCredential: (toolType: string, known: KnownKey = {}) => `${BASE}${API_PREFIX}/tool-credentials/${encodeURIComponent(toolType)}${queryOf(known)}`,
     connectors: `${BASE}${API_PREFIX}/connectors`,
     connector: (id: string) => `${BASE}${API_PREFIX}/connectors/${encodeURIComponent(id)}`,
     connectorOpenApiPreview: `${BASE}${API_PREFIX}/connectors/openapi/preview`,
