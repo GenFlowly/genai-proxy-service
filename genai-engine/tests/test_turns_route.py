@@ -6,6 +6,7 @@ import asyncio
 import json
 import pathlib
 import unittest
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, patch
 
 from fastapi import Request
@@ -13,6 +14,8 @@ from fastapi import Request
 import runs
 from routes import turns as route
 from tests.service_auth_support import guarded_app, signed_client
+from tests.test_engine_turn import MemoryStorage
+from turn_semantics import results
 from turn_semantics import turn as turns
 
 
@@ -125,6 +128,41 @@ class TurnsRouteTest(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()), (403, {"code": "CONVERSATION_WRITE_FORBIDDEN"}))
         self.assertEqual(self.start.call_count, 1)
 
+    def test_what_fails_after_a_run_was_started_never_fails_its_request(self):
+        """The proxy runs a turn again that was answered with an error. So everything after the start can fail here, one by one."""
+        started, prompt = [], BODY["prompt"]
+
+        async def start_run(run_id, *_args):
+            started.append(run_id)
+
+        async def finalize(_store, turn, *_args):
+            turn.outcome = {"text": "Hi", "usage": {}, "status": "ok", "error": None}
+            turn.followed.set()
+
+        async def no_stream(*_args):
+            raise RuntimeError("no")
+            yield
+
+        fails = {"side_effect": RuntimeError("no")}
+        steps = [(turns, "finalize_in_background", fails), (turns, "stream", {"new": no_stream}), (turns, "finalized", fails), (results, "_answered", fails)]
+        ids_ = ["é", "a\nb", "a\r\nX-Conversation-Id: c", "\x00", "\u2028", "😀", " "]
+        cases = [(name, patch.object(module, name, **failing), {}) for module, name, failing in steps]
+        cases += [(repr(id_), nullcontext(), {"prompt": {**prompt, "instructionId": id_, "instructionVersion": id_}}) for id_ in ids_]
+        cases += [(repr(id_), nullcontext(), {"prompt": {**prompt, "instructionId": "i", "instructionVersion": id_}}) for id_ in ids_]
+        cases += [("vendor", nullcontext(), {"aiConfig": {"aiVendor": "é\n", "model": "é\n"}})]
+        for name, failing, change in cases:
+            for path in ("-stream", ""):
+                body = {**BODY, **change}
+                store = turns.PortTurnStore(MemoryStorage())
+                store.catalog_rates = lambda *_model: None
+                with self.subTest(name, path=path), patch.object(route, "_ready", return_value=True), patch.object(route, "_store", store), \
+                        patch.object(runs, "start_run", start_run), patch.object(turns, "finalize", finalize), failing:
+                    started.clear()
+                    answer = signed_client(guarded_app(route.router), raise_server_exceptions=False).post(
+                        f"/turns/generate-text{path}", json=body if path else {**body, "aiConfig": [body["aiConfig"]]}, headers={"X-Customer-Id": "cust-1"})
+                    self.assertEqual((answer.status_code, len(started)), (200, 1))
+                    self.assertIn("x-response-message-id", answer.headers)
+
     def test_a_run_streams_and_is_withdrawn_only_for_its_owner(self):
         hexes = "0123456789abcdef" * 2
         withdraw = AsyncMock(return_value=None)
@@ -188,7 +226,12 @@ class LongAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rest[-1].isascii())
 
     async def test_whoever_leaves_stops_no_model(self):
-        """The turn is stored for them; its later models too."""
+        """The turn is stored for them; its later models too. They leave between two spaces, or while the answer is waited for."""
+        for waiting in (False, True):
+            with self.subTest(waiting=waiting):
+                await self._left(waiting)
+
+    async def _left(self, waiting):
         first_answers, asked = asyncio.Event(), []
 
         async def finalized(store, turn):
@@ -206,8 +249,14 @@ class LongAnswerTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(turns, "start", start), patch.object(route, "_identity", return_value=turns.Identity("cust-1")):
             response = await route.generate_text(request)
             self.assertEqual(await anext(response.body_iterator), " ")
-            await response.body_iterator.aclose()
             models, = route._answering
+            if waiting:
+                reader = asyncio.create_task(anext(response.body_iterator))
+                await asyncio.sleep(0.01)
+                reader.cancel()
+                await asyncio.wait({reader})
+                self.assertTrue(reader.cancelled())
+            await response.body_iterator.aclose()
             first_answers.set()
             self.assertEqual(len(await asyncio.wait_for(models, 5)), 2)
         self.assertEqual(asked, ["one", "two"])

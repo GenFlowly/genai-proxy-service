@@ -105,6 +105,17 @@ class ChatMacTest(unittest.TestCase):
         self.assertEqual(title, "Capital of Portugal")
         self.assertTrue(any(c["prompt"].startswith("Title for this conversation") for c in self.script.calls))
 
+    def test_a_reply_has_the_time_of_its_runs_last_event(self):
+        from turn_semantics import turn as turns
+
+        self.script.answers["Name one river"] = "The Neva."
+        response, frames = stream_turn(self.sidecar, {"aiConfig": {"aiVendor": "OPENAI", "model": "gpt-test"}, "conversationId": "",
+                                                      "client": "REACT_APP", "prompt": {"prompt": "Name one river."}})
+        reply = next(m for m in _rows(self.sidecar, "Message") if m["messageId"] == response.headers["x-response-message-id"])
+        run_id = next(f["v"] for f in frames if f["t"] == "run")
+        ended, = self.sidecar.db().execute("SELECT created_at FROM run_events WHERE run_id = ? AND terminal", (run_id,)).fetchone()
+        self.assertEqual(reply["createdAt"], turns.iso(ended / 1000))
+
     def test_a_conversation_the_cloud_ran_goes_on_here_once_it_is_in_the_store(self):
         conversation, user, reply = "conv-from-cloud", "msg-user-cloud", "msg-reply-cloud"
         rows = [

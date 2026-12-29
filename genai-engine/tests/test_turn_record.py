@@ -115,6 +115,12 @@ class WhoHasTheTurnTest(RecordCase):
         self.assertEqual((self.seen["start lost"], self.seen["asked about it"]["status"]), (500, 200))
         self.assertEqual(self.seen["its reply"], ["Hello Ada"])
 
+    def test_a_start_that_waits_for_the_database_until_after_the_turn_was_taken_back_runs_no_model(self):
+        self.assertEqual((self.seen["asked during a start"], self.seen["started late"]), (204, [409, 0]))
+
+    def test_a_turn_that_started_and_was_not_answered_is_found_and_its_reply_saved(self):
+        self.assertEqual((self.seen["started, not answered"], self.seen["asked about its answer"]), (500, [200, ["Hello Ada"]]))
+
     def test_a_run_that_never_started_leaves_nothing_behind(self):
         self.assertEqual((self.seen["not started"], self.seen["asked about that"]), (500, 204))
         self.assertEqual((self.seen["marks"], self.seen["rows"]), ([], ["-", "saved"]))

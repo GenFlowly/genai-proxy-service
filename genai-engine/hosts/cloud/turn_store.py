@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 from ports.cloud.lazy import boto3
-from turn_semantics.turn import StoreAway, conversation_deleted, now_iso
+from turn_semantics.turn import NewerReplyStored, StoreAway, conversation_deleted, now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -252,10 +252,10 @@ class DynamoTurnStore:
         except Exception as e:
             if reply and _passing(e):
                 raise StoreAway() from e
-            if _reasons(e)[:1] != ["ConditionalCheckFailed"]:
+            if "ConditionalCheckFailed" not in _reasons(e):
                 raise
             self._expire_files(account_id, item)
-            raise conversation_deleted() from e
+            raise (conversation_deleted() if _reasons(e)[0] == "ConditionalCheckFailed" else NewerReplyStored()) from e
 
     def _expire_files(self, account_id, reply):
         """The files a refused reply made: no message names them, so no deletion finds them. This

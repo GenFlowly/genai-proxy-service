@@ -78,8 +78,6 @@ async def take_up() -> int:
         if since is not None and since >= OTHERS_AFTER_SEC / 2 and not await runs.take(f"{run_id}_reply"):
             continue
         turn = turns.Turn.of_record(run_id, row.attributes)
-        if since is not None:
-            turn.ended_at = turns.iso(row.completed_at / 1000)
         turns.finalize_in_background(store(), turn, cost.overlaid(store().catalog_rates))
         count("turn_reply_taken_up_total", source="own" if mine else "other")
         logger.info("Run %s: its reply is saved from here on", run_id)

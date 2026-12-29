@@ -37,7 +37,9 @@ import durable_runtime  # noqa: E402  constructs DBOS on the SQLite file
 import run_events  # noqa: E402
 import runs  # noqa: E402
 import replies_due  # noqa: E402
+import sqlalchemy.exc  # noqa: E402
 from dbos import DBOS  # noqa: E402
+from dbos._dbos import _get_dbos_instance  # noqa: E402
 from routes import runs as runs_route  # noqa: E402
 from routes import turns as route  # noqa: E402
 from tests.service_auth_support import Signer, guarded_app, httpx  # noqa: E402
@@ -45,7 +47,7 @@ from turn_semantics import turn as turns  # noqa: E402
 
 world = sqlite3.connect(DIR / "world.sqlite", timeout=30, isolation_level=None, check_same_thread=False)
 world.execute("PRAGMA journal_mode=WAL")
-world.execute("CREATE TABLE IF NOT EXISTS events (run_id, seq, event, terminal, PRIMARY KEY (run_id, seq))")
+world.execute("CREATE TABLE IF NOT EXISTS events (run_id, seq, event, terminal, at, PRIMARY KEY (run_id, seq))")
 world.execute("CREATE TABLE IF NOT EXISTS items (account, tab, pk, item, PRIMARY KEY (account, tab, pk))")
 world.execute("CREATE TABLE IF NOT EXISTS log (what, id)")
 
@@ -103,13 +105,13 @@ class Store(turns.PortTurnStore):
 
 async def publish(run_id, event, terminal=False):
     seq, = world.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE run_id = ?", (run_id,)).fetchone()
-    world.execute("INSERT INTO events VALUES (?, ?, ?, ?)", (run_id, seq, json.dumps(event), terminal))
+    world.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?)", (run_id, seq, json.dumps(event), terminal, time.time()))
     return seq
 
 
 async def read_since(run_id, from_seq=0, limit=500):
-    return [{"seq": seq, "event": json.loads(event), "terminal": bool(terminal)} for seq, event, terminal in world.execute(
-        "SELECT seq, event, terminal FROM events WHERE run_id = ? AND seq > ? ORDER BY seq", (run_id, from_seq))]
+    return [{"seq": seq, "event": json.loads(event), "terminal": bool(terminal), "at": at} for seq, event, terminal, at in world.execute(
+        "SELECT seq, event, terminal, at FROM events WHERE run_id = ? AND seq > ? ORDER BY seq", (run_id, from_seq))]
 
 
 async def nothing(*_args):
@@ -233,6 +235,34 @@ async def claims() -> dict:
         await settled()
         out["its reply"] = [r["text"] for r in replies() if r["messageId"] == out["asked about it"]["ids"]["x-response-message-id"]]
 
+        # The row can't be written, and DBOS tries again and again: the proxy has long asked about the run by then.
+        rows, tried = _get_dbos_instance()._sys_db, asyncio.Event()
+        write, loop = rows._insert_workflow_status, asyncio.get_running_loop()
+
+        def away(status, *args, **kwargs):
+            if status["workflow_uuid"] == run_id_of(42) and status["name"] == "agent_run" and not back:
+                loop.call_soon_threadsafe(tried.set)
+                raise sqlalchemy.exc.TimeoutError("no connection")
+            return write(status, *args, **kwargs)
+
+        rows._insert_workflow_status, back = away, []
+        late = asyncio.create_task(ask(proxy, run_id_of(42), "a late start"))
+        await tried.wait()
+        out["asked during a start"] = (await take_back(proxy, run_id_of(42)))["status"]
+        back.append(True)
+        out["started late"] = [(await late)["status"], noted("model").count(run_id_of(42))]
+        rows._insert_workflow_status = write
+
+        def no_answer(*_args, **_kwargs):
+            raise ValueError("no answer can be made")
+
+        respond, route.StreamingResponse = route.StreamingResponse, no_answer
+        out["started, not answered"] = (await ask(proxy, run_id_of(43), "no answer"))["status"]
+        route.StreamingResponse = respond
+        found = await take_back(proxy, run_id_of(43))
+        await settled()
+        out["asked about its answer"] = [found["status"], [r["text"] for r in replies() if r["messageId"] == found["ids"]["x-response-message-id"]]]
+
         async def never(*_args):
             raise ConnectionError("no database")
 
@@ -245,7 +275,7 @@ async def claims() -> dict:
         out["asked about that"] = (await take_back(proxy, run_id_of(41)))["status"]
         await settled()
         out["marks"] = [entry for chat in chats() for entry in chat.get("pendingRuns") or []]
-        out["rows"] = sorted({(await runs.record_of(run_id_of(i))).get("reply", "-") for i in (1, 2, 3, 40, 41)})
+        out["rows"] = sorted({(await runs.record_of(run_id_of(i))).get("reply", "-") for i in (1, 2, 3, 40, 41, 42, 43)})
     return out
 
 

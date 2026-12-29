@@ -364,7 +364,9 @@ read. Startup also turns on row-level security for every table in the DBOS schem
 `TURN_REPLY_NOT_SAVED`, which says that it may not be saved, and its save goes on in the background for
 up to `REPLY_SAVE_SEC` (2 minutes). The replies that wait together take at most `MAX_WAITING_BYTES`
 (32 MiB, and 512 of them); one beyond that is tried for 5 s only. `turn_done_unsaved_total` counts the
-streams that ended so, `turn_reply_lost_total` the replies that were given up in the end.
+streams that ended so, `turn_reply_lost_total` the replies that were given up in the end. A reply has
+the time of its run's last event, however late that is read, and never replaces one with its id that
+ended later (`NewerReplyStored`): then only its cost counts, and it isn't a lost one.
 
 A clean stop closes the open streams within `STOP_STREAMS_SEC` (5 s, `hosts/cloud/app.py`) and then
 waits for the replies whose run has ended, as long as they are tried for. `kill_timeout` in
@@ -391,10 +393,12 @@ recover (below), doesn't: its reply is lost, `turn_runs_left_behind` counts it, 
 Mac's engine keeps no such record: at its launch it finds the turns without a reply in its own store
 (`resume_finalizers`, `hosts/mac/turns.py`).
 
-**A run that has started is paid for.** Whatever a request needs from the database comes before
-`runs.start_run`, and nothing after it fails the request. A turn without a stream
-(`/turns/generate-text`) is answered 200 once its
-first model's run has started. A space every `KEEPALIVE_SEC` keeps the connection open until all its
+**A run that has started is paid for.** So what can fail in a request comes before `runs.start_run`:
+whatever it needs from the database, and the headers of its answer, which leave out a value that no
+header takes (`turn_headers`). Nothing after it fails the request:
+`test_what_fails_after_a_run_was_started_never_fails_its_request` lets one step after the other fail.
+A turn without a stream (`/turns/generate-text`) is answered 200 once its first model's run has
+started. A space every `KEEPALIVE_SEC` keeps the connection open until all its
 models have answered, then the JSON follows. A later model that is refused, or a run that fails, is a
 result of its own in it, with `error` and no `messageId` (`turn_semantics/results.py`). A reply that
 isn't saved has its text and the code `TURN_REPLY_NOT_SAVED`.

@@ -9,6 +9,7 @@ import importlib
 import json
 import pathlib
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -80,8 +81,10 @@ class ScriptedRun:
     def __init__(self):
         self.events: dict[str, list[dict]] = {}
 
-    def add(self, run_id, events):
-        self.events[run_id] = [{"seq": i, "event": e, "terminal": "status" in e and "run_id" in e}
+    def add(self, run_id, events, at=None):
+        """`at`, else now, is when the last of the events was; the others were a second apart before it."""
+        last = time.time() if at is None else at
+        self.events[run_id] = [{"seq": i, "event": e, "terminal": "status" in e and "run_id" in e, "at": last - len(events) + i}
                                for i, e in enumerate(events, start=1)]
 
     async def read_since(self, run_id, from_seq=0, limit=500):
@@ -741,17 +744,30 @@ class DoneAfterTheSaveTest(EngineTurnCase):
         await asyncio.sleep(0)
         self.assertEqual(turns._dropping, set())
 
-    async def test_a_reply_has_the_time_its_run_ended_however_late_it_is_saved(self):
-        started = await self._running()
-        self.store.release.clear()
-        self.run.add("r1", self.END)
-        await asyncio.wait_for(started.followed.wait(), 5)
-        later = turns.now_iso()
-        self.store.release.set()
-        await turns._finalizers["r1"]
-        reply = self._message(started.response_message_id)
-        self.assertLess(self._message(started.message_id)["createdAt"], reply["createdAt"])
-        self.assertLess(reply["createdAt"], later)
+    async def test_a_reply_has_the_time_of_its_runs_last_event_however_late_that_is_read(self):
+        ended = time.time() - 60
+        cut_off = SimpleNamespace(status="CANCELLED", completed_at=(ended + 5) * 1000)
+        for name, events, status, at in (("ended", self.END, None, ended), ("cancelled", self.END[:1], cut_off, ended), ("silent", [], cut_off, ended + 5)):
+            with self.subTest(name), patch.object(turns, "_status", AsyncMock(return_value=status)):
+                started = await turns.start(self.store, turns.Identity("cust-1"), body(name), body("")["aiConfig"], run_id=name)
+                self.run.add(name, events, at=ended)
+                await turns._finalizers[name]
+                self.assertEqual(self._message(started.response_message_id)["createdAt"], turns.iso(at))
+
+    async def test_a_reply_that_is_read_late_leaves_a_newer_one_with_its_id_and_is_not_lost(self):
+        heard = []
+        with patch.object(turns, "turn_finished", [lambda turn, _outcome: heard.append(turn.run_id)]), patch.object(turns, "POLL_SEC", 0.01):
+            older = await self._running()
+            newer = await turns.start(self.store, turns.Identity("cust-1"), body("hi", older.conversation_id), body("")["aiConfig"], run_id="r2")
+            self.assertEqual(newer.response_message_id, older.response_message_id)
+            self.run.add("r2", [{"content": "Newer"}, {"status": "completed", "run_id": "r2"}])
+            await turns._finalizers["r2"]
+            self.run.add("r1", self.END, at=time.time() - 60)
+            frames, _ = await self._frames(older)
+        self.assertEqual(frames[-1], '{"t":"done","status":"ok","s":2}\n')
+        self.assertEqual(self._message(older.response_message_id)["text"], "Newer")
+        self.count.assert_not_called()
+        self.assertEqual(heard, ["r2"])
 
     async def _reads_that_fail(self, times, pauses):
         """Lets the finalizer's next `times` reads of the run's events fail, with `pauses` between its tries."""

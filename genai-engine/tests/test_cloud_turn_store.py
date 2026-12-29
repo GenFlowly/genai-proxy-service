@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import turn_store
 from botocore.exceptions import ClientError, ReadTimeoutError
 from turn_semantics import turn as turns
-from turn_semantics.turn import TurnRefused
+from turn_semantics.turn import NewerReplyStored, TurnRefused
 from turn_store import DynamoTurnStore
 
 LIVE_ROW = "attribute_exists(#cid) AND attribute_not_exists(#aa)"
@@ -317,9 +317,11 @@ class CloudTurnStoreTest(unittest.TestCase):
     def test_a_reply_that_a_newer_one_overtook_is_not_kept_and_is_no_deletion(self):
         self.write.reset_mock()
         self.write.side_effect = cancelled("None", "ConditionalCheckFailed")
-        with self.assertRaises(ClientError):
-            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant"})
+        with patch.dict("os.environ", {"ATTACHMENTS_BUCKET": "files"}), self.assertRaises(NewerReplyStored):
+            self.store.put_message("cust-1", {"conversationId": "c", "messageId": "m", "role": "assistant",
+                                              "attachments": [{"s3Key": "customers/cust-1/attachments/a"}]})
         self.write.assert_called_once()
+        self.assertEqual(self.s3.put_object_tagging.call_args.kwargs["Key"], "customers/cust-1/attachments/a")
 
     def test_a_write_that_met_another_or_a_busy_table_is_made_again(self):
         for reasons in (("TransactionConflict", "None"), ("ThrottlingError", "None"), ("None", "ProvisionedThroughputExceeded"),
