@@ -383,7 +383,7 @@ class UnreadableTargetTest(unittest.TestCase):
     """The real _target(), with one of the things it reads away: the words answer, and nothing found is an error."""
 
     def setUp(self):
-        target = unified_search._target
+        target, self.real_earlier = unified_search._target, unified_search._earlier
         self.index = Index().installed(self, answers="search,tool,recall")
         self.index.add(ME, "memory", "MEM#1", "blood pressure plan", cosine=0.9)
         self.counts = _Counts(self)
@@ -429,6 +429,18 @@ class UnreadableTargetTest(unittest.TestCase):
                 self.assertEqual(self.find("marble").found, [])
                 self.assertEqual([f.key for f in self.find("pressure").found], ["MEM#1"])
         self.assertEqual(self.counts.of("rag_target_unreadable_total"), [])
+
+    def test_a_platform_key_for_the_question_still_finds_what_an_own_key_of_another_vendor_embedded(self):
+        """A PAYGO account whose own key is OpenAI's: its question goes out on a Voyage platform key, while the index,
+        which takes no platform key, embeds its items with the own one."""
+        self.index.add(ME, "memory", "MEM#2", "marble lantern", cosine=0.9, spec=SMALL)
+        keys = {"voyage": EmbeddingKey("platform", "PK-1"), "openai": EmbeddingKey("own", None)}
+        with self.reading("resolve_embedding_key", side_effect=lambda customer, vendor, model: keys[vendor]), \
+                patch.object(unified_search, "_earlier", self.real_earlier):
+            answer = self.find("slate")
+        self.assertEqual({f.key for f in answer.found}, {"MEM#1", "MEM#2"})
+        self.assertEqual((answer.mode, answer.part_failed), ("hybrid", False))
+        self.assertEqual(self.index.vendor.asked, [(LARGE.id, "platform"), (SMALL.id, "own")])
 
     def test_a_paygo_refusal_stays_a_refusal(self):
         for refusal in (EmbeddingNoPlatformKey("voyage"), EmbeddingLimitReached("voyage", "day", datetime(2026, 12, 29))):
