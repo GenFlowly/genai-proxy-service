@@ -102,13 +102,17 @@ struct PagedOutlineTests {
         let current = chat.store.blocks.first { $0.turnId == reading }?.conversationBlockId
         let window = UIWindow(windowScene: try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene))
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        window.rootViewController = UIHostingController(rootView: OutlineSheet(items: items, olderTurns: olderTurns, currentId: current, onSelect: { _ in }, onClose: {})
+        let page = UIHostingController(rootView: OutlineSheet(items: items, olderTurns: olderTurns, currentId: current, onSelect: { _ in }, onClose: {})
             .environment(\.windowHeight, 844)
             .environmentObject(chat.store)
             .environmentObject(ToastCenter()))
+        // Another test's keyboard would make the sheet lower and scroll its list.
+        page.safeAreaRegions = .container
+        window.rootViewController = page
         window.makeKeyAndVisible()
-        try await Task.sleep(for: .milliseconds(1200))
         func find(_ view: UIView) -> UIScrollView? { view as? UIScrollView ?? view.subviews.lazy.compactMap(find).first }
+        await settle { (find(window)?.contentSize.height ?? 0) > 40 * CGFloat(listed ? turns : items.count) }
+        try await Task.sleep(for: .milliseconds(1200))
         return (window, try #require(find(window)), chat)
     }
 

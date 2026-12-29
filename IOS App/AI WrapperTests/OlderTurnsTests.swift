@@ -107,6 +107,8 @@ final class PagedChat {
         store.configure(auth: auth, ai: ai, toasts: toasts)
         store.fetchPage = { [server] token, id, cursor in try await server.page(id, cursor, token: token) }
         store.retrySleep = { [weak self] in self?.waits.append($0) }
+        // No real time passes between the tries, but the other tests can hold the main actor for longer than the app allows.
+        store.tokenRetryWindow = .seconds(3600)
         store.markReadOnServer = { _, _ in }
         store.streamTurn = { _, _, _, _ in throw URLError(.notConnectedToInternet) }
     }

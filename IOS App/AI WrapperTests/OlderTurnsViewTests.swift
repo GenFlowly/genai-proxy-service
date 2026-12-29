@@ -17,7 +17,7 @@ private final class HostedChat {
         chat.server.words = words
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: ChatView()
+        let page = UIHostingController(rootView: ChatView()
             .environmentObject(chat.auth)
             .environmentObject(chat.ai)
             .environmentObject(chat.store)
@@ -25,10 +25,15 @@ private final class HostedChat {
             .environmentObject(AppRouter(signedIn: true))
             .environmentObject(HistoryStore())
             .environmentObject(MemoriesStore()))
+        // Another test's keyboard would move the page.
+        page.safeAreaRegions = .container
+        window.rootViewController = page
         window.makeKeyAndVisible()
         await chat.store.loadConversation(open)
         await wait { self.findScroll() != nil }
         scroll = try #require(findScroll())
+        // It starts at the top.
+        await wait { self.scroll.contentOffset.y > self.start }
         try await Task.sleep(for: .milliseconds(900))
     }
 
@@ -62,6 +67,8 @@ private final class HostedChat {
         guard let layer = answer?.layer.presentation(), let root = window.layer.presentation() else { return nil }
         return layer.convert(CGPoint.zero, to: root).y
     }
+
+    func isInUpperHalf(_ turn: Int) -> Bool { top(of: turn).map { $0 > 0 && $0 < 400 } == true }
 
     /// The answer to a turn is on the page, on the screen or not.
     func isLaidOut(_ turn: Int) -> Bool { top(of: turn) != nil }
@@ -282,14 +289,16 @@ struct OlderTurnsViewTests {
         let page = try await HostedChat(["a": 200, "b": 30], open: "b")
         defer { page.close() }
         await page.chat.store.openConversation("a", revealing: "a-r110")
+        await page.wait { page.chat.store.revealMessageId == nil }
         try await Task.sleep(for: .milliseconds(1200))
+        await page.wait { page.isInUpperHalf(110) }
         let top = try #require(page.top(of: 110))
         #expect(top > 0 && top < 400, "\(top)")
         #expect(page.chat.store.revealMessageId == nil)
         try await page.scroll(to: 200)
         await page.wait { page.chat.server.olderAsked.count == 4 }
         try await Task.sleep(for: .milliseconds(900))
-        #expect(page.top(of: 110).map { $0 > 0 && $0 < 400 } != true)
+        #expect(!page.isInUpperHalf(110))
     }
 
     /// Thumbnails of the turns that just came in show up in the frame the page sets off in, as they
@@ -310,6 +319,7 @@ struct OlderTurnsViewTests {
         }
         Thread.sleep(forTimeInterval: 0.35)
         try await Task.sleep(for: .milliseconds(1200))
+        await page.wait { page.isInUpperHalf(110) }
         let top = try #require(page.top(of: 110))
         #expect(top > 0 && top < 400, "\(top)")
     }
@@ -321,6 +331,7 @@ struct OlderTurnsViewTests {
             try await page.scroll(to: 300)
             await page.chat.store.loadConversation(chat)
             try await Task.sleep(for: .milliseconds(900))
+            await page.wait { page.scroll.contentOffset.y > page.start + 1000 }
             #expect(page.scroll.contentOffset.y > page.start + 1000)
         }
     }
@@ -413,7 +424,7 @@ struct TurnRowsTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(rows.isWaiting)
         isPaused = false
-        try await Task.sleep(for: .milliseconds(200))
+        await settle { !rows.isWaiting }
         #expect(!rows.isWaiting)
     }
 }
