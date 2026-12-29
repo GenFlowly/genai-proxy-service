@@ -3,6 +3,7 @@
 Called by genai-proxy-server, which resolves the customer's vendor key and
 identity; this layer owns the actual vendor WebSocket.
 """
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
@@ -52,7 +53,7 @@ async def attach_call(req: AttachCallRequest, request: Request) -> dict:
         service_auth.require_admin(request)
     req.customer_id = service_auth.require_customer(request, req.customer_id)
     refuse_body_key(req.api_key, source="voice_call", vendor="openai")
-    api_key = resolve_api_key("openai", req.customer_id, req.platform_key_id)
+    api_key = await asyncio.to_thread(resolve_api_key, "openai", req.customer_id, req.platform_key_id)
     if not api_key:
         raise HTTPException(status_code=409, detail="no OpenAI key for this customer")
     try:

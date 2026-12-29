@@ -13,14 +13,21 @@ SOURCES = ((ROOT / "engine", ""), (ROOT / "hosts" / "cloud", ""), (ROOT / "ports
 _METHODS = {
     "get_item", "put_item", "update_item", "delete_item", "batch_get_item", "batch_write_item",  # DynamoDB
     "transact_get_items", "transact_write_items",
-    "get_object", "put_object", "head_object", "delete_object", "list_objects_v2",  # S3
-    "list_collections", "describe_collection", "has_collection",  # Milvus
+    "get_object", "put_object", "head_object", "delete_object", "list_objects_v2", "get_paginator",  # S3
+    "list_collections", "describe_collection", "has_collection", "upsert",  # Milvus
+    "invoke",  # a model
     "embed_query", "embed_documents", "getaddrinfo", "gethostbyname",
 }
 # Common words: only on what is named like a table or a client.
-_METHODS_OF = {"query": ("table", "client", "storage"), "scan": ("table",), "search": ("client",), "decrypt": ("kms",)}
+_METHODS_OF = {
+    "query": ("table", "client", "storage"), "scan": ("table",), "search": ("client",), "decrypt": ("kms",),
+    "insert": ("client",), "delete": ("client", "store", "vectors"),
+    "put": ("store",), "get": ("store",), "list": ("store",),  # generated files in S3
+    "result": ("future", "submit"),  # a finished asyncio task answers at once
+}
 _FUNCTIONS = {"create_embeddings", "get_milvus_client", "get_embedding_model_for_customer", "urlopen"}
 _OF_MODULE = {("time", "sleep"), ("requests", "get"), ("requests", "post"), ("requests", "request"),
+              ("httpx", "get"), ("httpx", "post"), ("httpx", "request"), ("httpx", "stream"),
               ("subprocess", "run"), ("subprocess", "check_output")}
 # What a host installs under these names reads its database, its key store or its index.
 _BLOCKING_PORTS = {"search", "storage", "credentials", "blobs"}

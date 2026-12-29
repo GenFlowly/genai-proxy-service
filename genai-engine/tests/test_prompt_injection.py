@@ -158,7 +158,7 @@ class InjectedMcpOutputTests(unittest.IsolatedAsyncioTestCase):
                 return _Result()
 
         @asynccontextmanager
-        async def session(url, headers, timeout):
+        async def session(url, headers, timeout, *, customer_id):
             connected_to.append(url)
             yield _Client()
 

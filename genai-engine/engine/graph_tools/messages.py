@@ -52,6 +52,7 @@ ENGLISH: dict[str, str] = {
     # An outbound request was refused before anything left the process.
     "UNSAFE_REQUEST_NO_HOST": "Request has no host",
     "UNSAFE_REQUEST_HOST_UNRESOLVED": "Could not resolve host '{host}'",
+    "UNSAFE_REQUEST_LOOKUPS_BUSY": "Too many addresses are being looked up right now. Try again in a moment.",
     "UNSAFE_REQUEST_HOST_NO_ADDRESSES": "Host '{host}' resolved to no addresses",
     "UNSAFE_REQUEST_HOST_NOT_PUBLIC": "Host '{host}' resolves to a non-public address and cannot be called",
     "UNSAFE_REQUEST_NOT_HTTPS": "Only https URLs are allowed (got '{scheme}')",

@@ -6,13 +6,15 @@ the threads the saves and the reads of our own tables use either. One customer h
 
 A thread can't be stopped from outside. When its time is over, or its reply is cancelled, a search ends before its
 next step: `check()` before a vendor's call, and `limited(client)`, whose every call checks and has the time that is
-left as its own limit.
+left as its own limit. The library repeats a failed call: vector_db_endpoints gives each try `in_time`, so none begins
+after the search's time.
 """
 import asyncio
 import contextvars
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from typing import Any, Callable, Optional
 
 THREADS = 16
@@ -23,6 +25,10 @@ _CANCEL_WAIT_SEC = 1.0
 
 class SearchOutOfTime(Exception):
     """The search took longer than it may, or its reply was cancelled."""
+
+
+class _TimeIsOver(BaseException):
+    """SearchOutOfTime where the library would repeat an Exception."""
 
 
 class _Search:
@@ -54,23 +60,71 @@ def check() -> Optional[float]:
     return left
 
 
+def in_time(fn: Callable) -> Callable:
+    """`fn` with the time this thread's search has left as its `timeout`, for one try of the library's: out of time it
+    raises what the library doesn't repeat. Outside a search `fn` is called as it is."""
+
+    def one_try(*args, **kwargs):
+        search = _current.get()
+        if search is None:
+            return fn(*args, **kwargs)
+        left = search.seconds_left()
+        if left <= 0:
+            raise _TimeIsOver()
+        try:
+            return fn(*args, **{**kwargs, "timeout": min(left, kwargs.get("timeout") or left)})
+        except Exception as error:
+            if search.seconds_left() <= 0:
+                raise _TimeIsOver() from error
+            raise
+
+    return one_try
+
+
+def _in_time_or_out(fn: Callable) -> Callable:
+    one_try = in_time(fn)
+
+    def call(*args, **kwargs):
+        try:
+            return one_try(*args, **kwargs)
+        except _TimeIsOver as over:
+            raise SearchOutOfTime("the search has no time left") from over
+
+    return call
+
+
+# Methods of a Milvus client that reach no server and take no `timeout`.
+_LOCAL_METHODS = {"close", "create_schema", "create_field_schema", "prepare_index_params"}
+
+
 class _Limited:
-    def __init__(self, client: Any):
-        self._client = client
+    def __init__(self, client: Any, limit: Callable[[Callable], Callable]):
+        self._client, self._limit = client, limit
 
     def __getattr__(self, name: str):
-        method = getattr(self._client, name)
-
-        def call(*args, **kwargs):
-            left = check()
-            return method(*args, **kwargs) if left is None else method(*args, **{"timeout": left, **kwargs})
-
-        return call
+        attribute = getattr(self._client, name)
+        if name.startswith("_") or name in _LOCAL_METHODS or not callable(attribute):
+            return attribute
+        return self._limit(attribute)
 
 
 def limited(client: Any) -> Any:
     """`client` (a Milvus client, which waits without end by itself) within the time of this thread's search."""
-    return _Limited(client)
+    return _Limited(client, _in_time_or_out)
+
+
+def limited_tries(client: Any) -> Any:
+    """`client` for the library to wrap in its retries, each of them within the time of this thread's search."""
+    return _Limited(client, in_time)
+
+
+def _library_limit(search: _Search):
+    """The limit for what the library requests by itself; an older one has none."""
+    try:
+        from encoding_library.core.net.time_limit import time_limit
+    except ImportError:
+        return nullcontext()
+    return time_limit(search.seconds_left)
 
 
 def _ended(task: asyncio.Task) -> None:
@@ -92,7 +146,15 @@ async def search(customer_id: str, seconds: float, fn: Callable, *args, **kwargs
 
     def work():
         check()
-        return fn(*args, **kwargs)
+        try:
+            with _library_limit(this):
+                return fn(*args, **kwargs)
+        except _TimeIsOver as over:
+            raise SearchOutOfTime("the search has no time left") from over
+        except Exception as error:
+            if this.seconds_left() <= 0:
+                raise SearchOutOfTime("the search has no time left") from error
+            raise
 
     async def in_a_slot():
         async with slot:

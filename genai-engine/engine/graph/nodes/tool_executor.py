@@ -818,8 +818,8 @@ async def _execute(state: RetrievalState, node_id: str | None) -> dict:
             # Oversized results spill to the scratch FS: the model gets a
             # structure-preserving excerpt plus the path to the full output.
             if name not in _NEVER_SPILLED and len(content) > max_result_chars:
-                content, spilled = _spill_oversized(
-                    content, name, seq, max_result_chars,
+                content, spilled = await asyncio.to_thread(
+                    _spill_oversized, content, name, seq, max_result_chars,
                     context.store, fs_prefix, fs_read_enabled,
                 )
                 if spilled:
