@@ -1,6 +1,6 @@
 """The app goes from one account to another while the first one's sync is in the
 middle of something (UA-840): a pull, a push, a file, an ask for its keys, an
-attach, its vectors. What was under way is the first account's to its end: none
+attach. What was under way is the first account's to its end: none
 of it goes on over the second one's line, and no row, file or status of one
 turns up in the other's. Run with
 `python -m unittest hosts.mac.tests.test_sync_switch`."""
@@ -307,45 +307,6 @@ class Switching(unittest.IsolatedAsyncioTestCase):
         h.sign_in(partition=ANA)
         await h.settle()
         self.assertEqual((h.status()["phase"], len(self.here(ANA))), ("idle", wire.MAX_PULL_LIMIT + 1))
-
-
-class Vectors(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        from hosts.mac.tests import test_sync_vectors as v
-
-        self.v = v
-        self.case = v.VectorsSyncTest("test_the_signed_in_partition_embeds_on_the_accounts_model_and_its_vectors_go_up_once")
-        self.case.setUp()
-        self.addCleanup(self.case.doCleanups)
-
-    async def test_a_removal_of_the_account_ends_the_ask_for_the_model_and_nothing_of_it_is_written_afterwards(self):
-        h, v = self.case.h, self.v
-        started, go_on = h.cloud.hold(ANA, f"GET {v.cloud_vectors.MODEL_PATH}")
-        h.sign_in(partition=ANA)
-        self.assertTrue(await asyncio.to_thread(started.wait, 15))
-        await h.client.leave(ANA)
-        self.assertEqual(h.client._tasks, {})
-        go_on.set()
-        await self.case.settled()
-        self.assertIsNone(h.database.meta(v.cloud_vectors.META_MODEL.format(partition=ANA)))
-        await h.client.stop()
-
-    async def test_during_the_ask_for_the_model(self):
-        case, v = self.case, self.v
-        h = case.h
-        h.cloud.others[BEN] = ben = v.FakeVectorsServer(h.clock)
-        ben.model = None
-        h.conversation("Trip", partition=ANA)
-        started, go_on = h.cloud.hold(ANA, f"GET {v.cloud_vectors.MODEL_PATH}")
-        h.sign_in(partition=ANA)
-        self.assertTrue(await asyncio.to_thread(started.wait, 15))
-        h.sign_in(partition=BEN)
-        go_on.set()
-        await case.settled()
-        self.assertEqual(ben.model_asks, 1, "Ben's own pass ran")
-        self.assertEqual((case.server.vector_pushes, ben.vector_pushes), ([], []))
-        self.assertIsNone(case.index.account_embedders.get(BEN))
-        await h.client.stop()
 
 
 if __name__ == "__main__":

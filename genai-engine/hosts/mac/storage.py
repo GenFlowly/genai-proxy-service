@@ -324,7 +324,6 @@ class SqliteStorage:
         delete_workflows(ids) defaults to DBOS.delete_workflows."""
         from hosts.mac.db import ERASE_DUE
         from hosts.mac.sync.keys import META_SINCE
-        from hosts.mac.sync.vectors import META_MODEL
 
         conn = self.db.conn()
         runs = [r[0] for r in conn.execute("SELECT run_id FROM runs WHERE account_id = ?", (account_id,))]
@@ -344,8 +343,7 @@ class SqliteStorage:
             for table in _account_tables(conn):
                 cur = conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
                 out[table] = cur.rowcount
-            for key in (META_SINCE, META_MODEL):
-                conn.execute("DELETE FROM engine_meta WHERE key = ?", (key.format(partition=account_id),))
+            conn.execute("DELETE FROM engine_meta WHERE key = ?", (META_SINCE.format(partition=account_id),))
             conn.execute("INSERT OR REPLACE INTO engine_meta (key, value) VALUES (?, ?)", (ERASE_DUE, uuid.uuid4().hex))
             return out
 

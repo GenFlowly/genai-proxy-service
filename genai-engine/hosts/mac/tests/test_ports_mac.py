@@ -35,6 +35,19 @@ class DatabaseTest(_Folder):
         with self.assertRaises(db.SchemaTooNew):
             db.migrate(path)
 
+    def test_what_the_vector_push_kept_goes_with_the_update(self):
+        path = os.path.join(self.dir, "engine.sqlite")
+        with mock.patch.object(db, "MIGRATIONS", db.MIGRATIONS[:8]), mock.patch.object(db, "SCHEMA_VERSION", 8):
+            db.migrate(path)
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO vector_deletes VALUES ('cust-1', 'M1')")
+        conn.executemany("INSERT INTO engine_meta VALUES (?, ?)", [("account_embedding_model:cust-1", "voyage/voyage-4"), ("kept", "1")])
+        conn.commit()
+        self.assertEqual(db.migrate(path), 8)
+        self.assertEqual(conn.execute("SELECT name FROM sqlite_master WHERE name = 'vector_deletes'").fetchall(), [])
+        self.assertEqual([r[0] for r in conn.execute("SELECT key FROM engine_meta ORDER BY key")], ["kept", "schema_version"])
+        conn.close()
+
     def test_every_data_table_has_account_id(self):
         path = os.path.join(self.dir, "engine.sqlite")
         db.migrate(path)
@@ -106,14 +119,12 @@ class EraseTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_what_is_noted_about_an_account_beside_its_rows_goes_with_them(self):
         from hosts.mac.sync.keys import META_SINCE
-        from hosts.mac.sync.vectors import META_MODEL
 
         for partition in ("cust-1", "cust-2"):
-            for key in (META_SINCE, META_MODEL):
-                self.database.set_meta(key.format(partition=partition), "x")
+            self.database.set_meta(META_SINCE.format(partition=partition), "x")
         self.store.remove_partition("cust-1", delete_workflows=lambda ids: None)
         left = [r[0] for r in self.database.conn().execute("SELECT key FROM engine_meta WHERE key LIKE '%cust-%'")]
-        self.assertEqual(sorted(left), sorted(key.format(partition="cust-2") for key in (META_SINCE, META_MODEL)))
+        self.assertEqual(left, [META_SINCE.format(partition="cust-2")])
 
     async def test_a_removal_that_comes_while_the_file_is_written_anew_is_still_due(self):
         self.store.put_item("cust-1", "Message", {"messageId": "M1", "text": "x"})

@@ -176,6 +176,11 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     DELETE FROM sync_marks WHERE tbl = 'ItemTombstones' AND (pk LIKE 'CustomerTools#%' OR pk LIKE 'CodingPreferences#%')
         AND account_id NOT IN (SELECT account_id FROM sync_state WHERE last_pull_at IS NOT NULL);
     """),
+    # The vectors made here stay here: nothing of the push to the account's vector database is left.
+    (9, """
+    DROP TABLE vector_deletes;
+    DELETE FROM engine_meta WHERE substr(key, 1, 24) = 'account_embedding_model:';
+    """),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
@@ -183,7 +188,7 @@ SCHEMA_VERSION = MIGRATIONS[-1][0]
 ERASE_DUE = "erase_due"
 # Our tables that hold account rows (vector tables are listed in vector_collections).
 ACCOUNT_TABLES = ("runs", "run_events", "items", "coding_jobs", "coding_job_events", "coding_job_diffs", "sync_marks", "sync_state", "blob_sync",
-                  "vector_deletes", "usage_sync")
+                  "usage_sync")
 
 
 def prepare_file(path: str) -> None:
