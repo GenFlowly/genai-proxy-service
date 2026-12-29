@@ -12,6 +12,7 @@ import com.genflowly.DynamoDBConstants.PART_FOLLOWERS_TABLE
 import com.genflowly.DynamoDBConstants.SHARED_INSTRUCTIONS_TABLE
 import com.genflowly.config.ConversationReads
 import com.genflowly.messages.ForbiddenException
+import com.genflowly.messages.InvalidInputException
 import com.genflowly.messages.NotFoundException
 import com.genflowly.models.Instruction
 import com.genflowly.models.Part
@@ -29,6 +30,7 @@ import com.genflowly.repository.SyncChangeRepository
 import com.genflowly.service.AgentSpecService
 import com.genflowly.service.BuildSyncService
 import com.genflowly.service.ContentFilter
+import com.genflowly.service.DeveloperKeyCaller
 import com.genflowly.service.GraphService
 import com.genflowly.service.InstructionService
 import com.genflowly.service.ItemLists
@@ -47,6 +49,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -56,6 +59,7 @@ import mu.KotlinLogging
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Tag
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest
 import software.amazon.awssdk.services.dynamodb.paginators.QueryIterable
@@ -239,6 +243,22 @@ class HalfDeletedContractTest {
         server.agents.deleteAgent(ada, "GRP-1")
         server.pull(late)
         assertEquals(emptySet(), late.held)
+    }
+
+    @Test
+    fun `a developer key deletes no agent with a coding step, half deleted or with a step nobody knows`() = runBlocking<Unit> {
+        val server = Server()
+        for (id in listOf("GRP-whole", "GRP-half", "GRP-unknown")) server.agent(id)
+        server.graphs.deleteCustomerGraphNode("NOD-GRP-half")
+        DynamoDbLocal.client.deleteItem {
+            it.tableName(CUSTOMER_GRAPH_NODES_TABLE).key(mapOf("nodeId" to AttributeValue.fromS("NOD-GRP-unknown"), "version" to AttributeValue.fromN("0")))
+        }
+
+        for (id in listOf("GRP-whole", "GRP-half", "GRP-unknown")) {
+            assertFailsWith<InvalidInputException>(id) { withContext(DeveloperKeyCaller) { server.agents.deleteAgent(ada, id) } }
+            assertTrue(server.graphs.getCustomerGraph(id) != null, id)
+            server.agents.deleteAgent(ada, id)
+        }
     }
 
     @Test

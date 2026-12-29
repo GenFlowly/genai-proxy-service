@@ -375,14 +375,13 @@ class GraphService(
             ?: notFound(AgentMessage.AGENT_GRAPH_NOT_FOUND, "graphId" to graphId)
 
         val nodeIds = graph[GRAPH_NODE_IDS_KEY]?.l()?.map { it.s() } ?: emptyList()
-        val nodes = if (buildSync != null || byDeveloperKey()) graphRepository.nodeTypesEverSaved(nodeIds) else emptyList()
-        fun isCoding(node: Map<String, AttributeValue>) = GraphNodeTypes.isCoding(node[com.genflowly.DynamoDBConstants.NODE_TYPE_KEY]?.s())
-        if (byDeveloperKey()) {
-            nodes.firstOrNull(::isCoding)?.let { node ->
-                invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (node["name"]?.s() ?: node[NODE_ID_KEY]?.s().orEmpty()))
-            }
+        val steps = if (buildSync != null || byDeveloperKey()) graphRepository.nodeTypesEverSaved(nodeIds).associateBy { it[NODE_ID_KEY]?.s() } else emptyMap()
+        // A step nothing is known of counts as a coding one: a key deletes no agent that may have one, and a Mac may have it.
+        val coding = nodeIds.firstOrNull { id -> steps[id]?.get(com.genflowly.DynamoDBConstants.NODE_TYPE_KEY)?.s()?.let(GraphNodeTypes::isCoding) != false }
+        if (coding != null && byDeveloperKey()) {
+            invalidInput(AgentMessage.AGENT_CODING_STEP_NEEDS_SESSION, "nodeId" to (steps[coding]?.get(NODE_NAME_KEY)?.s() ?: coding))
         }
-        val mayBeOnAMac = nodes.any(::isCoding) || graph.containsKey(SYNC_SEQ_KEY)
+        val mayBeOnAMac = coding != null || graph.containsKey(SYNC_SEQ_KEY)
         when {
             buildSync == null || !mayBeOnAMac -> graphRepository.deleteCustomerGraph(graphId)
             graph.containsKey(DELETED_AT_KEY) -> numberForSync(customerId, graphId)
