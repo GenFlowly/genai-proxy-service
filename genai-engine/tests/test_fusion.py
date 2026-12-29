@@ -15,10 +15,23 @@ class FusionTest(unittest.TestCase):
     def test_query_words_drop_quotes_stars_and_one_letter_words(self):
         self.assertEqual(fusion.query_words('a "tax" return* return'), ["return", "tax"])
         self.assertEqual(fusion.query_words("  "), [])
+        self.assertEqual(fusion.query_words("50%off 100% 5% %%"), ["50%off", "100"])
+
+    def test_query_words_are_as_written_once_each_and_bounded(self):
+        self.assertEqual(fusion.query_words("Lisbon lisbon iPhone LISBON"), ["Lisbon", "iPhone"])
+        long = [f"{n}" + "a" * 500 for n in range(20)]
+        self.assertEqual(fusion.query_words(" ".join(long)), [word[:fusion.MAX_KEYWORD_CHARS] for word in long[:fusion.MAX_KEYWORDS]])
+        self.assertEqual(fusion.query_words("a" * (fusion.MAX_KEYWORD_CHARS - 1) + "%b"), ["a" * (fusion.MAX_KEYWORD_CHARS - 1)])
+
+    def test_a_word_is_asked_for_in_the_cases_people_write_once_each(self):
+        for word, spellings in (("lisbon", ["lisbon", "Lisbon", "LISBON"]), ("iPhone", ["iPhone", "iphone", "Iphone", "IPHONE"]),
+                                ("2041", ["2041"]), ("日本", ["日本"]), ("NASA", ["NASA", "nasa", "Nasa"])):
+            self.assertEqual(fusion.spellings(word), spellings)
 
     def test_the_like_filter_requires_every_word_and_escapes_it(self):
-        self.assertEqual(fusion.like_filter("note_value", ["home", 'of%fi"ce']),
-                         'note_value like "%home%" and note_value like "%of\\%fi\\"ce%"')
+        self.assertEqual(fusion.like_filter("note_value", ["100", '5%"6']),
+                         '(note_value like "%100%") and (note_value like "%5\\\\%\\"6%")')
+        self.assertEqual(fusion.like_filter("text", ["Tea"]), '(text like "%Tea%" or text like "%tea%" or text like "%TEA%")')
 
     def test_items_found_both_ways_answer_once_as_the_vector_hit(self):
         vector = [{"type": "notes", "key": "N1", "score": 0.9}, {"type": "notes", "key": "N2", "score": 0.5}]

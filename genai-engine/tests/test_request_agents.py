@@ -38,6 +38,7 @@ import routes.retrieve as retrieve_module
 import runs as runs_module
 from graph.nodes.llm_node import make_llm_node
 from models import ExecuteAgentGraphRequest
+from ports.cloud.vectors import row_id
 from routes.notes import EncodeMemoryRequest, encode_memory
 from routes.retrieve import (
     _build_agent_graph_state,
@@ -414,7 +415,7 @@ class EncodeMemoryRouteTests(unittest.TestCase):
         self.assertIn('customer_id == "cust-1"', client.deleted[1])
         _, data = client.inserted
         record = data[0]
-        self.assertEqual(record["id"], "MEM#abc_0")
+        self.assertEqual(record["id"], row_id("cust-1", "MEM#abc", 0))
         self.assertEqual(record["customer_id"], "cust-1")
         self.assertEqual(record["note_value"], "Is named Alex.")
         self.assertEqual(record["memory_key"], "MEM#abc")

@@ -72,11 +72,11 @@ class UpsertTest(_Routes):
         self.assertEqual((meta["model_type"], meta["model_name"], meta["dim"]), ("voyage", "voyage-4-large", 2))
         self.assertIsNone(meta["model_revision"])
         self.assertEqual(meta["chunk_params"], chunker.PARAMS)
-        stored = self.milvus.collections["conversation_voyage_4_large"]["rows"]["message:M1#0"]
+        stored = self.milvus.collections["conversation_voyage_4_large"]["rows"][cloud_vectors.row_id(CUSTOMER, "M1", 0)]
         self.assertEqual((stored["customer_id"], stored["conversation_key"], stored["message_key"], stored["note_value"],
                           stored["client"], stored["created_at"]),
                          (CUSTOMER, "C1", "M1", "the train to Lisbon", "MAC_APP", "2026-12-20T10:00:00Z"))
-        instruction = self.milvus.collections["instructions_voyage_4_large"]["rows"]["instruction:I1#0"]
+        instruction = self.milvus.collections["instructions_voyage_4_large"]["rows"][cloud_vectors.row_id(CUSTOMER, "I1", 0)]
         self.assertEqual((instruction["instruction_key"], instruction["version"], instruction["title"]), ("I1", 2, "Haiku"))
         self.assertIn("category", self.milvus.collections["instructions_voyage_4_large"]["fields"])
         self.assertIn("customer_id", self.milvus.collections["conversation_voyage_4_large"]["fields"])
@@ -86,7 +86,7 @@ class UpsertTest(_Routes):
                      row("M1_1", "M1", "conversation", "second old chunk", parent="C1")])
         self.upsert([row("message:M1#0", "M1", "conversation", "the whole message, one chunk", parent="C1")])
         rows = self.milvus.collections["conversation_voyage_4_large"]["rows"]
-        self.assertEqual(sorted(rows), ["message:M1#0"])
+        self.assertEqual([r["note_value"] for r in rows.values()], ["the whole message, one chunk"])
 
     def test_a_collection_of_another_revision_or_size_refuses_the_rows_and_starts_no_re_embed(self):
         self.upsert([row("memory:MEM#1#0", "MEM#1", "memory", "likes jazz")])
@@ -98,7 +98,7 @@ class UpsertTest(_Routes):
                 self.assertEqual(response.json()["code"], "VECTORS_COLLECTION_STALE")
                 self.assertEqual(response.json()["params"]["collection"], "memory_voyage_4_large")
                 start.assert_not_called()
-                self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["memory:MEM#1#0"])
+                self.assertEqual([r["memory_key"] for r in self.milvus.collections["memory_voyage_4_large"]["rows"].values()], ["MEM#1"])
 
     def test_without_a_vector_db_the_rows_are_refused_with_the_clouds_code(self):
         def missing(customer_id):
@@ -175,10 +175,11 @@ class ReembedTest(_Routes):
         self.assertEqual((status["state"], status["items"], status["collections"]), ("done", 2, 1))
         new = self.milvus.collections["conversation_voyage_4_large"]
         self.assertEqual(json.loads(new["description"])["chunk_params"], chunker.PARAMS)
-        expected_ids = [c["id"] for c in chunker.chunk_item("M1", long_text)] + ["M2#0"]
+        moved = cloud_vectors.row_id(CUSTOMER, "M2", 0)
+        expected_ids = [cloud_vectors.row_id(CUSTOMER, "M1", n) for n in range(len(chunker.chunk_item("M1", long_text)))] + [moved]
         self.assertEqual(sorted(new["rows"]), sorted(expected_ids))
-        self.assertEqual(new["rows"]["M2#0"]["conversation_key"], "C1")
-        self.assertEqual(new["rows"]["M2#0"]["created_at"], "2026-12-02T00:00:00Z")
+        self.assertEqual(new["rows"][moved]["conversation_key"], "C1")
+        self.assertEqual(new["rows"][moved]["created_at"], "2026-12-02T00:00:00Z")
         self.assertEqual(sorted(self.milvus.collections[old]["rows"]), ["theirs"])
         self.assertIn("short reply", embedder.texts)
         self.assertEqual(self.client.get("/vectors/reembed", headers={"X-Customer-Id": CUSTOMER}).json()["state"], "done")
@@ -193,7 +194,7 @@ class ReembedTest(_Routes):
         embedder = self.Embedder()
         reembed.start(CUSTOMER, MODEL, vectors=self.vectors, embedder_for=lambda c, m: embedder, runner=lambda fn: fn())
         self.assertEqual(embedder.texts, ["peanuts"])
-        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["MEM#1#0", "MEM#2#0"])
+        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), sorted(cloud_vectors.row_id(CUSTOMER, key, 0) for key in ("MEM#1", "MEM#2")))
 
     def test_the_route_refuses_without_the_accounts_own_key_and_never_embeds(self):
         def no_key(customer_id, model):
@@ -245,7 +246,7 @@ class ReembedChatsTest(_Routes):
         self.assertEqual(self.embedder.texts, ["likes jazz"])
         self.assertEqual(sorted(self.milvus.collections[self.OLD_CHATS]["rows"]), ["M1_0"])
         self.assertNotIn("conversation_voyage_4_large", self.milvus.collections)
-        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["MEM#1#0"])
+        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), [cloud_vectors.row_id(CUSTOMER, "MEM#1", 0)])
 
     def running_inline(self):
         """The routes' own runs, at once and on a fake embedder; everything else is the real one."""
@@ -292,7 +293,7 @@ class ReembedChatsTest(_Routes):
         with patch("graph.credentials._shared_clients", lambda: (ddb, None)), self.running_inline(), patch.object(reembed.time, "sleep"):
             status = reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
         self.assertEqual((status["state"], status["items"]), ("done", 2))
-        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), ["M1#0"])
+        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), [cloud_vectors.row_id(CUSTOMER, "M1", 0)])
 
     def test_turned_off_after_the_last_chat_moved_the_old_vectors_stay(self):
         self.upsert([row("M1#0", "M1", "conversation", "a private chat")])
@@ -314,13 +315,13 @@ class ReembedChatsTest(_Routes):
         self.assertEqual((status["state"], status["items"]), ("done", 3))
         self.assertEqual(len([t for t in embedded if t != "likes jazz"]), 2)
         self.assertEqual(len(self.milvus.collections[self.OLD_CHATS]["rows"]), 3)
-        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), ["MEM#1#0"])
+        self.assertEqual(sorted(self.milvus.collections["memory_voyage_4_large"]["rows"]), [cloud_vectors.row_id(CUSTOMER, "MEM#1", 0)])
 
     def test_chats_move_once_the_account_indexes_them(self):
         with self.preferences({"indexChats": True}), self.running_inline():
             reembed.start(CUSTOMER, MODEL, vectors=self.vectors)
         self.assertEqual(sorted(self.embedder.texts), ["a private chat", "likes jazz"])
-        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), ["M1#0"])
+        self.assertEqual(sorted(self.milvus.collections["conversation_voyage_4_large"]["rows"]), [cloud_vectors.row_id(CUSTOMER, "M1", 0)])
         self.assertEqual(self.milvus.collections[self.OLD_CHATS]["rows"], {})
 
 

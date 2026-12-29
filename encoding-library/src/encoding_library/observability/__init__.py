@@ -20,6 +20,7 @@ for naming and dimension conventions):
 from .decorators import track
 from .logging_util import (
     JsonFormatter,
+    describe_error,
     request_id_from_lambda_event,
     request_id_var,
     set_request_id,
@@ -34,6 +35,7 @@ __all__ = [
     "REDACTED",
     "configure_observability",
     "count",
+    "describe_error",
     "gauge",
     "observe",
     "redact",
