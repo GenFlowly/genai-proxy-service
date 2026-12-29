@@ -3,3 +3,6 @@ boto3>=1.35.0
 pydantic
 requests>=2.31.0
 genflowly-encoding-library>=0.1.49
+# orjson has memory-safety bugs its author hasn't fixed (CVE-2026-120506, CVE-2026-111186):
+# langsmith, and pymilvus in the other lists, start at their first version without it.
+langsmith>=0.16.11

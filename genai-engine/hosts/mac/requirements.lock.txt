@@ -107,6 +107,7 @@ cryptography==50.0.2
     # via
     #   -c requirements.lock.txt
     #   -r hosts/mac/requirements.txt
+    #   genflowly-encoding-library
     #   google-auth
     #   pdfminer-six
     #   pyjwt
@@ -157,7 +158,8 @@ fireworks-ai==1.2.30
     #   -c requirements.lock.txt
     #   langchain-fireworks
 flatbuffers==26.12.11
-    # via onnxruntime
+    # via
+    #   onnxruntime
 frozenlist==1.8.0
     # via
     #   -c requirements.lock.txt
@@ -424,18 +426,21 @@ langgraph-checkpoint==4.3.1
     #   langgraph-checkpoint-sqlite
     #   langgraph-prebuilt
 langgraph-checkpoint-sqlite==3.2.0
-    # via -r hosts/mac/requirements.txt
+    # via
+    #   -r hosts/mac/requirements.txt
 langgraph-prebuilt==1.1.1
     # via
     #   -c requirements.lock.txt
     #   langgraph
-langgraph-sdk==0.4.10
+langgraph-sdk==0.4.17
     # via
     #   -c requirements.lock.txt
+    #   -r hosts/mac/requirements.txt
     #   langgraph
-langsmith==0.14.16
+langsmith==0.16.12
     # via
     #   -c requirements.lock.txt
+    #   -r hosts/mac/requirements.txt
     #   langchain-classic
     #   langchain-community
     #   langchain-core
@@ -467,7 +472,11 @@ mcp-types==2.3.0
     #   -c requirements.lock.txt
     #   mcp
 meteorjson==3.13.0
-    # via langgraph-checkpoint-sqlite
+    # via
+    #   -c requirements.lock.txt
+    #   langgraph-checkpoint-sqlite
+    #   langgraph-sdk
+    #   langsmith
 multidict==7.2.1
     # via
     #   -c requirements.lock.txt
@@ -482,7 +491,8 @@ numpy==2.4.6
     #   rawpy
     #   voyageai
 onnxruntime==1.32.0
-    # via -r hosts/mac/requirements.txt
+    # via
+    #   -r hosts/mac/requirements.txt
 openai==2.54.0
     # via
     #   -c requirements.lock.txt
@@ -495,11 +505,6 @@ opentelemetry-api==1.45.2
     #   anthropic
     #   fastapi
     #   mcp
-orjson==3.13.0
-    # via
-    #   -c requirements.lock.txt
-    #   langgraph-sdk
-    #   langsmith
 ormsgpack==1.13.0
     # via
     #   -c requirements.lock.txt
@@ -614,7 +619,7 @@ pyjwt==2.15.1
     # via
     #   -c requirements.lock.txt
     #   mcp
-pypdf==6.21.4
+pypdf==7.2.0
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
@@ -694,7 +699,8 @@ rpds-py==2026.9.1
     #   jsonschema
     #   referencing
 sentry-sdk==2.78.0
-    # via -r hosts/mac/requirements.txt
+    # via
+    #   -r hosts/mac/requirements.txt
 six==1.17.0
     # via
     #   -c requirements.lock.txt
@@ -717,7 +723,8 @@ sqlalchemy==2.1.6
     #   langchain-classic
     #   langchain-community
 sqlite-vec==0.1.9
-    # via langgraph-checkpoint-sqlite
+    # via
+    #   langgraph-checkpoint-sqlite
 sse-starlette==3.6.0
     # via
     #   -c requirements.lock.txt
@@ -728,7 +735,7 @@ starlette==1.10.0
     #   fastapi
     #   mcp
     #   sse-starlette
-svglib==2.3.2
+svglib==2.5.0
     # via
     #   -c requirements.lock.txt
     #   xhtml2pdf
