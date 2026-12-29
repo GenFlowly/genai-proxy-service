@@ -50,6 +50,8 @@ case "$command" in
       -p 127.0.0.1::19530 -p 127.0.0.1::9091 "$MILVUS_IMAGE" milvus run standalone >&2
     # Over TCP: the image's first start answers on its socket before it restarts for good.
     wait_for "$postgres" docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres
+    # Two processes of the tests that make their first index at once would both create it, and one would fail.
+    docker exec "$postgres" psql -q -h 127.0.0.1 -U postgres -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' >&2
     wait_for "$pgbouncer" docker exec "$postgres" pg_isready -h 127.0.0.1 -p 6432 -U postgres
     wait_for "$dynamodb" curl -s -m 5 "http://$(address "$dynamodb" 8000)/"
     wait_for "$milvus" curl -fs -m 5 "http://$(address "$milvus" 9091)/healthz"

@@ -16,6 +16,7 @@ rules for changing the code.
 - [7. What the host does](#7-what-the-host-does)
 - [8. Known limits](#8-known-limits)
 - [9. Security](#9-security)
+- [10. What a new version changes for a host](#10-what-a-new-version-changes-for-a-host)
 
 ## 1. What it is
 
@@ -837,13 +838,16 @@ never a shared database:
 
 ```sh
 eval "$(tests/services.sh up)"      # starts them all on free ports, waits, and sets the variables
-.venv/bin/python -m pytest -q       # everything (about 10 minutes)
+.venv/bin/python -m pytest -q -n 4 --dist loadgroup     # everything
 tests/services.sh down
 ```
 
-- `.github/workflows/encoding-library-tests.yml` runs the same on every push and pull request that
-  touches the library, with `RAG_REQUIRE_SERVICES=1`: a test that skips then fails. The skips that are
-  allowed are listed in `tests/conftest.py`.
+- `.github/workflows/encoding-library-tests.yml` runs the same on a pull request to `main` that touches the
+  library, and by hand, with `RAG_REQUIRE_SERVICES=1`: a test that skips then fails. The skips that are
+  allowed are listed in `tests/conftest.py`. It takes many of the account's CI minutes, so a push runs only what
+  needs no service (`publish-encoding-library.yml`): run the whole suite here before you push a change of an adapter.
+- With `-n 4` tests run at the same time against the same services. So whatever a test makes in one has a name
+  that no other test uses, and it counts or deletes only its own.
 - CI installs `requirements-dev.lock.txt`. After a change of the dependencies in `pyproject.toml`, make it
   again: the command is in its first lines.
 - `tests/test_stacks_agree.py` runs the Mac's stack and the cloud's stack whole, over the same items, and
@@ -1169,3 +1173,22 @@ GRANT SELECT, INSERT, DELETE ON rag.rag_chunks TO rag_writer;
 CREATE POLICY reads ON rag.rag_chunks FOR SELECT TO rag_reader USING (true);
 CREATE POLICY writes ON rag.rag_chunks TO rag_writer USING (true) WITH CHECK (true);
 ```
+
+## 10. What a new version changes for a host
+
+A host names a version in its lock, or takes the library from the checkout. Whoever moves it to a newer one switches
+on what is listed here under every version in between. A change of the earlier API that a host can notice is added
+here, in the same commit.
+
+**After 0.1.55** (the first version with `core/` and `adapters/`)
+
+| Where | What a host notices |
+| -- | -- |
+| `utils/vector_db.py` | DynamoDB and KMS are given `RAG_AWS_TIMEOUT_SECONDS` for each of at most 4 tries, not the driver's 60 seconds. Connecting to a cluster ends within `core.net.time_limit`, where the host has set one. |
+| `get_milvus_clients_for_delete` | The platform's cluster comes first. The customer's own cluster behind it is opened by the first call made on it, so what is wrong with it is raised then. A row whose connection is not whole raises `VectorDBUnusable`, which is no `VectorDBNotConfigured`: nothing is deleted yet, so try again. |
+| `TenantGuardedClient.upsert` | It is refused. Use `delete` and `insert`. |
+| `utils/retry.py` | `retry` and `retry_call` take `time_left`, and begin no try that would come too late. Through `RetryingProxy`, a call's `timeout` is the time for all its tries together. Before, each try had it anew. |
+| the token chunker | A text that quotes a special token, such as `<\|endoftext\|>`, is cut like any other text. Before, it was refused. |
+| `utils/usage_tracking.py`, `utils/voyage_batch.py` | Log lines and errors name a code or a status, and no longer the customer, the row or the vendor's answer. |
+| `import encoding_library` | It loads nothing else. The names it exports load when they are first used. `utils/embedding_utils.py` loads the text splitters with itself, no longer in the first request. |
+| the package | It needs Python 3.11. `httpx` is a dependency. The extra `legacy` names what the earlier API imports; without an extra the same packages are installed as before. `encoding_library/test.py` is gone. |

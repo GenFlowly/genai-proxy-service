@@ -86,6 +86,8 @@ prometheus = [
 dev = [
     "genflowly-encoding-library[legacy,onnx,zilliz,sqlite,postgres,dynamo]",
     "pytest",
+    # The suite with the services runs its tests in parallel (encoding-library-tests.yml).
+    "pytest-xdist",
     "flake8",
     # The chunker's parity test runs the port beside LangChain's splitter.
     "langchain-text-splitters",

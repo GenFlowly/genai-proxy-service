@@ -5,12 +5,16 @@ RAG_REQUIRE_SERVICES=1 (CI): a test that skips is a test that fails, so a
 service that did not start, or a variable that lost its name, cannot turn the
 service-backed tests off unseen.
 
+With `-n <processes> --dist loadgroup` the tests run at the same time, each
+alone but those of a class with a setUpClass: what it makes is made once.
+
 MAY_SKIP lists the reasons that say something else than "a service or a
 package is missing". A skip for any other reason fails, whoever adds it.
 """
 import os
 import re
 import sys
+import unittest
 
 import pytest
 
@@ -23,6 +27,15 @@ MAY_SKIP = tuple(re.compile(reason) for reason in (
     # A conformance test that does not apply to the adapter it is run over.
     r"this adapter emits no metrics",
 ))
+
+
+def pytest_collection_modifyitems(config, items):
+    if not config.pluginmanager.hasplugin("xdist"):
+        return
+    for item in items:
+        made = getattr(getattr(item, "cls", None), "setUpClass", None)
+        if made is not None and made.__func__ is not unittest.TestCase.setUpClass.__func__:
+            item.add_marker(pytest.mark.xdist_group(item.cls.__qualname__))
 
 
 def _reason(report) -> str:
