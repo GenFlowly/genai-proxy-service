@@ -103,7 +103,7 @@ class UnifiedSearchService(
 
     /** The conversation when this customer may see it in a search of [space], else null. */
     private suspend fun visibleConversation(customerId: String, conversationId: String, space: Space): Shown? {
-        val conversation = conversationRepository.getConversationById(conversationId)
+        val conversation = conversationRepository.getConversationById(conversationId, customerId)
         if (conversation == null || conversation.customerId != customerId) {
             // The collection is per-customer, but never trust the index for
             // access control — a stale or foreign key returns nothing.

@@ -31,7 +31,7 @@ class ConversationMetaTest {
     )
 
     private fun stubConversation(exists: Boolean = true) {
-        coEvery { conversationRepo.getConversationById(conv) } returns
+        coEvery { conversationRepo.getConversationById(conv, any()) } returns
             if (exists) Conversation(conversationId = conv, customerId = owner, client = "web") else null
     }
 

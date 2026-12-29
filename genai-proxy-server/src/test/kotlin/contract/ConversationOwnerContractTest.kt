@@ -25,9 +25,11 @@ import com.genflowly.models.ShareRole
 import com.genflowly.models.Space
 import com.genflowly.repository.BuildSyncSequenceRepository
 import com.genflowly.repository.CodingAuditRepository
+import com.genflowly.repository.CodingPreferenceRepository
 import com.genflowly.repository.ConversationRepository
 import com.genflowly.repository.CustomerBlockRepository
 import com.genflowly.repository.CustomerProfileRepository
+import com.genflowly.repository.PendingRun
 import com.genflowly.repository.ProjectRepository
 import com.genflowly.repository.PurgeJob
 import com.genflowly.repository.PurgeJobType
@@ -36,6 +38,7 @@ import com.genflowly.repository.ShareRepository
 import com.genflowly.service.AccountDeletionService
 import com.genflowly.service.AgentSpecFixture
 import com.genflowly.service.BuildSyncService
+import com.genflowly.service.CodingPreferenceService
 import com.genflowly.service.ContentDeletionService
 import com.genflowly.service.ContentFilter
 import com.genflowly.service.ConversationManagementService
@@ -89,7 +92,7 @@ class ConversationOwnerContractTest {
     private val shares = ShareRepository(ddb, logger)
     private val projects = ProjectRepository(ddb, logger, sequence)
     private val purge = PurgeRepository(ddb, logger)
-    private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
+    private val audit = CodingAuditRepository(ddb, logger, { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId })
     private val deletions = mockk<ContentDeletionService>(relaxed = true)
     private fun service(over: ConversationRepository) = ConversationService(
         over, shares, CustomerProfileRepository(ddb, logger), projects, CustomerBlockRepository(ddb, logger), ContentFilter(emptyList())
@@ -219,7 +222,7 @@ class ConversationOwnerContractTest {
             val reads = who == Outsider.VIEWER || who == Outsider.PUBLIC_READER
             val at = "$space $who"
 
-            assertEquals(ada, conversations.getConversationById(id)?.customerId, at)
+            assertEquals(ada, conversations.getConversationById(id, ada)?.customerId, at)
             for ((table, rows) in pulled(who.name)) assertTrue(rows.isEmpty(), "$at $table: $rows")
             val listed = conversations.getConversationsByCustomerPaginated(who.name, 10, null, space = space).conversations.single()
             assertEquals("Theirs" to null, listed.title to listed.vendors, at)
@@ -354,20 +357,20 @@ class ConversationOwnerContractTest {
         assertTrue(conversations.isAnotherAccounts(eve, chat))
         assertFalse(conversations.isAnotherAccounts(ada, chat))
         ownRow(chat, eve, Space.CHAT)
-        assertEquals(ada, conversations.getConversationById(chat)?.customerId)
+        assertEquals(ada, conversations.getConversationById(chat, ada)?.customerId)
 
         // A fork may hold no message of its account at all: its parent is on its row.
         val fork = Conversation(customerId = ada, client = "REACT_APP")
         conversations.createForkedConversation(fork, "Forked", null, parentConversationId = chat, newest = emptyList())
         conversations.createMessage(message(fork.conversationId, "CU-someone", "user", "copied"))
         ownRow(fork.conversationId, eve, Space.CHAT)
-        assertEquals(ada, conversations.getConversationById(fork.conversationId)?.customerId)
+        assertEquals(ada, conversations.getConversationById(fork.conversationId, ada)?.customerId)
 
         // Two rows and no message: nobody's, so neither may add to it.
         val empty = Conversation(customerId = ada, client = "REACT_APP")
         conversations.createConversation(empty)
         ownRow(empty.conversationId, eve, Space.CHAT, message = false)
-        assertNull(conversations.getConversationById(empty.conversationId))
+        assertNull(conversations.getConversationById(empty.conversationId, ada))
         assertTrue(conversations.isAnotherAccounts(eve, empty.conversationId))
 
         assertFalse(conversations.isAnotherAccounts(eve, UUID.randomUUID().toString()))
@@ -447,12 +450,60 @@ class ConversationOwnerContractTest {
     }
 
     @Test
+    fun `whatever someone signed in does with a conversation of two rows goes on while the readers without an account have their share in use`() = runBlocking<Unit> {
+        val id = adasChat(Space.CHAT, Outsider.PUBLIC_READER)
+        ownRow(id, "CU-eve", Space.CHAT)
+        val answer = rows(MESSAGE_TABLE, id).single { it.getValue("role").s() == "assistant" }.getValue("messageId").s()
+        conversations.addPendingRun(ada, id, PendingRun("the-reply", "RUN-1", "CLAUDE", "claude-haiku", author = ada))
+        val reads = ConversationReads(ConversationLimits(wait = 20.milliseconds))
+        // Each asks for itself whose the conversation is: none has been told before.
+        fun rows() = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence, reads)
+        fun manages() = rows().let {
+            ConversationManagementService(
+                service(it), it, shares, projects, mockk(relaxed = true), mockk(relaxed = true), mockk(), mockk(), deletions, mockk(), mockk(relaxed = true),
+                ContentFilter(emptyList()),
+            )
+        }
+        val preferences = mockk<CodingPreferenceRepository>(relaxed = true) { coEvery { get(any(), any(), any()) } returns null }
+        val whatAdaDoes = buildMap<String, suspend () -> Any?> {
+            put("answers an approval") { service(rows()).pendingRunIdsIfCanAnswer(id, ada).runIds }
+            put("watches its run") { service(rows()).pendingRunIdsIfAccessible(id, ada).runIds }
+            put("has a role") { service(rows()).getConversationRole(id, ada) }
+            put("opens the activity of a reply") { service(rows()).messageIfAuthor(id, answer, ada)?.messageId }
+            put("opens what was learned from it") { service(rows()).requireContentReadable(id, ada, withholdBuildContent = true) }
+            put("changes the title") { manages().updateConversationTitle(id, ada, "Another") }
+            put("pins it") { manages().pinConversation(id, ada) }
+            put("lists who has it") { manages().getSharedUsersForConversation(id, ada) }
+            put("sets what a coding agent may do") { rows().let { CodingPreferenceService(preferences, service(it), it, projects, mockk()).save(ada, "chat", id, "read").level } }
+            put("stores a message as someone who has no row of it") {
+                shares.shareConversationWithCustomer(id, "CU-editor", ada, ShareRole.EDIT)
+                rows().createMessage(message(id, "CU-editor", "user", "from the editor"))
+            }
+        }
+        val full = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val crowd = launch { reads.leased(PUBLIC) { reads.current()!!.hold(reads.limits.clientBudgetBytes); full.complete(Unit); done.await() } }
+        full.await()
+        try {
+            assertEquals("SERVER_BUSY", code { service(rows()).getConversationRole(id, PUBLIC) })
+            for ((what, does) in whatAdaDoes) assertEquals("taken", code(does), what)
+            assertEquals(setOf("RUN-1"), whatAdaDoes.getValue("answers an approval")())
+            assertEquals(answer, whatAdaDoes.getValue("opens the activity of a reply")())
+            assertTrue("from the editor" in texts(id))
+        } finally {
+            done.complete(Unit)
+            crowd.join()
+        }
+        assertEquals(0L, reads.inUse)
+    }
+
+    @Test
     fun `whose a conversation is isn't remembered while its first message may still be on its way`() = runBlocking<Unit> {
         val eve = "CU-eve"
         val id = UUID.randomUUID().toString()
         conversations.createConversation(Conversation(conversationId = id, customerId = ada, client = "REACT_APP"))
         ownRow(id, eve, Space.CHAT)
-        assertEquals(eve, conversations.getConversationById(id)?.customerId)
+        assertEquals(eve, conversations.getConversationById(id, ada)?.customerId)
 
         // Ada's was sent before Eve's, and is stored after it.
         val hers = message(id, ada, "user", ADAS_QUESTION)
@@ -461,7 +512,7 @@ class ConversationOwnerContractTest {
             it.tableName(MESSAGE_TABLE).key(mapOf("conversationId" to s(id), "messageId" to s(hers.messageId))).updateExpression("SET updatedAt = :at")
                 .expressionAttributeValues(mapOf(":at" to s(Instant.now().minusSeconds(20).toString())))
         }
-        assertEquals(ada, conversations.getConversationById(id)?.customerId)
+        assertEquals(ada, conversations.getConversationById(id, ada)?.customerId)
         assertTrue(conversations.isAnotherAccounts(eve, id))
     }
 
@@ -479,9 +530,9 @@ class ConversationOwnerContractTest {
         }
         suspend fun delete(ids: List<String>) = ids.forEach { conversations.deleteMessage(id, it) }
         delete(adas)
-        assertEquals(eve, conversations.getConversationById(id)?.customerId)
+        assertEquals(eve, conversations.getConversationById(id, ada)?.customerId)
         delete(rows(MESSAGE_TABLE, id).filter { it.getValue("customerId").s() == eve }.map { it.getValue("messageId").s() })
-        assertEquals(ada, conversations.getConversationById(id)?.customerId)
+        assertEquals(ada, conversations.getConversationById(id, ada)?.customerId)
     }
 
     @Test

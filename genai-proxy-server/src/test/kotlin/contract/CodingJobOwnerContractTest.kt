@@ -80,7 +80,7 @@ class CodingJobOwnerContractTest {
     private val sequence = BuildSyncSequenceRepository(ddb, logger)
     private val conversations = ConversationRepository(ddb, logger, mockk(relaxed = true), sequence)
     private val shares = ShareRepository(ddb, logger)
-    private val audit = CodingAuditRepository(ddb, logger, { conversations.getConversationById(it)?.customerId })
+    private val audit = CodingAuditRepository(ddb, logger, { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId })
     private val fixture = AgentSpecFixture()
     private val sync = BuildSyncService(
         conversations, ProjectRepository(ddb, logger, sequence), mockk(), mockk(), fixture.graphRepo, fixture.graphService, fixture.specService, sequence, audit,
@@ -285,7 +285,7 @@ class CodingJobOwnerContractTest {
                 runBlocking { audit.deleteJob(customerId, jobId) }
             }
             try { method.invoke(ddb, *args.orEmpty()) } catch (e: InvocationTargetException) { throw e.targetException }
-        } as DynamoDbClient, logger, { conversations.getConversationById(it)?.customerId })
+        } as DynamoDbClient, logger, { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId })
     }
 
     @Test

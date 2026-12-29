@@ -173,7 +173,7 @@ fun appModule(): Module = module {
     single { com.genflowly.repository.CodingPreferenceRepository(get(), get()) }
     single {
         val conversations = get<ConversationRepository>()
-        com.genflowly.repository.CodingAuditRepository(get(), get(), { conversations.getConversationById(it)?.customerId })
+        com.genflowly.repository.CodingAuditRepository(get(), get(), { id, askedBy -> conversations.getConversationById(id, askedBy)?.customerId })
     }
     single { com.genflowly.repository.LocalMcpServerRepository(get(), get()) }
     single { com.genflowly.repository.CustomerDeviceRepository(get(), get()) }

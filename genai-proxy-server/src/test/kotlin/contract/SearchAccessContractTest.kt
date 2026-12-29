@@ -71,7 +71,7 @@ class SearchAccessContractTest {
         instructionRows, shares, mockk(), SharedUsersResolver(shares, mockk()), mockk(), mockk(), mockk(), mockk(), mockk(), mockk(), blocks,
         ContentFilter(emptyList()),
     )
-    private val conversations = mockk<ConversationRepository> { coEvery { getConversationById(any()) } returns null }
+    private val conversations = mockk<ConversationRepository> { coEvery { getConversationById(any(), any()) } returns null }
     private val memories = mockk<MemoryRepository> { coEvery { getMemory(any(), any()) } returns null }
     private var found = emptyList<SearchVectorHit>()
     private val search = UnifiedSearchService(

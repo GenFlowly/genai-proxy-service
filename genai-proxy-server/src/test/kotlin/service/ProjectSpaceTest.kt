@@ -115,7 +115,7 @@ class ProjectSpaceTest {
 
     private fun ownedConversation(id: String, space: Space) {
         coEvery { conversationService.getConversationRole(id, cust) } returns ShareRole.OWNER
-        coEvery { conversationRepo.getConversationById(id) } returns
+        coEvery { conversationRepo.getConversationById(id, any()) } returns
             com.genflowly.models.Conversation(conversationId = id, customerId = cust, client = "REACT_APP")
         coEvery { conversationRepo.getConversationAttributes(id, cust) } returns ConversationAttributes(space = space)
     }

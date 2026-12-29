@@ -69,7 +69,7 @@ class ContentReportServiceTest {
 
     private fun stubConversation(role: ShareRole?) {
         coEvery { conversationService.getConversationRole(conv, reporter) } returns role
-        coEvery { conversations.getConversationById(conv) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
+        coEvery { conversations.getConversationById(conv, any()) } returns Conversation(conversationId = conv, customerId = owner, client = "web")
         coEvery { conversations.getConversationTitle(conv, owner) } returns "Launch"
         coEvery { conversations.getConversationHead(owner, conv) } returns ConversationRepository.ConversationHead(null, emptyList(), listOf("m2"))
         coEvery { conversations.getNewestMessages(conv, listOf("m2")) } returns

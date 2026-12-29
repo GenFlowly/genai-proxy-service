@@ -111,7 +111,7 @@ fun Route.registerMemoryRoutes(
                 if (message == null || message.customerId != customerId) {
                     return@get call.respondMessage(HttpStatusCode.NotFound, MemoryMessage.MEMORY_MESSAGE_NOT_FOUND)
                 }
-                conversationService.requireContentReadable(conversationId, call.withholdsBuildContent())
+                conversationService.requireContentReadable(conversationId, customerId, call.withholdsBuildContent())
                 val factsJson = message.learnedFactsJson
                 if (factsJson == null) {
                     call.respond(LearnedFactsResponse(status = "pending"))

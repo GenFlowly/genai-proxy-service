@@ -48,7 +48,7 @@ class UnifiedSearchServiceTest {
     )
 
     private fun ownConversation(id: String, title: String, space: Space = Space.CHAT, archived: Boolean = false) {
-        coEvery { conversations.getConversationById(id) } returns
+        coEvery { conversations.getConversationById(id, any()) } returns
             Conversation(conversationId = id, customerId = "CU1", client = "web", space = space)
         coEvery { conversations.isConversationArchived(id, "CU1") } returns archived
         coEvery { conversations.getConversationTitle(id, "CU1") } returns title
@@ -106,7 +106,7 @@ class UnifiedSearchServiceTest {
         ownConversation("C-chat", "Chat")
         ownConversation("C-build", "Build", Space.BUILD)
         ownConversation("C-archived", "Gone", archived = true)
-        coEvery { conversations.getConversationById("C-theirs") } returns
+        coEvery { conversations.getConversationById("C-theirs", any()) } returns
             Conversation(conversationId = "C-theirs", customerId = "CU2", client = "web", space = Space.CHAT)
         coEvery { retrieval.search(any(), any(), any(), any()) } returns listOf(
             hit("conversation", "C-chat", 0.9), hit("conversation", "C-build", 0.8),
