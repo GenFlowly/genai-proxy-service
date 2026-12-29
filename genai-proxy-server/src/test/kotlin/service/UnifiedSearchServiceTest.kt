@@ -82,14 +82,14 @@ class UnifiedSearchServiceTest {
     @Test
     fun `an app that asks for a kind without a rule gets the others it names, and nothing of that kind`() = runTest {
         ownConversation("C1", "Taxes 2026")
-        val asked = mutableListOf<List<String>?>()
-        coEvery { retrieval.search(any(), any(), any(), captureNullable(asked)) } returns
+        val asked = mutableListOf<List<String>>()
+        coEvery { retrieval.search(any(), any(), any(), capture(asked)) } returns
             listOf(hit("notes", "N1", 0.9), hit("email", "E1", 0.9), hit("calendar", "D1", 0.9), hit("conversation", "C1", 0.8))
 
         assertEquals(listOf("C1"), service.search("CU1", "taxes", 10, listOf("notes", "conversation")).map { it.key })
         assertEquals(listOf("C1"), service.search("CU1", "taxes", 10).map { it.key })
         assertEquals(listOf("conversation"), asked[0])
-        assertEquals(service.kinds, asked[1]?.toSet())
+        assertEquals(service.kinds, asked[1].toSet())
     }
 
     @Test
