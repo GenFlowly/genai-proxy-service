@@ -762,9 +762,7 @@ before a user report surfaced it.
 - The engine's image and the Lambdas' install `encoding-library/` from this
   repository, by path (`encoding-server/development.md`, "The shared library");
   the locks hold the third-party packages its extras need. The Mac's engine
-  installs the published `genflowly-encoding-library`, and its workflow waits for
-  the pinned version to be servable on PyPI: the publish workflow runs on the
-  same push.
+  package carries the folder too (`genai-engine/hosts/mac/README.md`).
 
 ### Memory-safety review rules (Python)
 
