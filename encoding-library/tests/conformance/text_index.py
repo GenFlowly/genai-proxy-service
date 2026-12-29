@@ -5,8 +5,13 @@ test, empty, called once a test. Orders are asserted only where the port fixes
 them; where two chunks are equally good any order passes.
 """
 from conformance.named import OverAnAdapter
+from encoding_library.adapters.memory import HashVendor, MemoryPending, MemoryVectors
+from encoding_library.core.config import MODE_SYNC, RagConfig
+from encoding_library.core.pipeline.stores import PendingItem
+from encoding_library.core.rag import Rag, embed_everything
+from encoding_library.core.registry import ModelSpec, StaticRegistry
 from encoding_library.core.search import terms as search_terms
-from encoding_library.core.types import Chunk, ChunkRef, Doc
+from encoding_library.core.types import WORDS_ONLY, Chunk, ChunkRef, Doc, EmbedTarget
 
 MINE = "partition-mine"
 OTHER = "partition-other"
@@ -25,8 +30,8 @@ HOSTILE = ('"', '""', '"unclosed', "*", "a*", "'", "''", "(", ")", "()", "AND", 
            "'; DROP TABLE rag_chunks; --")
 
 
-def doc(key, *, partition=MINE, kind=MEMORY, version=1, **fields) -> Doc:
-    return Doc(partition=partition, kind=kind, key=key, text="", version=version, **fields)
+def doc(key, *, partition=MINE, kind=MEMORY, version=1, text="", **fields) -> Doc:
+    return Doc(partition=partition, kind=kind, key=key, text=text, version=version, **fields)
 
 
 class TextIndexConformance(OverAnAdapter):
@@ -70,6 +75,21 @@ class TextIndexConformance(OverAnAdapter):
                          ("kettle", 7, "s", "p", "2026-12-01T00:00:00Z", meta))
         self.assertEqual(self.index.get([chunk.ref]), [chunk])
         self.assertEqual(self.index.chunks(MINE, MEMORY, "a"), [chunk])
+
+    def test_an_item_marked_words_only_is_found_and_never_embedded(self):
+        vendor, vectors, pending = HashVendor(), MemoryVectors(), MemoryPending()
+        spec = ModelSpec(id="hash/small", vendor="hash", name="small", dims=8, max_tokens=8000)
+        rag = Rag(RagConfig(), text=self.index, vectors=vectors, vendors={"hash": vendor}, pending=pending,
+                  registry=StaticRegistry([spec]), may_embed=embed_everything,
+                  chunker=lambda text, params: [Chunk(0, text)])
+        rag.register_kind(MEMORY, mode=MODE_SYNC)
+        target = EmbedTarget(spec.id, None)
+        rag.ingest(doc("a", meta={WORDS_ONLY: True}, text="kettle"), target=target)
+        self.assertEqual(rag.queue_missing(MINE, MEMORY, target).queued, 0)
+        pending.upsert(PendingItem(MINE, MEMORY, "a", 1, MODE_SYNC))
+        rag.embed_pending(targets=lambda partition: target)
+        self.assertEqual((vectors.count(MINE, spec, MEMORY), pending.counts()), (0, {}))
+        self.assertEqual(self.found("kettle"), {"a"})
 
     def test_a_put_replaces_every_chunk_of_the_item(self):
         self.put("a", "kettle", "stove", "teapot")

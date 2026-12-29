@@ -57,7 +57,8 @@ class AgreementTest(unittest.TestCase):
                 ("over the caps", dict(user=long_user, assistant=long_reply), True),
                 ("question changed last", dict(user="Where to?", assistant=reply, user_updated=AT), True),
                 ("a failed reply", dict(user="Where should we go in May?", assistant=""), True),
-                ("too short", dict(user=" ok ", assistant="thanks\n"), False),
+                ("short", dict(user=" ok ", assistant="thanks\n"), True),
+                ("without a word", dict(user=" ", assistant="\n"), False),
                 ("archived", dict(user="Where should we go?", assistant=reply, archived_at=AT), False)):
             with self.subTest(name):
                 self.assertEqual(self.agree("conversation", *self.exchange(**arguments)) is not None, indexed)

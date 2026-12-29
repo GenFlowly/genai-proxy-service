@@ -10,6 +10,10 @@ A message's key is its id. An instruction's or part's row is one version and
 its key starts with `<item id>#`.
 
 Documents and results are composed as the cloud's are (adapters._documents).
+With `unanswered`, a user's message that no reply answers is a document too,
+under its own id. It is gone as soon as a reply is there: the host then ingests
+the reply and deletes this one.
+
 A row without `updatedAt` takes the store's own write time, so its version
 still grows when it is rewritten.
 
@@ -76,14 +80,20 @@ def _part_row(row: dict) -> dict:
     return {**body, "partId": body.get("partId") or body.get("id")}
 
 
+def _answers(row: Optional[dict]) -> bool:
+    return (row is not None and _usable(row.get("previousMessageId")) and row.get("role") == documents.ROLE_ASSISTANT
+            and not documents.deleted(row))
+
+
 class SqliteRecords:
     def __init__(self, db: SqliteDatabase, *, tables: SqliteTables = SqliteTables(), kinds: Iterable[str] = KINDS,
-                 passthrough_kinds: Iterable[str] = ()):
+                 passthrough_kinds: Iterable[str] = (), unanswered: bool = False):
         """`kinds` are served from the item table. A hit of a kind in
         `passthrough_kinds` (one with no row there) is returned as it is when
         its partition is allowed; a hit of any other kind is dropped."""
         self._db = db
         self._tables = tables
+        self._unanswered = unanswered
         self._kinds = frozenset(kinds)
         unknown = sorted(self._kinds - set(KINDS))
         if unknown:
@@ -95,6 +105,7 @@ class SqliteRecords:
         scope = f"FROM {items} WHERE {account} = ? AND {table} = ?"
         self._select_one = f"SELECT {columns} {scope} AND {key} = ?"
         self._select_all = f"SELECT {columns} {scope} ORDER BY {key}"
+        self._select_replies = f"SELECT {columns} {scope} AND json_extract({body}, '$.previousMessageId') = ?"
         self._select_range = f"SELECT {columns} {scope} AND {key} >= ? AND {key} < ? ORDER BY {key}"
 
     # --- the port --------------------------------------------------------------
@@ -148,8 +159,12 @@ class SqliteRecords:
             return None
         tables = self._tables
         if kind == KIND_CONVERSATION:
-            assistant = self._one(partition, tables.messages, key)
-            return self._exchange(partition, assistant) if assistant is not None else None
+            message = self._one(partition, tables.messages, key)
+            if message is None:
+                return None
+            if self._unanswered and message.get("role") == documents.ROLE_USER:
+                return None if self._answered(partition, key) else self._question(partition, message)
+            return self._exchange(partition, message)
         if kind == KIND_MEMORY:
             return documents.memory_doc(partition, self._one(partition, tables.memories, key))
         if kind == KIND_INSTRUCTION:
@@ -167,12 +182,24 @@ class SqliteRecords:
         user = self._one(partition, tables.messages, previous) if _usable(previous) else None
         return documents.conversation_doc(partition, conversation, assistant, user)
 
+    def _question(self, partition: str, message: dict, conversation: Optional[dict] = None) -> Optional[Doc]:
+        conversation_id = message.get("conversationId")
+        if conversation is None and _usable(conversation_id):
+            conversation = self._one(partition, self._tables.conversations, conversation_id)
+        return documents.question_doc(partition, conversation, message)
+
+    def _answered(self, partition: str, message_id: str) -> bool:
+        rows = self._db.conn().execute(self._select_replies, (partition, self._tables.messages, message_id)).fetchall()
+        return any(_answers(row) for row in map(self._decode, rows))
+
     def _docs(self, partition: str, kind: str) -> Iterator[Doc]:
         if kind not in self._kinds or not _usable(partition):
             return
         tables = self._tables
         if kind == KIND_CONVERSATION:
             conversations: dict[str, Optional[dict]] = {}
+            answered = {message["previousMessageId"] for message in self._all(partition, tables.messages)
+                        if _answers(message)} if self._unanswered else set()
             for message in self._all(partition, tables.messages):
                 conversation_id = message.get("conversationId")
                 if not _usable(conversation_id):
@@ -181,7 +208,12 @@ class SqliteRecords:
                     conversations[conversation_id] = self._one(partition, tables.conversations, conversation_id)
                 if conversations[conversation_id] is None:
                     continue
-                doc = self._exchange(partition, message, conversations[conversation_id])
+                if not self._unanswered or message.get("role") != documents.ROLE_USER:
+                    doc = self._exchange(partition, message, conversations[conversation_id])
+                elif message.get("messageId") in answered:
+                    continue
+                else:
+                    doc = self._question(partition, message, conversations[conversation_id])
                 if doc is not None:
                     yield doc
         elif kind == KIND_MEMORY:

@@ -267,6 +267,11 @@ assert result.mode == "keyword_only"
   The workers ask the store once per page and kind which items have vectors, and then once about each item it names.
   They close the rows of those that have all of theirs. While the store does not answer they buy nothing. For that, a
   failed connection must raise [the right kind of error](#7-what-the-host-does).
+- **A short exchange is found by its words, never embedded.** An exchange whose two sides hold fewer than 20
+  characters together ("ok", "thanks") says too little to be found by its meaning. The record stores mark it
+  `WORDS_ONLY` in `Doc.meta`, and a host may mark any `Doc` so. Nothing of it is queued, sent to a vendor or kept in
+  the vector index, and `queue_missing` leaves it out. An edit that makes it longer embeds it. An exchange without a
+  word is not indexed.
 - A text over `RAG_MAX_DOCUMENT_CHARS` raises `DocumentTooLarge` (`document_too_large`) and changes nothing.
   Making the same call again does not help.
 - With `records`, `ingest` asks whether the item still exists, before it writes the text and again at the end.
@@ -706,6 +711,10 @@ mac = Rag(
     registry=ManifestRegistry([config.models_dir]), may_embed=index_my_chats,
 )
 ```
+
+`SqliteRecords(db, unanswered=True)` also gives a user's message that no reply answers, as a document under its own id.
+It is gone from the records once a reply is there. The host then ingests the reply and deletes the question's document,
+and at every start deletes those whose record is gone: it may have died between the two.
 
 ## 5. Configuration
 

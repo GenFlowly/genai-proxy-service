@@ -6,7 +6,7 @@ import unittest
 import records_fixtures as fx
 from encoding_library.adapters.sqlite_records import SqliteRecords, SqliteTables
 from encoding_library.core import metrics
-from encoding_library.core.types import Doc
+from encoding_library.core.types import WORDS_ONLY, Doc
 
 KINDS = ("conversation", "memory", "instruction", "part")
 ME, OTHER = "local", "CU-other"
@@ -64,12 +64,29 @@ class ConversationTest(_Mac):
         self.assertTrue(self.records.exists(ME, "conversation", "M2", fx.UPDATED_MS))
         self.assertFalse(self.records.exists(ME, "conversation", "M2", 1))
 
-    def test_the_caps_and_the_shortest_exchange_are_the_clouds(self):
+    def test_the_caps_and_the_shortest_exchange_embedded_are_the_clouds(self):
         self.exchange("C1", "M1", "M2", user="a" * 30_005, assistant="\U0001F600" * 15_001)
         self.assertEqual(self.records.load(ME, "conversation", "M2").text,
                          "User: " + "a" * 30_000 + "\nAssistant: " + "\U0001F600" * 15_000)
         self.exchange("C2", "M3", "M4", user="ok", assistant="thanks")
-        self.assertIsNone(self.records.load(ME, "conversation", "M4"))
+        self.assertTrue(self.records.load(ME, "conversation", "M4").meta[WORDS_ONLY])
+
+    def test_a_question_no_reply_answers_is_a_document_where_the_host_asks_for_it(self):
+        self.exchange("C1", "M1", "M2", user="Where to in May?", assistant="Lisbon is warm in May.")
+        self.exchange("C2", "M3", "M4", user="Which boat to the islands?", assistant="The morning one.")
+        self.mac.put("message", fx.message_row(ME, "C2", "M4", "assistant", "The morning one.", previous="M3")
+                     | {"is_delete": True}, ME)
+        self.assertIsNone(self.records.load(ME, "conversation", "M3"))
+        records = self.mac.records(unanswered=True)
+        self.assertIsNone(records.load(ME, "conversation", "M1"), "answered")
+        self.assertFalse(records.exists(ME, "conversation", "M1"))
+        self.assertEqual(records.load(ME, "conversation", "M3").text, "User: Which boat to the islands?\nAssistant: ")
+        self.assertIsNone(records.load(ME, "conversation", "M3", parent="C1"))
+        self.assertEqual([doc.key for doc in records.iter_docs(ME, "conversation")], ["M2", "M3"])
+        # Another account's reply answers nothing here, and its question is not ours.
+        self.mac.put("message", fx.message_row("cust-2", "C2", "M9", "assistant", "Not yours.", previous="M3"), "cust-2")
+        self.assertIsNotNone(records.load(ME, "conversation", "M3"))
+        self.assertIsNone(records.load("cust-2", "conversation", "M3"))
 
     def test_what_the_mac_does_not_index(self):
         """hosts/mac/search.py _message_doc and _with_scope: a test run's row, a deleted row, and the messages of

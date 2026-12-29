@@ -27,7 +27,7 @@ from encoding_library.core.net.time_limit import LEAST_SECONDS, seconds_left
 from encoding_library.core.pipeline import batch
 from encoding_library.core.pipeline.stores import Hold, PendingItem
 from encoding_library.core.registry import ChunkParams, ModelSpec, UnknownModel
-from encoding_library.core.types import Doc, EmbedTarget, StoredChunk
+from encoding_library.core.types import WORDS_ONLY, ChunkRef, Doc, EmbedTarget, StoredChunk
 
 if TYPE_CHECKING:
     from encoding_library.core.rag import Rag
@@ -68,7 +68,8 @@ class IngestReport:
     written since: its vectors are made, not these. `deleted`: the document
     had no text, or the item is gone, and nothing of it is left.
     `not_allowed`: the item may not be embedded; it is found by its words only.
-    `unchanged`: its vectors were there, made from these very chunks."""
+    `unchanged`: its vectors were there, made from these very chunks. A
+    document marked WORDS_ONLY has `chunks` alone."""
     chunks: int = 0
     embedded: bool = False
     queued: bool = False
@@ -81,7 +82,7 @@ class IngestReport:
 @dataclass(frozen=True)
 class MissingReport:
     """One page of a kind's items: `looked` at, of them `present` with vectors
-    of the model and `queued` now or already waiting. `next` is where the next
+    of the model, or marked WORDS_ONLY, and `queued` now or already waiting. `next` is where the next
     page starts, None after the last. `not_allowed`: nothing was looked at,
     the items may not be embedded."""
     looked: int = 0
@@ -141,7 +142,9 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
             return IngestReport(superseded=True)
         return _removed(rag, doc)
 
-    embeds = rag.vectors is not None and rag.pending is not None and target is not None
+    words_only = bool(doc.meta.get(WORDS_ONLY))
+    embeds = rag.vectors is not None and rag.pending is not None and target is not None and not words_only
+    earlier = words_only and rag.text.version(doc.partition, doc.kind, doc.key) is not None
     # A version that was saved before may have its vectors already.
     again = embeds and spec is not None and rag.text.version(doc.partition, doc.kind, doc.key) == doc.version
     rag.text.put(doc, chunks)
@@ -154,6 +157,8 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
     metrics.count(metrics.CHUNKS_WRITTEN, len(chunks), store=batch.STORE_TEXT, kind=doc.kind)
     if saved_at is not None:
         metrics.observe(metrics.TEXT_INDEX_LAG, max(0.0, clock - saved_at), kind=doc.kind)
+    if earlier:
+        _without_vectors(rag, doc)
     if not embeds:
         return IngestReport(chunks=len(chunks)) if _recorded(rag, doc) else _removed(rag, doc)
 
@@ -218,6 +223,14 @@ def ingest(rag: "Rag", doc: Doc, *, target: Optional[EmbedTarget] = None, mode: 
 def _recorded(rag: "Rag", doc: Doc) -> bool:
     """Whether the item's record is there, as far as anyone can tell. A store that fails raises."""
     return rag.records is None or rag.records.exists(doc.partition, doc.kind, doc.key, parent=doc.parent)
+
+
+def _without_vectors(rag: "Rag", doc: Doc) -> None:
+    """Takes an item marked WORDS_ONLY out of the queue and the vector index, where an earlier version may be."""
+    if rag.pending is not None:
+        rag.pending.cancel(doc.partition, doc.kind, doc.key)
+    if rag.vectors is not None:
+        rag.vectors.delete(doc.partition, doc.kind, keys=[doc.key])
 
 
 def _is_queued(rag: "Rag", row: PendingItem) -> bool:
@@ -399,6 +412,9 @@ def queue_missing(rag: "Rag", partition: str, kind: str, target: EmbedTarget, *,
     held = rag.vectors.versions(partition, spec, kind, [key for key, _ in items]) if items else {}
     missing = {key: version for key, version in items
                if key not in held or held[key] is not None and held[key] < version}
+    for chunk in rag.text.get([ChunkRef(partition, kind, key, 0) for key in missing]) if missing else ():
+        if chunk.meta.get(WORDS_ONLY):
+            del missing[chunk.ref.key]
     for key, version in missing.items():
         rag.pending.upsert(PendingItem(partition, kind, key, version, mode, queued_at=0.0 if now is None else now))
     if missing:

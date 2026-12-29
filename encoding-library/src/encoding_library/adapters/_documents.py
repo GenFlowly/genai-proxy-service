@@ -5,7 +5,8 @@ item, or the JSON body the Mac keeps of the same row). Each kind has one
 composition here, so a store only finds rows:
 
 * conversation: one document per exchange, keyed by the assistant message id,
-  its parent the conversation id, its scope the conversation's space.
+  its parent the conversation id, its scope the conversation's space. A short
+  one is found by its words only (WORDS_ONLY).
 * memory: the row. instruction, part: the row of the latest version.
 
 A document's meta holds the item's ids and INDEXED_FIELDS: the columns a
@@ -22,7 +23,7 @@ import unicodedata
 from decimal import Decimal
 from typing import Any, Mapping, Optional, Sequence
 
-from encoding_library.core.types import Doc, Hit, Item
+from encoding_library.core.types import WORDS_ONLY, Doc, Hit, Item
 
 KIND_CONVERSATION = "conversation"
 KIND_MEMORY = "memory"
@@ -32,8 +33,9 @@ KINDS = (KIND_CONVERSATION, KIND_MEMORY, KIND_INSTRUCTION, KIND_PART)
 
 # Each side of an exchange is cut to this many UTF-16 units before the two are joined.
 MAX_SIDE_UNITS = 30_000
-# An exchange whose two sides, trimmed, hold fewer units than this is not a document.
-MIN_EXCHANGE_UNITS = 20
+# An exchange whose two sides, trimmed, hold fewer units than this ("ok", "thanks") says too little to be found by its
+# meaning: it is found by its words only.
+MIN_EMBEDDED_UNITS = 20
 MEMORY_KEY_PREFIX = "MEM#"
 PROFILE_PLACEMENT = "PROFILE"
 MEMORY_KINDS = ("CORE", "EPISODIC")
@@ -41,6 +43,7 @@ DEFAULT_MEMORY_KIND = "EPISODIC"
 SPACE_CHAT = "chat"
 SPACE_BUILD = "build"
 ROLE_ASSISTANT = "assistant"
+ROLE_USER = "user"
 
 INDEXED_FIELDS = ("title", "client", "category")
 # The `client` of a kind whose row does not say which app wrote it; UNNAMED_CLIENT for a reply whose row says none.
@@ -100,8 +103,8 @@ def exchange_text(user_text: str, assistant_text: str) -> str:
     return f"User: {take_units(user_text, MAX_SIDE_UNITS)}\nAssistant: {take_units(assistant_text, MAX_SIDE_UNITS)}"
 
 
-def exchange_indexable(user_text: str, assistant_text: str) -> bool:
-    return utf16_units(trimmed(user_text)) + utf16_units(trimmed(assistant_text)) >= MIN_EXCHANGE_UNITS
+def exchange_embedded(user_text: str, assistant_text: str) -> bool:
+    return utf16_units(trimmed(user_text)) + utf16_units(trimmed(assistant_text)) >= MIN_EMBEDDED_UNITS
 
 
 def instruction_text(name, instructions: str, category, tags) -> str:
@@ -231,7 +234,7 @@ def conversation_doc(partition: str, conversation: Optional[Mapping[str, Any]], 
     """The exchange that ends in `assistant`, a message of `conversation`
     (the partition's own row); `user` is the message it answers, when there
     is one. None for a reply that is not an assistant's, a test run's, a
-    deleted or archived conversation's, or too short to search for. An
+    deleted or archived conversation's, and for an exchange without a word. An
     exchange is indexed without a title: the conversation's may change."""
     if conversation is None or assistant is None or deleted(conversation) or deleted(assistant):
         return None
@@ -243,13 +246,38 @@ def conversation_doc(partition: str, conversation: Optional[Mapping[str, Any]], 
     if user is not None and (user.get("conversationId") != conversation_id or deleted(user)):
         user = None
     user_text, assistant_text = _text((user or {}).get("text")), _text(assistant.get("text"))
-    if not exchange_indexable(user_text, assistant_text):
+    if _blank(user_text) and _blank(assistant_text):
         return None
+    return _exchange(partition, conversation, assistant, user_text, assistant_text,
+                     max(updated_ms(assistant), updated_ms(user or {})))
+
+
+def question_doc(partition: str, conversation: Optional[Mapping[str, Any]],
+                 user: Optional[Mapping[str, Any]]) -> Optional[Doc]:
+    """A message of the user's that no reply answers, as an exchange with one
+    side, keyed by its own id. Whether it is answered is the caller's to know."""
+    if conversation is None or user is None or deleted(conversation) or deleted(user):
+        return None
+    if user.get("role") != ROLE_USER or user.get("testRun") or not user.get("messageId"):
+        return None
+    if not conversation.get("conversationId") or user.get("conversationId") != conversation["conversationId"]:
+        return None
+    if _blank(user.get("text")):
+        return None
+    return _exchange(partition, conversation, user, user["text"], "", updated_ms(user))
+
+
+def _exchange(partition: str, conversation: Mapping[str, Any], message: Mapping[str, Any], user_text: str,
+              assistant_text: str, version: int) -> Doc:
+    """The exchange under the id of `message`."""
+    conversation_id, message_id = conversation["conversationId"], message["messageId"]
+    meta = {"conversationId": conversation_id, "messageId": message_id, "title": "",
+            "client": UNNAMED_CLIENT if _blank(message.get("client")) else message["client"]}
+    if not exchange_embedded(user_text, assistant_text):
+        meta[WORDS_ONLY] = True
     return Doc(partition=partition, kind=KIND_CONVERSATION, key=message_id, text=exchange_text(user_text, assistant_text),
-               version=max(updated_ms(assistant), updated_ms(user or {})), created_at=iso_utc(assistant.get("createdAt")),
-               scope=space_of(conversation), parent=conversation_id,
-               meta={"conversationId": conversation_id, "messageId": message_id, "title": "",
-                     "client": UNNAMED_CLIENT if _blank(assistant.get("client")) else assistant["client"]})
+               version=version, created_at=iso_utc(message.get("createdAt")), scope=space_of(conversation),
+               parent=conversation_id, meta=meta)
 
 
 def memory_doc(partition: str, row: Optional[Mapping[str, Any]]) -> Optional[Doc]:
@@ -293,7 +321,7 @@ def part_doc(partition: str, row: Optional[Mapping[str, Any]]) -> Optional[Doc]:
 
 def _item(hit: Hit, title: Optional[str], *, snippet: Optional[str] = None, created_at: Optional[str] = None,
           scope: Optional[str] = None, **meta) -> Item:
-    carried = {name: value for name, value in hit.meta.items() if name not in INDEXED_FIELDS}
+    carried = {name: value for name, value in hit.meta.items() if name not in INDEXED_FIELDS and name != WORDS_ONLY}
     return Item(partition=hit.ref.partition, kind=hit.ref.kind, key=hit.ref.key, title=title,
                 snippet=hit.text if snippet is None else snippet, score=hit.cosine, match=hit.match,
                 created_at=hit.created_at or created_at, meta={**carried, **meta}, scope=scope)
