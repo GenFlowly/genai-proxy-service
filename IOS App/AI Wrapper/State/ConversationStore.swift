@@ -728,6 +728,7 @@ final class ConversationStore: ObservableObject {
                 }
             }
             var runFailure: String?
+            var isNotSaved = false
             var stopped = false
             do {
                 try await self.follow(cursor, conversationId: conversationId, callbacks: callbacks)
@@ -736,6 +737,7 @@ final class ConversationStore: ObservableObject {
             } catch {
                 AppObservability.capture(error, context: ["where": "replyRecoveryFailed"])
                 runFailure = (error as? StreamGenerationError)?.message ?? L("errors.ai.generateTextStreamFailed")
+                isNotSaved = (error as? StreamGenerationError)?.isNotSaved == true
             }
             // The run's stream is over: nothing is waiting on the person any more.
             self.awaitingInputs.removeValue(forKey: messageId)
@@ -748,7 +750,8 @@ final class ConversationStore: ObservableObject {
             if let runFailure {
                 self.updateMessage(blockId: blockId, matching: ids) { $0.error = runFailure }
             }
-            if !synthetic, !stopped {
+            // What the server has under the id of a reply that isn't saved is the one before.
+            if !synthetic, !stopped, !isNotSaved {
                 // A run already over saved its reply before it left the pending set. One that
                 // ended with nothing streamed saves it just after its stream closes.
                 var saved: Message?
@@ -766,6 +769,8 @@ final class ConversationStore: ObservableObject {
                         $0.stopReason = saved.stopReason ?? $0.stopReason
                         $0.error = saved.error ?? $0.error
                     }
+                } else if cursor.isLost {
+                    self.updateMessage(blockId: blockId, matching: ids) { $0.error = L("errors.ai.generateTextStreamFailed") }
                 }
                 let metrics = await AIUsageService.getAIUsageActivity(token: token, conversationId: conversationId, messageId: messageId)
                 guard self.streamSession == session else { return }
@@ -808,7 +813,11 @@ final class ConversationStore: ObservableObject {
             } catch Auth0Service.AuthError.loginRequired {
                 throw CancellationError()
             } catch let error as StreamGenerationError {
-                throw error
+                guard error.isNotSaved, error.seq == nil else { throw error }
+                // It sends nothing of a run that is over, so what streamed isn't all of the reply.
+                cursor.active = false
+                cursor.isLost = true
+                return
             } catch let error as APIError where (400..<500).contains(error.status) {
                 throw error
             } catch {
@@ -1530,7 +1539,7 @@ final class ConversationStore: ObservableObject {
     /// reply it was to replace. A cut stream may still be generating.
     nonisolated static func recoveryAttempts(after error: Error, streamedText: Bool) -> Int {
         guard let final = error as? StreamGenerationError else { return 36 }
-        if final.serverMessage?.code == StreamGenerationError.replyNotSaved { return 0 }
+        if final.isNotSaved { return 0 }
         return streamedText ? 1 : 0
     }
 

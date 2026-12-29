@@ -10,6 +10,8 @@ final class ReplyCursor {
     var lastSeq = 0
     /// False once a reattach finds the run over: its reply is saved, nothing more will stream.
     var active = true
+    /// The run is over, and the server says that its reply may not be saved either.
+    var isLost = false
 
     init(runId: String? = nil) { self.runId = runId }
 }
